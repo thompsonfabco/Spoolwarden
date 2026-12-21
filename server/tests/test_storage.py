@@ -3,6 +3,7 @@ and the rename job. (amended by the design review, changes C1 to C5)."""
 import copy
 import os
 import stat
+import threading
 from collections import Counter
 
 import pytest
@@ -953,3 +954,16 @@ def test_the_plan_is_xml_inside_storage_xml_and_a_list_saved_meanwhile_keeps_it(
     inventory.rename_locations(sm, [])
     assert at(sm) == ["PLA rack", "PLA rack"] and storage.load().rename_plan is None
     assert not [p for p in state.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_a_save_waits_for_a_reader_that_has_the_file_open(etc, state):
+    storage.save(full_list())
+    reader = open(storage._file(), "rb")          # on Windows this alone refuses a rename over the file
+    release = threading.Timer(0.3, reader.close)
+    release.start()
+    try:
+        storage.save(full_list())
+    finally:
+        release.join(5)
+        reader.close()
+    assert storage.load() is not None

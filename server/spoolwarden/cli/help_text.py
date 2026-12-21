@@ -47,6 +47,7 @@ _HELP_GROUPS = [('Everyday',
    ('logs', "The end of a service's log"),
    ('help', 'Help for a command, aliases, or the command table')])]
 
+# The command table of `help`: (command, what it does, where the Hub page does the same)
 _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check', '{nav_overview}'),
  ('`printer list`', 'All printers, set up and found', '{nav_printers}'),
  ('`printer show <printer> [--watch]`', 'One printer: details and slots; `--watch` shows live state and temperatures',
@@ -184,6 +185,8 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`inventory old-data`', 'List the old inventory data kept on this machine', 'Inventory: Old data'),
  ('`inventory old-data remove [--yes]`', 'Archive, then delete the old data (root)', 'Inventory: Old data'),
  ('`inventory report`', 'The newest import report', 'Inventory: Import report'),
+ ('`inventory not-sent`', 'The inventory changes kept before a restore and never sent to the restored inventory', '{nav_overview}'),
+ ('`inventory not-sent seen`', 'Mark those changes as seen; they stay in the Hub\'s records', '{nav_overview}'),
  ('`inventory fields list <entity>`', 'The field definitions of spool, filament or vendor', 'Inventory: Field definitions'),
  ('`inventory fields set <entity> <key> --name N [--order N]`', 'Add a field, or rename or reorder one', 'Inventory: Field definitions'),
  ('`inventory set currency <code>`', 'Set the currency', 'Inventory: Currency'),

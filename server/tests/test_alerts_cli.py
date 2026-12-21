@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 
 import pytest
@@ -273,6 +274,7 @@ def test_the_command_line_as_root_writes_the_hubs_events_and_leaves_the_sink_as_
     assert [e["kind"] for e in store.read()["events"]] == ["spool.moved"]
     monkeypatch.delenv("FK_NO_SYSTEMD")
     monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)      # the hand-over sink is chosen only where it exists
     run(capsys, "alerts")
     assert seen[-1] == "HandoverSink" and len(store.read()["events"]) == 1                   # not as a person: the Hub records it
 

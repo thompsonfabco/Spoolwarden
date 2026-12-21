@@ -19,7 +19,7 @@ from fakes.hub_settings import NATIVE, hub_modules
 from spoolwarden import api, apply, cli, config, datastore_mode as dm, output
 from spoolwarden import inventory_api_clients, inventory_migration, library, moonraker_takeover as takeover, updates
 from spoolwarden.apply import executor, systemd_units
-from spoolwarden.apply.plan import ENTERPRISE_PG_SKIPS, LISTENER_SOURCE, NATIVE_INFO, Action
+from spoolwarden.apply.plan import ENTERPRISE_PG_SKIPS, LISTENER_SOURCE, Action
 from spoolwarden.cli import context
 from spoolwarden.enterprise.store import cluster, event_import, migrate
 from spoolwarden.inventory_backends import NATIVE_UNIT
@@ -206,7 +206,7 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
                  "_enterprise_key_mode", "_ensure_service_spool_parent", "_ensure_root_audit_spool",
                  "_write_enterprise_db_dropins", "_regrant_web_access", "_enterprise_egress_dropin"):
         monkeypatch.setattr(executor, name, Mock())
-    monkeypatch.setattr(executor, "_wait_http", Mock(side_effect=AssertionError("probed retired inventory")))
+    monkeypatch.setattr(executor, "_wait_http", Mock())    # the native service answers from PostgreSQL
     monkeypatch.setattr(context, "_remember_network_lkg", Mock())
     monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: False)
     monkeypatch.setattr(updates, "_read_state", lambda: {})
@@ -252,13 +252,11 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
 
     # Every omitted local operation must have a reason. All unaffected actions keep their arguments and order.
     assert ENTERPRISE_PG_SKIPS == {
-        "native_init": "I01", "native_meta_init": "I02",
-        "wait_http": "I01", "ensure_fields": "I01", "import_from_files": "O01",
+        "native_init": "I01", "native_meta_init": "I02", "import_from_files": "O01",
     }
-    native = {"native_init", "native_meta_init", "ensure_fields"}
     expected = []
     for a in prepared:
-        if a.kind in native or (a.kind == "wait_http" and a.arg == NATIVE_INFO):
+        if a.kind in ("native_init", "native_meta_init"):
             continue
         if a == Action("disable", takeover.UNIT):
             # no listener: planned from the empty database list, marked, and its drop-in removed

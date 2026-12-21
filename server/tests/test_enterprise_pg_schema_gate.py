@@ -200,7 +200,7 @@ COLUMNS = {
                                "source_file_sha256 vendors filaments spools fields settings difference anomalies printers "
                                "printers_pending notes",
     "ops.inventory_outbox": "operation_id producer method path request_body request_digest dataset_id state created_at "
-                            "updated_at",
+                            "updated_at not_sent_at seen_at",
     "ops.inventory_selection": "selection_key generation",
     "sw_meta.datastore_singleton": "singleton_id cutover_id generation epoch updated_at minimum_release",
     "sw_meta.migration_run": "run_id cutover_id earlier_mode state phase hashes_complete source_hashes domains "

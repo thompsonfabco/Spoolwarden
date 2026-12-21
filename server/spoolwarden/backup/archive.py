@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, nofollow, safe_fs
+from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, moved_store, nofollow, safe_fs
 from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
@@ -476,6 +476,8 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> _StorageCapture | None:
     native = backend == "native"
     if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
         return
+    if native and moved_store.in_database("I01"):
+        return      # the inventory is in the database dump
     db = native_db() if native else spoolman_db()
     datastore_mode.guard_store("I01" if native else "I09", db)     # before pinning the live source
     if safe_fs.supported():

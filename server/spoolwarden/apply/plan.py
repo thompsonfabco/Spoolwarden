@@ -38,8 +38,6 @@ NATIVE_INFO = NATIVE_URL + "/api/v1/info"  # Only this readiness probe reads the
 ENTERPRISE_PG_SKIPS = {
     "native_init": "I01",
     "native_meta_init": "I02",
-    "wait_http": "I01",
-    "ensure_fields": "I01",
     "import_from_files": "O01",
 }
 LISTENER_SOURCE = Action("listener_source", "postgresql")   # marks a plan whose listener actions were made from PostgreSQL (I06)
@@ -68,8 +66,8 @@ def bound_actions(actions: list[Action]) -> list[Action]:
         if _listener_action(action) and not from_database:
             logging.getLogger(__name__).info("Skipping the listener actions planned from the local client list (I06); "
                                              "the next apply plans them from PostgreSQL")
-        elif action.kind in ("native_init", "native_meta_init", "ensure_fields") or (
-                action.kind == "wait_http" and action.arg == NATIVE_INFO):
+        elif action.kind in ("native_init", "native_meta_init"):
+            log_retired_store(action.kind)
             log_retired_store(action.kind)
         else:
             kept.append(action)

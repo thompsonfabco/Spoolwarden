@@ -116,7 +116,7 @@ def test_a_plan_made_from_files_keeps_the_listener_untouched_in_enterprise_pg():
 
 
 def test_the_skip_table_keeps_only_actions_without_a_postgresql_path():
-    assert set(ENTERPRISE_PG_SKIPS) == {"native_init", "native_meta_init", "wait_http", "ensure_fields",
+    assert set(ENTERPRISE_PG_SKIPS) == {"native_init", "native_meta_init",
                                         "import_from_files"}
 
 

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from ... import audit_read, datastore_mode, demo, event_kinds, event_sink, events, iso_time
 from .. import egress, policy
+from ..store.errors import is_lock_or_operational_error
 from . import config as _config
 from . import transport as _transport
 from .config import (
@@ -49,6 +50,7 @@ _since_hint: int | None = None  # the oldest event that woke the forwarder, for 
 _mem_cursor: dict | None = None  # the cursor while its note cannot be written (F-078); None when the note is current
 _cursor_error = ""  # why the note cannot be written (the Checks row fails while it is set)
 _refused_reason = ""  # the database mode refusal the worker last logged ("" = none): one line per change of state
+_store_down = False  # the event store was unavailable at the last pass: one line per outage, one when it answers again
 
 
 def dropped_count() -> int:
@@ -370,10 +372,14 @@ def _worker_loop() -> None:
             _pump()
             _maybe_anchor()
             _note_refusal(None)
+            _note_outage(None)
         except datastore_mode.DatastoreRefused as e:   # the event store is refused by the database mode: wait quietly
             _note_refusal(e)
-        except Exception:  # noqa: BLE001
-            log.exception("Unexpected SIEM worker error")
+        except Exception as e:  # noqa: BLE001
+            if is_lock_or_operational_error(e):     # a stopped or busy database is expected: no traceback
+                _note_outage(e)
+            else:
+                log.exception("Unexpected SIEM worker error")
         _WAKE.wait(_POLL_S)
 
 
@@ -390,6 +396,18 @@ def _note_refusal(e: datastore_mode.DatastoreRefused | None) -> None:
     else:
         log.warning("SIEM forwarding resumed: the database mode allows the event store again")
     _refused_reason = reason
+
+
+def _note_outage(e: Exception | None) -> None:
+    """Log an unavailable event store once per outage (one line, then resumed), never a traceback per poll."""
+    global _store_down
+    if (e is not None) == _store_down:
+        return
+    if e is not None:
+        log.warning("SIEM forwarding paused: the event store is unavailable (%s)", " ".join(str(e).split())[:200])
+    else:
+        log.warning("SIEM forwarding resumed: the event store answers again")
+    _store_down = e is not None
 
 
 def _ensure_worker() -> None:

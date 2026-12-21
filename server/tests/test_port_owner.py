@@ -551,6 +551,27 @@ def test_an_indirect_rule_for_the_port_is_seen(listing, redirected):
     assert takeover._redirects_port(listing) is redirected
 
 
+PORT_SET = "set ports {\n type inet_service\n elements = { 80,\n %s }\n}"  # a named set of an nft listing
+
+
+@pytest.mark.parametrize("listing", [
+    _nft(PORT_SET % f"{takeover.PORT} counter packets 0 bytes 0", PRE % "tcp dport @ports dnat to 192.0.2.9:80"),
+    _nft(PORT_SET % f"{takeover.PORT} timeout 1h expires 59m", PRE % "tcp dport @ports dnat to 192.0.2.9:80"),
+    _nft(PRE % ("tcp dport . ip daddr { %s . 192.0.2.5 } dnat to 192.0.2.9:80" % takeover.PORT)),
+    _nft("set pairs {\n type inet_service . ipv4_addr\n elements = { %s . 192.0.2.5 }\n}" % takeover.PORT,
+         PRE % "tcp dport . ip daddr @pairs dnat to 192.0.2.9:80"),
+], ids=["element-counter", "element-timeout", "port-first", "port-first-named"])
+def test_a_port_in_a_set_element_with_extras_or_before_an_address_is_seen(listing):
+    assert takeover._redirects_port(listing) is True
+
+
+@pytest.mark.parametrize("comment", ['"dnat for the web shop"', '"redirect \\"old\\""', "tproxy"],
+                         ids=["quoted", "with-quotes", "bare"])
+def test_a_comment_that_names_an_action_does_not_hide_the_port(comment):
+    listing = f"-A PREROUTING -p tcp -m comment --comment {comment} -m tcp --dport {takeover.PORT} -j DNAT --to-destination 192.0.2.9"
+    assert takeover._redirects_port(listing) is True
+
+
 def test_the_nat_rules_of_the_computer_are_read_with_every_tool_there_is(monkeypatch):
     ran = []        # the commands asked
 
@@ -589,12 +610,22 @@ def test_the_network_addresses_are_challenged_only_when_the_listener_binds_them(
     assert takeover._lan_hosts() == hosts
 
 
-def test_an_unreadable_policy_leaves_the_loopback_proof_alone(monkeypatch):
+def test_an_unreadable_policy_still_has_the_network_addresses_challenged(monkeypatch):
+    from spoolwarden import pairing
+    monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.5"])
     def broken(path=None):
         raise OSError("gone")
 
     monkeypatch.setattr(takeover, "read_admission", broken)
-    assert takeover._lan_hosts() == []
+    assert takeover._lan_hosts() == ["192.0.2.5"]
+
+
+def test_a_client_list_makes_a_loopback_policy_listen_on_the_network(monkeypatch):
+    from spoolwarden import pairing
+    monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.5"])
+    monkeypatch.setattr(takeover, "read_admission", lambda path=None: (takeover.Policy("127.0.0.1", ("127.0.0.1",)), True))
+    monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=("one",), bind=None))
+    assert takeover._lan_hosts() == ["192.0.2.5"]
 
 
 @POSIX
@@ -830,3 +861,7 @@ out.unconfirmed = [...said];
 console.log(JSON.stringify(out));
 """)
     assert out == {"other": [["inv_klipper_port_taken", False]], "listener": [], "free": [], "off": [], "unconfirmed": [["inv_klipper_port_unconfirmed", False]]}
+
+
+def test_the_refusal_names_its_three_missed_forms_as_examples():
+    assert "for example" in takeover.PORT_REASON_TEXT["unproven"]

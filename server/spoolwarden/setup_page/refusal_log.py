@@ -6,7 +6,8 @@ from a fixed list), and the number of lines and the memory behind them are bound
 How to extend in 2 steps:
 1. Add a code that a 403 or 503 answers with to `REASONS` (or its fixed sentence to `_SENTENCES`).
 2. Call `log_refusal(request, response)` where the route answers; give `reason` when the answer is no JSON.
-A database mode refusal has its own line (`log_datastore_refusal`), bounded in the same way.
+A database mode refusal (`log_datastore_refusal`) and a path the path check refuses (`log_path_refusal`) have their own
+line, bounded in the same way.
 """
 from __future__ import annotations
 
@@ -78,6 +79,7 @@ class RefusalLines:
 
 _LINES = RefusalLines()  # one count for the process, whichever Setup page object answers
 _DATASTORE_LINES = RefusalLines()  # the same for database mode refusals: (where, reason) in place of (route, reason)
+_PATH_LINES = RefusalLines()  # the same for paths refused by the path check: one key for all of them
 
 
 def _declared(routes, scope) -> list:
@@ -123,6 +125,13 @@ def log_datastore_refusal(where: str, refused: datastore_mode.DatastoreRefused) 
     taken = _DATASTORE_LINES.take((where, refused.reason))
     if taken is not None:
         log.warning("%sdatastore refusal: %s (%s)%s", where, refused.reason, refused.detail, _left_out(taken[1]))
+
+
+def log_path_refusal() -> None:
+    """Write or count a path that the path check refused. No text of the request is in the line."""
+    taken = _PATH_LINES.take(("path check", "control_character"))
+    if taken is not None:
+        log.warning("refused a path with a control character: status=404%s", _left_out(taken[1]))
 
 
 def _left_out(count: int) -> str:
