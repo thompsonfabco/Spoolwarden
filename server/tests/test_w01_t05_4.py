@@ -384,3 +384,25 @@ def test_rule_journal_failed_claim_audit_leaves_a_durable_claim(pg_events, monke
     assert journal.poll() == 0
     assert _journal_statuses(journal) == ["claimed"]
     assert not journal.execute_one(authorize=lambda i: True, execute=done.append, audit=lambda i, s: True)
+
+
+def test_battery_earlier_warning_rolls_back_with_its_cleared_mark(station, monkeypatch):
+    import time
+    from spoolwarden.enterprise.store.repos import operations_b
+    from spoolwarden.plugins.environment_monitoring import battery, observations
+    binding = observations.enroll(STATION, "workshop", _enroll_form(), {STATION})
+    incident = "a" * 32         # the low-battery warning a stop left unsent
+    earlier = {"sequence": 0, "epoch": binding["epoch"], "low": True, "reported_at": time.time() - 5,
+               "policy": binding["battery"], "last_low_at": time.time() - 5, "pending": incident}
+    with moved_store.write() as tx:
+        operations_b.put_battery(tx, STATION, earlier)
+    report = {"epoch": binding["epoch"], "firmware": "1.2", "sequence": 1, "sample_age_s": 0, "low": 1}
+    with monkeypatch.context() as m:
+        _fail_after_insert(m)
+        with pytest.raises(_Forced):
+            battery.ingest(STATION, report)
+    assert battery._rows(battery._path())[STATION].get("pending") == incident
+    assert _events(battery.KIND) == []
+    assert battery.ingest(STATION, report) == 1
+    assert "pending" not in battery._rows(battery._path())[STATION]
+    assert [e["subject"]["id"] for e in _events(battery.KIND)] == [incident]

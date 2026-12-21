@@ -1,6 +1,7 @@
 """Paired detector status; expiration changes freshness without clearing the low latch."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import time
 
@@ -60,6 +61,16 @@ def present(binding, *, now=None):
             "reported_at": state["reported_at"], "last_low_at": state.get("last_low_at")}
 
 
+def _publish_and_clear(path, rows, device, entry):
+    """Send `entry`'s pending low-battery event and save the entry without it. In the database both commit together
+    (T05-4); in the files the event goes first, and a stop before the save is caught by the look-up in `_publish`."""
+    with (moved_store.write() if moved_store.in_database("O11") else contextlib.nullcontext()):
+        _publish(entry["pending"])
+        entry.pop("pending")
+        rows[device] = entry
+        _save(path, rows, device)
+
+
 def ingest(device, payload, *, now=None):
     """Only the authenticated station's explicitly enrolled local detector may report a binary flag."""
     with observations._LOCK:
@@ -88,10 +99,7 @@ def ingest(device, payload, *, now=None):
             if row.get("epoch") != binding["epoch"] or row.get("policy") != policy:
                 row = {}
             if row.get("pending"):
-                _publish(row["pending"])
-                row.pop("pending")
-                rows[device] = row
-                _save(path, rows, device)
+                _publish_and_clear(path, rows, device, row)
             if seq <= row.get("sequence", -1) or reported < row.get("reported_at", 0):
                 return 0
             update = {"sequence": seq, "epoch": binding["epoch"], "low": bool(low), "reported_at": reported,
@@ -100,15 +108,8 @@ def ingest(device, payload, *, now=None):
                 update["pending"] = hashlib.sha256(f"{device}:{binding['epoch']}:{seq}".encode()).hexdigest()[:32]
             rows[device] = update
             _save(path, rows, device)
-            if update.get("pending") and moved_store.in_database("O11"):
-                with moved_store.write():       # the event and the cleared checkpoint commit together (T05-4)
-                    _publish(update["pending"])
-                    update.pop("pending")
-                    _save(path, rows, device)
-            elif update.get("pending"):
-                _publish(update["pending"])
-                update.pop("pending")
-                _save(path, rows, device)
+            if update.get("pending"):
+                _publish_and_clear(path, rows, device, update)
             return 1
 
 
