@@ -813,12 +813,12 @@ def test_a_repair_during_the_request_admits_nobody(ask, policy, accounts, monkey
     near = [send.requests[gate] for gate in gates]
     for client, path, kw in (*far, *near):
         for reads in range(1, 12):
+            state.others = frozenset(threading.enumerate())   # every thread that is here now, this one too
             state.left = -1                                 # no repair while the fault is made
             (send.etc / "config.xml").write_bytes(good)
             _fault(send.etc, fault)
-            state.left, state.others = reads, frozenset(threading.enumerate())
+            state.left = reads
             reply = client.get(path, **kw)
-            state.others = frozenset()
             assert reply.status_code in (401, 403, 503), (path, reads, reply.status_code, reply.text[:200])
 
 
