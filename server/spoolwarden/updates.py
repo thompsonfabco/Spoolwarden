@@ -200,8 +200,12 @@ UNIT_DIR = "/etc/systemd/system"       # where the unit files live (the host lay
 
 
 def _units(cfg: dict) -> tuple[list[str], list[str]]:
-    """(services, timers and path units) of the modules that are on."""
-    on = modules.enabled(cfg)
+    """(services, timers and path units) of the modules that are on, and of those `apply` keeps for the database."""
+    on = set(modules.enabled(cfg))
+    if datastore_mode.postgres_bound():
+        from .apply.plan import BOUND_MODULES
+
+        on |= BOUND_MODULES
     units = [u for n, m in modules.MODULES.items() if n in on for u in m.units]
     return [u for u in units if u.endswith(".service")], [u for u in units if not u.endswith(".service")]
 
@@ -306,6 +310,10 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int]) -> bool:
         shutil.rmtree(work, ignore_errors=True)
         return False
     try:
+        problem = _mode_unfit_text(version)      # again under the lock: a conversion may have ended meanwhile
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return False
         with _sigterm_exits():
             root = release.extract(tarball, version, work)
             print(f"stopping {', '.join(timers + services) or 'nothing'}; installing Spoolwarden {version}")
@@ -984,7 +992,8 @@ def _mode_unfit_text(target: str) -> str | None:
             return (f"Spoolwarden {target} is older than {minimum}, the oldest release this database allows. "
                     f"{EXPORT_ACTION}")
     except Exception as e:  # noqa: BLE001 - not shown to fit: refuse
-        return f"cannot verify that Spoolwarden {target} fits this Hub's database: {e}. {EXPORT_ACTION}"
+        return (f"cannot verify that Spoolwarden {target} fits this Hub's database: {e}. "
+                "Start the database, then try again.")
     return None
 
 
