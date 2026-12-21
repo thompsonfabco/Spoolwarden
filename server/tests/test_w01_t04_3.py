@@ -116,7 +116,7 @@ def test_a_plan_made_from_files_keeps_the_listener_untouched_in_enterprise_pg():
 
 
 def test_the_skip_table_keeps_only_actions_without_a_postgresql_path():
-    assert set(ENTERPRISE_PG_SKIPS) == {"native_init", "native_meta_init",
+    assert set(ENTERPRISE_PG_SKIPS) == {"native_init", "native_meta_init", "ensure_fields",
                                         "import_from_files"}
 
 
@@ -181,6 +181,7 @@ def bound_ready(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(readiness, "_cache", None)
     monkeypatch.setattr(readiness, "_probe_database", lambda: {"ready": True, "mode": dm.ENTERPRISE_PG})
+    monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)    # the inventory answers (T03-7's tests probe it)
     dropin = tmp_path / "50-printers.conf"
     monkeypatch.setattr(takeover, "DROPIN", str(dropin))
     return dropin
@@ -227,6 +228,7 @@ def test_the_ready_route_answers_503_listener_pending(bound_ready, monkeypatch):
 
     bound_ready.write_text(f"Environment={takeover.GENERATION_ENV}={GEN_NEW}\n", encoding="utf-8")
     monkeypatch.setattr(takeover, "reported_generation", lambda: GEN_OLD)
+    monkeypatch.setattr(config, "load", config.load_bootstrap)    # the app is built here without a database
     response = TestClient(api.create_app(sm=object())).get("/api/ready", follow_redirects=False)
     assert response.status_code == 503 and response.json()["reason"] == "listener_pending"
     assert response.headers["cache-control"] == "no-store"
