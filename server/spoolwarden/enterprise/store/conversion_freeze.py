@@ -13,6 +13,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ... import datastore_mode as dm
-from ... import hostlayout, work_admission
+from ... import hostlayout, safe_fs, work_admission
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_preflight
@@ -206,23 +207,20 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
 
 def _walk(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """(name in the snapshot, path, lstat) of everything that is copied, in a fixed order, folders before content."""
-    def one(name: str, path: Path):
+    def one(name: str, path: Path, info: os.stat_result):
         # seals are the run's own, written after the snapshot; a pending name is a write of root's that did not end
         if not path.name.endswith((dm.SEAL_SUFFIX, files.PENDING_SUFFIX)):
-            yield name, path, os.lstat(path)
+            yield name, path, info
 
     for root_name in _ROOTS:
         root = getattr(source, root_name)
         if not root.is_dir():
             continue
-        for folder, folders, names in os.walk(root):    # not `files`: `one` reads the module of that name
-            folders.sort()
-            for name in sorted(folders + names):
-                path = Path(folder) / name
-                yield from one(f"{root_name}/{path.relative_to(root).as_posix()}", path)
+        for path, info in files.walk(source, root):
+            yield from one(f"{root_name}/{path.relative_to(root).as_posix()}", path, info)
     for name in FOLLOW_QUEUES:
-        if source.backups is not None and os.path.lexists(source.backups / name):
-            yield from one(f"backups/{name}", source.backups / name)
+        if source.backups is not None and (info := files.stat_of(source, source.backups / name)) is not None:
+            yield from one(f"backups/{name}", source.backups / name, info)
     yield from _staged(source)
 
 
@@ -230,30 +228,31 @@ def _staged(source: core.Source) -> Iterator[tuple[str, Path, os.stat_result]]:
     """The folders of interrupted inventory imports (I15), which lie beside the inventory folder: their report, and the
     database whose presence says that the import did not finish. In the snapshot they lie beside its inventory too."""
     for stage in sorted(source.inventory.parent.glob(import_rows._STAGE + "*")):
-        if stage.name.endswith(import_rows._SEALED):
+        if stage.name.endswith(import_rows._SEALED) or (found := files.stat_of(source, stage)) is None:
             continue
-        yield stage.name, stage, os.lstat(stage)
-        if stage.is_dir() and not stage.is_symlink():
+        yield stage.name, stage, found
+        if stat.S_ISDIR(found.st_mode):
             for name in (import_rows._PENDING_REPORT, import_rows._DATABASE):
-                if os.path.lexists(stage / name):
-                    yield f"{stage.name}/{name}", stage / name, os.lstat(stage / name)
+                if (info := files.stat_of(source, stage / name)) is not None:
+                    yield f"{stage.name}/{name}", stage / name, info
 
 
-def _is_database(path: Path, info: os.stat_result) -> bool:
+def _is_database(live: core.Source, path: Path, info: os.stat_result) -> bool:
     """Whether it is copied as a database. A staged one is not: it may be half written, and is only asked to exist."""
     if not stat.S_ISREG(info.st_mode) or path.parent.name.startswith(import_rows._STAGE):
         return False
-    with open(path, "rb") as handle:
+    with files.source(live, path) as (handle, _info):
         return handle.read(len(_SQLITE)) == _SQLITE
 
 
-def _sidecar(path: Path) -> bool:
+def _sidecar(live: core.Source, path: Path) -> bool:
     """A write-ahead log, its index or a journal of a database that is there."""
     name = path.name
     for suffix in _SIDECARS:
         if name.endswith(suffix):
             base = path.with_name(name[:-len(suffix)])
-            return base.is_file() and _is_database(base, base.stat())
+            info = files.stat_of(live, base)
+            return info is not None and _is_database(live, base, info)
     return False
 
 
@@ -262,12 +261,37 @@ def _sha(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _checkpoint(path: Path) -> None:
-    """Move the write-ahead log into the file, so that the file's own digest stands for the data."""
-    with closing(sqlite3.connect(path, timeout=0)) as db:
-        busy = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-    if busy:
-        raise FreezeRefused("database_busy", f"{path} is still being used: its log cannot be emptied")
+def _source_sha(live: core.Source, path: Path) -> str:
+    with files.source(live, path) as (handle, _info):
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _checkpoint(live: core.Source, path: Path, scratch: Path) -> None:
+    """Move a database's write-ahead log or unfinished journal into the file, so that the file's own digest stands for
+    the data. SQLite never opens the source: it works on a private copy in `scratch`, which then takes the file's place
+    through the checked folder."""
+    pending = []
+    for suffix in ("-wal", "-journal"):
+        info = files.stat_of(live, path.with_name(path.name + suffix))
+        if info is not None and info.st_size:
+            pending.append(suffix)
+    if not pending:
+        return
+    with tempfile.TemporaryDirectory(dir=scratch) as own:
+        private = Path(own) / "db"
+        _digest, _copy, _size = _copy_file(live, path, private)
+        for suffix in pending:
+            _copy_file(live, path.with_name(path.name + suffix), private.with_name(private.name + suffix))
+        with closing(sqlite3.connect(private)) as db:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            db.execute("PRAGMA schema_version")         # a read plays back an unfinished journal
+        with files.source(live, path) as (_handle, info):
+            mode, owner = stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid)
+        with files.folder(live, path.parent) as dfd, open(private, "rb") as data:
+            files.write(dfd, path.name, data, path, mode=mode, owner=owner)
+            for suffix in _SIDECARS:        # after the file holds their content
+                safe_fs.unlink_at(dfd, path.name + suffix)
+            files.sync(dfd)
 
 
 def _logical(db: sqlite3.Connection) -> str:
@@ -277,21 +301,24 @@ def _logical(db: sqlite3.Connection) -> str:
     return out.hexdigest()
 
 
-def _copy_database(path: Path, target: Path) -> str:
-    """Copy with SQLite's backup API, prove the content equal, and answer the copy's digest."""
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as old, \
-            closing(sqlite3.connect(target)) as new:
-        old.backup(new)
-        if _logical(old) != _logical(new):
-            raise FreezeRefused("copy", f"the copy of {path} does not hold the same data")
-    return _sha(target)
+def _copy_database(live: core.Source, path: Path, target: Path) -> tuple[str, str, int]:
+    """Copy with SQLite's backup API from a private copy of the file, prove the content equal, and answer the source's
+    digest, the copy's and the source's size."""
+    with tempfile.TemporaryDirectory(dir=target.parent) as own:
+        private = Path(own) / "db"
+        was, _same, size = _copy_file(live, path, private)
+        with closing(sqlite3.connect(private.as_uri() + "?mode=ro&immutable=1", uri=True)) as old, \
+                closing(sqlite3.connect(target)) as new:
+            old.backup(new)
+            if _logical(old) != _logical(new):
+                raise FreezeRefused("copy", f"the copy of {path} does not hold the same data")
+    return was, _sha(target), size
 
 
-def _copy_file(path: Path, target: Path) -> tuple[str, str]:
-    """(source digest, copy digest), equal or refused. A link put in the file's place is not followed."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+def _copy_file(live: core.Source, path: Path, target: Path) -> tuple[str, str, int]:
+    """(source digest, copy digest, size), the digests equal or refused. No link is followed."""
     digest = hashlib.sha256()
-    with os.fdopen(os.open(path, flags), "rb") as old, open(target, "xb") as new:
+    with files.source(live, path) as (old, info), open(target, "xb") as new:
         while block := old.read(_BLOCK):
             digest.update(block)
             new.write(block)
@@ -300,17 +327,17 @@ def _copy_file(path: Path, target: Path) -> tuple[str, str]:
     copy = _sha(target)
     if copy != digest.hexdigest():
         raise FreezeRefused("copy", f"the copy of {path} differs from the file")
-    return digest.hexdigest(), copy
+    return digest.hexdigest(), copy, info.st_size
 
 
-def _entry(name: str, path: Path, info: os.stat_result, folder: Path) -> ET.Element:
+def _entry(live: core.Source, name: str, path: Path, info: os.stat_result, folder: Path) -> ET.Element:
     """Copy one thing into the snapshot and describe it."""
     target = folder / name
     entry = ET.Element("entry", name=name, source=str(path), mode=str(stat.S_IMODE(info.st_mode)),
                        uid=str(info.st_uid), gid=str(info.st_gid), mtime_ns=str(info.st_mtime_ns))
     if stat.S_ISLNK(info.st_mode):
         entry.set("kind", "link")
-        entry.set("target", os.readlink(path))      # recorded, never followed
+        entry.set("target", files.link_target(live, path))     # recorded, never followed
         target.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(entry.get("target"), target)     # so that the import refuses and names it, as on the live folders
     elif stat.S_ISDIR(info.st_mode):
@@ -318,16 +345,12 @@ def _entry(name: str, path: Path, info: os.stat_result, folder: Path) -> ET.Elem
         target.mkdir(parents=True, exist_ok=True)
     elif stat.S_ISREG(info.st_mode):
         target.parent.mkdir(parents=True, exist_ok=True)
-        if _is_database(path, info):
-            entry.set("kind", "database")
-            entry.set("sha256", _sha(path))
-            entry.set("copy_sha256", _copy_database(path, target))
-        else:
-            entry.set("kind", "file")
-            was, copy = _copy_file(path, target)
-            entry.set("sha256", was)
-            entry.set("copy_sha256", copy)
-        entry.set("size", str(path.stat().st_size))     # after the checkpoint
+        kind = "database" if _is_database(live, path, info) else "file"
+        was, copy, size = (_copy_database if kind == "database" else _copy_file)(live, path, target)
+        entry.set("kind", kind)
+        entry.set("sha256", was)
+        entry.set("copy_sha256", copy)
+        entry.set("size", str(size))                # of the file that was read, after the checkpoint
     else:
         entry.set("kind", "other")                  # a socket or pipe holds no data
     return entry
@@ -367,15 +390,15 @@ def snapshot(frozen: Frozen, source: core.Source, folder: Path, *, dump: Callabl
         # Listed before the checkpoints: they remove leftover journals and give a database a new time.
         items = list(_walk(source))
         for _name, path, info in items:
-            if not _sidecar(path) and _is_database(path, info):
-                _checkpoint(path)
+            if not _sidecar(source, path) and _is_database(source, path, info):
+                _checkpoint(source, path, folder)
         root = ET.Element("snapshot", version="1")
         for name, path, info in items:
-            if _sidecar(path):
+            if _sidecar(source, path):
                 continue
             if any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in str(path)):
                 raise FreezeRefused("name", f"a file name cannot be recorded: {str(path)!r}")
-            root.append(_entry(name, path, info, folder))
+            root.append(_entry(source, name, path, info, folder))
             if stat.S_ISDIR(info.st_mode):
                 folders.append((folder / name, info.st_mtime_ns))
             else:
@@ -393,6 +416,9 @@ def snapshot(frozen: Frozen, source: core.Source, folder: Path, *, dump: Callabl
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(pending, folder / MANIFEST)
+    except safe_fs.Refused as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise FreezeRefused("link", str(exc)) from exc
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -404,7 +430,7 @@ def _differences(root: ET.Element, source: core.Source) -> list[str]:
     recorded = {e.get("name"): e for e in root.findall("entry")}
     found, out = set(), []
     for name, path, info in _walk(source):
-        if _sidecar(path):
+        if _sidecar(source, path):
             if path.name.endswith("-wal") and info.st_size:     # a write the database file does not hold yet
                 out.append(name)
             continue
@@ -413,10 +439,10 @@ def _differences(root: ET.Element, source: core.Source) -> list[str]:
         if entry is None:
             out.append(name)
         elif entry.get("sha256") is not None:
-            if not stat.S_ISREG(info.st_mode) or _sha(path) != entry.get("sha256"):
+            if not stat.S_ISREG(info.st_mode) or _source_sha(source, path) != entry.get("sha256"):
                 out.append(name)
         elif entry.get("kind") == "link":
-            if not stat.S_ISLNK(info.st_mode) or os.readlink(path) != entry.get("target"):
+            if not stat.S_ISLNK(info.st_mode) or files.link_target(source, path) != entry.get("target"):
                 out.append(name)
     return sorted(out + [name for name in recorded if name not in found])
 

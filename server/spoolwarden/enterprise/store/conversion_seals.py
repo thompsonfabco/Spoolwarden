@@ -118,7 +118,10 @@ def seal(live: core.Source, run: freezer.Conversion) -> list[dict[str, str]]:
     if not run.hashes_complete:
         raise freezer.FreezeRefused("snapshot", "the snapshot is not complete: nothing is sealed")
     folder = run.source.state.parent
-    moved = freezer.changed(folder, live)
+    try:
+        moved = freezer.changed(folder, live)
+    except safe_fs.Refused as exc:
+        raise freezer.FreezeRefused("link", str(exc)) from exc
     if moved:
         raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run: " + ", ".join(moved))
     manifest = ET.parse(folder / freezer.MANIFEST).getroot()

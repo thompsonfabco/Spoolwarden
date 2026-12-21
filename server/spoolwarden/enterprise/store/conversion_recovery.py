@@ -3,11 +3,13 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import sqlite3
 import stat
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -264,14 +266,21 @@ def _live_path(live: core.Source, name: str) -> Path:
     return getattr(live, top) / rest
 
 
-def _readable(path: Path, database: bool) -> bool:
+def _readable(path: Path, database: bool, live: core.Source | None = None) -> bool:
     """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
-    for any other file not the run of zero bytes a lost write leaves."""
+    for any other file not the run of zero bytes a lost write leaves. With `live` it is a source: it is read through
+    checked folders, and SQLite sees a private copy."""
     try:
-        if database:
-            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
-                return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-        data = path.read_bytes()
+        with contextlib.ExitStack() as held:
+            if live is not None:
+                with files.source(live, path) as (handle, _info):
+                    own = Path(held.enter_context(tempfile.TemporaryDirectory()))
+                    (own / path.name).write_bytes(handle.read())
+                    path = own / path.name
+            if database:
+                with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+                    return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            data = path.read_bytes()
         if path.suffix == ".xml":
             ET.fromstring(data)
         elif path.suffix == ".json":
@@ -283,7 +292,7 @@ def _readable(path: Path, database: bool) -> bool:
         return False
 
 
-def _lost(folder: Path, names: list[str]) -> list[str]:
+def _lost(folder: Path, names: list[str], live: core.Source) -> list[str]:
     """Of the changed sources, those abandon puts back: gone, or damaged while the copy is not. Any other is newer than
     its copy, and the newer file wins."""
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
@@ -293,13 +302,12 @@ def _lost(folder: Path, names: list[str]) -> list[str]:
         if entry is None or entry.get("kind") == "other":
             continue
         path, database = Path(entry.get("source")), entry.get("kind") == "database"
-        if not os.path.lexists(path):
+        info = files.stat_of(live, path)
+        if info is None or (entry.get("kind") != "link" and stat.S_ISLNK(info.st_mode)):
             lost.append(name)
-        elif entry.get("kind") != "link" and os.path.islink(path):
-            lost.append(name)
-        elif entry.get("kind") in ("file", "database") and stat.S_ISREG(os.lstat(path).st_mode) \
-                and (not os.lstat(path).st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
-                     or not _readable(path, database) and _readable(folder / name, database)):
+        elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode) \
+                and (not info.st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
+                     or not _readable(path, database, live) and _readable(folder / name, database)):
             lost.append(name)
     return lost
 
@@ -311,9 +319,8 @@ def _unlike(folder: Path, live: core.Source) -> list[str]:
     for entry in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry"):
         if entry.get("mode") is None or entry.get("kind") == "link":
             continue
-        try:
-            info = os.lstat(entry.get("source"))
-        except FileNotFoundError:
+        info = files.stat_of(live, Path(entry.get("source")))
+        if info is None:
             continue        # already listed as gone
         if (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid) != (
                 stat.S_IMODE(int(entry.get("mode"))), int(entry.get("uid")), int(entry.get("gid"))):
@@ -432,7 +439,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 try:
                     if frozen:          # else the Hub has run: it may have used up what is missing
                         _drop_pending(folder, live)
-                        lost = _lost(folder, freezer.changed(folder, live))
+                        lost = _lost(folder, freezer.changed(folder, live), live)
                         if lost:
                             _restore(folder, live, lost)
                     unlike = _unlike(folder, live)

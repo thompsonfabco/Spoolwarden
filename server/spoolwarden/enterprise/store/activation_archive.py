@@ -4,6 +4,7 @@ Every step can be repeated. A file is copied, checked and only then removed, so 
 seal stays where the store was."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import json
@@ -121,6 +122,21 @@ class _Journal:
         return self.folder / "files" / source.relative_to(source.anchor)
 
 
+def _regular(dir_fd: int, path: Path):
+    """The open regular file `path.name` in the checked folder `dir_fd`. A link or anything else put there after it was
+    looked at is refused; O_NONBLOCK keeps a pipe from holding root up."""
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        raise safe_fs.Refused(errno.ELOOP, f"{path}: a link; root does not act through it", str(path)) from exc
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise safe_fs.Refused(errno.EINVAL, f"{path}: not a regular file; root does not act through it", str(path))
+    return os.fdopen(fd, "rb")
+
+
 def _copy(dir_fd: int, source: Path, target: Path) -> str:
     """A read-only copy of one file, proven to be what was read; the digest."""
     _make(target.parent)
@@ -129,8 +145,7 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
     handle_fd, pending_path = tempfile.mkstemp(prefix=".copy-", suffix=files.PENDING_SUFFIX, dir=target.parent)
     pending = Path(pending_path)
     # not files.read: the Hub links some of its own files under two names, and reading one of them changes nothing
-    fd = os.open(source.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
-    with os.fdopen(fd, "rb") as handle, os.fdopen(handle_fd, "wb") as copy:
+    with _regular(dir_fd, source) as handle, os.fdopen(handle_fd, "wb") as copy:
         while block := handle.read(_BLOCK):
             digest.update(block)
             copy.write(block)
@@ -196,7 +211,7 @@ def _move(live: core.Source, path: Path, journal: _Journal, remove: bool) -> Non
                     raise freezer.FreezeRefused("changed", f"{path} appeared while its store was archived: it stays")
                 safe_fs.unlink_at(dfd, path.name)
         elif stat.S_ISREG(info.st_mode):
-            with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd), "rb") as handle:
+            with _regular(dfd, path) as handle:
                 digest = hashlib.file_digest(handle, "sha256").hexdigest()
             target = _free(journal.target(path), digest)
             journal.note(source=str(path), sha256=_copy(dfd, path, target), archived=str(target))
@@ -370,9 +385,14 @@ def check_archivable(live: core.Source, seals: tuple[dict[str, str], ...], snaps
                 except FileNotFoundError:
                     continue
                 if stat.S_ISDIR(info.st_mode):
-                    todo += [path / name for name in os.listdir(path) if not name.endswith(dm.SEAL_SUFFIX)]
+                    with files.folder(live, path) as inner:
+                        listing = safe_fs.reopen_dir(inner, path)
+                        try:
+                            todo += [path / name for name in os.listdir(listing) if not name.endswith(dm.SEAL_SUFFIX)]
+                        finally:
+                            os.close(listing)
                 elif stat.S_ISREG(info.st_mode):
-                    os.close(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd))
+                    _regular(dfd, path).close()
                     need += info.st_size
         free = shutil.disk_usage(archive).free
     except (OSError, safe_fs.Refused) as exc:

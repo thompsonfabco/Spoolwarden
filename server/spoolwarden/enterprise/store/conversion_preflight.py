@@ -318,9 +318,28 @@ def refused_storage(source: core.Source):
                           "copy (.unreadable) can be moved away")
 
 
+def second_names(source: core.Source) -> tuple[Refusal, ...]:
+    """Source files with another name: root neither reads nor replaces one (D520), so they are settled before anything
+    stops."""
+    found = []
+    for root in (source.etc, source.state, source.web, source.inventory, source.backups and source.backups /
+                 "klipper-follow-queue", source.backups and source.backups / "klipper-follow-queue.work"):
+        if root is None:
+            continue
+        paths = [root] if root.is_file() else (Path(where) / name for where, _folders, names
+                                               in os.walk(root, onerror=_raise_unless_absent) for name in names)
+        for path in paths:
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                found.append(str(path))
+    return tuple(Refusal("second_name", f"{path} has a second name (a hard link).",
+                         "remove the extra name, then check again") for path in sorted(found))
+
+
 def unfinished_work(source: core.Source) -> tuple[Refusal, ...]:
     try:
-        return (*refused_storage(source), *unfinished_renames(source), *unfinished_saves(Path(source.state)))
+        return (*second_names(source), *refused_storage(source), *unfinished_renames(source),
+                *unfinished_saves(Path(source.state)))
     except OSError as e:
         return (Refusal("unreadable", f"The Hub's state folder cannot be read ({type(e).__name__}).",
                         "correct the folder's rights, then check again"),)
