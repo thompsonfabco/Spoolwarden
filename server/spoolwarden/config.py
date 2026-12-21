@@ -392,7 +392,7 @@ def when_settings_return(stop) -> threading.Event:
             time.sleep(SETTINGS_RETRY_S)
             try:
                 load()
-            except (OSError, ValueError, datastore_mode.DatastoreRefused):
+            except Exception:  # noqa: BLE001 - whatever the read raises, the thread must go on waiting
                 continue
             back.set()
             stop()

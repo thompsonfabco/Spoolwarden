@@ -121,3 +121,17 @@ def test_a_recovery_that_keeps_failing_is_logged_once_an_hour(monkeypatch, caplo
     monkeypatch.setattr(mapper, "_recover_once", fail)
     mapper._recover("01S00A000000001", 1)
     assert len(tries) == 3 and len([r for r in caplog.records if "snapshot recovery failed" in r.getMessage()]) == 1
+
+
+def test_a_short_start_keeps_waiting_after_any_error(monkeypatch):
+    answers = [moved_store.StoreError("conflict"), RuntimeError("denied")]  # what the first reads raise
+
+    def read():
+        if answers:
+            raise answers.pop(0)
+
+    monkeypatch.setattr(config, "SETTINGS_RETRY_S", 0)
+    monkeypatch.setattr(config, "load", read)
+    stopped = threading.Event()
+    config.when_settings_return(stopped.set)
+    assert stopped.wait(5) and not answers
