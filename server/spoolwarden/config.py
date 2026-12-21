@@ -290,6 +290,13 @@ def _database_half_closed():
     return state if os.path.lexists(paths().etc / SPLIT_MARKER) else None
 
 
+def _refuse_missing_settings() -> None:
+    from . import datastore_mode
+    raise datastore_mode.DatastoreRefused(
+        "recovery_required", "the Hub's settings are not in its database", mode=datastore_mode.ENTERPRISE_PG,
+        action="The Hub's settings are not in its database. Restore the database from a backup, or import the settings.")
+
+
 def load_raw() -> dict:
     """The saved settings, with no defaults merged in ({} when there are none). HOME and LEGACY_SPLIT: the files.
     ENTERPRISE_PG: the bootstrap keys from the files and every other key from the database; a file's value of such a key
@@ -304,7 +311,12 @@ def load_raw() -> dict:
     from . import moved_store
     from .enterprise.store.repos import intake_state_c
     with moved_store.reading() as tx:
-        stored = intake_state_c.read(tx, SETTINGS_DOCUMENT) or {}
+        stored = intake_state_c.read(tx, SETTINGS_DOCUMENT)
+    if stored is None:
+        # nothing saved yet is fine only while there is nothing to lose: never split, no database key in the files
+        if split_bootstrap(files)[1] or os.path.lexists(paths().etc / SPLIT_MARKER):
+            _refuse_missing_settings()
+        stored = {}
     boot, moved = split_bootstrap(files)[0], split_bootstrap(stored)[1]
     for key, value in boot.items():
         both = isinstance(value, dict) and isinstance(moved.get(key), dict)

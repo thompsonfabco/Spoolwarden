@@ -68,3 +68,14 @@ def test_split_settings_are_refused_where_the_database_is_closed(monkeypatch, mo
 def test_a_database_save_marks_the_files_as_split(moved_pg):
     config.save({"server_name": "Bench"})
     assert (config.paths().etc / config.SPLIT_MARKER).exists()
+
+
+def test_a_missing_settings_row_is_not_all_defaults(moved_pg):
+    assert config.load()["port"] == config.DEFAULTS["port"]         # nothing saved, nothing to lose
+    etc = config.paths().etc
+    etc.mkdir(parents=True, exist_ok=True)
+    (etc / "config.json").write_text('{"server_name": "Bench"}', encoding="utf-8")
+    with pytest.raises(datastore_mode.DatastoreRefused):
+        config.load()
+    with pytest.raises(datastore_mode.DatastoreRefused):
+        config.save({"server_name": "Other"})
