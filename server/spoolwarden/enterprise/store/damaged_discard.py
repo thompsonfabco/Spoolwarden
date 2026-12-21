@@ -238,6 +238,22 @@ def survey(source: core.Source | None = None) -> list[Plan]:
     return [plan for code in DAMAGED for plan in _plans(source, code)]
 
 
+def check_plans(source: core.Source | None = None) -> list[Plan] | None:
+    """For the Hub's Checks: the plans of `survey`, [] when there is no damaged record; None on PostgreSQL or while a
+    conversion is unfinished (its own rows speak then). A store that cannot be read raises, never answers "none". The
+    inventory's meta file belongs to the inventory service alone: a process that may not open it leaves it to root's
+    command and the preflight."""
+    if dm.read_mode().mode == dm.ENTERPRISE_PG or os.path.lexists(conversion_freeze.run_file()):
+        return None
+    source = source or core.Source.installed()
+    meta = _file(source, "I02")
+    mine = os.access(meta.parent, os.X_OK) and (not os.path.lexists(meta) or os.access(meta, os.R_OK))
+    codes = [c for c in DAMAGED if c != "I02" or mine]
+    for code in codes:
+        allowed(code, _file(source, code) if code != SLOT_MAP else source.state / "printers" / "slotmap.xml")
+    return [plan for code in codes for plan in _plans(source, code)]
+
+
 @contextmanager
 def _held(plan: Plan, source: core.Source):
     """The locks of the Hub's own writers of the store; Refused while they cannot be had."""

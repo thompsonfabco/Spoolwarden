@@ -272,3 +272,35 @@ def test_it_refuses_during_a_conversion_and_after_the_move(source):
     dm.seal_path(source.state / "shopping-list.json").write_text("cutover", encoding="utf-8")
     with pytest.raises(dm.DatastoreRefused):
         dd.survey(source)
+
+
+@pytest.fixture
+def installed(source, monkeypatch) -> core.Source:
+    """The Hub's Checks read the installed stores: here, the test's."""
+    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
+    return source
+
+
+def test_the_checks_row_names_the_command_only_when_damaged_records_exist(installed, monkeypatch):
+    from types import SimpleNamespace
+
+    from spoolwarden import status
+
+    _json(installed.state / "shopping-list.json", {"inv": {"1": GOOD}})
+    assert list(status.damaged_rows()) == []                            # sound records: no row
+    _json(installed.state / "shopping-list.json", {"inv": {"1": GOOD, "2": {"unit": "kg"}}})
+    row, *details = status.damaged_rows()
+    assert row.state == status.FAIL and row.text.startswith("1 damaged records") and row.group == "Hub"
+    assert "sudo spoolwarden datastore discard-damaged" in row.fix and "slots again" not in row.fix
+    assert [d.state for d in details] == [status.DETAIL] and "filament '2'" in details[0].text
+    _slot_map(installed, PRINTER, {"slots": "A"})
+    row, *_ = status.damaged_rows()
+    assert row.text.startswith("2 damaged records")
+    assert "mapping that printer's slots again in the Hub is enough" in row.fix and "discard-damaged" in row.fix
+    real = dd._read
+    monkeypatch.setattr(dd, "_read", lambda *a: (_ for _ in ()).throw(OSError("no access")))
+    row, = status.damaged_rows()                                       # a failure to read is not "none"
+    assert row.state == status.FAIL and "could not be looked for" in row.text and "no access" in row.text
+    monkeypatch.setattr(dd, "_read", real)
+    monkeypatch.setattr(dm, "read_mode", lambda *a, **k: SimpleNamespace(mode=dm.ENTERPRISE_PG))
+    assert list(status.damaged_rows()) == []                            # never on PostgreSQL
