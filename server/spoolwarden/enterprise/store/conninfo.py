@@ -425,6 +425,9 @@ def _report_config_missing(target: Path, process: str) -> None:
     never raises."""
     if not _enterprise_on():
         return
+    from ... import datastore_mode
+    if datastore_mode.read_mode().mode == datastore_mode.HOME:
+        return          # no database was ever set up here (a first install, before `enterprise_db`): nothing is missing
     key = str(target)
     with _MISSING_LOCK:
         if key in _MISSING_REPORTED:
