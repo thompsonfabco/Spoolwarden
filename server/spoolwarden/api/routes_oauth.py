@@ -3,7 +3,7 @@
 Responsibility: the one writer of the state when it lives in PostgreSQL (`enterprise.store.repos.connector`). Only the
 web unit's own pairing may call these routes (`middleware.WEB_ONLY_PATHS`; `_device_kind` again here). In HOME and
 LEGACY_SPLIT they answer 404 `not_here`: the web unit keeps `oauth.xml` itself there. A change that takes away a code
-or refresh token already used answers 409 `oauth_used` and changes nothing."""
+or refresh token already used answers 409 `oauth_used` and changes nothing; a `revocation` ignores one that is gone."""
 from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
@@ -81,7 +81,7 @@ async def oauth_change(request: Request) -> JSONResponse:
         from ..enterprise.store.repos import connector
         put, remove = _checked(body)
         with moved_store.write() as tx:
-            connector.change(tx, put, remove, actor=f"device:{device}")
+            connector.change(tx, put, remove, actor=f"device:{device}", revocation=body.get("revocation") is True)
         return {"ok": True}
 
     from ..enterprise.store.repos import connector

@@ -74,6 +74,7 @@ SHUTDOWN_WAIT = 60.0      # seconds the service waits at shutdown for a stopped 
 ABORT_PENDING_TTL = 5.0   # seconds a stop that found no job stays pending for a job about to register
 RECOVER_WAIT = 60.0       # seconds the service waits at start for a printer with a pending snapshot to connect
 RECOVER_RETRY = 5.0       # seconds between tries of the start-up check after a database error
+RECOVER_WARN_EVERY = 3600.0   # seconds before a printer's failing snapshot recovery is logged again
 # What the map view's `outcome` and `reason` can be. Each client keeps its own words for them; OUTCOME_TEXT and
 # NEXT_STEP are the CLI's and the web app's. A client that meets a value it does not know falls back to the flags.
 OUTCOMES = ("none", "running", "confirmed", "partial", "not_confirmed", "failed", "stale", "suspect")
@@ -569,6 +570,7 @@ class Mapper:
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
         self._threads: list[threading.Thread] = []
+        self._recover_warned: dict[str, float] = {}     # serial -> time.monotonic() of its last logged recovery failure
         self._closing = threading.Event()
         self._abort_pending: dict[str, float] = {}      # serial -> time.monotonic() of a stop that found no job
 
@@ -742,8 +744,11 @@ class Mapper:
             try:
                 return self._recover_once(serial, wait)
             except moved_store.StoreError as exc:
-                log.warning("mapping on %s: snapshot recovery failed in the database, trying again: %s",
-                            registry.log_label(serial), exc)
+                last = self._recover_warned.get(serial)     # an error that never goes away is not logged every try
+                if last is None or time.monotonic() - last >= RECOVER_WARN_EVERY:
+                    self._recover_warned[serial] = time.monotonic()
+                    log.warning("mapping on %s: snapshot recovery failed in the database, trying again: %s",
+                                registry.log_label(serial), exc)
             if self._closing.wait(RECOVER_RETRY):
                 return
 

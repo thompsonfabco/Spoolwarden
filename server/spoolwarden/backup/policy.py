@@ -55,12 +55,13 @@ EXCLUDE = {
 KEY_FILES = re.compile(
     r"enterprise/(master\.key|key_mode|restore-pending\.xml)(\..*)?|enterprise/(master|key_mode)\.lock"
 )
+START_COPIES = re.compile(re.escape(config.START_COPY) + r"(?:\..*)?")   # the last known start settings, local
 # Exclude interrupted writes as well as the files they would replace, on backup and restore.
 EXCLUDE_GLOB = {
     "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),
-                             re.compile(r"datastore-epoch\.warning(?:\..*)?")),
+                             re.compile(r"datastore-epoch\.warning(?:\..*)?"), START_COPIES),
     "etc/filament-kit": (KEY_FILES, re.compile(re.escape(config.PRINT_MANAGEMENT_MARKER) + r"(?:\..*)?"),
-                         re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?")),
+                         re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?"), START_COPIES),
 }
 # This Hub's host-bound files in etc/filament-kit: a zip restore keeps the live copies and brings a backup's back only
 # with `with_host_files` (moving to a new host). The Enterprise ones always; the base install's (its certificate, the

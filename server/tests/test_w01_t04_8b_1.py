@@ -55,7 +55,7 @@ class HubKit:
             else:
                 put, remove = routes_oauth._checked(body)
                 with moved_store.write() as tx:
-                    connector.change(tx, put, remove, actor="device:web-1")
+                    connector.change(tx, put, remove, actor="device:web-1", revocation=body.get("revocation") is True)
                 out = {"ok": True}
         except connector.AlreadyUsed:
             raise SlotError("used", code="oauth_used", http=409) from None
