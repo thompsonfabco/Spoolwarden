@@ -26,7 +26,7 @@ from starlette.testclient import TestClient
 from spoolwarden import (cli, config, event_kinds, event_sink, events, pairing, setup_code, helper as setup_helper,
                           setup_page)
 from spoolwarden import apply
-from spoolwarden.cli import enterprise_ops
+from spoolwarden.cli import enterprise_ops, event_handover as cli_handover
 from spoolwarden.helper import _access_floors, server as helper_server, tx as helper_tx
 from spoolwarden.api import create_app
 from spoolwarden.enterprise import policy, sessions, siem, users
@@ -457,6 +457,8 @@ def test_p11_every_process_sink_hands_security_events_on(tmp_path):
             "auth.denied", {"type": "hub", "id": "/p"}, None, {"method": "GET"}),
         _sink_name(type(helper_sink)): lambda: helper_sink.write(
             "auth.denied", {"type": "hub", "id": "/helper"}, event_sink.HUB, {"method": "GET"}),
+        _sink_name(cli_handover.HandoverSink): lambda: cli_handover.HandoverSink().write(
+            "auth.denied", {"type": "hub", "id": "/p"}, event_sink.HUB, {"method": "GET"}),
     }
     assert _sink_classes() == set(handled), f"an event sink this test does not check: {_sink_classes() - set(handled)}"
     handled[_sink_name(event_sink.StoreSink)]()
@@ -468,6 +470,10 @@ def test_p11_every_process_sink_hands_security_events_on(tmp_path):
     handled[_sink_name(type(helper_sink))]()
     from_helper = [e for e in _kinds_stored("auth.denied") if e["subject"]["id"] == "/helper"]
     assert from_helper and from_helper[0].get("entry_hash"), "the helper's database sink did not keep the event"
+    # the service user's command line never hands a security event to the Hub (D432): it keeps the kind to name it in its Warning
+    handed = cli_handover.HandoverSink()
+    handed.write("auth.denied", {"type": "hub", "id": "/p"}, event_sink.HUB, {"method": "GET"})
+    assert handed.items == [] and handed.unlisted == ["auth.denied"]
     # every set_sink call in the code gives one of these (or puts the one before back)
     uses = set()
     for path in PKG.rglob("*.py"):
