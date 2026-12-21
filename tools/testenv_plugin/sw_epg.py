@@ -1,7 +1,7 @@
 """The shared filled ENTERPRISE_PG fixture (reports/w01-db-test-plan.md, "Needed before testing", point 1).
 
 `epg`, `epg_hub` and `epg_web` give one test database that ran the real migrations, holds at least one row in every
-table of the moved stores (migrations 0041 to 0061), and is bound to a host record of its own, so the product reads
+table of the moved stores (migrations 0041 to 0066), and is bound to a host record of its own, so the product reads
 ENTERPRISE_PG. They differ in the login only: `epg` has every role (trust), `epg_hub` the Hub account's peer login and
 `epg_web` the web account's (both Linux and not as root, else skipped). Secrets are sealed under the fixed test key in
 SPOOLWARDEN_SECRETS_KEY; a test of the units' real key setup removes that variable and makes its own."""
@@ -115,9 +115,6 @@ def _rows(sealed: str) -> list[tuple[str, dict[str, Any]]]:
     ]
     delivery = [
         ("delivery.push_subscription", {"endpoint_sha256": _HEX}),
-        ("delivery.web_event_outbox", {"kind": "test", "at": _AT, "subject": {}, "data": {}}),
-        ("delivery.web_event_rejected", {"n": 1, "queued_at": _AT, "kind": "test", "at": _AT, "subject": {},
-                                         "data": {}}),
         ("delivery.webhook_rule", {"id": "r1", "version": 1, "url": "https://hook.invalid", "kinds": ["test"],
                                    "enabled": True, "enterprise": False}),
         ("delivery.webhook_delivery", {"id": "w1", "rule": "r1", "version": 1, "event_id": 1, "kind": "test",
@@ -130,6 +127,7 @@ def _rows(sealed: str) -> list[tuple[str, dict[str, Any]]]:
                                           "status": "queued"}),
         ("delivery.pm_webhook_seen", {"owner_id": "o1", "idempotency_key": "k1"}),
         ("delivery.pm_webhook_egress", {"address": "192.0.2.1"}),
+        ("delivery.pm_webhook_dropped", {"owner_id": "o1", "dropped": 1}),
     ]
     printer = [
         ("printer.registry", {"printer_id": "p1", "family": "moonraker", "body": {"id": "p1"}}),
