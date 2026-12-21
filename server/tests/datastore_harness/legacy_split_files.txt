@@ -308,3 +308,4 @@ test_w01_t04_8_c.py
 test_t04_6_a.py
 test_t04_6_b.py
 test_t04_6_c.py
+test_w01_t04_8b_1.py

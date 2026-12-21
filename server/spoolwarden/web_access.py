@@ -68,6 +68,8 @@ def _guard_entry(path: Path) -> None:
     if path.name in ("push.json", "oauth.json"):
         path = path.with_suffix(".xml")
     for code in _MIGRATION_STORES.get(path.name, ()):
+        if code == "C29" and moved_store.in_database(code):    # ENTERPRISE_PG: rows; the old file is not the store
+            continue
         datastore_mode.guard_store(code, path)
 
 

@@ -925,7 +925,12 @@ def admin_sign_in_rows(cfg: dict | None = None) -> Iterator[Row]:
 def _oauth_state(old: Path) -> dict:
     """The OAuth store's data: oauth.xml, else the old oauth.json. Only reads (the hashed tokens stay 0600: the
     one-time move is the store's own). FileNotFoundError when neither exists."""
+    from . import moved_store
     from .profiles import statexml
+    if moved_store.in_database("C29"):
+        from .enterprise.store.repos import connector
+        with moved_store.read() as tx:
+            return connector.state(tx, secrets=False)
     xml = statexml.xml_path(old)
     datastore_mode.guard_store("C29", xml)
     try:
