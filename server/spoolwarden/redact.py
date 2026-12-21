@@ -27,7 +27,7 @@ _IPV4_MARK = re.compile(r"\.\d{1,3}\.\d{1,3}\.\d")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?::\d{1,5})?(?![\d.])")
 # at least a "::", or six groups: a time such as 14:03:22 or a MAC-less "a:b" is left alone
 _IPV6_MARK = re.compile(r":(?::|(?:[0-9a-f]{1,4}:){4})", re.I)       # what `_ipv6` hides has one of these
-_IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])", re.I)
+_IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])", re.I)        # one run of hex groups that `_ipv6` judges
 # the end of a local name
 _LOCAL_MARK = re.compile(r"\.(?:local|lan|home|internal|arpa|example)", re.I)
 # a local name up to its last such end, also with a port

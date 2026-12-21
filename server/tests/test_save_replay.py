@@ -27,7 +27,7 @@ UID, UID2 = "A:B:C:D:E:F:1", "A:B:B:D:E:F:1"  # two tags
 SAVE_ID, OTHER_ID = "8efe3008-fde2-4e3b-b9a0-e8e7305f35db", "4b7c2d2c-940b-43ec-8847-67a45acc7b45"  # two saves
 SCOPE = "device:one"  # their sender
 HISTORY = {"source": "phone", "device": "a phone", "read_id": None, "tag": None}  # what the route knows of a save
-posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows has no database modes")
+posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows has no database modes")  # the mark of the POSIX-only cases
 NO_ANSWER = InventoryError("no answer", unsure=True)  # the request left, and nothing came back
 NOT_THERE = InventoryError("not reachable")  # nobody took the request
 
