@@ -42,6 +42,84 @@ ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
     *devices.ADAPTERS, *intake.ADAPTERS)
 
 
+# Rows a first install writes itself before the apply that may activate Enterprise (plan DB-01-T07 5.2): the census
+# (conversion_preflight.read_sources) does not count them as user data. Matched row by row, never by table, since the
+# same tables hold the user's own rows; they are still imported. (store, the row, where it is written)
+SEEDED: tuple[tuple[str, str, str], ...] = (
+    ("I02", "a built-in field definition as it was written",
+     "apply `native_init` -> native_inventory_service.init_empty -> inventory_meta.create (KIT_FIELDS)"),
+    ("M12", "the Getting started list: shown, not finished, no step done",
+     "install.sh `firstrun new` -> firstrun.install_first; apply `_server_setup` -> firstrun.mark"),
+    ("C13", "the web unit's own pairing: name web.slots.DEVICE_NAME, role pairing.WEB_ROLE, no scope; one only",
+     "apply `web_state` -> web_access.pair -> web.slots.pair_token -> pairing.issue"),
+    ("C14", "the used code of that pairing: a spent.json entry made when the web unit claimed it",
+     "web.slots.pair_token -> pairing.check -> pairing.authorize, which moves the code to spent.json"),
+)
+
+
+class Seeded:
+    """Tells the rows and refusals of SEEDED from user data in one census pass over `source`. What it cannot match
+    exactly, or cannot read, is user data. C13 is read before C14 (ADAPTERS order); in another order C14 is data."""
+
+    def __init__(self, source: core.Source | None):
+        self.source = source                    # the stores being read (only C14 is read again here)
+        self.web_claims: set = set()            # claimed_at of the web unit's pairing, once its C13 row is seen
+        self.web_devices = 0                    # how many C13 rows looked like the web unit's pairing
+        self.lines: set[str] = set()            # the census lines of seeded refusals (read_sources fills it)
+        self._codes: dict | None = None         # place -> entry of spent.json, read when first asked
+
+    def row(self, row: core.Row) -> bool:
+        """Whether `row` is one an install writes itself."""
+        v = row.values
+        if row.table == "inventory.field":
+            return v in _kit_fields()
+        if row.table == "ops.hub_document":
+            doc = v.get("doc")
+            return (row.key == ("firstrun",) and v.get("unreadable") is False and isinstance(doc, dict)
+                    and doc == {"hidden": False, "finished": False, "answered": doc.get("answered"), "done": []})
+        if row.table == "devices.paired_device":
+            from ... import pairing
+            from ...web import slots
+            if v.get("name") != slots.DEVICE_NAME or v.get("role") != pairing.WEB_ROLE or v.get("scope") is not None:
+                return False
+            self.web_devices += 1
+            if v.get("claimed_at") is not None:
+                self.web_claims.add(v["claimed_at"])
+            return self.web_devices == 1
+        return False
+
+    def refusal(self, item: core.Refused) -> bool:
+        """Whether `item` is the left-out used code of the web unit's own pairing."""
+        if item.code != "C14" or item.reason != devices.PAIRING_CODE or not self.web_claims or item.stops:
+            return False
+        entry = self._spent().get(item.place)
+        try:
+            return (isinstance(entry, dict) and set(entry) == {"hash", "at"}
+                    and devices._at(entry["at"]) in self.web_claims)
+        except Exception:  # noqa: BLE001 - a time that cannot be read is not the install's
+            return False
+
+    def _spent(self) -> dict:
+        if self._codes is None:
+            self._codes = {}
+            try:
+                for item in devices._entries("C14", self.source.state / "spent.json"):   # as the C14 adapter reads it
+                    if not isinstance(item, core.Refused):
+                        name, number, entry = item
+                        self._codes[f"{name} entry number {number}"] = entry
+            except Exception:  # noqa: BLE001 - unread: nothing in it is the install's
+                self._codes = {}
+        return self._codes
+
+
+def _kit_fields() -> list[dict]:
+    """The inventory.field rows of the built-in field definitions, as inventory_meta.create writes them."""
+    from ... import inventory_meta
+    return [{"entity": entity, "key": key, "name": key, "order": 0, "unit": None, "field_type": kind,
+             "default_value": None, "choices": None, "multi_choice": None}
+            for entity, key, kind in inventory_meta.KIT_FIELDS]
+
+
 class RegistryError(Exception):
     """The registry does not account for every store exactly once."""
 

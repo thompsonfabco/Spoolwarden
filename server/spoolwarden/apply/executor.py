@@ -847,28 +847,35 @@ NO_FRESH_ACTIVATION = "SPOOLWARDEN_NO_FRESH_ACTIVATION"  # set by `install.sh --
 CONVERT_ACTION = "sudo spoolwarden datastore migrate"  # the conversion every interface offers a split Hub with data
 
 
-def _fresh_census() -> bool:
+def _fresh_census() -> frozenset[str] | None:
     """Plan 5.2: whether no store that T03/T04 move holds user data (the T06-1 census, conversion_preflight
-    .read_sources). A store that cannot be read, a census that fails, or a record that would stop the conversion
-    counts as data: "empty" is never decided from what could not be read."""
-    from ..enterprise.store import conversion_preflight
+    .read_sources): the lines of the records an install writes itself that the conversion leaves out
+    (import_registry.SEEDED), or None when there is data. A store that cannot be read, a census that fails, or a
+    record that would stop the conversion or be left out unseeded counts as data: "empty" is never decided from what
+    could not be read."""
+    from ..enterprise.store import conversion_preflight, import_registry
     from ..import_adapters import core
     try:
-        user_data, stopping, listed = conversion_preflight.read_sources(core.Source.installed())
+        source = core.Source.installed()
+        seeded = import_registry.Seeded(source)
+        user_data, stopping, listed = conversion_preflight.read_sources(source, seeded=seeded)
     except Exception as e:  # noqa: BLE001 - an unreadable Hub is not an empty one
         print(f"The stores could not be read ({type(e).__name__}): they count as holding data.")
-        return False
-    return not (user_data or stopping or listed)
+        return None
+    if user_data or stopping or not set(listed) <= seeded.lines:
+        return None
+    return frozenset(seeded.lines)
 
 
-def _convert_empty(lock) -> None:
+def _convert_empty(lock, seeded: frozenset[str] = frozenset()) -> None:
     """The T06 phases with empty inputs and activation steps 5.1.1-5.1.4 (`conversion_recovery.start`), then the
     archive of step 5.1.5 alone (`archive_sources`: no unit started, snapshot and run file kept), both under the held
-    `lock`, which stays this apply's. The only place the apply calls them; `_finish_activation` ends the run."""
+    `lock`, which stays this apply's. The only place the apply calls them; `_finish_activation` ends the run.
+    `seeded`: the census lines of the install's own records the conversion leaves out, the only ones accepted."""
     from ..enterprise.store import activation_archive, conversion_recovery
     from ..import_adapters import core
     live = core.Source.installed()
-    conversion_recovery.start(live, accept=lambda report: not report.listed, confirm=lambda lines: not lines,
+    conversion_recovery.start(live, accept=lambda report: set(report.listed) <= seeded, confirm=lambda lines: not lines,
                               activate=activation_archive.activate, lock=lock)
     for line in activation_archive.archive_sources(lock, live):
         print(line)
@@ -944,12 +951,13 @@ def _datastore_activate_fresh(ex: _Exec, lock, eligible: bool) -> bool:
     if not eligible or datastore_mode.read_mode(record).mode != datastore_mode.LEGACY_SPLIT:
         return False        # a later apply, an existing split Hub, or a mode only the conversion tool changes
     print("\n==> Enterprise database: first enable")
-    if not _fresh_census():
+    seeded = _fresh_census()
+    if seeded is None:
         print("This Hub holds data in its own files, so it stays LEGACY_SPLIT until it is converted: "
               f"{CONVERT_ACTION}")
         return False
     try:
-        _convert_empty(lock)
+        _convert_empty(lock, seeded)
     except Exception as e:  # noqa: BLE001 - FreezeRefused, an import or source that stopped: the mode decides
         datastore_mode.forget_cache()
         if datastore_mode.read_mode(record).mode != datastore_mode.LEGACY_SPLIT:

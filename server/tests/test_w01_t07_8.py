@@ -64,7 +64,7 @@ class _Hub:
         monkeypatch.setattr(executor, "_enterprise_db_was_off", lambda ex: was_off)
         monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: "live"))
         monkeypatch.setattr(conversion_preflight, "read_sources",
-                            lambda source: (False, (), ()) if self.empty else (True, (), ()))
+                            lambda source, **kw: (False, (), ()) if self.empty else (True, (), ()))
         monkeypatch.setattr(conversion_freeze, "run_file", lambda record=None: self.run_file)
         monkeypatch.setattr(conversion_recovery, "start", self._start)
         monkeypatch.setattr(activation_archive, "archive_sources", self._archive)
@@ -154,14 +154,14 @@ def test_populated_enable_stays_split_with_the_conversion_offered(tmp_path, monk
 
 @pytest.mark.parametrize("answer", ["raises", "stopping", "listed"])
 def test_a_store_that_cannot_be_read_is_not_empty(monkeypatch, answer):
-    def read(source):
+    def read(source, **kw):
         if answer == "raises":
             raise PermissionError("denied")
         return (False, ("refused",), ()) if answer == "stopping" else (False, (), ("I01 left out",))
 
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: "live"))
     monkeypatch.setattr(conversion_preflight, "read_sources", read)
-    assert executor._fresh_census() is False
+    assert executor._fresh_census() is None
 
 
 def test_the_census_counts_an_unreadable_adapter_as_data(monkeypatch):
@@ -176,9 +176,68 @@ def test_the_census_counts_an_unreadable_adapter_as_data(monkeypatch):
 
 def test_an_unreadable_census_keeps_the_hub_split(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path)
-    monkeypatch.setattr(conversion_preflight, "read_sources", lambda source: (_ for _ in ()).throw(OSError("x")))
+    monkeypatch.setattr(conversion_preflight, "read_sources",
+                        lambda source, **kw: (_ for _ in ()).throw(OSError("x")))
     _run(tmp_path)
     assert hub.mode == dm.LEGACY_SPLIT and hub.calls == ["release"]
+
+
+def _first_install(tmp_path, monkeypatch) -> core.Source:
+    """The stores a first install leaves before `datastore_activate_fresh`, written by the program's own code: the
+    Getting started list (install.sh `firstrun new`, then the name and storage questions), the empty inventory pair
+    (`native_init`) and the web unit's pairing (`web_state`)."""
+    from spoolwarden import firstrun, native_inventory_service, pairing
+    from spoolwarden.web import slots
+
+    etc, state, web, inventory = (tmp_path / name for name in ("etc", "state", "web", "inventory"))
+    for name, path in (("ETC", etc), ("STATE", state), ("WEB_STATE", web)):
+        monkeypatch.setenv(f"FK_{name}", str(path))
+    state.mkdir()
+    inventory.mkdir()
+    pairing.make_cert("hub", [], etc)
+    assert firstrun.install_first(("features",))
+    firstrun.mark("name")
+    firstrun.mark("storage")
+    native_inventory_service.init_empty(inventory / "inventory.db", inventory / "inventory-meta.db")
+    slots.pair_token(web / "kit_token", role=pairing.WEB_ROLE)
+    return core.Source(etc, state, web, inventory, None)
+
+
+def test_the_real_census_finds_a_first_install_empty(tmp_path, monkeypatch):
+    source = _first_install(tmp_path, monkeypatch)
+    user_data, stopping, listed = conversion_preflight.read_sources(source)
+    assert not user_data and not stopping
+    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
+    seeded = executor._fresh_census()
+    assert seeded is not None and set(listed) == seeded       # only the web pairing's used code is left out
+
+
+def _spool(source: core.Source) -> None:
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(source.inventory / "inventory.db")) as db:
+        db.execute("INSERT INTO filament VALUES (1, NULL, ?)", ('{"name": "PLA"}',))
+        db.execute("INSERT INTO spool VALUES (1, 1, ?)", ('{"id": 1}',))
+        db.commit()
+
+
+def _phone(source: core.Source) -> None:
+    from spoolwarden import pairing
+    pairing.check(pairing.issue("phone").token)         # issued and claimed, as a phone's first call does
+
+
+def _step_done(source: core.Source) -> None:
+    from spoolwarden import firstrun
+    firstrun.mark_done("printer")
+
+
+@pytest.mark.parametrize("add", [_spool, _phone, _step_done])
+def test_the_real_census_finds_data_beside_the_install_rows(tmp_path, monkeypatch, add):
+    source = _first_install(tmp_path, monkeypatch)
+    add(source)
+    assert conversion_preflight.read_sources(source)[0]
+    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
+    assert executor._fresh_census() is None
 
 
 @pytest.mark.parametrize("case", ["split_before", "database_on_before", "enterprise_pg"])

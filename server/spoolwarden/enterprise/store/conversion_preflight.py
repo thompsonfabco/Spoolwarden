@@ -204,14 +204,22 @@ def evaluate(facts: Facts, *, now: float, schema: int, majors: tuple[int, ...]) 
 
 # ---------------------------------------------------------------- reading the Hub
 
-def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
+def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded: import_registry.Seeded | None = None):
     """One pass over every store: (whether there is a row an install does not seed, refusals that stop, records that
-    will be left out)."""
+    will be left out). A row of a control table, or one import_registry.SEEDED names (`seeded` tells them, row by
+    row), is not user data. A seeded refusal is still listed, as the conversion leaves it out; its line is put in
+    `seeded.lines`."""
     user_data, stopping, listed = False, [], []
+    seeded = seeded if seeded is not None else import_registry.Seeded(source)
     for adapter in adapters:
         try:
-            tables: set[str] = set()                # of the rows read
-            for item in core.run(adapter, source, lambda row: tables.add(row.table)).refused:
+            tables: set[str] = set()                # of the rows read that an install does not seed
+            for item in core.run(adapter, source, lambda row: seeded.row(row) or tables.add(row.table)).refused:
+                if seeded.refusal(item):
+                    line = f"{item.code} {item.place}: {item.reason}"
+                    seeded.lines.add(line)
+                    listed.append(line)
+                    continue
                 user_data = True
                 if item.code in OWN_REFUSALS:
                     continue
