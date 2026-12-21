@@ -1901,4 +1901,17 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- ======== 0060 t04_artifact_payloads -->
+  <table schema="production" name="artifact_blob" template="ops" backup="data">
+    <read role="owner backup" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+  </table>
+  <table schema="production" name="artifact_chunk" template="ops" backup="data">
+    <read role="owner backup" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+  </table>
+  <table schema="production" name="upload_chunk" template="ops" backup="schema-only">
+    <read role="owner backup" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+  </table>
 </store-manifest>
