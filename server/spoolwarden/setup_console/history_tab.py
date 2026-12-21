@@ -274,9 +274,13 @@ def routes(page) -> list[tuple]:
         return res
 
     async def give_up_route(request, body):
-        from ..inventory import save_replay
+        from ..inventory import save_intent, save_replay
         number = request.path_params.get("id", "")
-        if not await anyio.to_thread.run_sync(save_replay.give_up, number):
+        try:
+            ended = await anyio.to_thread.run_sync(save_replay.give_up, number)
+        except save_intent.Unwritten:
+            raise Refused(503, say("check_station_save_unwritten")) from None
+        if not ended:
             raise Refused(404, say("check_saves_none"))
         page.audit(request, f"save {number} of new spools given up")
         return {"given_up": True}

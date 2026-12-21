@@ -6,10 +6,12 @@ the column's own type. Nothing is changed but the revision and the list of the c
 bound to. The source is only read."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from ...import_adapters import core
@@ -90,7 +92,8 @@ class _Tables:
         return self._links[table]
 
     def has(self, table: str, values: dict, columns) -> bool:
-        """Whether a row holds exactly `values` in `columns`."""
+        """Whether a row holds exactly `values` in `columns`. `=` wherever a value is not NULL, so that the key's index
+        finds the row."""
         from psycopg import sql
         from psycopg.types.json import Jsonb
 
@@ -98,11 +101,14 @@ class _Tables:
         tests, parameters = [], []
         for column in columns:
             name, value = sql.Identifier(column), values[column]
+            if value is None:
+                tests.append(sql.SQL("{} IS NULL").format(name))
+                continue
             if types.get(column) in ("json", "jsonb"):
-                tests.append(sql.SQL("{}::jsonb IS NOT DISTINCT FROM %s").format(name))
-                value = None if value is None else Jsonb(value)
+                tests.append(sql.SQL("{}::jsonb = %s").format(name))
+                value = Jsonb(value)
             else:
-                tests.append(sql.SQL("{} IS NOT DISTINCT FROM %s").format(name))
+                tests.append(sql.SQL("{} = %s").format(name))
             parameters.append(value)
         query = sql.SQL("SELECT EXISTS (SELECT 1 FROM {} WHERE {})").format(ci._identifier(table),
                                                                            sql.SQL(" AND ").join(tests))
@@ -133,6 +139,7 @@ class _Check:
         self.store = ""                             # the adapter being read
         self.control: tuple[str, ...] = ()          # its seeded tables
         self.counts: dict[str, int] = {}            # direct table -> records the source has for it
+        self.staged: dict[str, int] = {}            # table -> waiting rows that the source accounts for
         self.present: dict[tuple, set] = {}         # (table, columns) -> the values the source brings
         self.wanted: list[tuple] = []               # references to look up: (store, key, link values, parent, columns)
         self.chain: list[tuple] = []                # file-chained events: (id, previous hash, hash)
@@ -170,6 +177,7 @@ class _Check:
         if staged is None:
             self._not_staged(row, key, wanted)
             return
+        self.staged[row.table] = self.staged.get(row.table, 0) + 1
         actual = hashlib.sha256(staged[0].encode("utf-8")).hexdigest()
         if actual != wanted or staged[1] != wanted:
             self.find(row.table, key, "differs", wanted, actual)
@@ -240,7 +248,8 @@ class _Check:
                 found.add(ci._canonical([row.values[c] for c in columns]))
 
     def watch_parents(self, adapters) -> None:
-        """Before the reading: which parent values to remember."""
+        """Before the reading: every table rows go into, and which parent values to remember."""
+        self.counts = dict.fromkeys(ci._direct_tables(adapters), 0)
         for adapter in adapters:
             for table in adapter.tables:
                 for _columns, parent, parent_columns in self.tables.links(table):
@@ -262,6 +271,15 @@ class _Check:
                 continue
             found = self.connection.execute(
                 sql.SQL("SELECT count(*) FROM {}").format(ci._identifier(table))).fetchone()[0]
+            if found > expected:
+                self.findings.append(Finding("", table, "", "extra", str(expected), str(found)))
+
+    def extra_waiting(self) -> None:
+        """The activation inserts what waits, so nothing may wait that the source does not have."""
+        for table, found in self.connection.execute(
+                "SELECT target_table, count(*) FROM sw_meta.import_pending WHERE run_id = %s GROUP BY target_table",
+                (self.run_id,)).fetchall():
+            expected = self.staged.get(table, 0)
             if found > expected:
                 self.findings.append(Finding("", table, "", "extra", str(expected), str(found)))
 
@@ -288,15 +306,23 @@ class _Check:
             previous = after
 
 
-def _database_trail() -> bool:
-    """The trail already in the database, checked by the Hub's own verifier."""
+def _database_trail(connection: Any) -> bool:
+    """The trail already in the database, checked by the Hub's own verifier over this connection: the Hub's stores do
+    not open while the record says MIGRATING."""
     from . import admin_ops
+    from .tx import Tx
 
-    return bool(admin_ops.audit_verify().ok)
+    @contextlib.contextmanager
+    def helper():
+        with connection.transaction(), connection.cursor() as cur:
+            yield Tx(cur, read_only=True, context_kind="helper")
+
+    store = SimpleNamespace(read=SimpleNamespace(helper=helper))
+    return bool(admin_ops.audit_verify(helper_store=store).ok)
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
-             trail: Callable[[], bool] = _database_trail) -> Report:
+             trail: Callable[[Any], bool] = _database_trail) -> Report:
     """Compare the whole import with the source. Writes only the run's revision and collision list."""
     from psycopg.types.json import Jsonb
 
@@ -312,9 +338,10 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
             core.run(adapter, source, check)
         check.references()
         check.extra_rows()
+        check.extra_waiting()
         check.sequences(source)
     check.file_chain()
-    if not trail():
+    if not trail(connection):
         check.findings.append(Finding("", "audit.event", "", "chain"))
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
         "SELECT choices FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()[0]}
@@ -330,7 +357,7 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
 
 
 def validate_frozen(connection: Any, run: Any, adapters=import_registry.ADAPTERS,
-                    trail: Callable[[], bool] = _database_trail) -> Report:
+                    trail: Callable[[Any], bool] = _database_trail) -> Report:
     """`validate` inside `conversion_freeze.conversion(...)`; the run file is written first."""
     run.set_phase("validate")
     return validate(connection, run.run_id, run.source, adapters, trail)

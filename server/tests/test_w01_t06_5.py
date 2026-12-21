@@ -41,7 +41,7 @@ def imported(connection, source, adapters=ADAPTERS):
 
 
 def check(connection, source, adapters=ADAPTERS):
-    return cv.validate(connection, RUN, source, adapters, trail=lambda: True)
+    return cv.validate(connection, RUN, source, adapters, trail=lambda connection: True)
 
 
 def kinds(report) -> list[tuple[str, str]]:
@@ -93,3 +93,37 @@ def test_a_choice_is_bound_to_the_current_report_and_respects_append_only(connec
     assert (choice["source"], choice["target"], choice["revision"], choice["keep"]) == ("s", "t", 1, "existing")
     ci.drop(connection, None, RUN)
     assert connection.execute(f"SELECT count(*) FROM {TABLE}").fetchone()[0] == 0
+
+
+def test_a_table_the_source_has_nothing_for_must_be_empty(connection, source):
+    adapters = (core.Adapter(("A",), 1, (TABLE,), lambda s: iter([])),)
+    imported(connection, source, adapters)
+    connection.execute(f"INSERT INTO {TABLE} (kind, printer, body) VALUES ('address', 'z', 'x')")
+    assert kinds(check(connection, source, adapters)) == [(TABLE, "extra")]
+
+
+BLOB = core.Row(STAGED, ("d" * 64,), {"digest": "d" * 64, "byte_length": 1, "chunk_count": 1})     # one waiting row
+BLOBS = (core.Adapter(("O40",), 1, (STAGED,), lambda s: iter([BLOB])),)                            # its adapter
+
+
+def test_a_waiting_row_the_source_does_not_have_is_found(connection, source):
+    imported(connection, source, BLOBS)
+    connection.execute("INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
+                       " SELECT run_id, target_table, 'other', seq + 1, payload, digest FROM sw_meta.import_pending")
+    assert kinds(check(connection, source, BLOBS)) == [(STAGED, "extra")]
+
+
+def test_a_row_enterprise_already_holds_differently_is_a_collision(connection, source):
+    connection.execute(f"INSERT INTO {STAGED} (digest, byte_length, chunk_count) VALUES (%s, 2, 1)", ("d" * 64,))
+    imported(connection, source, BLOBS)
+    report = check(connection, source, BLOBS)
+    assert kinds(report) == [(STAGED, "collision")]
+    cv.resolve(connection, RUN, report.revision, STAGED, report.findings[0].key, "existing")
+    assert check(connection, source, BLOBS).ok
+
+
+def test_the_trail_is_checked_while_the_record_says_migrating(connection, monkeypatch):
+    from spoolwarden import datastore_mode as dm
+
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.MIGRATING))
+    assert cv._database_trail(connection)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from spoolwarden import event_sink, intake_history, tags
+from spoolwarden import event_sink, intake_history, status, tags
 from spoolwarden.inventory import mutations, save_intent, save_records, save_replay
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 from test_w01_t04_8b_3 import ITEM, SAVE_ID, UID, _lose, _save, client  # noqa: F401  (fixture)
@@ -105,3 +105,60 @@ def test_an_unwritten_history_leaves_the_intent_for_the_keeper(client, monkeypat
     assert _save(client).finishing and _state(client) == "pending"
     _recorders(monkeypatch)
     assert save_replay.recover(client) is False and _state(client) == "linked"
+
+
+def test_giving_up_writes_history_and_event_first(client, monkeypatch):
+    def full(saved, **kw):
+        raise OSError("disk full")
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    number = save_records.key_of("station:one", SAVE_ID)[:save_records.SHOWN]
+    monkeypatch.setattr(intake_history, "record_save", full)
+    with pytest.raises(save_intent.Unwritten):
+        save_intent.give_up(number, client)
+    assert _state(client) == "pending"
+    histories, events = _recorders(monkeypatch)
+    assert save_intent.give_up(number, client) and not save_intent.give_up(number, client)
+    assert _state(client) == "conflict" and save_records.holder(client, UID) is None
+    assert [kw["tag"] for _, kw in histories] == [None] and [kind for kind, _ in events] == ["spool.added"]
+
+
+def test_a_tag_linked_by_another_process_is_not_marked_as_not_linked(client, monkeypatch):
+    _recorders(monkeypatch)
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending) as waiting:
+        _save(client)
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    key = save_records.key_of("station:one", SAVE_ID)
+
+    def keeper(sent, to, body):          # the Hub links the tag between the command's look and its end
+        if sent == "POST" and to == "spool/intent":
+            client.before = lambda *a: None
+            mutations.link_tag(client, waiting.value.spool_ids[0], UID, force=False, dry=False, _save=key)
+
+    client.before = keeper
+    assert save_intent.give_up(key[:save_records.SHOWN], client) == save_intent.LINKED
+    assert _state(client) == "linked"
+
+
+def test_a_link_that_arrives_after_the_save_was_given_up_is_recorded(client):
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    for state, then in (("conflict", "conflict"), ("linked", "linked"), ("conflict", "linked")):
+        client.post("spool/intent", {"producer": "station:one", "save_id": SAVE_ID, "state": state})
+        assert _state(client) == then
+
+
+def test_checks_does_not_ask_for_a_link_that_is_there(client, monkeypatch):
+    def full(saved, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(intake_history, "record_save", full)
+    assert _save(client).finishing
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    monkeypatch.setattr(save_intent, "_inventory", lambda: client)
+    [left] = save_intent.left_over(client)
+    [row] = status.station_save_rows()
+    assert left["linked"] and "still to be linked" not in row.text and not row.action

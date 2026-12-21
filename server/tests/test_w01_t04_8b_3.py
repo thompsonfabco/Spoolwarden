@@ -28,7 +28,8 @@ def client(pg, tmp_path, monkeypatch):
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
     monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode.ModeState(datastore_mode.ENTERPRISE_PG))
-    monkeypatch.setattr(datastore_mode, "guard_store", lambda *a, **k: None)  # the service's I01 guard waits for T03-5
+    split = datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT)     # passes the binding check
+    monkeypatch.setattr(datastore_mode, "guard_store", lambda *a, **k: split)  # the service's I01 guard waits for T03-5
     monkeypatch.setattr(nis, "_installation", lambda: "cutover-test")
     monkeypatch.setattr(inventory_identity, "dataset_id", lambda *a: "d" * 32)
     monkeypatch.setattr(intake_history, "record_save", lambda saved, **history: None)

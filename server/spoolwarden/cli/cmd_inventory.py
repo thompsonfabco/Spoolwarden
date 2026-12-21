@@ -134,6 +134,10 @@ def cmd_end_save(number: str) -> int:
     rerun = f"sudo spoolwarden inventory end-save {number}"
     try:
         ended = save_intent.give_up(number)
+    except save_intent.Unwritten:
+        output.error(catalogue_text("check_station_save_unwritten", "The save was not ended: its history and activity cannot be written now"),
+                     "check that the Hub's database answers and its state folder is writable, then run it again.", cmd=rerun)
+        return output.FAILED
     except datastore_mode.DatastoreRefused as exc:
         fields = datastore_mode.refusal_fields(exc)
         output.error(f"{fields['message']} ({exc.reason})", fields["action"])
@@ -149,7 +153,9 @@ def cmd_end_save(number: str) -> int:
         return output.FAILED
     context._hub_audit(f"save {number} of new spools given up")
     output.emit({"given_up": number})
-    output.result(catalogue_text("check_station_save_ended", "The save is ended. The spool stays and its tag is free."))
+    output.result(catalogue_text("check_station_save_linked", "The save is ended. The spool stays and has its tag.")
+                  if ended == save_intent.LINKED else
+                  catalogue_text("check_station_save_ended", "The save is ended. The spool stays and its tag is free."))
     return 0
 
 

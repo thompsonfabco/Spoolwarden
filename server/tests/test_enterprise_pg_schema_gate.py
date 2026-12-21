@@ -325,10 +325,7 @@ COLUMNS["inventory.named_lock"] = "name"
 SEEDS[69] = ("UPDATE inventory.usage_entry SET why = 'repeated', earlier = '{p0}'",)
 
 # 0070: the three secrets only root writes
-SEEDS[70] = (
-    "INSERT INTO ops.sealed_secret (store, value_enc, updated_by) VALUES"
-    " ('S08', 'enc:v1:AAAA', 'gate'), ('S09', 'enc:v1:AAAA', 'gate'), ('S26', 'enc:v1:AAAA', 'gate')",
-)
+# 0070 changes only who may write: no seed rows, since its down step removes the policies and keeps every row
 
 # 0071: the Hub's usage state over a restart (a plan, and an address the printer listener reads)
 SEEDS[71] = ("INSERT INTO ops.hub_usage_state (kind, printer, name, body) VALUES ('plan', 's1', 'p1', '{}'),"

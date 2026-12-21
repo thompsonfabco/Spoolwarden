@@ -141,3 +141,33 @@ def test_the_lock_limit_alone_waits_for_the_next_restart(tmp_path, old_line):
     calls: list = []  # the commands run
     cluster.reapply_config(major=16, root=root, run=lambda cmd, **kwargs: calls.append(cmd), emit_drift=False)
     assert conf.read_bytes() == current and calls == []
+
+
+def test_an_external_database_is_told_to_ask_its_administrator(monkeypatch):
+    from types import SimpleNamespace
+
+    from spoolwarden.enterprise.store import conninfo
+    from spoolwarden.enterprise.store.restore import locks
+
+    monkeypatch.setattr(conninfo, "load_config", lambda: SimpleNamespace(mode="remote"))
+    assert "administrator" in locks.advice(17)
+
+
+def test_a_refusal_of_a_device_command_is_said_not_crashed(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from spoolwarden.cli import context
+    from spoolwarden.setup_console import device_tab
+    from spoolwarden.setup_page import Refused
+    from spoolwarden.web.slots import SlotError
+
+    async def refuse(request, body):
+        raise Refused(409, "this device has no settings")
+
+    monkeypatch.setattr(context, "_hub", lambda: SimpleNamespace(page=None))
+    monkeypatch.setattr(device_tab, "routes", lambda page: [("/x", refuse, "GET")])
+    with pytest.raises(SlotError) as refused:
+        context._page_call()("GET", "x")
+    assert (refused.value.http, refused.value.code) == (409, "refused")
