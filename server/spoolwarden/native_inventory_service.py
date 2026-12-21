@@ -30,6 +30,8 @@ from starlette.routing import Route, WebSocketRoute
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
 from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, tags
+from .inventory.repository import StoreProvider
+from .inventory.sqlite_repository import SqliteStoreProvider
 from .inventory_client import MAINTENANCE_CODE, InventoryError
 from .spoolman import EXTRA_FIELDS, SpoolmanError
 
@@ -274,7 +276,7 @@ async def _publish_to(listeners, events, seconds):
 
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
-               api_clients=None):
+               api_clients=None, provider: StoreProvider | None = None):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -295,8 +297,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     edits_on = printer_edits if callable(printer_edits) else (lambda: bool(printer_edits))
     clients_now = api_clients if callable(api_clients) else clients_from_file(api_clients)    # the client list, as of a few seconds ago
 
-    path_uri = database.resolve().as_uri()
-    uri = path_uri + "?mode=rw"
+    store = provider if provider is not None else SqliteStoreProvider(database, meta_path)   # where the records are
 
     reports: dict[str, tuple[int, int]] = {}
     nfc_reads: dict[str, tuple[int, int]] = {}
@@ -351,8 +352,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     def read_nfc_identity(uid):
         guard()
-        with closing(sqlite3.connect(path_uri + "?mode=ro", uri=True, timeout=2)) as db:
-            return NativeInventory(db).nfc_identity(uid)
+        with store.open_read_only() as repo:
+            return NativeInventory(repo).nfc_identity(uid)
 
     async def nfc_lookup(request):
         headers = {"Cache-Control": "no-store"}
@@ -377,13 +378,12 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return refused(exc, headers)
         except SpoolmanError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503, headers=headers)
-        except sqlite3.Error:
+        except store.unavailable:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503, headers=headers)
 
     def probe():
         guard()
-        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
-            db.execute("SELECT s.id FROM spool s JOIN filament f ON f.id=s.filament_id LIMIT 1").fetchone()
+        store.probe()
 
     async def readiness(request):
         if request.client is None or request.client.host != "127.0.0.1" or "origin" in request.headers:
@@ -393,7 +393,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             await run_in_threadpool(probe)
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
-        except (OSError, ValueError, sqlite3.Error):
+        except (OSError, ValueError, *store.unavailable):
             return JSONResponse({"message": "not ready"}, status_code=503)
         body = {"name": takeover.NAME}
         nonce = request.query_params.get("nonce", "")
@@ -405,18 +405,18 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     def meta_call(use, *, write=False, fallback=None):
         """Run `use(db)` on the meta file; `fallback()` answers a read when the file is absent (an older store)."""
         datastore_mode.guard_store("I02", meta_path)
-        if not meta_path.exists():
+        if not store.meta_exists():
             if write or fallback is None:
                 raise SpoolmanError("inventory meta file is missing", 503)
             return fallback()
         try:
-            with closing(inventory_meta.open_meta(meta_path, write=write)) as db:
+            with store.open_meta(write=write) as db:
                 return use(db)
         except inventory_meta.FieldExists as exc:
             raise InventoryError(str(exc), 409) from None
         except ValueError as exc:
             raise SpoolmanError(str(exc), 422) from None
-        except sqlite3.Error:
+        except store.unavailable:
             raise SpoolmanError("inventory meta file unavailable", 503) from None
 
     def static_fields(entity):
@@ -476,8 +476,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if method == "HEAD":
             method = "GET"
         guard()
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
-            inventory = NativeInventory(db)
+        with store.open() as repo:
+            inventory = NativeInventory(repo)
             if len(operation) == 2 and operation[0] == "export" and operation[1] in ("spools", "filaments"):
                 if method != "GET":
                     raise SpoolmanError("unsupported inventory operation", 405)
@@ -496,8 +496,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if operation[0] in ("field", "setting") and len(operation) > 1:
                 return meta_operation(operation, method, body)
             if operation == ["info"] and method == "GET":
-                db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
-                           "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
+                repo.check_readable()
                 if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
                     return {"save_replay_v1": True}     # an older service ignores the question and sends its version
                 if request.query_params.get("writer_authority") == "true" and not legacy:
@@ -592,13 +591,12 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if first in ("field", "setting"):
             return client_meta(operation, method, body), []
         guard()
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
-            inventory = NativeInventory(db, compat=True)
+        with store.open() as repo:
+            inventory = NativeInventory(repo, compat=True)
             if first == "health":
                 return {"status": "healthy"}, []
             if first == "info":
-                db.execute("SELECT s.payload, f.payload, v.payload FROM spool s "
-                           "JOIN filament f ON f.id=s.filament_id LEFT JOIN vendor v ON v.id=f.vendor_id LIMIT 0")
+                repo.check_readable()
                 return dict(COMPAT_INFO), []
             if first in LOOKUP_ROUTES:
                 return inventory.lookup(first), []
@@ -687,7 +685,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 text = "No " + text[len("missing inventory "):] + " found."
         elif isinstance(exc, http_body.BodyTooLarge):
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
-        elif isinstance(exc, sqlite3.Error) and not isinstance(exc, sqlite3.IntegrityError):
+        elif isinstance(exc, store.unavailable) and not isinstance(exc, store.rejected):
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
         else:
             status, text = 422, "invalid inventory record"
@@ -725,7 +723,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
         except (InventoryError, http_body.BodyTooLarge, http_body.BadBody, ValueError, TypeError, OverflowError,
-                sqlite3.Error) as exc:
+                *store.unavailable, *store.rejected) as exc:
             return client_failure(exc)
 
     async def endpoint(request):
@@ -785,9 +783,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return JSONResponse({**exc.body, "message": str(exc)}, status_code=exc.status or 503)
         except http_body.BodyTooLarge:
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
-        except (http_body.BadBody, ValueError, TypeError, OverflowError, sqlite3.IntegrityError):
+        except (http_body.BadBody, ValueError, TypeError, OverflowError, *store.rejected):
             return JSONResponse({"message": "invalid inventory record"}, status_code=422)
-        except sqlite3.Error:
+        except store.unavailable:
             return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
 
     def event_socket(kind):
