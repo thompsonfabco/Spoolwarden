@@ -69,7 +69,12 @@ def test_policy_round_trip(mode, bound, pg_cluster, tmp_path, monkeypatch, provi
     settings = config.paths().etc / "config.xml"
     cfg = {**NATIVE, "modules": {"server": True, "enterprise": True},
            "web": {"lan": ["127.0.0.0/8"]}}
-    saved = statexml.dumps("config", cfg)
+    if mode == dm.ENTERPRISE_PG:      # the database holds the settings, the file the bootstrap keys
+        config.save(cfg)
+        (settings.parent / "config.json").unlink()      # else a lost config.xml is read from it
+        saved = statexml.dumps("config", config.split_bootstrap(cfg)[0])
+    else:
+        saved = statexml.dumps("config", cfg)
     settings.write_bytes(saved)
     store.reset_for_tests()
     current = policy.load_policy(apply_break_glass=False, allow_empty=True)
