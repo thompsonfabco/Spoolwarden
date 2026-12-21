@@ -8,7 +8,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import alert_delivery, alerts, analytics, config, datastore_mode, demo, events, moved_store, operating_report as reports, operational_state
-from .enterprise.store.repos import forms
+from .enterprise.store.repos import digests, forms
 
 _LOCK = threading.Lock()  # Serialize maintenance checks and the Settings writer in the Hub.
 _SCHEDULES = forms.Records("ops.digest_schedule", ("user_ref",), json_columns=("quiet",))  # one row for each user
@@ -81,8 +81,7 @@ def _settings_database(owner, values, now):
         row = _SCHEDULES.get(tx, owner, lock=True)
         before = None if row is None else _spec(row)
         users = {} if before is None else {owner: before}
-        tx.cur.execute("SELECT count(*) FROM ops.digest_schedule")
-        _change(owner, users, values, now, int(tx.cur.fetchone()[0]))
+        _change(owner, users, values, now, digests.count(tx))
         after = users.get(owner)
         if after is None and before is not None:
             _SCHEDULES.delete(tx, {"user_ref": owner})
@@ -134,9 +133,7 @@ def _tick_database(now):
             return
     with moved_store.write() as tx:
         tx.cur.execute(_SAVE_LOCK)    # every writer of the table takes it first: no lock order to deadlock on
-        tx.cur.execute("SELECT * FROM ops.digest_schedule ORDER BY user_ref FOR UPDATE")
-        rows = forms.Records._rows(tx.cur)
-        for row in rows:
+        for row in digests.locked(tx):
             due = _due(_spec(row), now)
             if due is not None:
                 _SCHEDULES.change(tx, {"user_ref": row["user_ref"]}, {"start_date": due[0], "period": due[1]})

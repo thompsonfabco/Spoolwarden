@@ -96,12 +96,12 @@ def test_a_corrupt_staged_artifact_is_named_with_store_and_key(connection, sourc
     assert found(check(connection, source, ARTIFACTS)) == [("O40", CHUNKS, ci._canonical((DIGEST, 0)), "differs")]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="validate drops the records an adapter refuses, so a corrupt source artifact passes")
 def test_an_artifact_corrupt_in_the_source_is_found(connection, source):
     artifact(source, b"other bytes")
     imported(connection, source, ARTIFACTS)
-    assert not check(connection, source, ARTIFACTS).ok
+    report = check(connection, source, ARTIFACTS)
+    assert not report.ok and {(f.store, f.kind) for f in report.findings} == {("O40", "refused")}
+    assert not report.left_out
 
 
 @pytest.mark.parametrize("damage, kind", [
@@ -179,3 +179,14 @@ def test_a_parent_the_database_loses_after_the_import_is_found(connection, sourc
     assert check(connection, source, adapters).ok
     connection.execute("DELETE FROM production.artifact_blob")
     assert found(check(connection, source, adapters)) == [("O40", CHUNKS, ci._canonical(chunk.key), "reference")]
+
+
+def test_a_refused_record_the_owner_accepted_is_left_out(connection, source):
+    """D510: a record an adapter refuses passes the validation only on the owner's yes, and is shown as left out."""
+    artifact(source, b"other bytes")
+    imported(connection, source, ARTIFACTS)
+    refused = core.run(ARTIFACTS[0], source).refused
+    accepted = {cv.line_digest(cv.refusal_line(r)) for r in refused}
+    report = cv.validate(connection, RUN, source, ARTIFACTS, trail=lambda connection: True, accepted=accepted)
+    assert refused and report.ok and [f.kind for f in report.left_out] == ["refused"] * len(refused)
+    assert '"left_out"' in cv.describe(report)

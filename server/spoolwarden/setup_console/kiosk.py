@@ -124,6 +124,7 @@ def display_routes(page):
         _is_store_unavailable,
         _root_recovery_hint,
         db_unavailable_body,
+        db_unavailable_headers,
         db_unavailable_page_text,
     )
     from ..setup_page.proxy import auth_settings
@@ -140,17 +141,19 @@ def display_routes(page):
                 return response
             except Exception as exc:
                 refused = datastore_mode.refusal_from(exc)
+                reply_headers = headers  # the headers of the 503; a database outage or busy answer adds its own
                 if refused is not None:
                     fields = datastore_mode.refusal_fields(refused)
                     hint = _root_recovery_hint()
                     fields["error"] = fields["message"] + hint
                     text = f"{fields['message']} {fields['action']}{hint}"
                 elif _is_store_unavailable(exc):
-                    text, fields = db_unavailable_page_text(), db_unavailable_body()
+                    text, fields = db_unavailable_page_text(exc), db_unavailable_body(exc)
+                    reply_headers = {**headers, **db_unavailable_headers(exc)}
                 else:
                     raise
-                response = (HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=headers) if html
-                            else JSONResponse(fields, 503, headers=headers))
+                response = (HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=reply_headers) if html
+                            else JSONResponse(fields, 503, headers=reply_headers))
                 log_refusal(request, response, fields["code"])
                 return response
         return route

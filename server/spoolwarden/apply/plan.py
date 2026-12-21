@@ -57,6 +57,9 @@ def _listener_action(a: Action) -> bool:
     return a.kind == "wait_http" and a.arg == takeover.URL + takeover.READY
 
 
+BOUND_MODULES = frozenset({"backup", "enterprise"})    # planned as on in ENTERPRISE_PG, whatever the settings say
+
+
 def bound_actions(actions: list[Action]) -> list[Action]:
     """Keep unit management but leave retired stores untouched. Listener actions are kept only when the plan made them
     from PostgreSQL (LISTENER_SOURCE): a plan made from the local client file before the cutover would install a
@@ -128,7 +131,10 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     native_inventory = cfg.get("inventory_backend") == "native"
     native_store = native_db()  # the store; the meta file sits beside it
     # The printer listener is on when either list has entries: Klipper printers (the policy) or D12 API clients (3.3).
-    bound = datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+    recorded = datastore_mode.read_mode()   # the record as this plan finds it
+    bound = recorded.mode == datastore_mode.ENTERPRISE_PG
+    if bound:   # D184 Q4 A: the database's units and the backup timer stay; only the user features follow the flag
+        on = on | BOUND_MODULES
     listener_install, listener_start = [], []
     if "server" in on:
         clients = _api_clients_database() if bound else _api_clients()
@@ -219,11 +225,17 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     # HOME <-> LEGACY_SPLIT follows database.xml; MIGRATING, ENTERPRISE_PG and RECOVERY_REQUIRED are never changed.
     # The boot check's unit: every writer unit wants it, so it is installed whatever the modules are.
     acts.append(A("install_unit", hostlayout.DATASTORE_CHECK_UNIT))
+    acts += [A("install_unit", u) for u in _unit_files(hostlayout.ARCHIVE_EXPIRE_TIMER)]
     acts.append(A("datastore_recompute"))
     # LDAP egress reads the remote database address published after the guarded helper check.
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
     acts.append(A("datastore_check_enable"))     # enabled before any writer unit is (re)started
+    if "enterprise" in on and (recorded.mode == datastore_mode.HOME or recorded.reason == "record_missing"):
+        # T07-8, plan 5.2: an Enterprise enable on a HOME Hub or a first install activates in this apply when no store
+        # holds user data; the executor checks the rest under the lock. Never with Enterprise off, never for a split Hub.
+        acts.append(A("datastore_activate_fresh"))
+    acts.append(A("enable", hostlayout.ARCHIVE_EXPIRE_TIMER))     # the 90 days of a conversion's archive (T07-2)
 
     # Phase 2: start things, the inventory first.
     if native_inventory:

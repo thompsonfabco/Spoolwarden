@@ -61,7 +61,8 @@ SHIPPED = [n for n in V068 if n not in REMOVED]  # the v0.6.8 units this release
 ADDED = {"spoolwarden-datastore-check.service", "filament-kit-inventory.service", "filament-kit-moonraker-inventory.service", "filament-kit-egress.service", "filament-kit-egress.timer",
          "filament-kit-db-maint.service", "filament-kit-db-maint.timer",
          "filament-kit-ldap-sync.service", "filament-kit-ldap-sync.timer",
-         "filament-kit-station-ota.path", "filament-kit-station-ota.service"}
+         "filament-kit-station-ota.path", "filament-kit-station-ota.service",
+         "spoolwarden-archive-expire.service", "spoolwarden-archive-expire.timer"}
 
 
 def test_no_unit_is_renamed_or_dropped_so_the_upgrade_keeps_working():

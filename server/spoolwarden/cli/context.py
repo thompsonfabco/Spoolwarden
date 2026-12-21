@@ -466,7 +466,7 @@ def write_passphrase(text: str) -> Path:
 
 
 def _remember_network_lkg() -> None:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(config.load()):
         return
     from ..enterprise import policy
     try:
@@ -482,14 +482,13 @@ def _remember_network_lkg() -> None:
 
 def _plan_after_migration() -> tuple[dict, list]:
     """The saved settings and `apply.plan` of them. In ENTERPRISE_PG both read the database, and a program newer than the
-    schema is refused until the update's migration ran: the migration is then decided from the settings in the files
-    (`load_bootstrap`) and run first. A database that stays away raises."""
+    schema is refused until the update's migration ran: the mode alone says to run it first, whatever the settings in
+    the files say. A database that stays away raises."""
     try:
         cfg = config.load()
         return cfg, apply.plan(cfg)
     except moved_store.Unreachable:
-        if (datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG
-                or "enterprise" not in modules.enabled(config.load_bootstrap())):
+        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
             raise
     print("The database could not be read: it is started and brought up to this version first.")
     apply.execute([apply.Action("datastore_record"), apply.Action("enterprise_db_prep"),

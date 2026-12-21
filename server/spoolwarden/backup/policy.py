@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterable, NamedTuple
 
 from .. import backup_io as bio
-from .. import config, demo, event_sink, modules, release, safe_fs
+from .. import config, datastore_mode, demo, event_sink, modules, release, safe_fs
 
 log = logging.getLogger(__name__)
 
@@ -191,9 +191,9 @@ def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
 
 
 def _audit_state() -> dict | None:
-    if "enterprise" not in modules.enabled(config.load()):
-        return None
     try:
+        if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(config.load()):
+            return None
         from ..enterprise import siem
         return siem.audit_state()
     except Exception:  # noqa: BLE001 - the restore goes on; the notice is a courtesy to the SIEM
@@ -294,6 +294,60 @@ def _excluded(root: str, rel: str) -> bool:
     return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))
 
 
+# The bootstrap set of a converted Hub (DEC-DB-02): root -> (path pattern, class of the data registry). Its backup names
+# these in <bootstrap-files> and every other file it holds in <kept-files>. A class that EXCLUDE names is not listed.
+_ETC_ROOT = HOST_SPOOLS[0][0]             # the settings root's name in an archive
+_STATE_ROOT, _WEB_ROOT = STATE_OWNER      # the Hub state and web state roots' names
+BOOTSTRAP_FILES = {     # listed in <bootstrap-files>
+    _ETC_ROOT: (
+        (re.compile(r"config\.(xml|json)|" + re.escape(config.SPLIT_MARKER)), "S01"),
+        (re.compile(r"web_passphrase"), "S21"),
+        (re.compile(r"enterprise/database\.xml"), "E04"),
+        (re.compile(r"(cert|key)\.pem|enterprise/((acme_)?csr_key\.pem|mtls_ca\.pem|mtls_client\.[^/]+)"), "E14"),
+        (re.compile(r"(bambu|klipper)_hardware\.xml(\.previous)?"), "S05"),
+        (re.compile(r"setup_code(\.plain)?"), "S18"),
+        (re.compile(r"setup_lockout\.xml"), "S19"),
+        (re.compile(r"setup_trusted\.xml"), "S20"),
+        (re.compile(r"pending_port"), "S22"),
+    ),
+    _STATE_ROOT: (
+        (re.compile(r"alert-test(/.*)?"), "M01"),
+        (re.compile(r"reader-fw(/.*)?"), "M02"),
+    ),
+    _WEB_ROOT: ((re.compile(r"\.migrated"), "M23"),),
+}
+_STATION_ROOT = _ETC_ROOT + "-station"    # the station settings root's name in an archive
+# The other registry classes a converted Hub still keeps as files (D516): a backup loses none of them.
+KEPT_FILES = {       # root -> (path pattern, class)
+    _ETC_ROOT: ((re.compile(r"config\.xml\.unreadable"), "S02"),),
+    _STATE_ROOT: (
+        (re.compile(r"intake_kit_token"), "C32"),
+        (re.compile(r"cli_kit_token"), "C33"),
+        (re.compile(r"printers/[^/]+/printer-report-[^/]+\.xml"), "M06"),
+        (re.compile(r"events/db-high\.xml"), "O04a"),
+    ),
+    _WEB_ROOT: (
+        (re.compile(r"kit_token"), "C31"),
+        (re.compile(r"events-outbox\.xml"), "O18"),
+        (re.compile(r"events-outbox-rejected\.xml"), "O19"),
+    ),
+    _STATION_ROOT: (
+        (re.compile(r"station_server\.xml"), "C22"),
+        (re.compile(r"station_token"), "C23"),
+    ),
+}
+
+
+def _bootstrap_class(root: str, rel: str) -> str | None:
+    """The registry class of a bootstrap file, or None for a file outside the bootstrap set."""
+    return next((code for rx, code in BOOTSTRAP_FILES.get(root, ()) if rx.fullmatch(rel)), None)
+
+
+def _kept_class(root: str, rel: str) -> str | None:
+    """The registry class of a file outside the bootstrap set, or None for an unregistered file."""
+    return next((code for rx, code in KEPT_FILES.get(root, ()) if rx.fullmatch(rel)), None)
+
+
 def _host_bound(root: str, rel: str, base_too: bool) -> bool:
     """`rel` below `root` is one of this Hub's host-bound files (HOST_FILES; BASE_HOST_FILES when `base_too`)."""
     if root != "etc/filament-kit":
@@ -302,10 +356,15 @@ def _host_bound(root: str, rel: str, base_too: bool) -> bool:
 
 
 def _modules_here() -> list[str]:
+    """The modules that are on, plus "enterprise" wherever the database is authoritative: a settings file that says
+    off, or cannot be read, never drops the database from a backup or a restore."""
     try:
-        return sorted(modules.enabled(config.load_bootstrap()))
+        on = set(modules.enabled(config.load_bootstrap()))
     except (OSError, ValueError):
-        return []
+        on = set()
+    if datastore_mode.database_authoritative():
+        on |= {"enterprise"}      # not `.add`: backup code keeps that name for archive writers
+    return sorted(on)
 
 
 def _units(mods: Iterable[str]) -> dict[str, str]:

@@ -134,7 +134,7 @@ def sample():
             devices.append({"id": d["id"], "version": d.get("version"), "last_seen": seen,
                             "age_at_sample_s": int(now-seen)})
         pg = {}
-        if "enterprise" in modules.enabled(cfg):
+        if datastore_mode.postgres_bound() or "enterprise" in modules.enabled(cfg):
             from .enterprise.store import StoreError
             from .enterprise.store.repos import capacity
             try:
@@ -231,7 +231,7 @@ def probe():
 
 
 def enterprise_capacity():
-    if not _live() or "enterprise" not in modules.enabled(config.load()):
+    if not _live() or not (datastore_mode.postgres_bound() or "enterprise" in modules.enabled(config.load())):
         return {"samples": [], "forecast": None}
     now = time.time()
     data = _read()

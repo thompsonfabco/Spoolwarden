@@ -19,6 +19,7 @@ from ... import config, storage
 from ... import datastore_mode as dm
 from ...import_adapters import core, events
 from ...inventory import save_records
+from . import conversion_files
 from . import import_registry
 
 MAX_BACKUP_AGE = 24 * 3600.0        # seconds; the newest verified backup may be this old
@@ -36,6 +37,16 @@ JOURNAL_TABLES = ("sw_meta.migration_run", "sw_meta.import_pending")    # the co
 KEPT_SCHEMAS = ("audit", "production")      # hold the running Enterprise's records; the conversion stages beside them
 PRINTER_RENAME = "printer-slot-rename.json"     # an unfinished printer rename, in the state folder (M07)
 DISCARD_ACTION = "sudo spoolwarden datastore discard-rename"      # gives up either kind of rename
+
+DAMAGED = {     # stores whose damaged record stops (D514): code -> (the store's name, its file under (state|inventory))
+    "M20": ("shopping list", "state", "shopping-list.json"),
+    "M14": ("recall list", "state", "inventory-recalls.json"),
+    "M19": ("inventory preferences", "state", "inventory-preferences.sqlite3"),
+    "M03": ("slot map", "state", "printers/<the printer's folder>/slotmap.xml"),
+    "I02": ("extra fields and settings", "inventory", "inventory-meta.db"),
+}
+DAMAGED_ACTION = ("the Hub cannot show or remove a damaged record of it: restore {path} from a backup, or repair or "
+                  "remove the record in that file, then check again")      # their pages and commands read the record first
 
 BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
 PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), start the database, then: "
@@ -80,6 +91,7 @@ class Database:
     missing_roles: tuple[str, ...] = ()     # role names database.xml expects
     leftovers: tuple[str, ...] = ()         # import-target tables that hold rows
     records: int = 0                        # rows of the running Enterprise (audit events, accounts)
+    web_paired: tuple[str, ...] = ()        # subject ids of its `device.paired` events of the web unit's device name
     provider: str = "c"                     # collation provider
 
 
@@ -93,6 +105,7 @@ class Facts:
     backend: str = NATIVE                   # the inventory the settings name
     inventory_file: bool = True             # its file is there
     user_data: bool = True                  # a source store holds more than an install puts there
+    seeded_device: str | None = None        # the web unit's own pairing whose event the census found seeded
     source_bytes: int = 0                   # size of the source stores
     free_bytes: int = 0                     # free on the state folder's disk
     backup: Backup | None = None            # None: no backup could be verified
@@ -175,6 +188,8 @@ def _data_refusals(facts: Facts, now: float):
         yield Refusal("space", f"{facts.free_bytes >> 20} MiB are free; the conversion needs {needed >> 20} MiB.",
                       "free some space, then check again")
     records = facts.database.records if facts.database is not None else 0
+    if facts.database is not None and facts.seeded_device and facts.seeded_device in facts.database.web_paired:
+        records -= 1    # that one event, which enterprise_db imported from the files (import_registry.SEEDED O01)
     if not facts.user_data and not records:
         return          # nothing that could be lost
     if facts.backup is None:
@@ -204,19 +219,37 @@ def evaluate(facts: Facts, *, now: float, schema: int, majors: tuple[int, ...]) 
 
 # ---------------------------------------------------------------- reading the Hub
 
-def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
+def damaged(item: core.Refused) -> bool:
+    """A record of a DAMAGED store that the import leaves out. Not: an XML form passed over for the JSON form beside it
+    (that is imported), nor a fact about the meta file itself (not a field or setting)."""
+    return item.code in DAMAGED and item.reason != core.TORN and " meta record " not in item.place
+
+
+def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded: import_registry.Seeded | None = None):
     """One pass over every store: (whether there is a row an install does not seed, refusals that stop, records that
-    will be left out)."""
+    will be left out). A row of a control table, or one import_registry.SEEDED names (`seeded` tells them, row by
+    row), is not user data. A seeded refusal is still listed, as the conversion leaves it out; its line is put in
+    `seeded.lines`."""
     user_data, stopping, listed = False, [], []
+    seeded = seeded if seeded is not None else import_registry.Seeded(source)
     for adapter in adapters:
         try:
-            tables: set[str] = set()                # of the rows read
-            for item in core.run(adapter, source, lambda row: tables.add(row.table)).refused:
+            tables: set[str] = set()                # of the rows read that an install does not seed
+            for item in core.run(adapter, source, lambda row: seeded.row(row) or tables.add(row.table)).refused:
+                if seeded.refusal(item):
+                    line = f"{item.code} {item.place}: {item.reason}"
+                    seeded.lines.add(line)
+                    listed.append(line)
+                    continue
                 user_data = True
                 if item.code in OWN_REFUSALS:
                     continue
                 stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
-                if item.stops or stopped_print or item.code == INVENTORY_CODE:
+                if damaged(item):
+                    store, root, name = DAMAGED[item.code]
+                    stopping.append(Refusal("record", f"The {store} record {item.place} cannot be imported: "
+                                            f"{item.reason}.", DAMAGED_ACTION.format(path=getattr(source, root) / name)))
+                elif item.stops or stopped_print or item.code == INVENTORY_CODE:
                     restore = ", or restore it from a backup, then check again"
                     action = ("delete that record in the Hub and enter it again" + restore if item.code == INVENTORY_CODE
                               else "then check again" if stopped_print       # the reason already says to finish it
@@ -229,6 +262,8 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
             user_data = True
             stopping.append(Refusal("record", f"The store {' '.join(adapter.codes)} cannot be read ({type(e).__name__}).",
                                     "correct the folder's rights or restore it from a backup"))
+    if not seeded.settle():         # the held event and chain-start rows, now that the web pairing is known
+        user_data = True
     return user_data, tuple(stopping), tuple(listed)
 
 
@@ -298,9 +333,48 @@ def refused_storage(source: core.Source):
                           "copy (.unreadable) can be moved away")
 
 
+def second_names(source: core.Source) -> tuple[Refusal, ...]:
+    """Source files root will not act on (D520), found before anything stops: a file with another name, one refusal for
+    all its names, and a file of a user who is none of the Hub's."""
+    names: dict[tuple[int, int], list[str]] = {}    # (device, file number) -> the names with more than one
+    foreign, allowed = [], None
+    for root in (source.etc, source.state, source.web, source.inventory, source.backups and source.backups /
+                 "klipper-follow-queue", source.backups and source.backups / "klipper-follow-queue.work"):
+        if root is None:
+            continue
+        paths = [root] if root.is_file() else (Path(where) / name for where, _folders, found
+                                               in os.walk(root, onerror=_raise_unless_absent) for name in found)
+        for path in paths:
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue        # the Hub works while this runs: a file listed is gone again
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_nlink > 1:
+                names.setdefault((info.st_dev, info.st_ino), []).append(str(path))
+            if os.name != "nt":
+                allowed = allowed if allowed is not None else conversion_files.owners(source)
+                if info.st_uid not in allowed:
+                    foreign.append(Refusal("owner", f"{path} belongs to another user (uid {info.st_uid}).",
+                                           "give it to the service that uses it, then check again"))
+    return (*(_two_names(sorted(found)) for found in sorted(names.values(), key=min)), *foreign)
+
+
+def _two_names(names: list[str]) -> Refusal:
+    if len(names) == 1:
+        return Refusal("second_name", f"{names[0]} has a second name (a hard link) outside the source folders.",
+                       f"find it (sudo find / -xdev -samefile {names[0]}) and remove that one, not this file")
+    upload = [name for name in names if "quarantine" in Path(name).parts]
+    which = f"remove {upload[0]}, the finished upload's leftover" if upload else "remove one of them, never all"
+    return Refusal("second_name", f"{' and '.join(names)} are one file under two names (a hard link).",
+                   f"{which}, then check again")
+
+
 def unfinished_work(source: core.Source) -> tuple[Refusal, ...]:
     try:
-        return (*refused_storage(source), *unfinished_renames(source), *unfinished_saves(Path(source.state)))
+        return (*second_names(source), *refused_storage(source), *unfinished_renames(source),
+                *unfinished_saves(Path(source.state)))
     except OSError as e:
         return (Refusal("unreadable", f"The Hub's state folder cannot be read ({type(e).__name__}).",
                         "correct the folder's rights, then check again"),)
@@ -387,18 +461,23 @@ def read_database(connection, roles: dict[str, str]) -> Database:
             schema = None if row is None else int(row[0])
         targets = [t for t in import_registry.import_tables()
                    if t not in import_registry.SHARED_TABLES and t.split(".")[0] not in KEPT_SCHEMAS]
-        records = 0
+        records, web_paired = 0, ()
         for table in ("audit.event", "identity.app_user"):
             if exists(table):
                 cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(*table.split("."))))
                 records += cur.fetchone()[0]
+        if exists("audit.event"):
+            from ...web import slots
+            cur.execute("SELECT subject_id FROM audit.event WHERE kind = %s AND subject_type = 'device' "
+                        "AND subject_name = %s", (import_registry.WEB_EVENT, slots.DEVICE_NAME))
+            web_paired = tuple(row[0] for row in cur.fetchall())
         return Database(
             major=major, owner=owner, expected_owner=names["owner"], encoding=encoding, collation=collation,
             schema=schema, cutover_row=filled(f"{dm.SINGLETON_SCHEMA}.{dm.SINGLETON_NAME}"),
             missing_tables=tuple(t for t in JOURNAL_TABLES if not exists(t)),
             missing_roles=tuple(sorted(set(names.values()) - present)),
             leftovers=tuple(t for t in (*targets, "sw_meta.import_pending") if filled(t)),
-            records=records, provider=provider)
+            records=records, web_paired=web_paired, provider=provider)
 
 
 def _database_facts() -> tuple[bool, Database | None, str]:
@@ -440,7 +519,8 @@ def gather(source: core.Source | None = None) -> Facts:
         seals = tuple(str(p) for p in dm.find_seals())
     except OSError as e:
         seals = (f"(the seal search failed: {type(e).__name__})",)
-    user_data, stopping, listed = read_sources(source)
+    seeded = import_registry.Seeded(source)
+    user_data, stopping, listed = read_sources(source, seeded=seeded)
     unfinished = (*unfinished_work(source), *stopping)
     try:
         size = source_size(source)
@@ -454,7 +534,7 @@ def gather(source: core.Source | None = None) -> Facts:
         mode=dm.read_mode().mode, seals=seals, remote=remote, database=database, database_note=note,
         backend=config.load().get("inventory_backend") or "spoolman",    # unset is the old outside inventory
         inventory_file=(source.inventory / "inventory.db").is_file(),
-        user_data=user_data, source_bytes=size,
+        user_data=user_data, seeded_device=seeded.device, source_bytes=size,
         free_bytes=shutil.disk_usage(state if state.exists() else state.parent).free,
         backup=newest_backup(), unfinished=unfinished, listed=listed)
 
@@ -472,4 +552,4 @@ def prepare_backup() -> Path:
     not changed. Run it before the check, with the database started."""
     from ...backup import archive
 
-    return archive.create(database=True, actor="conversion")
+    return archive.create(database=True, actor="cli")

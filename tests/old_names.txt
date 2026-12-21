@@ -131,6 +131,7 @@ KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 7
 KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 50 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
 KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | internal 7913 protocol client re-export, through 0.8.x
 KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
+KEEP | server/spoolwarden/inventory/look_replay.py | /api/v1/ | 7 | S3 | replays the internal inventory protocol to compare both stores
 KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 123 | S4 | importer, retire 0.9.0
 KEEP | tools/capture-inventory.py | (?i)spoolman|7912|/api/v1/ | 7 | S4 | importer capture tool, retire 0.9.0
 KEEP | server/spoolwarden/backup/restore_flow.py | (?i)spoolman|7912|/api/v1/ | 27 | S4 | Spoolman archives are imported, retire 0.9.0
@@ -326,10 +327,10 @@ COUNT | N4 | docs/ | 15
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
 COUNT | N7 | docs/ | 91
-COUNT | N1 | get.sh | 5
+COUNT | N1 | get.sh | 6
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
-COUNT | N1 | install/ | 84
+COUNT | N1 | install/ | 85
 COUNT | N4 | install/ | 41
 COUNT | N6 | install/ | 36
 COUNT | N7 | install/ | 27
@@ -377,7 +378,8 @@ COUNT | N7 | server/spoolwarden/setup_static/ | 20
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 41
-COUNT | N1 | server/tests/ | 843
+# +1: the installed Hub unit name in the first-enable plan of test_w01_t07_8.py
+COUNT | N1 | server/tests/ | 844
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
 COUNT | N4 | server/tests/ | 1014
@@ -385,7 +387,8 @@ COUNT | N5 | server/tests/ | 47
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
-COUNT | N7 | server/tests/ | 1966
+# +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
+COUNT | N7 | server/tests/ | 1969
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0

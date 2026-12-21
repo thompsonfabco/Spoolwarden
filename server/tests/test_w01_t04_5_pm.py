@@ -37,7 +37,7 @@ def _deliveries(delivery_id: str | None = None) -> int:
 
 
 def test_the_file_modes_keep_webhooks_json(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path))
+    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path, etc=tmp_path / "etc", web=tmp_path / "web", backups=tmp_path / "backups"))
     for mode in (datastore_mode.HOME, datastore_mode.LEGACY_SPLIT):
         monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None, mode=mode: datastore_mode.ModeState(mode))
         assert moved_store.in_database("O42") is False

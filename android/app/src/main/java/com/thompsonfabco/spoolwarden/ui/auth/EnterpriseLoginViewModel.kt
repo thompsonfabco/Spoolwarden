@@ -59,6 +59,7 @@ class EnterpriseLoginViewModel(
         when (resId) {
             R.string.ent_signin_error_empty -> "Enter your username and password."
             R.string.ent_db_unavailable_banner -> "Enterprise database is unavailable. Sign-in and changes are paused until it returns."
+            R.string.ent_db_busy -> "Enterprise database is busy. Try again."
             R.string.ent_auth_admins_local_only_denied -> "Administrator accounts must sign in with a local account."
             R.string.ent_signin_second_step_required ->
                 "This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page."
@@ -102,8 +103,12 @@ class EnterpriseLoginViewModel(
 
     private fun isDbUnavailable(e: ApiError): Boolean = e.code == "ent_db_unavailable"
 
+    private fun isDbBusy(e: ApiError): Boolean =
+        isDbUnavailable(e) && e.extra["reason"]?.jsonPrimitive?.contentOrNull in setOf("pool_exhausted", "conflict")
+
     private fun errorMessageFor(e: ApiError): String {
         val fallback = when {
+            isDbBusy(e) -> getString(R.string.ent_db_busy)
             isDbUnavailable(e) -> getString(R.string.ent_db_unavailable_banner)
             e.code == "admins_local_only" -> getString(R.string.ent_auth_admins_local_only_denied)
             e.code == "mfa_required" || e.code == "mfa_token_required" -> getString(R.string.ent_signin_mfa_required)

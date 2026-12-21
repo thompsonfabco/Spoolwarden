@@ -253,6 +253,7 @@ ENTERPRISE_PER_FILE = {
     "enterprise/auth/helper_client.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},  # the root helper's unix socket
     "enterprise/store/drill.py": {"socket": {"socket", "AF_INET"}},            # binds 127.0.0.1:0 to pick a free port
     "enterprise/siem/formatters.py": {"socket": {"gethostname"}},              # the syslog HOSTNAME field
+    "enterprise/store/inventory_repo/window.py": {"socket": {"gethostname"}},  # names the maintenance window's holder
     "enterprise/siem/transport.py": {"socket": {"create_connection"},          # the test seam (compared, never
                                      "urllib.request": {"urlopen"}},           # called)
     "enterprise/acme_client.py": {"urllib.request": {"urlopen"}},              # the _ORIG_URLOPEN test seam
@@ -266,6 +267,8 @@ OUTSIDE = {
     "webhook_transport.py": "validated HTTPS webhook delivery to a public destination pinned after DNS resolution",
     "webhooks.py": "HTTPException classification for outbound webhook delivery",
     "native_inventory_service.py": "loopback inventory or scoped Moonraker ingress (mTLS or registered private peers)",
+    "inventory/observations.py": "the native inventory service on loopback (127.0.0.1), without environment proxies",
+    "readiness.py": "the native inventory service's readiness on loopback (127.0.0.1), without environment proxies",
     "inventory_migration.py": "read-only capture and identity checks on fixed local inventory ports",
     "moonraker_takeover.py": "resolve registered printer names before validating and pinning one private IPv4 peer",
     "__main__.py": "uvicorn serving the Hub",

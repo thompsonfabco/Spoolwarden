@@ -72,7 +72,8 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     from spoolwarden.inventory_identity import authority_id
     from spoolwarden.setup_console import inventory_advice_tab
 
-    config.save({**config.load(), "inventory_backend": "native", "placement": {"box_count": 2}})
+    config.save({**config.load(), "inventory_backend": "native", "inventory_url": url,
+                 "placement": {"box_count": 2}})     # save writes the older address key with it
     InventoryClient(url).ensure_fields()
     cfg = config.load()
     authority = authority_id(cfg)
@@ -95,7 +96,7 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     inventory_migration.queue_follow("printer-a", "add")
     pairing.redeem_code(pairing.issue("source-phone").code)     # one paired device
     monkeypatch.setattr(socket, "getaddrinfo",
-                        lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))])
+                        lambda host, port, *args, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))])
     webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})
     event_sink.set_sink(event_sink.StoreSink())
     try:

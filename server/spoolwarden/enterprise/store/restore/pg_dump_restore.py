@@ -1,16 +1,18 @@
 """Manifest-driven pg_dump, TOC verification, and safe COPY-stream restore loading."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
-from .... import config, datastore_mode, safe_fs
+from .... import __version__, config, datastore_mode, safe_fs
 from .. import datastore_epoch, migrate, render
 from ..datastore_identity import verify_target
 from ..errors import StoreError
@@ -45,7 +47,23 @@ from .models import (
 )
 
 log = logging.getLogger(__name__)  # this module's logger
-_DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock (the backup role has no lock_timeout of its own)
+_DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock in ENTERPRISE_PG (sw_backup has no lock_timeout)
+_DIGEST_SETTINGS = (  # the session settings that decide a value's text, fixed so every cluster writes the same
+    "SET LOCAL search_path = pg_catalog",
+    "SET LOCAL datestyle = 'ISO, YMD'",
+    "SET LOCAL intervalstyle = 'postgres'",
+    "SET LOCAL timezone = 'UTC'",
+    "SET LOCAL extra_float_digits = 1",
+    "SET LOCAL bytea_output = 'hex'",
+    "SET LOCAL lc_monetary = 'C'",
+)
+
+
+def _dump_lock_wait_args() -> list[str]:
+    """pg_dump's lock wait limit, in ENTERPRISE_PG only; a LEGACY_SPLIT dump waits as long as it takes."""
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+        return []
+    return [f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}"]
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -60,6 +78,51 @@ def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
         (sch, tbl),
     )
     return [str(r[0]) for r in cur.fetchall()]
+
+
+def table_digest(cur: Any, schema: str, table: str) -> str:
+    """The canonical SHA-256 (hex) of one table's rows, equal for equal rows on any cluster.
+
+    Hashes the column names in name order, then each row's hash (the row as text, in that column order) in hash
+    order; generated columns are left out, as the dump leaves them out. ``cur`` must be inside a transaction: the
+    ``SET LOCAL`` settings above last to its end. The role must see every row."""
+    _psycopg_mod, sql, TransactionStatus = _psycopg()
+    for setting in _DIGEST_SETTINGS:
+        cur.execute(setting)
+    if cur.connection.info.transaction_status == TransactionStatus.IDLE:
+        raise StoreError("a table digest needs a transaction: its session settings would not hold")
+    cols = sorted(_secret_table_cols(cur, schema, table))
+    if not cols:
+        raise StoreError(f"no columns to digest in {schema}.{table}")
+    query = sql.SQL(
+        "SELECT h FROM (SELECT encode(sha256(convert_to(ROW({cols})::text, 'UTF8')), 'hex') AS h "
+        "FROM {sch}.{tbl}) AS hashed ORDER BY h COLLATE \"C\""
+    ).format(
+        cols=sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+        sch=sql.Identifier(schema),
+        tbl=sql.Identifier(table),
+    )
+    total = hashlib.sha256("\0".join(cols).encode("utf-8") + b"\n")
+    for row in cur.stream(query):
+        total.update(row[0].encode("ascii") + b"\n")
+    return total.hexdigest()
+
+
+def _query_dump_origin(cur: Any) -> tuple[tuple[tuple[int, str, str], ...], str, str]:
+    """The applied migrations in order, the database's name and the hash of its cluster's system identifier ("" when
+    the role may not read it)."""
+    cur.execute("SELECT version, name, encode(sha256, 'hex') FROM ops.schema_migration ORDER BY version")
+    migrations = tuple((int(version), str(name), str(digest)) for version, name, digest in cur.fetchall())
+    cur.execute(
+        "SELECT pg_catalog.current_database(), pg_catalog.has_function_privilege("
+        "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE')"
+    )
+    database, can_read_system = cur.fetchone()
+    identifier_hash = ""
+    if can_read_system:
+        cur.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+        identifier_hash = hashlib.sha256(str(cur.fetchone()[0]).encode("ascii")).hexdigest()
+    return migrations, str(database), identifier_hash
 
 
 def _take_pre_restore_dump(live_conninfo: str, out_path: Path, *, from_config: bool) -> None:
@@ -167,6 +230,54 @@ def _query_dump_metadata(
         partition_ranges[fq] = (str(lo) if lo is not None else None, str(hi) if hi is not None else None)
 
     return pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges
+
+
+def _row_security_filtered(cur: Any, schemas: Iterable[str]) -> list[str]:
+    """The tables of `schemas`, partitions too, in which row level security can hide rows from this role."""
+    cur.execute(
+        "SELECT n.nspname, c.relname "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY (%s) AND c.relkind IN ('r', 'p') AND pg_catalog.row_security_active(c.oid) "
+        "AND (NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND p.polpermissive "
+        "       AND p.polcmd IN ('r', '*') AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true' "
+        "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles))) "
+        "  OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND NOT p.polpermissive "
+        "       AND p.polcmd IN ('r', '*') "
+        "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles)))) "
+        "ORDER BY n.nspname, c.relname",
+        (list(schemas),),
+    )
+    return [f"{sch}.{tbl}" for sch, tbl in cur.fetchall()]
+
+
+def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump that row level security would shorten: ``--enable-row-security`` leaves the hidden rows out
+    without an error. Every table whose data is dumped, and each partition, must show this role all its rows."""
+    excluded = set(spec.exclude_table_data)
+    hidden = [name for name in _row_security_filtered(cur, spec.schemas) if name not in excluded]
+    if hidden:
+        raise StoreError(f"row level security would leave rows out of the dump: {', '.join(hidden)}")
+
+
+def _refuse_active_staging(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump of a converted Hub unless the conversion's staging is verified inactive: its rows are not
+    exported (the schema comes back from the migrations), no run is open and none is waiting."""
+    cur.execute("SELECT to_regclass('sw_meta.import_pending') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return      # a schema from before the staging table
+    if "sw_meta.import_pending" not in spec.exclude_table_data:
+        raise StoreError("the conversion's staging rows are not excluded from the dump")
+    if "sw_meta.import_pending" in _row_security_filtered(cur, ("sw_meta",)):    # the count below could read zero
+        raise StoreError("the conversion's staging is not verified inactive: row level security can hide rows of "
+                         "sw_meta.import_pending; no dump was made")
+    cur.execute(
+        "SELECT (SELECT count(*) FROM sw_meta.migration_run WHERE state IN ('running', 'stopped')), "
+        "(SELECT count(*) FROM sw_meta.import_pending)"
+    )
+    runs, rows = cur.fetchone()
+    if runs or rows:
+        raise StoreError(f"a conversion's staging is active ({runs} open runs, {rows} waiting rows); no dump was made")
 
 
 def _verify_dump_toc(pg_restore_bin: Path, dump_path: Path) -> list[str]:
@@ -490,13 +601,84 @@ def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path)
     return list_path, tables
 
 
+def inspect_dumped_blobs(dump_path: Path, expected: Iterable[tuple[str, int | None]], *,
+                         pg_major: int) -> dict[str, str]:
+    """The state of each expected ``(digest, byte_length)`` in a dump's ``production.artifact_chunk`` rows, named as
+    ``artifact_snapshot.inspect_blob_dir`` names the state of a file. Reads the dump only; no database is touched."""
+    expected = list(expected)
+    if not expected:
+        return {}
+    wanted = {digest for digest, _length in expected if re.fullmatch(r"[0-9a-f]{64}", digest)}
+    damaged: set[str] = set()     # blobs with a chunk that does not match its own digest
+    results: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(dir=Path(dump_path).parent) as work:
+        script = Path(work) / "chunks.sql"
+        res = subprocess.run(
+            [str(find_pg_binary("pg_restore", preferred_major=pg_major)), "--data-only", "--schema=production",
+             "--table=artifact_chunk", "--file", str(script), str(dump_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise StoreError(f"pg_restore could not read the dump's artifacts: {(res.stderr or '').strip()}")
+        columns: list[str] = []
+        with script.open("r", encoding="utf-8") as rows:
+            for line in rows:
+                if not columns:
+                    head = re.match(r"COPY production\.artifact_chunk \((.*)\) FROM stdin;", line)
+                    columns = [name.strip() for name in head.group(1).split(",")] if head else []
+                    continue
+                if line == "\\.\n":
+                    break
+                row = dict(zip(columns, line.rstrip("\n").split("\t")))
+                if row["digest"] not in wanted:
+                    continue
+                data = bytes.fromhex(row["data"].removeprefix(r"\\x"))     # COPY text of a bytea
+                if hashlib.sha256(data).hexdigest() != row["chunk_sha256"]:
+                    damaged.add(row["digest"])
+                (Path(work) / f"{row['digest']}.{int(row['seq'])}").write_bytes(data)
+        for digest, byte_length in expected:
+            if digest not in wanted:
+                status = "unreadable_blob"
+            elif digest in damaged:
+                status = "digest_mismatch"
+            else:
+                hasher, length, seq = hashlib.sha256(), 0, 0      # rows are in no set order: join them by seq
+                while (chunk := Path(work) / f"{digest}.{seq}").is_file():
+                    data = chunk.read_bytes()
+                    hasher.update(data)
+                    length, seq = length + len(data), seq + 1
+                if not seq:
+                    status = "missing_blob"
+                elif byte_length is not None and length != byte_length:
+                    status = "size_mismatch"
+                else:
+                    status = "ok" if hasher.hexdigest() == digest else "digest_mismatch"
+            if results.get(digest, "ok") == "ok":
+                results[digest] = status
+    return results
+
+
+def _raise_before_snapshot(conn: Any, holder: datastore_mode.TransitionLock | None) -> None:
+    """The first of a dump's two epoch raises (D516). The copy is taken at this epoch; the raise after the dump then
+    makes it older than the record, so the product's own copy is refused as stale."""
+    with conn.cursor() as cur:
+        source = verify_target(cur, holder=holder)      # a wrong target raises nothing
+    conn.rollback()                                     # the snapshot's transaction starts after the raise
+    if source.mode == datastore_mode.ENTERPRISE_PG:
+        datastore_epoch.record_epoch(source=source, required=True)
+
+
 def dump_to_file(out_path: Path, *, conn: Any | None = None,
                  holder: datastore_mode.TransitionLock | None = None) -> DumpManifest:
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
 
     Opens a ``REPEATABLE READ, READ ONLY`` transaction, calls ``pg_export_snapshot()``,
-    collects row counts, schema state, chain head, and partition ranges from the exact
-    same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
+    collects row counts, table digests, migrations, schema state, chain head, and partition
+    ranges from the exact same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
     --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
     and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
     """
@@ -531,6 +713,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
 
     tmp_path = out_path.with_name(f".{out_path.name}.{secrets.token_hex(6)}.tmp")
     try:
+        if not datastore_mode.windows():
+            _raise_before_snapshot(snap_conn, holder)
         with snap_conn.cursor() as cur:
             cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cur.execute("SELECT pg_export_snapshot()")
@@ -540,8 +724,13 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)
             )
+            _refuse_filtered_tables(cur, spec)
+            if source is not None and source.mode == datastore_mode.ENTERPRISE_PG:
+                _refuse_active_staging(cur, spec)
             from ....plugins.print_management import artifact_snapshot
             artifact_blobs = tuple(artifact_snapshot.query_db_artifacts(cur))
+            migrations, database_name, identifier_hash = _query_dump_origin(cur)
+            table_digests = {fq: table_digest(cur, *fq.split(".", 1)) for fq in row_counts}
 
             pg_dump_bin = find_pg_binary("pg_dump", preferred_major=pg_major)
             pg_restore_bin = find_pg_binary("pg_restore", preferred_major=pg_major)
@@ -558,7 +747,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 "--format=custom",
                 "--compress=6",
                 "--enable-row-security",
-                f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}",
+                *_dump_lock_wait_args(),
             ]
             for sch in spec.schemas:
                 cmd.append(f"--schema={sch}")
@@ -599,6 +788,14 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             chain_head=chain_head,
             partition_ranges=partition_ranges,
             artifact_blobs=artifact_blobs,
+            mode="" if source is None else source.mode,
+            cutover_id="" if source is None else source.cutover_id or "",     # verified against the record above
+            epoch=0 if source is None else source.epoch or 0,
+            migrations=migrations,
+            source_package=__version__,
+            database_name=database_name,
+            system_identifier_sha256=identifier_hash,
+            table_digests=table_digests,
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
         if source is not None:

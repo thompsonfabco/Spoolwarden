@@ -97,6 +97,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/break-glass.xml", _HUB_READS),       # root break-glass switch
     ("etc/enterprise/network-lkg.xml", _HUB_READS),       # the last known network policy, for an outage
     ("etc/enterprise/restore-pending.xml", _HUB_READS),   # restore-in-progress host marker
+    ("etc/enterprise/last-drill.xml", _HUB_READS),        # the last restore drill's result (store/drill.py)
     ("etc/enterprise/db", Perm(ROOT, ROOT, 0o700)),       # remote PG credentials (systemd LoadCredential)
     ("etc/enterprise/db/*", _ROOT_ONLY),
     ("etc/enterprise/audit-spool", Perm(ROOT, ROOT, 0o700)),

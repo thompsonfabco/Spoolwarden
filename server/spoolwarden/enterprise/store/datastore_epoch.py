@@ -13,6 +13,7 @@ from ... import config, datastore_mode as dm, demo, pairing, safe_fs
 from ..auth import helper_client
 from . import conninfo, datastore_copy
 from .datastore_identity import VerifiedTarget, verify_target
+from .errors import StoreError
 
 log = logging.getLogger(__name__)    # Diagnostics for the background worker and post-dump hook.
 EPOCH_INTERVAL_S = 3600              # Maximum normal interval between Hub raises.
@@ -106,8 +107,9 @@ def _report_stale() -> None:
         log.warning("stale database not recorded (%s)", type(exc).__name__)
 
 
-def record_epoch(*, source: VerifiedTarget | None = None, backup: Path | None = None) -> None:
-    """Keep a completed dump on operational failure, but never hide a datastore refusal."""
+def record_epoch(*, source: VerifiedTarget | None = None, backup: Path | None = None, required: bool = False) -> None:
+    """Keep a completed dump on operational failure, but never hide a datastore refusal. `required` (the raise before
+    a dump) turns an operational failure into an error, so that no dump is made."""
     before = dm.read_mode()
     if (source is not None and source.mode == dm.ENTERPRISE_PG
             and before.mode in (dm.MIGRATING, dm.RECOVERY_REQUIRED)):
@@ -140,6 +142,9 @@ def record_epoch(*, source: VerifiedTarget | None = None, backup: Path | None = 
         refused = dm.refusal_from(exc)
         if refused is not None:
             raise refused
+        if required:
+            raise StoreError(f"the epoch could not be raised and recorded ({type(exc).__name__}: {exc}); "
+                             "no dump was made") from exc
         log.warning("epoch not recorded (%s)", type(exc).__name__)
     else:
         _warning(failed=False, backup=backup)

@@ -92,12 +92,29 @@ def clean(entry, *, state: str) -> dict:
     return row
 
 
+def _listed():
+    """`COLUMNS` as a composed list."""
+    from psycopg import sql
+
+    return sql.SQL(", ").join(map(sql.Identifier, COLUMNS))
+
+
+def _select(tail: str):
+    """A read of `COLUMNS` from the ledger; `tail` is this module's own text."""
+    from psycopg import sql
+
+    return sql.SQL("SELECT {} FROM inventory.usage_entry {}").format(_listed(), sql.SQL(tail))
+
+
 def _insert(cursor, row: dict, *, attempt: int, final: str = "DO NOTHING") -> tuple | None:
     names = [name for name in row if name != "state"] + ["state", "attempt"]
     values = [row[name] for name in names[:-2]] + [row["state"], attempt]
-    cursor.execute(
-        f"INSERT INTO inventory.usage_entry ({', '.join(names)}) VALUES ({', '.join(['%s'] * len(names))})"
-        f" ON CONFLICT (printer_id, id) {final} RETURNING {', '.join(COLUMNS)}", values)    # names are this module's
+    from psycopg import sql
+
+    cursor.execute(sql.SQL("INSERT INTO inventory.usage_entry ({}) VALUES ({}) ON CONFLICT (printer_id, id) {}"
+                           " RETURNING {}").format(
+        sql.SQL(", ").join(map(sql.Identifier, names)), sql.SQL(", ").join(sql.Placeholder() * len(names)),
+        sql.SQL(final), _listed()), values)     # `final` is this module's own text
     return cursor.fetchone()
 
 
@@ -220,8 +237,7 @@ def reversed_row(cursor, claim) -> dict | None:
     key = found if found is not None else _parse_use_key(claim.reverses or "")
     if key is None:
         return None
-    cursor.execute(f"SELECT {', '.join(COLUMNS)} FROM inventory.usage_entry WHERE printer_id = %s AND id = %s"
-                   " FOR UPDATE", key)
+    cursor.execute(_select("WHERE printer_id = %s AND id = %s FOR UPDATE"), key)
     row = cursor.fetchone()
     if row is None:
         if found is not None:
@@ -262,16 +278,15 @@ def given_back(cursor, claim, row: dict) -> None:
 
 def rows(cursor, printer: str, since: str | None) -> list[dict]:
     """A printer's rows from the month `since` on (all without it), oldest first; open rows whatever their month."""
-    cursor.execute(f"SELECT {', '.join(COLUMNS)} FROM inventory.usage_entry WHERE printer_id = %s"
-                   " AND (%s::text IS NULL OR month >= %s OR state IN ('planned', 'sending', 'uncertain'))"
-                   " ORDER BY coalesce(at, ended), id", (printer, since, since))
+    cursor.execute(_select("WHERE printer_id = %s"
+                           " AND (%s::text IS NULL OR month >= %s OR state IN ('planned', 'sending', 'uncertain'))"
+                           " ORDER BY coalesce(at, ended), id"), (printer, since, since))
     return [_shown(found) for found in cursor.fetchall()]
 
 
 def one(cursor, entry_id: str) -> list[dict]:
     """The rows with this entry id: one, or none (an id is random hex; a Klipper id is per printer)."""
-    cursor.execute(f"SELECT {', '.join(COLUMNS)} FROM inventory.usage_entry WHERE id = %s ORDER BY printer_id",
-                   (entry_id,))
+    cursor.execute(_select("WHERE id = %s ORDER BY printer_id"), (entry_id,))
     return [_shown(found) for found in cursor.fetchall()]
 
 

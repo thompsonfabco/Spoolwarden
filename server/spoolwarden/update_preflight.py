@@ -123,7 +123,7 @@ def require_backup(cfg, target):
         datastore_mode.guard_store("I01", database)
     need_inventory = not in_database and local and (database.exists() or backend == "native")
     need_enterprise = in_database
-    if updates._enterprise_on():
+    if datastore_mode.database_authoritative():
         from .enterprise.store import migrate
         current = migrate.read_schema_state()
         required = updates._target_schema_requirement(target)
@@ -134,6 +134,9 @@ def require_backup(cfg, target):
     if not (need_inventory or need_enterprise):
         return
     expected = authority_id(cfg) if need_inventory else None
+    state = datastore_mode.read_mode()
+    bound = need_enterprise and state.mode == datastore_mode.ENTERPRISE_PG    # the dump must be of this cutover
+    cutover = state.record.cutover_id if state.record is not None else ""
     now = time.time()
     for candidate in listing():
         try:
@@ -146,7 +149,8 @@ def require_backup(cfg, target):
             continue
         if (evidence.get("integrity") == "verified" and (not need_inventory or (
                 evidence.get("inventory") == backend and evidence.get("generation") == expected))
-                and (not need_enterprise or (evidence.get("enterprise") or {}).get("integrity") == "verified")):
+                and (not need_enterprise or (evidence.get("enterprise") or {}).get("integrity") == "verified")
+                and (not bound or (cutover and evidence["enterprise"].get("cutover_id") == cutover))):
             return
     raise release.ReleaseError("A verified backup made within 24 hours for the current database generation is required before updating")
 

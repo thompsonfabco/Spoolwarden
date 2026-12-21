@@ -177,6 +177,10 @@ def _translate_store_error(exc: Exception) -> Refused | None:
         return Refused(503, str(exc) or "Enterprise database restore is incomplete", code="restore_incomplete")
     if isinstance(exc, mod.SchemaIncompatibleError):
         return Refused(503, str(exc) or "Enterprise database schema is incompatible", code="schema_incompatible")
+    reason = mod.busy_reason(exc)      # a database that answers but is busy: not the text for one that is down
+    if reason:
+        log.warning("setup helper: enterprise store busy: %s", reason)
+        return Refused(503, "database busy", code="ent_db_unavailable", reason=reason)
     if isinstance(exc, (mod.StoreUnavailable, mod.RoleCheckError)):
         log.warning("setup helper: enterprise store unavailable: %s", exc)
         return Refused(503, "database unavailable", code="ent_db_unavailable")

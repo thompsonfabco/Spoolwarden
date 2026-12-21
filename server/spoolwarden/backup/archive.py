@@ -32,9 +32,11 @@ from .policy import (
     BackupError,
     InDemo,
     _bad_rel,
+    _bootstrap_class,
     _emit_event,
     _excluded,
     _id_name,
+    _kept_class,
     _modules_here,
     _names,
     _octal,
@@ -58,6 +60,8 @@ class _Writer:
 
     def __init__(self, fh):
         self.storage_capture: _StorageCapture | None = None
+        self.narrowed = False     # a converted Hub: what is in the database is left out, the files are listed by class
+        self.left_out: list[tuple[str, str, str]] = []     # (root, path, reason) of each path a narrowed walk skipped
         self.zf = bio.zip_writer(fh)
         self.root = bio.Element("filament-kit-backup", format=FORMAT)
         self.files = bio.SubElement(self.root, "files")
@@ -124,6 +128,8 @@ class _Writer:
         el = bio.SubElement(r, "units")
         for u, state in sorted(units.items()):
             bio.SubElement(el, "unit", name=u, enabled=state)
+        if self.narrowed:
+            self._bootstrap_lists()
         bio.indent(r)
         body = bio.tostring(r, encoding="utf-8", xml_declaration=True) + b"\n"
         if mtime is None:
@@ -134,6 +140,23 @@ class _Writer:
             zi.external_attr = 0o600 << 16  # what writestr gives a member named by a string
             self.zf.writestr(zi, body)
         self.zf.close()
+
+    def _bootstrap_lists(self) -> None:
+        """<bootstrap-files> and <kept-files>: the files this archive holds, the second also the unregistered ones.
+        <left-out>: what the walk skipped, by name."""
+        held = bio.SubElement(self.root, "bootstrap-files")
+        kept = bio.SubElement(self.root, "kept-files")
+        for f in self.files.findall("file"):
+            root, rel = f.get("root"), f.get("path")
+            code = _bootstrap_class(root, rel)
+            into = held if code is not None else kept
+            code = code or _kept_class(root, rel)
+            mark = {"class": code} if code is not None else {"registered": "no"}
+            bio.SubElement(into, "file", {"root": root, "path": rel, **mark,
+                                          "sha256": f.get("sha256"), "size": f.get("size")})
+        skipped = bio.SubElement(self.root, "left-out")
+        for root, rel, reason in self.left_out:
+            bio.SubElement(skipped, "file", root=root, path=rel, reason=reason)
 
 
 def _acl_text(blob: bytes) -> str | None:
@@ -170,6 +193,8 @@ class _TarWriter:
 
     def __init__(self, fh, scratch: Path):
         self.storage_capture: _StorageCapture | None = None
+        self.narrowed = False     # as _Writer's
+        self.left_out: list[tuple[str, str, str]] = []     # as _Writer's; the tar has no manifest, the log names them
         self.tf = bio.tar_writer(fh)
         self.scratch = scratch
 
@@ -319,6 +344,50 @@ def _walk_file(w, name, rel, src, st):
         pair.included = True
 
 
+def _leave_out(w: _Writer, name: str, rel: str, reason: str) -> None:
+    """Record a path a narrowed walk skips. A walk that is not narrowed records nothing."""
+    if w.narrowed:
+        w.left_out.append((name, rel, reason))
+        log.info("not in the backup (%s): %s/%s", reason, name, rel)
+
+
+def _sealed_off(w: _Writer, name: str, base: Path, rel: str) -> bool:
+    """A narrowed walk skips a sealed store, a file or a folder (`rel` ends "/"), and records it: its content has moved
+    to the database, which the dump holds."""
+    if not w.narrowed or not datastore_mode.is_sealed(base / rel):
+        return False
+    _leave_out(w, name, rel, "in-database")
+    return True
+
+
+def _list_sealed(w: _Writer, name: str, dfd: int, entry: str, seen: bio.StatResult, rel: str) -> None:
+    """Name in <left-out> what the sealed folder `entry` of `dfd` holds, seals apart: a file put there after the cutover
+    is not in the database. Names only, nothing is read or kept."""
+    try:
+        sub = safe_fs.open_dir_at(dfd, entry, seen, f"{name}/{rel}")
+        try:
+            rfd = safe_fs.reopen_dir(sub, rel)
+            try:
+                entries = sorted(bio.listdir_fd(rfd))
+            finally:
+                bio.close(rfd)
+            for child in entries:
+                st = nofollow.lstat_at(child, sub)
+                if st is None or child.endswith(datastore_mode.SEAL_SUFFIX):
+                    continue
+                path = f"{rel}/{child}"
+                if _bad_rel(path) or not path.isprintable():      # the manifest cannot hold such a name
+                    nofollow.skipped(f"{name}/{path!r}", "in a sealed folder, under a name the manifest cannot hold")
+                elif stat.S_ISDIR(st.st_mode):
+                    _list_sealed(w, name, sub, child, st, path)
+                else:
+                    _leave_out(w, name, path, "in-sealed-folder")
+        finally:
+            bio.close(sub)
+    except OSError as e:
+        nofollow.skipped(f"{name}/{rel}", f"sealed, its files are not named ({e.strerror or e})")
+
+
 def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, bio.StatResult, str]]:
     try:
         rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
@@ -340,22 +409,35 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str) -> list[tuple[str, 
         if st is None:
             continue
         (folders if stat.S_ISDIR(st.st_mode) else files).append((e, st))
+    base = dict(roots())[name]
     keep = []
     for d, dst in folders:
         rel = f"{rel_dir}/{d}" if rel_dir else d
         if _excluded(name, rel):
+            _leave_out(w, name, f"{rel}/", "excluded")      # the whole folder
             continue
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        if _sealed_off(w, name, base, f"{rel}/"):
+            _list_sealed(w, name, dfd, d, dst, rel)
             continue
         w.folder(name, rel, dst.st_mode, *_names(dst))
         keep.append((d, dst, rel))
     for f, fst in files:
         rel = f"{rel_dir}/{f}" if rel_dir else f
-        if (name == "var/lib/filament-kit" and rel == WEBHOOK_DB) or _excluded(name, rel) or not stat.S_ISREG(fst.st_mode):
+        if name == "var/lib/filament-kit" and rel == WEBHOOK_DB:
+            continue      # _webhook_copy's
+        if _excluded(name, rel):
+            _leave_out(w, name, rel, "excluded")
+            continue
+        if not stat.S_ISREG(fst.st_mode):
+            _leave_out(w, name, rel, "not-a-file")
             continue
         if _bad_rel(rel):
             nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        if _sealed_off(w, name, base, rel):
             continue
         _admit_member(w, name, rel)
         fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
@@ -655,9 +737,15 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
         step("Copying the Spoolman database")
         w.storage_capture = _spoolman_copy(w, scratch)
         _enterprise_dump(w, scratch)
-        _webhook_copy(w, scratch)
+        w.narrowed = not datastore_mode.windows() and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+        if w.narrowed:
+            _leave_out(w, roots()[1][0], WEBHOOK_DB, "in-database")      # the state root; O20's rules are in the dump
+        else:
+            _webhook_copy(w, scratch)
         step("Collecting the settings and pairings")
         _walk(w)
+        if w.narrowed:
+            log.info("%d paths were left out of the backup", len(w.left_out))
         if w.storage_capture is not None:
             w.storage_capture.finish()
 
@@ -758,6 +846,7 @@ def from_daily(tar_path: Path, out) -> None:
         dump_el.set("sha256", dump_sha)
         dump_el.set("size", str(dump_size))
         w.root.append(dump_el)
+        w.narrowed = dump_el.get("mode") == datastore_mode.ENTERPRISE_PG     # the nightly's walk was narrowed
     mods = xml_mods if xml_mods is not None else (json_mods or [])
     source = ("daily captured " if captured_at is not None else "daily ") + tar_path.name
     w.finish(kit=__version__, created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,

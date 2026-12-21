@@ -53,7 +53,7 @@ BAD_VALUE = "a value the database cannot store"          # NUL, lone surrogate o
 BAD_TIME = "a time is missing or not a time"             # an epoch value that cannot be used
 TWICE = "a second record with this key"                  # a unique value used again
 PAIRING_CODE = ("a pairing code is not carried over (it lasts minutes and is stored keyed with the master key); "
-                "issue a new one")                       # C14
+                "for one not used yet, issue a new one")   # C14
 UNFINISHED = "an unfinished write beside the database"   # a journal or log that is not empty
 
 

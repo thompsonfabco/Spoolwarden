@@ -121,13 +121,14 @@ def test_dump_advances_live_source_after_snapshot(bound, pg_role_conn, tmp_path,
     conn = pg_role_conn("sw_backup", autocommit=True) if explicit else None
     pg_dump_restore.dump_to_file(out, conn=conn)
     assert out.stat().st_size and pg_dump_restore.manifest_sidecar_path(out).is_file()
-    assert _epoch(pg_role_conn) == dm.read_mode().record.epoch == 8
+    assert _epoch(pg_role_conn) == dm.read_mode().record.epoch == 9     # raised before the snapshot and after
+    assert pg_dump_restore.read_dump_manifest(pg_dump_restore.manifest_sidecar_path(out)).epoch == 8    # so: stale
     if explicit:
         assert conn.autocommit
     monkeypatch.setattr(pg_dump_restore, "write_dump_manifest", Mock(side_effect=OSError("disk full")))
     with pytest.raises(OSError, match="disk full"):
         pg_dump_restore.dump_to_file(tmp_path / "failed.dump", conn=conn)
-    assert _epoch(pg_role_conn) == 8
+    assert _epoch(pg_role_conn) == dm.read_mode().record.epoch == 10    # the first raise stands, no second one
 
 
 def test_explicit_wrong_database_cannot_raise_live_epoch(bound, pg_role_conn, tmp_path):

@@ -113,6 +113,23 @@ _UNAVAILABLE_CLASS_NAMES = frozenset({
 })
 
 
+BUSY_REASONS = frozenset({"pool_exhausted", "conflict"})  # the reasons a busy database is answered with
+
+
+def busy_reason(exc: object) -> str | None:
+    """The reason of a database that answers but could not do this request now (503, try again shortly), else None."""
+    if isinstance(exc, StoreBusy):
+        return exc.reason
+    if isinstance(exc, TransactionConflict):
+        return "conflict"
+    reason = getattr(exc, "busy_reason", None)    # a sign-in outcome carries it
+    extra = getattr(exc, "extra", None)           # the setup helper's refusal carries it with its code
+    if not reason and getattr(exc, "status", None) == 503 and isinstance(extra, dict):
+        if (getattr(exc, "code", None) or extra.get("code")) == "ent_db_unavailable":
+            reason = extra.get("reason")
+    return reason if isinstance(reason, str) and reason in BUSY_REASONS else None
+
+
 def is_lock_or_operational_error(exc: BaseException) -> bool:
     """Return True when exc represents a timeout, lock failure, or connection/pool outage."""
     if isinstance(exc, StoreUnavailable):

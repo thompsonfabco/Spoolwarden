@@ -118,7 +118,10 @@ def seal(live: core.Source, run: freezer.Conversion) -> list[dict[str, str]]:
     if not run.hashes_complete:
         raise freezer.FreezeRefused("snapshot", "the snapshot is not complete: nothing is sealed")
     folder = run.source.state.parent
-    moved = freezer.changed(folder, live)
+    try:
+        moved = freezer.changed(folder, live)
+    except safe_fs.Refused as exc:
+        raise freezer.FreezeRefused("link", str(exc)) from exc
     if moved:
         raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run: " + ", ".join(moved))
     manifest = ET.parse(folder / freezer.MANIFEST).getroot()
@@ -146,6 +149,6 @@ def remove(cutover_id: str, live: core.Source) -> None:
     stores += [s.with_name(s.name.removesuffix(dm.SEAL_SUFFIX)) for s in dm.find_seals()]
     for store in stores:
         seal_file = dm.seal_path(store)
-        safe_fs.unlink(seal_file.with_name(seal_file.name + files.PENDING_SUFFIX), missing_ok=True)
+        safe_fs.unlink(seal_file.with_name(files.pending_name(seal_file.name)), missing_ok=True)
         if dm.is_sealed(store) and dm.read_seal(store) == cutover_id:
             safe_fs.unlink(seal_file, missing_ok=True)

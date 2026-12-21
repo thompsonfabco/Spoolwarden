@@ -1919,6 +1919,33 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/restore/never_wider.py": ROOTONLY + " (last-admin scratch dir)",
     "enterprise/store/restore/pg_dump_restore.py": ROOTONLY + " (pg_dump/pg_restore scratch and encrypted dump)",
     "enterprise/store/restore/steps.py": ROOTONLY + " (restore-pending marker and backup scratch)",
+    "cli/cmd_enterprise.py": NOFILE + " (shutil.which looks for systemctl)",
+    "enterprise/store/activation.py": ETC,
+    "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
+                                            "it opened",
+    "enterprise/store/conversion_freeze.py": "writes the root-only snapshot and the run file; reads the frozen sources "
+                                             "(units stopped, no open holder) by path, and its SQLite checkpoint "
+                                             "writes to the source database: a link swapped in after the listing is "
+                                             "followed (a file copy refuses one only as its last part)",
+    "enterprise/store/conversion_preflight.py": READ + " (sizes, free space and the spool-save records, the latter by path)",
+    "enterprise/store/conversion_recovery.py": "writes source folders through safe_fs; by path only the root-only "
+                                               "snapshot, report and run file, and read-only checks of the sources",
+    "enterprise/store/conversion_seals.py": "seals in source folders go through safe_fs; by path only the journal in "
+                                            "the root-only snapshot",
+    "enterprise/store/inventory_repo/provider.py": NOFILE + " (`.open` is the database connection)",
+    "import_adapters/core.py": READ + " (digests of regular files; read_bytes does not follow a link)",
+    "import_adapters/delivery.py": READ + " (immutable SQLite read of a regular file)",
+    "import_adapters/devices.py": READ + " (immutable SQLite read of a regular file)",
+    "import_adapters/events.py": READ + " (immutable SQLite read of a regular file)",
+    "import_adapters/payload.py": READ + " (artifact bytes)",
+    "inventory/import_rows.py": READ + " (immutable SQLite read of a regular file)",
+    "inventory/sqlite_repository.py": ("the native inventory database file: the service, the Hub's observations and the look at "
+                                       "its private copy"),
+    "readiness.py": NET,
+    "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
+                                               "by path only the root-only archive and its journal"),
+    "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",
+    "inventory/import_look.py": "the root-only snapshot, its private copy and the report beside it",
 }
 
 

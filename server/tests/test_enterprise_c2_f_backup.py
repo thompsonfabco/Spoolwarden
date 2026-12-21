@@ -193,6 +193,7 @@ def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, mo
 def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
+        "spoolwarden-archive-expire.service": "removes old conversion archives (root): reads no secret",
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
         "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "
@@ -598,7 +599,13 @@ ATTRIBUTES = {
                "load_bootstrap", "paths"},
     "conninfo": {"database_xml_path"},
     # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
-    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS"},
+    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS",
+                       # D517: these read the mode record (and, for database_authoritative, the settings files)
+                       # or look for a seal; they open no store and write nothing. So does in_database below.
+                       "ENTERPRISE_PG", "database_authoritative", "is_sealed", "read_mode", "windows",
+                       "SEAL_SUFFIX",       # a string: tells a seal from the files a sealed folder holds
+                       # reads the mode record, looks for database.xml and reads the settings; writes nothing
+                       "enterprise_auth_forced"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},

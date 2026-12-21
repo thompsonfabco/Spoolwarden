@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -19,6 +21,7 @@ from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_preflight, conversion_validate
 from spoolwarden.import_adapters import core
+from spoolwarden.inventory import import_look
 
 
 class Database:
@@ -30,6 +33,7 @@ class Database:
         self.imported: list[str] = []  # run ids imported
         self.findings: list = []       # what validation finds
         self.chosen: list[tuple] = []  # (table, key, keep) recorded
+        self.looked: list[str] = []    # run ids the independent look was asked for
         self.run = None                # the database's run row
 
     def probe(self, _database_xml):
@@ -51,6 +55,7 @@ def database(hub, monkeypatch) -> Database:
                         lambda owner, helper, run: db.imported.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "validate_frozen",
                         lambda owner, run: conversion_validate.Report(1, list(db.findings)))
+    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run, left_out_by=(): db.looked.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
                         db.chosen.append((table, key, keep)))
     monkeypatch.setattr(dm, "probe_database", db.probe)
@@ -103,6 +108,21 @@ def test_abandon_keeps_newer_files_and_restores_missing_and_damaged_ones(hub, da
     assert database.dropped == [run.run_id] and dm.read_mode().mode == dm.LEGACY_SPLIT
     assert units.running == {hostlayout.HUB_UNIT} and not freezer.run_file().exists()
     assert (run.source.state / "newer.xml").read_text() == "<a/>"      # something differs: the copies stay
+
+
+@posix_only
+def test_abandon_removes_the_copy_a_killed_look_left(hub, database, tmp_path):
+    """DB-READ-3 T07-2 point 16: the look's copy holds the snapshot's secrets; abandon removes it, even when the
+    snapshot itself is kept."""
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    copy = import_look.leftover(run.source.state.parent)
+    (copy / "state").mkdir(parents=True)
+    (copy / "state" / "token").write_text("secret")
+    (hub.state / "a.xml").write_text("<later/>")                          # the snapshot is kept
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert not copy.exists() and run.source.state.parent.exists() and str(copy) not in told
 
 
 @posix_only
@@ -220,7 +240,8 @@ def test_resume_leaves_recovery_and_imports_the_same_snapshot(hub, database, tmp
     dm.check_start()
     database.answer = dm.DB_NO_ROW
     recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
-    assert database.imported == [run.run_id] and dm.read_mode().mode == dm.MIGRATING and units.running == set()
+    assert database.imported == database.looked == [run.run_id]
+    assert dm.read_mode().mode == dm.MIGRATING and units.running == set()
 
 
 @posix_only
@@ -327,6 +348,87 @@ def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, t
 
 
 @posix_only
+@pytest.mark.parametrize("failure", [OSError(5, "read error"), RuntimeError("unexpected")])
+def test_a_source_that_cannot_be_checked_stays_and_the_abandon_can_be_repeated(hub, database, tmp_path, monkeypatch,
+                                                                               failure):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").write_text("<newer/>")
+
+    def fails(*_args):
+        raise failure
+
+    with monkeypatch.context() as patched:
+        patched.setattr(recovery, "_private_copy", fails)
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "not_checked" and "a.xml" in refused.value.message
+    assert (hub.state / "a.xml").read_text() == "<newer/>" and (run.source.state / "a.xml").read_text() == "<a/>"
+    assert freezer.run_file().exists()
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<newer/>" and not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_read_error_while_comparing_names_the_file_and_moving_it_away_goes_through(hub, database, tmp_path,
+                                                                                     monkeypatch):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    digest = hashlib.file_digest
+
+    def failing(handle, name):
+        if os.path.exists(hub.state / "a.xml") and os.fstat(handle.fileno()).st_ino == (hub.state / "a.xml").stat().st_ino:
+            raise OSError(5, "Input/output error")
+        return digest(handle, name)
+
+    monkeypatch.setattr(freezer.hashlib, "file_digest", failing)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "not_checked" and str(hub.state / "a.xml") in refused.value.message
+    assert "move the named file away" in refused.value.message
+    (hub.state / "a.xml").rename(tmp_path / "moved-away.xml")
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("name,damaged", [
+    ("encoding.xml", b'<?xml version="1.0" encoding="no-such"?><a/>'),
+    ("deep.json", b"[" * 100_000),
+    ("format.db", None),
+])
+def test_content_that_cannot_be_read_counts_as_damaged_and_is_put_back(tmp_path, name, damaged):
+    path = tmp_path / name
+    if damaged is None:     # a schema format number no SQLite reads
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE t (v)")
+        raw = bytearray(path.read_bytes())
+        raw[44:48] = (9).to_bytes(4, "big")
+        damaged = bytes(raw)
+    path.write_bytes(damaged)
+    assert recovery._readable(path, name.endswith(".db")) is False
+
+
+@posix_only
+def test_a_refused_abandon_names_what_it_had_restored(hub, database, tmp_path):
+    for name in ("a.xml", "z.xml"):
+        (hub.state / name).write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").unlink()                          # restored first, in name order
+    (hub.state / "z.xml").unlink()
+    (hub.state / "z.xml").symlink_to(tmp_path / "outside")
+    for _try in range(2):
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+        assert "state/a.xml" in refused.value.message
+    (hub.state / "z.xml").unlink()
+    assert "state/a.xml" in " ".join(recovery.abandon(run=units.run, is_active=units.active))
+
+
+@posix_only
 def test_after_the_mode_was_given_back_a_missing_source_is_listed_and_the_snapshot_kept(hub, database, tmp_path):
     (hub.state / "a.xml").write_text("<a/>")
     units = Units(hostlayout.HUB_UNIT)
@@ -361,3 +463,16 @@ def test_a_snapshot_of_a_real_tree_is_taken(tmp_path):
     assert (folder / "state" / "events" / "log.xml").read_text() == "<events/>"
     assert (folder / "inventory" / "items.db").exists() and not list(folder.rglob("*" + conversion_files.PENDING_SUFFIX))
     assert conversion_freeze.changed(folder, source) == []
+
+
+def test_the_walk_lists_files_and_leaves_pending_names(tmp_path):
+    from spoolwarden.enterprise.store import conversion_files, conversion_freeze
+    from spoolwarden.import_adapters import core
+
+    roots = [tmp_path / name for name in ("etc", "state", "web", "inventory")]
+    for root in roots:
+        root.mkdir()
+    (roots[1] / "reads.xml").write_text("<reads/>")
+    (roots[1] / ("half" + conversion_files.PENDING_SUFFIX)).write_text("x")
+    found = [name for name, _path, _info in conversion_freeze._walk(core.Source(*roots, tmp_path / "backups"))]
+    assert found == ["state/reads.xml"]
