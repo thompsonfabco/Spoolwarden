@@ -229,7 +229,7 @@ def test_the_ready_route_answers_503_listener_pending(bound_ready, monkeypatch):
 
     bound_ready.write_text(f"Environment={takeover.GENERATION_ENV}={GEN_NEW}\n", encoding="utf-8")
     monkeypatch.setattr(takeover, "reported_generation", lambda: GEN_OLD)
-    monkeypatch.setattr(config, "load", config.load_bootstrap)    # the app is built here without a database
+    # no database here, and none may be needed: the Hub starts and says why it is not ready
     response = TestClient(api.create_app(sm=object())).get("/api/ready", follow_redirects=False)
     assert response.status_code == 503 and response.json()["reason"] == "listener_pending"
     assert response.headers["cache-control"] == "no-store"
