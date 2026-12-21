@@ -1,5 +1,6 @@
-"""AT07-8 (plan DB-01-T07 5.2): a first Enterprise enable with no user data activates in the same apply, and the
-rest of the plan is filtered again; a Hub with data stays LEGACY_SPLIT with the conversion offered."""
+"""AT07-8 (plan DB-01-T07 5.2): a first Enterprise enable with no user data activates in the same apply, the rest of
+the plan is filtered again and the run is finished once the lock is free; a Hub with data stays LEGACY_SPLIT with the
+conversion offered. The conversion's entry points are faked: their own tests are T06's and T07-2's."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,47 +9,74 @@ from types import SimpleNamespace
 import pytest
 
 from fakes.hub_settings import NATIVE
-from spoolwarden import apply, config, datastore_mode as dm, modules
+from spoolwarden import apply, config, datastore_mode as dm, inventory_api_clients, modules
+from spoolwarden import moonraker_takeover as takeover
 from spoolwarden.apply import executor, systemd_units
-from spoolwarden.apply.plan import Action
-from spoolwarden.enterprise.store import activation_archive, conversion_preflight, conversion_recovery
+from spoolwarden.apply.plan import LISTENER_SOURCE, Action
+from spoolwarden.enterprise.store import (activation_archive, conversion_freeze, conversion_preflight,
+                                          conversion_recovery)
 from spoolwarden.import_adapters import core
 
 INSTALL_SH = Path(__file__).resolve().parents[2] / "install" / "install.sh"  # the installer whose --restore sets the flag
-LOCK = object()  # stands for the transition lock the apply holds
+FILE_LISTENER = Action("enable", takeover.UNIT)  # a listener start planned from the local client file
+DB_INSTALL = [Action("install_unit", takeover.UNIT)]  # the listener install the database's client list gives
+DB_START = [Action("enable", takeover.UNIT), Action("wait_http", "listener-ready")]  # and its start
 
 # A first-enable plan cut down to the actions that matter here, in plan order.
 PLAN = [Action("datastore_record"), Action("native_init", "/inventory.db"), Action("enterprise_db", "on"),
         Action("datastore_recompute"), Action("daemon_reload"), Action("datastore_check_enable"),
         Action("datastore_activate_fresh"), Action("enable", "spoolwarden-inventory.service"),
-        Action("ensure_fields"), Action("enable", "filament-kit.service")]
+        Action("retire_spoolman", "spoolman.service"), FILE_LISTENER, Action("ensure_fields"),
+        Action("enable", "filament-kit.service")]
+
+
+class _Lock:
+    """The transition lock the apply holds; says when it is released."""
+
+    def __init__(self, calls: list):
+        self.calls = calls      # the shared record of calls, in order
+
+    def release(self) -> None:
+        self.calls.append("release")
 
 
 class _Hub:
-    """The mode record, the census and the conversion's two entry points, faked."""
+    """The mode record, the census, the run file and the conversion's entry points, faked."""
 
-    def __init__(self, monkeypatch, *, mode: str = dm.HOME, reason: str = "", empty: bool = True,
-                 was_off: bool = True):
+    def __init__(self, monkeypatch, tmp_path, *, mode: str = dm.HOME, reason: str = "", empty: bool = True,
+                 was_off: bool = True, clients: bool = False):
         self.mode, self.reason = mode, reason   # what the record says, and why (record_missing on a first install)
         self.empty = empty                      # what the census answers
-        self.ran: list[str] = []                # the action kinds run, in order
-        self.calls: list[tuple] = []            # the conversion entry points called, with the lock they got
-        self.fail_at: str | None = None         # the entry point that raises, and the mode it leaves
-        self.fail_mode = dm.LEGACY_SPLIT        # the mode the record is left in when an entry point fails
+        self.ran: list[Action] = []             # the actions run, in order
+        self.calls: list = []                   # entry points called with the lock they got, and the lock's release
+        self.fail_at: str | None = None         # the entry point that raises
+        self.fail_mode = dm.LEGACY_SPLIT        # the mode the record is left in when `start` fails
+        self.run_file = tmp_path / "migration-run.xml"  # the fake run file: there while a run is unfinished
+        self.lock = _Lock(self.calls)           # the lock the apply takes
         monkeypatch.setattr(systemd_units, "_no_systemd", lambda: False)
         monkeypatch.setattr(dm, "windows", lambda: False)
         monkeypatch.setattr(dm, "read_mode", lambda path=None: SimpleNamespace(mode=self.mode, reason=self.reason))
-        monkeypatch.setattr(executor, "_step", self._step)
-        monkeypatch.setattr(executor, "_enterprise_db", lambda ex, arg, **kw: self.ran.append("enterprise_db"))
+        monkeypatch.setattr(executor, "_apply_lock", lambda ex, actions: self.lock)
+        monkeypatch.setattr(executor, "_step", lambda ex, a: self._step(a))
+        monkeypatch.setattr(executor, "_enterprise_db", lambda ex, arg, **kw: self.ran.append(Action("enterprise_db")))
         monkeypatch.setattr(executor, "_enterprise_db_was_off", lambda ex: was_off)
         monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: "live"))
         monkeypatch.setattr(conversion_preflight, "read_sources",
                             lambda source: (False, (), ()) if self.empty else (True, (), ()))
+        monkeypatch.setattr(conversion_freeze, "run_file", lambda record=None: self.run_file)
         monkeypatch.setattr(conversion_recovery, "start", self._start)
+        monkeypatch.setattr(activation_archive, "archive_sources", self._archive)
         monkeypatch.setattr(activation_archive, "finish", self._finish)
+        monkeypatch.setattr(config, "load", lambda: {})
+        monkeypatch.setattr(inventory_api_clients, "load", lambda: "database list")
+        monkeypatch.setattr(takeover, "listener_actions",
+                            lambda cfg, listed: (DB_INSTALL, DB_START) if clients else ([], []))
 
-    def _step(self, ex, a):
-        self.ran.append(a.kind)
+    def kinds(self) -> list[str]:
+        return [a.kind for a in self.ran]
+
+    def _step(self, a: Action) -> None:
+        self.ran.append(a)
         if a.kind == "datastore_record" and self.reason == "record_missing":
             self.mode, self.reason = dm.HOME, ""
         if a.kind == "datastore_recompute" and self.mode == dm.HOME:
@@ -58,38 +86,67 @@ class _Hub:
         self.calls.append(("start", live, lock))
         if self.fail_at == "start":
             self.mode = self.fail_mode
-            raise RuntimeError("stopped")
+            raise conversion_freeze.FreezeRefused("database", "stopped")
+        self.run_file.write_text("run", encoding="utf-8")
         self.mode = dm.ENTERPRISE_PG
 
-    def _finish(self, live=None, *, lock=None, start=True):
-        self.calls.append(("finish", live, lock, start))
-        if self.fail_at == "finish":
-            raise RuntimeError("archive stopped")
+    def _archive(self, lock, live=None):
+        self.calls.append(("archive", live, lock))
+        if self.fail_at == "archive":
+            raise conversion_freeze.FreezeRefused("archive", "archive stopped")
         return ["archived"]
+
+    def _finish(self, live=None):
+        self.calls.append("finish")
+        if self.fail_at == "finish":
+            raise conversion_freeze.FreezeRefused("ready", "the Hub is on PostgreSQL but it is not ready")
+        self.run_file.unlink()
+        return ["finished"]
 
 
 def _run(tmp_path, plan=PLAN):
-    ex = systemd_units._Exec(lambda cmd: None, tmp_path, tmp_path)
-    executor._execute(ex, list(plan), None, LOCK)
+    executor.execute(list(plan), run=lambda cmd: None, resources=tmp_path, root=tmp_path)
 
 
-def test_empty_first_enable_activates_and_refilters_the_rest(tmp_path, monkeypatch, capsys):
-    hub = _Hub(monkeypatch, mode=dm.RECOVERY_REQUIRED, reason="record_missing")
+def test_empty_first_enable_activates_refilters_and_finishes_after_the_lock(tmp_path, monkeypatch, capsys):
+    hub = _Hub(monkeypatch, tmp_path, mode=dm.RECOVERY_REQUIRED, reason="record_missing")
     _run(tmp_path)
-    assert hub.mode == dm.ENTERPRISE_PG
-    assert hub.calls == [("start", "live", LOCK), ("finish", "live", LOCK, False)]  # the held lock, no unit start
-    # native_init ran before the activation (it created the empty store the activation archived); ensure_fields,
-    # skipped in ENTERPRISE_PG, no longer runs after it, while unit starts stay
-    assert hub.ran == ["datastore_record", "native_init", "enterprise_db", "datastore_recompute", "daemon_reload",
-                       "datastore_check_enable", "enable", "enable"]
-    assert "archived" in capsys.readouterr().out
+    assert hub.mode == dm.ENTERPRISE_PG and not hub.run_file.exists()
+    # the held lock for the conversion and the archive; finish only once it is released
+    assert hub.calls == [("start", "live", hub.lock), ("archive", "live", hub.lock), "release", "finish"]
+    # native_init ran before the activation (it made the empty store that was archived); ensure_fields and the
+    # listener start planned from the local file do not run after it; no client list: the listener is switched off
+    assert hub.kinds() == ["datastore_record", "native_init", "enterprise_db", "datastore_recompute", "daemon_reload",
+                           "datastore_check_enable", "listener_source", "disable", "remove_file", "enable",
+                           "retire_spoolman", "enable"]
+    assert FILE_LISTENER not in hub.ran[6:]
+    out = capsys.readouterr().out
+    assert "archived" in out and "finished" in out
+
+
+def test_the_listener_is_planned_again_from_the_database(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path, clients=True)
+    _run(tmp_path)
+    after = hub.ran[hub.kinds().index("datastore_check_enable") + 1:]
+    assert after[:3] == [LISTENER_SOURCE, *DB_INSTALL, Action("daemon_reload")]
+    at = [a.kind for a in after].index("retire_spoolman")
+    assert after[at + 1:at + 3] == DB_START         # started after the native inventory, before the Hub
+    assert after.count(FILE_LISTENER) == 1          # the database's start, not the file's as well
+
+
+def test_an_unreadable_client_list_stops_the_apply(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path)
+    monkeypatch.setattr(inventory_api_clients, "load", lambda: (_ for _ in ()).throw(OSError("down")))
+    with pytest.raises(systemd_units.ApplyError, match="client list"):
+        _run(tmp_path)
+    assert "finish" not in hub.calls and hub.run_file.exists()      # a later apply or --resume finishes it
 
 
 def test_populated_enable_stays_split_with_the_conversion_offered(tmp_path, monkeypatch, capsys):
-    hub = _Hub(monkeypatch, empty=False)
+    hub = _Hub(monkeypatch, tmp_path, empty=False)
     _run(tmp_path)
-    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == []
-    assert "ensure_fields" in hub.ran
+    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == ["release"]
+    assert "ensure_fields" in hub.kinds() and FILE_LISTENER in hub.ran
     assert executor.CONVERT_ACTION in capsys.readouterr().out
 
 
@@ -116,30 +173,44 @@ def test_the_census_counts_an_unreadable_adapter_as_data(monkeypatch):
 
 
 def test_an_unreadable_census_keeps_the_hub_split(tmp_path, monkeypatch):
-    hub = _Hub(monkeypatch)
+    hub = _Hub(monkeypatch, tmp_path)
     monkeypatch.setattr(conversion_preflight, "read_sources", lambda source: (_ for _ in ()).throw(OSError("x")))
     _run(tmp_path)
-    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == []
+    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == ["release"]
 
 
 @pytest.mark.parametrize("case", ["split_before", "database_on_before", "enterprise_pg"])
 def test_a_later_apply_does_nothing(tmp_path, monkeypatch, case):
     if case == "split_before":           # an existing LEGACY_SPLIT Hub, even with Enterprise off and on again
-        hub = _Hub(monkeypatch, mode=dm.LEGACY_SPLIT)
+        hub = _Hub(monkeypatch, tmp_path, mode=dm.LEGACY_SPLIT)
     elif case == "database_on_before":   # the database drop-ins were there: this apply did not turn it on
-        hub = _Hub(monkeypatch, was_off=False)
-    else:
-        hub = _Hub(monkeypatch, mode=dm.ENTERPRISE_PG)
+        hub = _Hub(monkeypatch, tmp_path, was_off=False)
+    else:                                # converted already, nothing unfinished
+        hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
     _run(tmp_path)
-    assert hub.calls == []
+    assert hub.calls == ["release"]
     assert hub.mode == (dm.ENTERPRISE_PG if case == "enterprise_pg" else dm.LEGACY_SPLIT)
 
 
+def test_a_later_apply_finishes_an_unfinished_activation(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
+    hub.run_file.write_text("run", encoding="utf-8")
+    _run(tmp_path)
+    assert hub.calls == ["release", "finish"] and not hub.run_file.exists()
+
+
+def test_a_migrating_run_is_left_to_the_conversion_tool(tmp_path, monkeypatch):
+    hub = _Hub(monkeypatch, tmp_path, mode=dm.LEGACY_SPLIT)
+    hub.run_file.write_text("run", encoding="utf-8")
+    _run(tmp_path)
+    assert hub.calls == ["release"] and hub.run_file.exists()
+
+
 def test_the_restore_flag_omits_the_activation(tmp_path, monkeypatch, capsys):
-    hub = _Hub(monkeypatch)
+    hub = _Hub(monkeypatch, tmp_path)
     monkeypatch.setenv(executor.NO_FRESH_ACTIVATION, "1")
     _run(tmp_path)
-    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == []
+    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == ["release"]
     assert "restored" in capsys.readouterr().out
 
 
@@ -150,36 +221,39 @@ def test_install_restore_sets_the_flag():
     assert executor.NO_FRESH_ACTIVATION not in text[text.index('argv = [cli, "restore"'):text.index("PY_OWNER\n")]
 
 
-def test_entry_points_that_take_the_lock_themselves_are_not_called(tmp_path, monkeypatch, capsys):
-    hub = _Hub(monkeypatch)
-    monkeypatch.setattr(conversion_recovery, "start", lambda live, *, accept, **conversion: hub.calls.append("start"))
+def test_a_failure_before_the_freeze_leaves_the_split_hub(tmp_path, monkeypatch, capsys):
+    hub = _Hub(monkeypatch, tmp_path)
+    hub.fail_at = "start"
     _run(tmp_path)
-    assert hub.mode == dm.LEGACY_SPLIT and hub.calls == []
+    assert hub.mode == dm.LEGACY_SPLIT and "ensure_fields" in hub.kinds()
     assert executor.CONVERT_ACTION in capsys.readouterr().out
 
 
-def test_a_failure_before_the_freeze_leaves_the_split_hub(tmp_path, monkeypatch):
-    hub = _Hub(monkeypatch)
-    hub.fail_at = "start"
-    _run(tmp_path)
-    assert hub.mode == dm.LEGACY_SPLIT and "ensure_fields" in hub.ran
-
-
-@pytest.mark.parametrize("fail_at,mode", [("start", dm.MIGRATING), ("finish", dm.ENTERPRISE_PG)])
+@pytest.mark.parametrize("fail_at,mode", [("start", dm.MIGRATING), ("archive", dm.ENTERPRISE_PG)])
 def test_a_failure_past_the_freeze_stops_the_apply(tmp_path, monkeypatch, fail_at, mode):
-    hub = _Hub(monkeypatch)
+    hub = _Hub(monkeypatch, tmp_path)
     hub.fail_at, hub.fail_mode = fail_at, mode
     with pytest.raises(systemd_units.ApplyError, match="datastore show"):
         _run(tmp_path)
-    assert "enable" not in hub.ran       # no unit is started after a stopped activation
+    assert "enable" not in hub.kinds()      # no unit is started after a stopped activation
+    assert "finish" not in hub.calls
+
+
+def test_a_hub_not_ready_after_the_activation_names_resume(tmp_path, monkeypatch, capsys):
+    hub = _Hub(monkeypatch, tmp_path)
+    hub.fail_at = "finish"
+    with pytest.raises(systemd_units.ApplyError, match="--resume"):
+        _run(tmp_path)
+    assert hub.mode == dm.ENTERPRISE_PG and hub.run_file.exists()      # what --resume or a later apply finishes
+    assert "FAIL datastore_activate_fresh" in capsys.readouterr().out
 
 
 def test_dry_run_and_a_missing_lock_activate_nothing(tmp_path, monkeypatch):
-    hub = _Hub(monkeypatch)
+    hub = _Hub(monkeypatch, tmp_path)
     ex = systemd_units._Exec(lambda cmd: None, tmp_path, tmp_path)
     assert executor._datastore_activate_fresh(ex, None, True) is False
     ex.dry = True
-    assert executor._datastore_activate_fresh(ex, LOCK, True) is False
+    assert executor._datastore_activate_fresh(ex, hub.lock, True) is False
     assert hub.calls == []
 
 
