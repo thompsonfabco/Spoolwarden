@@ -141,7 +141,7 @@ def cmd_not_sent(seen: bool) -> int:
         return output.FAILED
     except Exception as exc:    # Unreachable, or a database this user may not open: the count is unknown
         reason = str(getattr(exc, "reason", "") or type(exc).__name__)
-        output.error(catalogue_text("check_not_sent_unknown", "The Hub could not count the inventory changes it did not send after the restore ({reason})", reason=reason),
+        output.error(catalogue_text("check_not_sent_unknown", "The Hub could not count the unconfirmed inventory changes from before the restore ({reason})", reason=reason),
                      "run it with sudo when the Hub's database answers.", cmd=f"sudo spoolwarden inventory not-sent{' seen' if seen else ''}")
         return output.FAILED
     if seen and count:
@@ -152,7 +152,7 @@ def cmd_not_sent(seen: bool) -> int:
     elif seen:
         output.result(catalogue_text("check_not_sent_marked", "Marked as seen. They stay in the Hub's records."))
     else:
-        output.out(catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not sent to the restored inventory", count=str(count)))
+        output.out(catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not confirmed and are not sent again", count=str(count)))
         output.out("Mark them as seen with: sudo spoolwarden inventory not-sent seen")
     return 0
 

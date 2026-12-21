@@ -28,6 +28,13 @@ def _record(rid: str = RID):
     return folder
 
 
+def _stored(rid: str = RID) -> None:
+    """`_record` and, in the database, the record's row: share state is written only for a record that exists."""
+    _record(rid)
+    with moved_store.transaction("S15") as tx:
+        intake_history._repo().publish(tx, {"id": rid, "version": 0}, [], 0.0)
+
+
 def _rows(rid: str) -> list[tuple]:
     with moved_store.read() as tx:
         tx.cur.execute("SELECT entries, failed_reason, failed_at FROM delivery.share_state WHERE record_id = %s", [rid])
@@ -58,7 +65,7 @@ def test_home_keeps_the_file_and_never_opens_the_database(monkeypatch):
 
 
 def test_pg_state_survives_a_restart_and_no_file_is_written(moved_pg):
-    _record()
+    _stored()
     share_queue._write(RID, {"entries": {RID: "e1", RID + ".1": None}, "failed": None})
     restarted = importlib.reload(share_queue)
     assert restarted.state(RID) == {"state": "waiting", "reason": None, "entries": 2}
@@ -67,7 +74,7 @@ def test_pg_state_survives_a_restart_and_no_file_is_written(moved_pg):
 
 
 def test_pg_a_retry_keeps_one_row_and_cuts_the_reason(moved_pg):
-    _record()
+    _stored()
     st = share_queue._read(RID)
     for _ in range(3):
         share_queue._fail(RID, st, "x" * 500, share_queue._snapshot(st))
@@ -78,7 +85,7 @@ def test_pg_a_retry_keeps_one_row_and_cuts_the_reason(moved_pg):
 
 
 def test_pg_a_write_keeps_what_another_process_added_meanwhile(moved_pg):
-    _record()
+    _stored()
     share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
     base = share_queue._read(RID)
     mine = share_queue._snapshot(base)
@@ -89,8 +96,8 @@ def test_pg_a_write_keeps_what_another_process_added_meanwhile(moved_pg):
 
 
 def test_pg_both_empty_removes_the_row_and_forget_takes_only_the_named_records(moved_pg):
-    _record()
-    _record(OTHER)
+    _stored()
+    _stored(OTHER)
     share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
     share_queue._write(RID, {"entries": {}, "failed": None}, share_queue._read(RID))
     assert _rows(RID) == []
@@ -114,6 +121,7 @@ def test_pg_an_unreachable_database_is_never_nothing_queued(moved_unreachable):
 
 
 def test_forget_without_the_records_folder_keeps_every_other_row(moved_pg, tmp_path, monkeypatch):
+    _stored()
     share_queue._write(RID, {"entries": {RID: "e1"}, "failed": None})
     monkeypatch.setattr(intake_history, "_root", lambda: tmp_path / "not-mounted")    # not seen is not deleted
     assert share_queue.forget([]) == 0

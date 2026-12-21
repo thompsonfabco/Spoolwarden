@@ -255,7 +255,7 @@ def _handle(req) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    logging_cfg.configure(config.load())
+    logging_cfg.configure(config.load_bootstrap())
     bootstrap_core_providers()
     if len(argv) == 2 and argv[0] == "job-run":
         return job_run(argv[1])

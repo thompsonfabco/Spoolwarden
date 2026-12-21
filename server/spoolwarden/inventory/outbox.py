@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from urllib.parse import urlencode
 
 from .. import demo, moved_store
@@ -15,6 +16,7 @@ PRODUCER = "hub"                        # the producer name of the Hub's own req
 _REFUSALS = (400, 403, 404, 405, 409, 413, 415, 422)    # answers that prove nothing was written
 _KEY = re.compile(r"[!-~]{1,200}")      # a key that can be sent in a header as it is
 _GONE = 410                             # done before; the answer is no longer kept
+_AGAIN = 60.0                           # seconds before the start's look at kept requests is tried again
 log = logging.getLogger(__name__)       # the outbox's logger
 
 
@@ -123,21 +125,25 @@ def mark_seen() -> None:
             outbox.mark_seen(tx.cur)
 
 
-def at_start(cfg: dict) -> None:
-    """At the Hub's start: set aside what was kept for another inventory, then send what has no answer. A database or
-    service that is away leaves everything as it is, for the next start."""
-    try:
-        if cfg.get("inventory_backend") != "native" or not moved_store.in_database("I01"):
-            return
-        from ..enterprise.store.inventory_repo import outbox
-        from ..inventory_identity import authority_id
+def at_start(cfg: dict, *, pause=time.sleep) -> None:
+    """From the Hub's start: set aside what was kept for another inventory, then send what has no answer. Tried again
+    while the database or the service is away, until nothing is left to send. It runs on a thread of its own."""
+    while True:
+        try:
+            if cfg.get("inventory_backend") != "native" or not moved_store.in_database("I01"):
+                return
+            from ..enterprise.store.inventory_repo import outbox
+            from ..inventory_identity import authority_id
 
-        current = authority_id(cfg)
-        with moved_store.write() as tx:
-            outbox.set_aside(tx.cur, current)
-        resend_pending(current)
-    except Exception as exc:    # the Hub starts whatever this finds
-        log.warning("kept inventory requests were not looked at (%s)", type(exc).__name__)
+            current = authority_id(cfg)
+            with moved_store.write() as tx:
+                outbox.set_aside(tx.cur, current)
+            resend_pending(current)
+            if not _queue(current):
+                return
+        except Exception as exc:    # the Hub runs whatever this finds
+            log.warning("kept inventory requests were not looked at (%s)", type(exc).__name__)
+        pause(_AGAIN)
 
 
 def resend_pending(dataset_id: str) -> int:

@@ -472,6 +472,8 @@ def _after_save(operation, fn, *args):
         fn(*args)
     except datastore_mode.DatastoreRefused as exc:
         log.warning("intake history: saved but %s refused (%s). %s", operation, exc.reason, exc.action)
+    except moved_store.Unreachable as exc:
+        log.warning("intake history: saved but %s failed: %s", operation, exc)
 
 
 def _share(rid: str) -> None:

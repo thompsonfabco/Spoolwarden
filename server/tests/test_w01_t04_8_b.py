@@ -109,3 +109,23 @@ def test_an_unreachable_database_is_never_an_empty_store(moved_unreachable, call
 def test_an_unreachable_database_blocks_a_rename_like_an_unreadable_intent(moved_unreachable):
     with pytest.raises(registry.RenameBlocked):
         registry.require_no_slot_rename()
+
+
+def test_the_start_up_check_is_tried_again_until_the_database_answers(monkeypatch):
+    answers = [moved_store.Unreachable("no database", reason="test"), moved_store.Unreachable("no database", reason="test")]
+
+    def serials():
+        if answers:
+            raise answers.pop()
+        return [SERIAL]
+
+    restored = []
+    monkeypatch.setattr(snapshot, "pending_serials", serials)
+    monkeypatch.setattr(mapping, "RECOVER_RETRY", 0.01)
+    mapper = mapping.Mapper(None)
+    monkeypatch.setattr(mapper, "_recover", lambda serial, wait: restored.append(serial))
+    mapper.recover_pending()
+    mapper._threads[0].join(5)
+    for thread in list(mapper._threads):
+        thread.join(5)
+    assert restored == [SERIAL] and not answers
