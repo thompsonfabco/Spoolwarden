@@ -14,9 +14,9 @@ from . import datastore_mode, demo
 
 
 def __getattr__(name: str) -> Any:
-    if name == "Unreachable":     # loaded on first use: this module is imported below the enterprise package
-        from .enterprise.store.errors import Unreachable
-        return Unreachable
+    if name in ("StoreError", "Unreachable"):   # loaded on first use: this module is imported below the enterprise package
+        from .enterprise.store import errors
+        return getattr(errors, name)
     raise AttributeError(name)
 
 

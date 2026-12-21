@@ -31,6 +31,7 @@ from .. import (
     library,
     locations_cli,
     modules,
+    moved_store,
     output,
     pairing,
     safe_fs,
@@ -39,6 +40,7 @@ from .. import (
 from ..core.plugins import discover_plugins
 from ..spoolman import Spoolman, SpoolmanError
 from ..station_client import StationClient, StationUnreachable
+from ..station.page import catalogue_text
 from . import (
     cmd_backup,
     cmd_certs,
@@ -472,6 +474,15 @@ def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
     return output.FAILED
 
 
+def _database_unreachable() -> int:
+    """A command needed something the Hub keeps in its database, and the database does not answer (D465)."""
+    message = catalogue_text("cli_database_unreachable", "database unreachable: what the Hub keeps in it was not read")
+    fix = catalogue_text("cli_database_unreachable_fix", "start PostgreSQL, then run the command again")
+    output.error(message, fix)
+    output.emit({"ok": False, "error": message, "fix": fix})
+    return output.FAILED
+
+
 def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:
     """Spoolwarden CLI entry point."""
     import sys
@@ -508,6 +519,8 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
         except KeyboardInterrupt:
             output.out("Stopped.")
             return output.INTERRUPTED
+        except moved_store.Unreachable:     # last: the name is looked up only when nothing above matched
+            return _database_unreachable()
 
     with output.children_to_stderr():
         follow = args[:1] == ["events"] and "--follow" in args

@@ -228,12 +228,12 @@ def _history_hint() -> str:
 
 
 def _history_use() -> dict:
-    from .. import datastore_mode, intake_history
+    from .. import datastore_mode, intake_history, moved_store
 
     try:
         d = intake_history.list_records(False)
         return {"count": d["count"], "photo_bytes": d["photo_bytes"]}
-    except datastore_mode.DatastoreRefused:
-        raise
+    except (datastore_mode.DatastoreRefused, moved_store.Unreachable):
+        raise                   # never a count of 0 for a database that does not answer
     except Exception:  # noqa: BLE001
         return {"count": 0, "photo_bytes": 0}

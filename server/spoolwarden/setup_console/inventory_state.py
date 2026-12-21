@@ -12,7 +12,7 @@ import stat
 import logging
 from pathlib import Path
 
-from .. import config, demo, inventory_backends, inventory_migration, moonraker_takeover, safe_fs
+from .. import config, demo, inventory_backends, inventory_migration, moonraker_takeover, moved_store, safe_fs
 
 log = logging.getLogger("spoolwarden.inventory_state")   # this module's log: a part that cannot be read is logged, never raised
 
@@ -56,6 +56,8 @@ def report_dict() -> dict | None:
         data = _plain(r.to_dict())
         data["printers_pending"] = printers_pending(r)      # the listener as it is now, not as the cutover recorded it
         return data
+    except moved_store.Unreachable:
+        raise                   # not "there is no report"
     except Exception as e:      # noqa: BLE001 - a report that cannot be shown is no report
         log.warning("import report not shown: %s", e)
         return None

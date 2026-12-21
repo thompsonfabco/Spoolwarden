@@ -430,7 +430,10 @@ def _revoke_old_slot_token(web_uid: int) -> None:
     The file itself, the owner's, is left alone."""
     try:
         svc = _settings().get("slot_service")
-    except (OSError, ValueError):
+        if svc is None and config._in_database():       # a database key: gone from the files after a save there
+            svc = config.load_raw().get("slot_service")
+    except (OSError, ValueError) as e:
+        log.warning("the old slot service token's read right was not checked (%s)", type(e).__name__)
         return
     token = svc.get("token_file") if isinstance(svc, dict) else None
     if not isinstance(token, str) or not token.strip():
