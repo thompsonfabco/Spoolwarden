@@ -51,11 +51,15 @@ class Inert:
     held: list[tuple[str, str]]                 # payload blobs the database cannot give whole: (digest, reason)
     rules: list[str]                            # addresses of the webhook rules that were on
     subscriptions: list[tuple[str, str, str]]   # revoked project subscriptions: (owner, name, address)
+    library: bool = False                       # the profile library fell back to the one this release ships
 
     def lines(self) -> list[str]:
         out = [f"Webhook rule switched off: {url}. Turn it on again where webhooks are set up." for url in self.rules]
         out += [f"Project webhook subscription of {owner} revoked: {name or 'unnamed'}, {url}. Nothing is sent until "
                 "it is added again with this address." for owner, name, url in self.subscriptions]
+        if self.library:
+            out.append("The downloaded profile library is not in a backup: the one shipped with this release is in use. "
+                       "Fetch the library again.")
         return out
 
 
@@ -79,4 +83,8 @@ def make_inert(conn, artifacts_dir: Path) -> Inert:
                     "lease_until = NULL, last_error = 'not sent: restored from a backup' WHERE status = ANY(%s)",
                     (list(_PM_UNSENT),))
         held = artifact_snapshot.reconcile_restored_blobs(cur, artifacts_dir)
-    return Inert(held, rules, [(owner, name, url) for _id, owner, name, url in subscriptions])
+        # a dump holds no library versions: a pointer to one that is not there makes the whole library unreadable
+        cur.execute("DELETE FROM profiles.library_control WHERE name IN ('current', 'previous') AND NOT EXISTS "
+                    "(SELECT 1 FROM profiles.library_version v WHERE v.dir = body->>'dir')")
+        library = cur.rowcount > 0
+    return Inert(held, rules, [(owner, name, url) for _id, owner, name, url in subscriptions], library)
