@@ -722,6 +722,8 @@ if [ "$PURGE" -eq 1 ]; then
     # the local label reader's data, under its current and its old name
     rm -rf /var/lib/spoolwarden-vision /var/lib/filament-kit-vision
     rm -rf /var/lib/spoolwarden-inventory
+    # a conversion's copies of the sources, database dump and secrets: a stopped run's snapshot and what abandon kept
+    rm -rf /var/lib/spoolwarden-conversion
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
         rm -rf /var/lib/spoolman
     fi
@@ -763,6 +765,9 @@ else
     echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN /var/backups/filament-kit$KEPT_PG"
     if [ -d /var/lib/spoolwarden-inventory ]; then
         echo "Kept native inventory: /var/lib/spoolwarden-inventory"
+    fi
+    if [ -d /var/lib/spoolwarden-conversion ]; then
+        echo "Kept copies of a database conversion, which may hold secrets: /var/lib/spoolwarden-conversion"
     fi
     echo "Run again with --purge to delete them too."
 fi

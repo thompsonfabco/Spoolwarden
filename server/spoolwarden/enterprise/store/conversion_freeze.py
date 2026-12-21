@@ -441,6 +441,7 @@ class Conversion:
     phase: str = "freeze"               # what the run file says
     active: tuple[str, ...] = ()        # the units that ran before: what resume and abandon start again
     record: Path | None = None          # the mode record; None: the installed one
+    accepted: tuple[str, ...] = ()      # digests of the left-out records the owner was shown and accepted
 
     @property
     def siem_targets(self) -> tuple[str, ...]:
@@ -456,7 +457,7 @@ class Conversion:
         root = ET.Element("migration-run", version="1", run_id=self.run_id, cutover_id=self.cutover_id,
                           earlier_mode=self.earlier, phase=phase, hashes_complete=str(int(self.hashes_complete)),
                           snapshot=str(self.source.state.parent), units=" ".join(self.active),
-                          siem_targets=" ".join(self.siem_targets))
+                          siem_targets=" ".join(self.siem_targets), accepted=" ".join(self.accepted))
         path = run_file(self.record)
         pending = path.with_name(path.name + ".tmp")
         with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
@@ -485,7 +486,8 @@ def load_run(record: Path | None = None) -> Conversion | None:
         source = replace(snapshot_source(folder), siem_targets=tuple(root.attrib["siem_targets"].split()))
         return Conversion(run_id, root.attrib["cutover_id"], root.attrib["earlier_mode"], source,
                           hashes_complete=root.attrib["hashes_complete"] == "1", phase=root.attrib["phase"],
-                          active=tuple(root.attrib["units"].split()), record=record)
+                          active=tuple(root.attrib["units"].split()), record=record,
+                          accepted=tuple(root.attrib.get("accepted", "").split()))
     except (OSError, ET.ParseError, KeyError, ValueError) as exc:
         raise FreezeRefused("run_file", f"the run file {path} cannot be read ({type(exc).__name__}): move it away, "
                             "then `sudo systemctl restart spoolwarden-datastore-check` gives the earlier mode back") from exc
