@@ -5,7 +5,7 @@ misreads passes it. This look asks the same questions twice through the program'
 and the inventory service answer with: once of the file stores, as LEGACY_SPLIT reads them, and once of the imported
 database, as ENTERPRISE_PG will read it. It never uses the adapters (inventory/import_rows.py, import_adapters/).
 
-It runs under the freeze, holding the transition lock, and reads only: the readers see a private linked copy of the
+It runs under the freeze, holding the transition lock, and reads only: the readers see a private copy of the
 snapshot (some of them take a lock file or move a JSON form to XML on the way), the snapshot is checked unchanged
 afterwards, and the database session is read only. A difference names the question, the record, the field and both
 values (a secret: only "differs"). A reader that fails, or a database that does not answer, is a failure (LookFailed),
@@ -18,18 +18,20 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hashlib
 import json
 import math
 import os
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import look_left_out as left_out, look_replay
+from .look_copy import copy_tree as _copy, fingerprint as _fingerprint
 
 FILES = "files"             # the side of the file stores (the snapshot)
 DATABASE = "database"       # the side of the imported database
@@ -41,7 +43,6 @@ VALUE_MAX = 200             # characters of one value in a report
 FLOAT_TOLERANCE = 1e-6      # two floats closer than this are equal (a time kept as microseconds)
 _ENV = {"etc": "SPOOLWARDEN_ETC", "state": "SPOOLWARDEN_STATE", "web": "SPOOLWARDEN_WEB_STATE",
         "backups": "SPOOLWARDEN_BACKUPS"}   # source folder -> the variable config.paths() finds it by
-_ROOTS = ("etc", "state", "web", "inventory", "backups")   # the folders of a snapshot (its Source), copied for the readers
 _SWAP = threading.Lock()    # one look at a time changes what the readers see
 
 
@@ -67,6 +68,7 @@ class Difference:
 class Report:
     asked: list[str]                                            # the questions asked, in order
     differences: list[Difference] = field(default_factory=list)  # every difference found
+    left_out: list[Difference] = field(default_factory=list)     # missing records an accepted refusal names
 
     @property
     def ok(self) -> bool:
@@ -131,61 +133,6 @@ def _program(mode: str, side: Side) -> Iterator[None]:
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
-
-
-def _copy(source: Any, tree: Path) -> Any:
-    """A linked copy of the snapshot's folders under `tree` (a file is copied where it cannot be linked)."""
-    tree.mkdir(mode=0o700)
-    copied = {}
-    for root in _ROOTS:
-        top = getattr(source, root)
-        if top is None:
-            copied[root] = None
-            continue
-        copied[root] = tree / root
-        if not top.is_dir():
-            continue
-        for folder, folders, files in os.walk(top):
-            here = Path(folder)
-            target = tree / root / here.relative_to(top)
-            target.mkdir(exist_ok=True)
-            info = here.stat()
-            os.chmod(target, info.st_mode & 0o7777)
-            if hasattr(os, "chown") and hasattr(os, "geteuid") and os.geteuid() == 0:
-                os.chown(target, info.st_uid, info.st_gid)
-            for name in files + [d for d in folders if (here / d).is_symlink()]:
-                path, made = here / name, target / name
-                if path.is_symlink():
-                    os.symlink(os.readlink(path), made)
-                elif path.is_file():
-                    try:
-                        os.link(path, made)
-                    except OSError:
-                        shutil.copy2(path, made)
-    return dataclasses.replace(source, **copied)
-
-
-def _fingerprint(source: Any) -> str:
-    """Name, kind, size, write time, file number and content digest of everything under the snapshot's folders."""
-    out = hashlib.sha256()
-    for root in _ROOTS:
-        top = getattr(source, root)
-        if top is None:
-            continue
-        for folder, folders, files in os.walk(top):
-            folders.sort()
-            for name in sorted(files + folders):
-                path = os.path.join(folder, name)
-                try:
-                    info = os.lstat(path)
-                    seen = f"{info.st_mode} {info.st_size} {info.st_mtime_ns} {info.st_ino}"
-                    if os.path.isfile(path) and not os.path.islink(path):
-                        with open(path, "rb") as handle:
-                            seen += " " + hashlib.file_digest(handle, "sha256").hexdigest()
-                except OSError:
-                    seen = "gone"
-                out.update(f"{path}\0{seen}\n".encode("utf-8", "surrogateescape"))
-    return out.hexdigest()
 
 
 # ---------------------------------------------------------------- the questions
@@ -253,11 +200,11 @@ def _inventory_settings(side: Side) -> dict:
 
 def _lines(side: Side) -> dict:
     from ..profiles import lines
-
     found = lines.load()
     out = {f"line {key}": _plain(line) for key, line in found.items()}
-    if found.invalid:
-        out["rows that do not load"] = _plain(found.invalid)
+    out.update((label, _plain(row)) for label, row in left_out.unloaded(found.invalid))
+    if side.kind == FILES:
+        left_out.note_lines(side.notes)     # each row by its position, and by its id when that stands once
     return out
 
 
@@ -300,6 +247,9 @@ def _printers(side: Side) -> dict:
     from ..bridge import registry
     found = registry.peek()
     side.notes.setdefault("printers", set()).update(found)
+    if side.kind == FILES:
+        for number, serial in enumerate(found, 1):
+            left_out.note(side.notes, f"printer {serial}", "S04", serial, left_out.position(number))
     return {f"printer {serial}": _plain(p) for serial, p in found.items()}
 
 
@@ -309,19 +259,35 @@ def _slot_maps(side: Side) -> dict:
     return {f"slot map {serial}": _plain(ams.load_map(serial)) for serial in sorted(side.notes.get("printers", ()))}
 
 
-_LISTS = ("devices.json", "pending.json", "spent.json", "station-requests.json")   # the pairing state lists compared
-_LIST_KEYS = {"devices.json": "id", "pending.json": "digest", "spent.json": "hash"}  # the field naming a list's record
+_LISTS = (("devices.json", "device", "C13"), ("station-requests.json", "station request", "C15"))  # the pairing
+#   state lists compared (file, the word naming one record, store code); the codes are not (see NOT_ASKED)
+
+
+_PAIRING_SECRETS = frozenset({"secret", "token", "hash", "token_hash", "digest", "code", "request_id"})  # fields of
+#   the pairing lists never shown: secrets, and the digests of tokens and codes (short codes are easy to guess back)
 
 
 def _pairings(side: Side) -> dict:
+    """Devices by their id; station requests by their id and state (a request and its revocation share the id). A
+    record without an id is named by its position."""
     from .. import pairing
 
     out = {}
-    for name in _LISTS:
-        key = _LIST_KEYS.get(name)
-        for n, item in enumerate(pairing._read(name)):
-            label = item.get(key) if key and isinstance(item, dict) else None
-            out[f"{name.removesuffix('.json')} {label if label is not None else n}"] = item
+    for name, kind, code in _LISTS:
+        items = pairing._read(name)
+        single = left_out.once(i.get("id") for i in items if isinstance(i, dict))  # review 8: only these name one
+        for number, item in enumerate(items, 1):
+            rid = item.get("id") if isinstance(item, dict) else None
+            if isinstance(rid, str) and rid:
+                label = f"{kind} {rid}" + (f" {item.get('state')}" if code == "C15" else "")
+            else:
+                label, rid = f"{kind} number {number}", None
+            if label in out:                        # the same id and state twice: the later ones by position
+                label = f"{kind} number {number}"
+            out[label] = item
+            if side.kind == FILES:
+                left_out.note(side.notes, label, code, rid if code != "C13" or rid in single else None,
+                              left_out.position(number))
     return out
 
 
@@ -380,9 +346,10 @@ QUESTIONS: tuple[Question, ...] = (     # in this order: printers before slot ma
     Question("preferences", _preferences),
     Question("printers", _printers, frozenset({"access_code", "api_key"})),
     Question("slot maps", _slot_maps),
-    Question("devices and pairings", _pairings, frozenset({"secret", "token"})),
+    Question("devices and pairings", _pairings, _PAIRING_SECRETS),
     Question("secrets", _secrets, all_secret=True),
     Question("events", _events),
+    Question("api replay", look_replay.replay),    # the inventory service's API reads, in process (look_replay)
 )
 
 NOT_ASKED = (   # what the look does not compare (the validation still compares their rows through the adapters)
@@ -395,6 +362,11 @@ NOT_ASKED = (   # what the look does not compare (the validation still compares 
     "intake stores (S10-S15), Klipper detection and maps (M26, M27), manual map offers (M04, M05, M07, M08)",
     "device hub, reader configs, endpoint pins, layouts (C12, C17-C21, C36), the follow queue (I18, I19)",
     "event contents beyond count and newest id: the validation compares every row and both chains",
+    "pending and spent pairing codes (C14, pending.xml, spent.xml): the import never carries them over by design "
+    "(a code lasts minutes; it is keyed with the master key): the owner issues a new one",
+    "Hub settings (config.xml): the activation stores them, after the look",
+    "the Hub's own /api routes: they answer the inventory through the inventory service, whose API reads are replayed; "
+    "the info answer's db_type differs by design",
 )
 
 
@@ -474,15 +446,21 @@ def compare(question: Question, source: dict, target: dict) -> list[Difference]:
     return out
 
 
+def leftover(folder: Path) -> Path:
+    """Where the look copies the snapshot in `folder` (the run's folder): a killed look leaves it, with the snapshot's
+    secrets; the next look and `--abandon` remove it."""
+    return folder.with_name(folder.name + "-look")
+
+
 def look(connection: Any, source: Any, *, run_id: str | None = None,
-         questions: tuple[Question, ...] = QUESTIONS, work: Path | None = None) -> Report:
+         questions: tuple[Question, ...] = QUESTIONS, work: Path | None = None, left_out_by: Iterable = ()) -> Report:
     """Ask every question of the file stores in `source` (the snapshot) and of the database on `connection` (the
     owner's, in autocommit), and compare. LookFailed when a question cannot be answered on either side. `work` is where
-    the readers' copy is made (removed again); by default beside the snapshot."""
+    the readers' copy is made (removed again); by default beside the snapshot. `left_out_by`: the refusals the owner
+    accepted (code, place); a record missing in the database that one of them names exactly is shown as left out."""
     from .. import datastore_mode as dm
 
-    folder = source.state.parent
-    tree = work or folder.with_name(folder.name + "-look")
+    tree = work or leftover(source.state.parent)
     shutil.rmtree(tree, ignore_errors=True)         # a copy an interrupted look left
     answers: dict[str, tuple[dict, dict]] = {}
     try:
@@ -504,36 +482,52 @@ def look(connection: Any, source: Any, *, run_id: str | None = None,
                 connection.execute("RESET default_transaction_read_only")
     finally:
         shutil.rmtree(tree, ignore_errors=True)
+    return judge(questions, answers, files.notes, left_out_by)
+
+
+def judge(questions: tuple[Question, ...], answers: dict[str, tuple[dict, dict]], notes: dict,
+          left_out_by: Iterable = ()) -> Report:
+    """The report of the answers (question -> (files, database)). A record missing in the database is left out, not a
+    difference, only when an accepted refusal names it exactly (`notes`: what the file side recorded)."""
+    keys = left_out.accepted(left_out_by)
     report = Report([q.name for q in questions])
     for q in questions:
-        report.differences += compare(q, *answers[q.name])
+        for difference in compare(q, *answers[q.name]):
+            agreed = (not difference.field and difference.target == NONE and difference.source != NONE
+                      and left_out.named(notes, difference.record, keys))
+            (report.left_out if agreed else report.differences).append(difference)
     return report
 
 
 def describe(report: Report) -> str:
     """The report as JSON: questions, differences, and what is not compared. No secret value is in it."""
     return json.dumps({"asked": report.asked, "differences": [vars(d) for d in report.differences],
-                       "not_asked": list(NOT_ASKED)}, indent=2, ensure_ascii=False)
+                       "left_out": [vars(d) for d in report.left_out], "not_asked": list(NOT_ASKED)},
+                      indent=2, ensure_ascii=False)
 
 
-def check_frozen(owner: Any, run: Any) -> None:
-    """The look for a frozen conversion run (conversion_recovery). A difference or a failure raises FreezeRefused and
-    the run stays frozen; the differences are saved beside the snapshot."""
+def check_frozen(owner: Any, run: Any, left_out_by: Iterable = ()) -> Report:
+    """The look for a frozen conversion run (conversion_recovery). `left_out_by`: the refusals of the run the owner
+    accepted. A difference or a failure raises FreezeRefused and the run stays frozen. The report is saved beside the
+    snapshot when it has a difference or a record left out."""
     from ..enterprise.store import conversion_freeze as freezer
 
     try:
-        report = look(owner, run.source, run_id=run.run_id)
+        report = look(owner, run.source, run_id=run.run_id, left_out_by=tuple(left_out_by))
     except LookFailed as exc:
         raise freezer.FreezeRefused("look_failed", f"the imported data could not be compared with the files ({exc}); "
                                     "nothing is final: fix the cause, then `--resume`, or `--abandon`") from exc
-    if report.ok:
-        return
+    if report.ok and not report.left_out:
+        return report
     path = run.source.state.parent / REPORT
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
         handle.write(describe(report))
+    if report.ok:
+        return report
     listed = "".join(f"\n  {d.question}: {d.record} {d.field}: files {d.source}, database {d.target}"
                      for d in report.differences[:SHOWN])
     more = len(report.differences) - SHOWN
+    agreed = f"\n{len(report.left_out)} records left out as the owner accepted." if report.left_out else ""
     raise freezer.FreezeRefused("look", f"the database does not answer as the files do, report {path}:{listed}"
-                                + (f"\n  and {more} more" if more > 0 else "")
+                                + (f"\n  and {more} more" if more > 0 else "") + agreed
                                 + "\nNothing is final: `sudo spoolwarden datastore migrate --abandon`.")

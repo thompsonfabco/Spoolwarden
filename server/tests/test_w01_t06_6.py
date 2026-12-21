@@ -53,7 +53,7 @@ def database(hub, monkeypatch) -> Database:
                         lambda owner, helper, run: db.imported.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "validate_frozen",
                         lambda owner, run: conversion_validate.Report(1, list(db.findings)))
-    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run: db.looked.append(run.run_id))
+    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run, left_out_by=(): db.looked.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
                         db.chosen.append((table, key, keep)))
     monkeypatch.setattr(dm, "probe_database", db.probe)
@@ -106,6 +106,21 @@ def test_abandon_keeps_newer_files_and_restores_missing_and_damaged_ones(hub, da
     assert database.dropped == [run.run_id] and dm.read_mode().mode == dm.LEGACY_SPLIT
     assert units.running == {hostlayout.HUB_UNIT} and not freezer.run_file().exists()
     assert (run.source.state / "newer.xml").read_text() == "<a/>"      # something differs: the copies stay
+
+
+@posix_only
+def test_abandon_removes_the_copy_a_killed_look_left(hub, database, tmp_path):
+    """DB-READ-3 T07-2 point 16: the look's copy holds the snapshot's secrets; abandon removes it, even when the
+    snapshot itself is kept."""
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    copy = import_look.leftover(run.source.state.parent)
+    (copy / "state").mkdir(parents=True)
+    (copy / "state" / "token").write_text("secret")
+    (hub.state / "a.xml").write_text("<later/>")                          # the snapshot is kept
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert not copy.exists() and run.source.state.parent.exists() and str(copy) not in told
 
 
 @posix_only

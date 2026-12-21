@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -33,7 +33,7 @@ class Finding:
     store: str          # the adapter's store codes
     table: str          # where the record belongs
     key: str            # the record's key in the source, as canonical JSON
-    kind: str           # missing, differs, extra, collision, reference, sequence or chain
+    kind: str           # missing, differs, extra, collision, reference, sequence, chain or refused
     source: str = ""    # digest of the source's row
     target: str = ""    # digest of the database's row
 
@@ -42,10 +42,21 @@ class Finding:
 class Report:
     revision: int = 0                                       # of this reading; `resolve` names it
     findings: list[Finding] = field(default_factory=list)     # what does not match
+    left_out: list[Finding] = field(default_factory=list)     # records an adapter refuses that the owner accepted
 
     @property
     def ok(self) -> bool:
         return not self.findings
+
+
+def refusal_line(refused: core.Refused) -> str:
+    """How a record an adapter refuses is shown to the owner, who accepts it by this line (`run.accepted`)."""
+    return f"{refused.code} {refused.place}: {refused.reason}"
+
+
+def line_digest(line: str) -> str:
+    """What the run keeps of an accepted line."""
+    return hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _digest(values: Any) -> str:
@@ -322,8 +333,9 @@ def _database_trail(connection: Any) -> bool:
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
-             trail: Callable[[Any], bool] = _database_trail) -> Report:
-    """Compare the whole import with the source. Writes only the run's revision and collision list."""
+             trail: Callable[[Any], bool] = _database_trail, accepted: Collection[str] = ()) -> Report:
+    """Compare the whole import with the source. Writes only the run's revision and collision list. A record an adapter
+    refuses is named: left out when its line's digest is in `accepted` (the owner's yes), else a finding."""
     from psycopg.types.json import Jsonb
 
     run = ci.current_run(connection)
@@ -332,10 +344,14 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
     ci.set_phase(connection, run_id, PHASE_VALIDATE)
     check = _Check(connection, run_id)
     check.watch_parents(adapters)
+    left_out: list[Finding] = []
     with core.unchanged(source):
         for adapter in adapters:
             check.store, check.control = " ".join(adapter.codes), adapter.control
-            core.run(adapter, source, check)
+            for refused in core.run(adapter, source, check).refused:
+                line = refusal_line(refused)
+                named = Finding(refused.code, "", f"{refused.place}: {refused.reason}", "refused")
+                (left_out if line_digest(line) in accepted else check.findings).append(named)
         check.references()
         check.extra_rows()
         check.extra_waiting()
@@ -353,14 +369,14 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
             "UPDATE sw_meta.migration_run SET report_revision = report_revision + 1, domains = domains || %s,"
             " updated_at = clock_timestamp() WHERE run_id = %s RETURNING report_revision",
             (Jsonb({ci.REPORT: collisions}), run_id)).fetchone()[0]
-    return Report(revision, findings)
+    return Report(revision, findings, left_out)
 
 
 def validate_frozen(connection: Any, run: Any, adapters=import_registry.ADAPTERS,
                     trail: Callable[[Any], bool] = _database_trail) -> Report:
     """`validate` inside `conversion_freeze.conversion(...)`; the run file is written first."""
     run.set_phase("validate")
-    return validate(connection, run.run_id, run.source, adapters, trail)
+    return validate(connection, run.run_id, run.source, adapters, trail, accepted=tuple(run.accepted))
 
 
 def resolve(connection: Any, run_id: str, revision: int, table: str, key: str, keep: str) -> None:
@@ -391,4 +407,5 @@ def resolve(connection: Any, run_id: str, revision: int, table: str, key: str, k
 
 def describe(report: Report) -> str:
     """The report as JSON, for the command to show or save. It holds keys and digests, no values."""
-    return json.dumps({"revision": report.revision, "findings": [vars(f) for f in report.findings]}, indent=2)
+    return json.dumps({"revision": report.revision, "findings": [vars(f) for f in report.findings],
+                       "left_out": [vars(f) for f in report.left_out]}, indent=2)

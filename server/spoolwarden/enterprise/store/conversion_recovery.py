@@ -3,7 +3,6 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -104,23 +103,24 @@ def _validate(owner, run: freezer.Conversion) -> None:
 
 
 def _line_digest(line: str) -> str:
-    return hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()
+    return conversion_validate.line_digest(line)
 
 
 def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]], bool] | None) -> None:
-    """What must hold before anything is final: the import matches, and every record left out was shown to the owner
-    with its reason."""
+    """What must hold before anything is final: every record left out was shown to the owner with its reason and
+    accepted; the import matches, where a record an adapter refuses passes only when accepted; then the same answers
+    through the program's own readers (T06-5b), where a record is missing only when an accepted refusal names it."""
+    refused = [(r, conversion_validate.refusal_line(r)) for r in getattr(done, "refused", ())]
+    new = [line for _r, line in refused if _line_digest(line) not in run.accepted]
+    if new:
+        if confirm is None or not confirm(new):
+            raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
+                                        + "\n  ".join(new))
+        run.accepted += tuple(_line_digest(line) for line in new)
+        run.set_phase(run.phase)
     _validate(owner, run)
-    import_look.check_frozen(owner, run)     # the same answers through the program's own readers (T06-5b)
-    lines = [f"{r.code} {r.place}: {r.reason}" for r in getattr(done, "refused", ())]
-    new = [line for line in lines if _line_digest(line) not in run.accepted]
-    if not new:
-        return
-    if confirm is None or not confirm(new):
-        raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
-                                    + "\n  ".join(new))
-    run.accepted += tuple(_line_digest(line) for line in new)
-    run.set_phase(run.phase)
+    agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
+    import_look.check_frozen(owner, run, agreed)
 
 
 @dataclass(frozen=True)
@@ -454,6 +454,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
         from . import activation_archive
 
         activation_archive.forget(conversion.cutover_id)     # made before a commit that did not happen
+        shutil.rmtree(import_look.leftover(folder), ignore_errors=True)    # a killed look's copy: never the only one
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
         if identical:
