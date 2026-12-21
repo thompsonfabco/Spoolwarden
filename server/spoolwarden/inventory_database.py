@@ -578,7 +578,7 @@ class NativeInventory:
             return False
         try:
             spool = self.get_spool(intent["spool_id"])
-        except SpoolmanError as e:
+        except InventoryError as e:
             if e.status != 404:
                 raise
             return False
