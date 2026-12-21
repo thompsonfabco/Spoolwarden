@@ -859,8 +859,9 @@ def open_store(
     *,
     config: DatabaseConfig | None = None,
     prepare_threshold: int | None | object = conninfo._UNSET,
+    writer: bool = True,
 ) -> Store:
-    """Open a Store for the given process with §7.7 start-up self-checks."""
+    """Open a Store for the given process with §7.7 start-up self-checks. `writer=False`: its read role only."""
     if process not in PROCESS_ROLE_MAP:
         raise ValueError(f"unknown process name: {process!r}")
 
@@ -868,6 +869,8 @@ def open_store(
     cfg = config if config is not None else conninfo.require_config(process=process)
     read_role_key, write_role_key = PROCESS_ROLE_MAP[process]
     read_spec, write_spec = POOL_SPECS[process]
+    if not writer:
+        write_role_key = None
     waits = _OpenWaits()
 
     if read_spec.pooled:

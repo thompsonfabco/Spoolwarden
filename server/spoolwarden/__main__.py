@@ -2,6 +2,7 @@
 import logging
 import ssl
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -9,8 +10,9 @@ import anyio.to_thread
 import uvicorn
 from uvicorn.main import STARTUP_FAILURE
 
-from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, watch
+from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, moved_store, watch
 from .api import create_app
+from .inventory import outbox
 from .bridge import camera, discovery, family, mapping, registry, usage
 from .bridge.connection import Manager
 from .bridge.klipper import discovery as klipper_discovery
@@ -83,6 +85,7 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
         started = []
         try:
             epoch_worker.start()
+            _make_push_key()
             if saves is not None:
                 saves.start()
             if tracker is not None:
@@ -251,6 +254,17 @@ def extra_printer_providers(sm, cfg):
     return providers
 
 
+def _make_push_key() -> None:
+    """ENTERPRISE_PG: the web unit cannot write, so the Hub makes the push key at its start. A failure is logged and
+    the start goes on; the sender asks for the key again when it needs it."""
+    try:
+        if moved_store.in_database("O17"):
+            from .web import push
+            push.vapid()
+    except Exception as e:  # noqa: BLE001 - no push key must not stop the Hub
+        log.warning("the push key could not be made at start: %s", type(e).__name__)
+
+
 def main() -> None:
     cfg = config.load()
     logging_cfg.configure(cfg)
@@ -301,6 +315,7 @@ def main() -> None:
             from .plugins.print_management.external_runs import ExternalRuns
             loop.production_health = ExternalRuns(None).tick
         app.router.lifespan_context = printer_lifespan(None, loop=loop, **ent_kw)
+    threading.Thread(target=outbox.at_start, args=(cfg,), name="inventory-outbox", daemon=True).start()
     serve(app, hub, **serve_options(cfg, etc))
 
 

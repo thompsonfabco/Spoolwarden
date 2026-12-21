@@ -1,6 +1,7 @@
 """The file of one save's record: what is read back, what is refused, and the tag it reserves."""
 import json
 import os
+import threading
 
 import pytest
 
@@ -153,3 +154,19 @@ def test_the_key_of_a_removed_record_stays_known_after_a_write_that_was_cut_off(
     assert not records.is_finished(newer)
     records.tidy()
     assert records.is_finished(old) and records.is_finished(newer)
+
+
+def test_a_remove_during_a_store_leaves_no_stray_tag(monkeypatch):
+    write = records.pairing._write_atomic
+    other = threading.Thread(target=records.remove, args=(KEY,))
+
+    def write_then_remove(path, *args, **kw):
+        write(path, *args, **kw)
+        if path.suffix == ".xml":
+            other.start()
+            other.join(0.5)        # the remove comes between the record and its .tag file, and has to wait
+
+    monkeypatch.setattr(records.pairing, "_write_atomic", write_then_remove)
+    records.store(_record())
+    other.join(5)
+    assert not other.is_alive() and list(records.folder().iterdir()) == []

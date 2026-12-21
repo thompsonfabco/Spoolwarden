@@ -40,6 +40,10 @@ NAT_TOOLS = (("nft", "list", "ruleset"), ("iptables", "-t", "nat", "-S"), ("ip6t
 NAT_TIMEOUT_S = 5                       # how long each of them may take, in seconds
 NAT_VERBS = ("dnat", "redirect", "tproxy")  # what a NAT rule that sends traffic elsewhere is called (any case)
 READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
+GENERATION_ENV = "SPOOLWARDEN_LISTENER_GENERATION"     # the drop-in's variable naming the policy generation the unit starts with (ENTERPRISE_PG)
+GENERATION_HEX = re.compile(r"[0-9a-f]{32}")            # what a policy generation looks like
+GENERATION_LINE = re.compile(rf"Environment={GENERATION_ENV}=([0-9a-f]{{32}})")     # the drop-in line that carries it
+GENERATION_TIMEOUT_S = 2                # how long the Hub's readiness waits for the listener's answer, in seconds
 _proving = contextvars.ContextVar("port_proving", default=False)    # set while a check before the arming runs: `_look` then proves the answer too
 PORT_LOOK_WAIT_S = 0.3                  # the pause between two of those looks, in seconds
 PORT_REASONS = ("foreign", "unseen", "unreadable", "stopped", "unproven", "unconfirmed")    # why the port is not proven to be the unit's
@@ -52,7 +56,7 @@ PORT_REASON_TEXT = {                    # the same as the owner reads it; {port}
     "stopped": "The listener stopped right after it started. Check the Hub system log, then try again.",
     "unproven": ("The listener holds port {port}, but what answers there did not prove that it comes from the listener: "
                  "something may redirect the port to another program. Remove the redirect (a container publishing the port, "
-                 "or a firewall rule), restart the listener, then try again. The check does not see every redirect: not one "
+                 "or a firewall rule), restart the listener, then try again. The check does not see every redirect, for example not one "
                  "without a port number in its rule, one matched through an ipset, or one made on another device."),
     "unconfirmed": ("The Hub cannot confirm that its own listener has port {port}: the program on it could not be seen from "
                     "here. Check the Hub system log, then try again."),
@@ -196,14 +200,15 @@ def _challenge(host: str, key: str) -> bool:
 
 def _lan_hosts() -> list[str]:
     """The addresses of this computer that printers come in by, when the listener binds all of them; else none (it is then
-    reached on 127.0.0.1 only)."""
+    reached on 127.0.0.1 only). The bind is the listener's own (`listener_bind`: a client list makes it the network); when
+    the policy cannot be read, the addresses are challenged."""
     from . import pairing
 
     try:
         policy, _ = read_admission(POLICY)
     except (OSError, ValueError):
-        return []
-    if policy is not None and policy.bind != "0.0.0.0":
+        return pairing.local_ips()[:8]
+    if listener_bind(policy, _api_clients()) not in (None, "0.0.0.0"):
         return []
     return pairing.local_ips()[:8]
 
@@ -221,18 +226,26 @@ def _holds(spec: str) -> bool:
     return False
 
 
+_JOINED = r"(?:\s+\.\s+\w+(?:\s+\w+){0,2})*"  # nft: what a concatenation joins after `dport` (`. ip daddr`)
+
+
+_COMMENT = re.compile(r'(?<![\w.-])(?:--comment\s+(?:"(?:[^"\\\n]|\\.)*"|\S+)|comment\s+"(?:[^"\\\n]|\\.)*")')
+
+
 def _matches_port(head: str) -> bool:
     """Whether the matching part of a rule (all before its action) names PORT as the destination port. The action's own
     address and port are not part of it."""
     found = re.findall(r"(!\s*)?--(?:dport|dports|destination-port|destination-ports)\s+([0-9:,]+)", head)
-    found += re.findall(r"(?<![\w-])dport\s+(!=\s*)?(\{[^}]*\}|[0-9][0-9-]*)", head)
+    found += re.findall(rf"(?<![\w-])dport{_JOINED}\s+(!=\s*)?(\{{[^}}]*\}}|[0-9][0-9-]*)", head)
     return any(_holds(spec) != bool(negated) for negated, spec in found)
 
 
 def _entries(spec: str, named: dict[str, str]) -> list[tuple[str, str]]:
     """The (key, value) pairs of a set or map as a rule names it: written in place, or `@name` of the listing."""
     text = named.get(spec[1:], "") if spec.startswith("@") else spec.strip("{}")
-    return [tuple(entry.partition(" : ")[::2]) for entry in text.split(",")]
+    pairs = [entry.partition(" : ")[::2] for entry in text.split(",")]
+    # an element of a named set may carry a counter or a time: `47922 counter packets 0 bytes 0`
+    return [(re.split(r"\s+(?:counter|timeout|expires)\b", key)[0], value) for key, value in pairs]
 
 
 def _rules(listing: str):
@@ -255,7 +268,7 @@ def _redirects_port(listing: str) -> bool:
     itself, through a chain it jumps to, or through a named or written set, map or verdict map of ports. Not seen: a rule
     with no destination-port match, a port matched another way (an ipset, raw payload bytes, `>` or `<`, a service name),
     and whatever these listings do not hold (another table kind such as mangle, tc or IPVS, another device)."""
-    listing = listing.lower()
+    listing = _COMMENT.sub("", listing.lower())      # a rule's own words must not be read as its action or port
     named = {name: " ".join(elements.split()) for name, elements in
              re.findall(r"\b(?:set|map)\s+([\w.-]+)\s*\{[^{}]*?elements\s*=\s*\{([^{}]*)\}", listing)}
     redirect = r"(?<![\w.-])(?:dnat|redirect|tproxy)(?![\w.-])"
@@ -269,7 +282,7 @@ def _redirects_port(listing: str) -> bool:
             break
         sending |= more
     for _, line in rules:
-        for kind, spec in re.findall(r"dport\s+(v?map)\s+(\{[^}]*\}|@[\w.-]+)", line):
+        for kind, spec in re.findall(rf"dport{_JOINED}\s+(v?map)\s+(\{{[^}}]*\}}|@[\w.-]+)", line):
             for key, value in _entries(spec, named):
                 leads = (re.search(redirect, line) if kind == "map"
                          else any(to in sending for to in re.findall(jump, value)))
@@ -279,8 +292,8 @@ def _redirects_port(listing: str) -> bool:
         if action is None:
             continue
         head = line[:action.start()]
-        for spec in re.findall(r"(?<![\w-])dport\s+(?:!=\s*)?(@[\w.-]+)", head):
-            if any(_holds(key) for key, _ in _entries(spec, named)) != bool(re.search(rf"dport\s+!=\s*{re.escape(spec)}", head)):
+        for negated, spec in re.findall(rf"(?<![\w-])dport{_JOINED}\s+(!=\s*)?(@[\w.-]+)", head):
+            if any(_holds(key) for key, _ in _entries(spec, named)) != bool(negated):
                 return True
         if _matches_port(head):
             return True
@@ -324,14 +337,74 @@ def dropin_text(policy: Policy | None, api_clients=None) -> str:
         dropin += f"IPAddressAllow={' '.join(allowed)}\n"
     from . import moved_store
 
-    # once the list has moved, the listener reads the database and gets no file
-    if api_clients is not None and api_clients.clients and not moved_store.in_database("I06"):
+    if moved_store.in_database("I06"):
+        # The list has moved: the listener reads it from PostgreSQL and gets no file. The drop-in names the policy
+        # generation instead; the unit reports it, and the Hub's readiness waits for it (listener_pending).
+        return dropin + f"Environment={GENERATION_ENV}={listener_generation(dropin, policy, api_clients)}\n"
+    if api_clients is not None and api_clients.clients:
         # The listener's user cannot enter the settings folder (root:group 2750): systemd hands it the root-owned
         # file at start. A change restarts the unit (sync_clients), so it always reads the current list.
         from . import inventory_api_clients
 
         dropin += f"LoadCredential={inventory_api_clients.CREDENTIAL}:{inventory_api_clients.path()}\n"
     return dropin
+
+
+def listener_generation(allowed: str, policy: Policy | None, api_clients) -> str:
+    """The policy generation of a listener started with the drop-in text `allowed`, the printer `policy` and the client
+    list `api_clients`: any change to one of them gives another value."""
+    clients = api_clients.as_json() if api_clients is not None else None
+    text = json.dumps({"allowed": allowed, "policy": policy.config() if policy is not None else None,
+                       "clients": clients}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def started_generation() -> str:
+    """The policy generation this listener process was started with (its drop-in's variable), "" when none."""
+    value = os.environ.get(GENERATION_ENV, "")
+    return value if GENERATION_HEX.fullmatch(value) else ""
+
+
+def wanted_generation(path: Path | str | None = None) -> str | None:
+    """The policy generation the installed drop-in starts the listener with; None when there is no drop-in or it names
+    none (the listener is off, or a file-mode drop-in). Raises OSError when the drop-in cannot be read."""
+    try:
+        text = Path(DROPIN if path is None else path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    for line in text.splitlines():
+        found = GENERATION_LINE.fullmatch(line.strip())
+        if found:
+            return found[1]
+    return None
+
+
+def reported_generation() -> str | None:
+    """The policy generation the running listener reports in its readiness answer; None when it does not answer as the
+    listener (stopped, starting, refusing). No proxy of the environment is used."""
+    conn = http.client.HTTPConnection(str(LOCAL), PORT, timeout=GENERATION_TIMEOUT_S)
+    try:
+        conn.request("GET", READY)
+        reply = conn.getresponse()
+        body = json.loads(reply.read(512)) if reply.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        conn.close()
+    if not isinstance(body, dict) or body.get("name") != NAME:
+        return None
+    value = body.get("generation")
+    return value if isinstance(value, str) and GENERATION_HEX.fullmatch(value) else None
+
+
+def listener_pending() -> bool:
+    """Whether the installed drop-in asks for a policy generation the running listener has not reported yet. A drop-in
+    that cannot be read counts as pending: nothing shows the listener serves the new policy."""
+    try:
+        wanted = wanted_generation()
+    except OSError:
+        return True
+    return wanted is not None and reported_generation() != wanted
 
 
 def clients_policy_action(*, armed: bool):

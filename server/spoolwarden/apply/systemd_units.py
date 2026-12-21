@@ -396,6 +396,8 @@ def inventory_db_dropin_text(*, local: bool, source_exists: Callable[[str], bool
     from ..enterprise.store import cluster, conninfo
 
     text = "[Service]\n" + ("SupplementaryGroups=spoolwarden-db\n" if local else "") + "LimitCORE=0\n"
+    # ENTERPRISE_PG: the writer locks of the inventory services, shared by both and kept when one of them stops
+    text += "RuntimeDirectory=spoolwarden-inventory\nRuntimeDirectoryPreserve=yes\n"
     lines = conninfo.inventory_credential_lines(conninfo.DATABASE_XML_CREDENTIAL, cluster.database_xml_path().as_posix(),
                                                 source_exists)
     text += "".join(f"{line}\n" for line in lines)

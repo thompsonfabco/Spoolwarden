@@ -109,8 +109,10 @@ let setLangAsked = null;      // the stored choice the last question to the Hub 
 let setLangAsking = null;      // the newest question that still waits for its answer; an older answer counts for nothing
 let setLangTold = false;      // the last message under the picker was the one about refused cookies
 let setLangRenote = () => {};      // brings the picker and the message of the present Appearance group up to date, after every answer of the Hub
-const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return ""; } };
+let setLangMemory = "";      // this page's choice, kept here while the browser refuses storage, so a later cookie write can still follow it
+const setLangStored = () => { try { return localStorage.getItem(SET_LANG_KEY) || ""; } catch { return setLangMemory; } };
 const setLangKeep = (code) => {
+  setLangMemory = code;
   try { if (code) localStorage.setItem(SET_LANG_KEY, code); else localStorage.removeItem(SET_LANG_KEY); } catch { /* storage refused */ }
   const secure = location.protocol === "https:" ? "; Secure" : "";
   document.cookie = code ? "spoolwarden_lang=" + encodeURIComponent(code) + "; path=/; max-age=31536000; SameSite=Lax" + secure : "spoolwarden_lang=; path=/; max-age=0; SameSite=Lax" + secure;
@@ -123,6 +125,7 @@ const setLangPage = document.documentElement.lang || "en";      // the language 
 const setLangDue = () => (setLangSeen && setLangSeen.next || setLangPage) !== setLangPage;      // `next`: the language the Hub will make the page in, by its own rule
 // The lasting message under the picker: it is drawn again by every redraw of the group until the page is loaded or the old language is chosen.
 function setLangNote(box, name) {
+  if (setLangRefused && !setLangStored()) setLangRefused = false;      // nothing is chosen any more (the old language was chosen in another tab): no cookie is wanted
   if (setLangRefused && setLangStored()) {      // cookies may be allowed again: write the stored choice once more, and ask what the Hub makes of it
     setLangKeep(setLangStored());
     if (!setLangRefused) setLangApply(true).catch(() => {});

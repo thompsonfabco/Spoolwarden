@@ -22,5 +22,21 @@ def settle(cursor, producer: str, operation_id: str, state: str) -> None:
 def pending(cursor, dataset_id: str) -> list[tuple]:
     """(producer, operation id, method, path, body) of each unanswered request for this inventory, oldest first."""
     cursor.execute("SELECT producer, operation_id, method, path, request_body FROM ops.inventory_outbox"
-                   " WHERE state = 'pending' AND dataset_id = %s ORDER BY created_at", (dataset_id,))
+                   " WHERE state = 'pending' AND not_sent_at IS NULL AND dataset_id = %s ORDER BY created_at", (dataset_id,))
     return cursor.fetchall()
+
+
+def set_aside(cursor, dataset_id: str) -> None:
+    """Mark what is still pending for another inventory as not to be sent."""
+    cursor.execute("UPDATE ops.inventory_outbox SET not_sent_at = clock_timestamp()"
+                   " WHERE state = 'pending' AND not_sent_at IS NULL AND dataset_id <> %s", (dataset_id,))
+
+
+def not_sent_count(cursor) -> int:
+    cursor.execute("SELECT count(*) FROM ops.inventory_outbox WHERE not_sent_at IS NOT NULL AND seen_at IS NULL")
+    return cursor.fetchone()[0]
+
+
+def mark_seen(cursor) -> None:
+    cursor.execute("UPDATE ops.inventory_outbox SET seen_at = clock_timestamp()"
+                   " WHERE not_sent_at IS NOT NULL AND seen_at IS NULL")

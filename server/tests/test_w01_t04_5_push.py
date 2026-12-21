@@ -249,10 +249,11 @@ def test_one_person_never_reaches_anothers_subscription(signed_in):
     assert _as(c, "add", "tok-bob", subscription=b).status_code == 200
     assert [r["owner_user_id"] for r in _rows()] == ["u-ann", "u-bob"]
     assert list(_as(c, "subs", "tok-bob").json()["subs"]) == [b["endpoint"]]      # bob's list: his phone only
-    # bob holding ann's endpoint and keys still cannot change, remove or take over her subscription
+    # bob holding ann's endpoint and keys cannot change or remove her subscription; without her keys, not subscribe it
     assert _as(c, "preferences", "tok-bob", subscription=a, updates={"schedule": {}}).status_code == 400
     assert _as(c, "remove", "tok-bob", endpoints=[a["endpoint"]]).status_code == 200
-    assert _as(c, "add", "tok-bob", subscription=a).status_code == 400
+    other = sub("a", {"p256dh": "k9", "auth": "a9"})    # the endpoint with other keys
+    assert _as(c, "add", "tok-bob", subscription=other).status_code == 400
     assert [r["owner_user_id"] for r in _rows()] == ["u-ann", "u-bob"]
     assert _hub(person="u-ann").subs()[a["endpoint"]]["info"] == a
     assert "delivery" not in _hub(person="u-ann").subs()[a["endpoint"]]
@@ -305,7 +306,8 @@ def test_a_row_without_an_owner_is_taken_by_the_person_who_changes_it(signed_in)
     assert [r["owner_user_id"] for r in _rows()] == [None]
     assert _as(c, "add", "tok-bob", subscription=a).status_code == 200
     assert [r["owner_user_id"] for r in _rows()] == ["u-bob"]
-    assert _as(c, "add", "tok-ann", subscription=a).status_code == 400    # owned now
+    other = sub("a", {"p256dh": "k9", "auth": "a9"})
+    assert _as(c, "add", "tok-ann", subscription=other).status_code == 400    # owned now
 
 
 def test_one_unreadable_row_does_not_block_the_others(moved_pg):
@@ -325,3 +327,19 @@ def test_a_single_unreadable_row_can_be_subscribed_again(moved_pg):
     assert _hub().subs() == {}
     _hub().add(sub("a"))
     assert list(_hub().subs()) == [sub("a")["endpoint"]]
+
+
+def test_subscribing_with_the_same_keys_moves_a_phone_to_the_new_person(signed_in):
+    c, a = signed_in, sub("a")
+    assert _as(c, "add", "tok-ann", subscription=a).status_code == 200
+    assert _as(c, "preferences", "tok-ann", subscription=a, updates={"schedule": {}}).status_code == 200
+    for n in range(push.MAX_SUBS - 1):    # the cap is full: a move adds no phone
+        assert _as(c, "add", "tok-ann", subscription=sub(str(n))).status_code == 200
+    assert _as(c, "add", "tok-bob", subscription=a).status_code == 200
+    rows = _rows()
+    assert len(rows) == push.MAX_SUBS and rows[0]["owner_user_id"] == "u-bob" and not rows[0]["delivery"]
+    assert list(_as(c, "subs", "tok-bob").json()["subs"]) == [a["endpoint"]]
+    assert a["endpoint"] not in _as(c, "subs", "tok-ann").json()["subs"]
+    with moved_store.read() as tx:    # one event for the move, none for the other changes
+        tx.cur.execute("SELECT count(*) FROM audit.event WHERE kind = 'settings.changed'")
+        assert tx.cur.fetchone()[0] == 1

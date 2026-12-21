@@ -56,6 +56,7 @@ EVENT_STATES = ("due", "unsure", "done", "off")  # unsure: perhaps written; off:
 
 _kept: dict[str, dict] = {}  # records that could not be stored, by key: the memory knows more than the disk
 _guard = threading.Lock()  # guards _kept
+_files = threading.Lock()  # held while a record's two files are written or removed; taken before _guard, never inside it
 
 
 def digest(value) -> str:
@@ -94,15 +95,16 @@ def store(rec: dict) -> None:
     new_folder = not path.parent.is_dir()
     pairing.make_state_dir(path.parent)
     datastore_mode.guard_store(STORE, path)
-    pairing._write_atomic(path, raw, 0o600, state_owned=True)
-    if _reservation(rec) is not None:
-        if not _tag_path(rec["key"]).exists():
-            pairing._write_atomic(_tag_path(rec["key"]), b"", 0o600, state_owned=True)
-    else:
-        _tag_path(rec["key"]).unlink(missing_ok=True)
-    if os.name == "nt":
-        inventory_database.fsync_file(path)
-    else:
+    with _files:     # the record and its .tag file change together: a remove between them would leave a stray .tag
+        pairing._write_atomic(path, raw, 0o600, state_owned=True)
+        if _reservation(rec) is not None:
+            if not _tag_path(rec["key"]).exists():
+                pairing._write_atomic(_tag_path(rec["key"]), b"", 0o600, state_owned=True)
+        else:
+            _tag_path(rec["key"]).unlink(missing_ok=True)
+        if os.name == "nt":      # opens the record again: a remove that meets the open handle fails on Windows
+            inventory_database.fsync_file(path)
+    if os.name != "nt":
         safe_fs.fsync_dir(path.parent)
         if new_folder:
             safe_fs.fsync_dir(path.parent.parent)
@@ -189,16 +191,18 @@ def remove(key: str) -> None:
     with _guard:
         _kept.pop(key, None)
     if path.parent.is_dir():
-        path.unlink(missing_ok=True)
-        _tag_path(key).unlink(missing_ok=True)
+        with _files:
+            path.unlink(missing_ok=True)
+            _tag_path(key).unlink(missing_ok=True)
         safe_fs.fsync_dir(path.parent)
 
 
 def forget_left(key: str) -> None:
     """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record."""
     try:
-        _path(key).unlink(missing_ok=True)
-        _tag_path(key).unlink(missing_ok=True)
+        with _files:
+            _path(key).unlink(missing_ok=True)
+            _tag_path(key).unlink(missing_ok=True)
     except OSError as e:
         log.warning("the record of save %s, which wrote nothing, cannot be removed: %s", key[:12], e)
 

@@ -690,5 +690,39 @@
    "(?:/|%(?:25)*2F)",
    "|port\\b|\\d{1,5}(?!\\w))[^\\s&\\\"'<>]+"
   ]
+ },
+ "moonraker_takeover.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "(?<![\\w.-])(?:--comment\\s+(?:\"(?:[^\"\\\\\\n]|\\\\.)*\"|\\S+)|comment\\s+\"(?:[^\"\\\\\\n]|\\\\.)*\")"
+  ]
+ },
+ "moonraker_takeover.py::_redirects_port": {
+  "reason": "regular expression",
+  "values": [
+   "(?<![\\w.-])(?:-j|-g|jump|goto)\\s+([\\w.-]+)",
+   "(?<![\\w.-])(?:dnat|redirect|tproxy)(?![\\w.-])",
+   "\\b(?:set|map)\\s+([\\w.-]+)\\s*\\{[^{}]*?elements\\s*=\\s*\\{([^{}]*)\\}",
+   "\\s+(v?map)\\s+(\\{[^}]*\\}|@[\\w.-]+)"
+  ]
+ },
+ "moonraker_takeover.py::_holds": {
+  "reason": "regular expression",
+  "values": [
+   ",| \\. "
+  ]
+ },
+ "moonraker_takeover.py::_matches_port": {
+  "reason": "regular expression",
+  "values": [
+   "(!\\s*)?--(?:dport|dports|destination-port|destination-ports)\\s+([0-9:,]+)",
+   "\\s+(!=\\s*)?(\\{[^}]*\\}|[0-9][0-9-]*)"
+  ]
+ },
+ "moonraker_takeover.py::_entries": {
+  "reason": "regular expression",
+  "values": [
+   "\\s+(?:counter|timeout|expires)\\b"
+  ]
  }
 }

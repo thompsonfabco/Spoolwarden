@@ -20,6 +20,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import config, intake, local_reader, modules, pairing
 from spoolwarden import secret_input
+from spoolwarden import station_client
 from spoolwarden.api import create_app
 from spoolwarden.inventory_client import InventoryClient
 from test_setup_page import env  # noqa: F401  (a fixture: the setup page's test settings)
@@ -690,6 +691,12 @@ def addressed(slow_reader, monkeypatch):
         asked.append(address)
         return real(("127.0.0.1", slow_reader.server_address[1]), *args, **kwargs)
     monkeypatch.setattr(socket, "create_connection", connect)
+    bounded = station_client._connect_before            # the small question connects through this one
+
+    def connect_before(address, deadline):
+        asked.append(address)
+        return bounded(("127.0.0.1", slow_reader.server_address[1]), deadline)
+    monkeypatch.setattr(station_client, "_connect_before", connect_before)
     slow_reader.asked = asked
     return slow_reader
 
@@ -726,14 +733,14 @@ def test_the_small_question_takes_the_proxy_rules_of_the_first_request(addressed
 
 def test_the_small_question_is_not_sent_when_its_time_ran_out_while_connecting(addressed, monkeypatch):
     """The lookup and the connection take longer than the whole question may: nothing is sent, the time is not extended."""
-    connect = socket.create_connection
+    connect = station_client._connect_before
 
-    def slow(address, *args, **kwargs):
-        sock = connect(address, *args, **kwargs)
+    def slow(address, deadline):
+        sock = connect(address, deadline)
         if addressed.calls:                                         # the connection of the small question
             time.sleep(2.0)
         return sock
-    monkeypatch.setattr(socket, "create_connection", slow)
+    monkeypatch.setattr(station_client, "_connect_before", slow)
     began = time.monotonic()
     assert _first_error(addressed, "drip") == "unreachable"
     assert addressed.calls[1:] == [] and time.monotonic() - began < 4.0

@@ -8,13 +8,14 @@ import tempfile
 import ipaddress
 import ssl
 import csv
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, nullcontext
 from datetime import datetime, timezone
 import io
 import json
 import logging
 import math
 import re
+import secrets
 import time
 from pathlib import Path
 import sqlite3
@@ -29,7 +30,8 @@ from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover, moved_store, tags
+from . import (datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover,
+               moved_store, tags)
 from .inventory import observations
 from .inventory.repository import StoreProvider
 from .inventory.sqlite_repository import SqliteStoreProvider
@@ -43,6 +45,7 @@ SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
 COMPAT_INFO = {"version": "0.27.0", "name": "Spoolwarden inventory", "debug_mode": False, "db_type": "sqlite"}    # /info: the API version the Hub implements (clients branch on it), what is true of the store
+RUNTIME_FOLDER = Path("/run/spoolwarden-inventory")    # writer locks in ENTERPRISE_PG, outside every sealed root
 EVENT_LISTENERS = 64    # most event sockets open at once
 EVENT_PER_PEER = 4    # most event sockets one address keeps open
 EVENT_PRINTER_SLOTS = 8    # of EVENT_LISTENERS, the ones only policy printers on the spool socket may take
@@ -104,14 +107,21 @@ def _store_identity(database):
     return hashlib.sha256(f"{stat.st_dev}:{stat.st_ino}".encode()).hexdigest()
 
 
-def _writer_proof(database):
+def _database_identity():
+    """ENTERPRISE_PG's store identity: of the cutover, where the files had the inode of inventory.db."""
+    record = datastore_mode.read_mode().record
+    return hashlib.sha256(str(getattr(record, "cutover_id", "")).encode()).hexdigest()
+
+
+def _writer_proof(database, in_database=False):
     from . import work_admission
 
-    store = _store_identity(database)
+    store = _database_identity() if in_database else _store_identity(database)
+    folder = RUNTIME_FOLDER if in_database else database.parent
     prefix = f".writer-{store}-"
     suffix = ".admission-lock"
     active = []
-    for path in database.parent.glob(prefix+"*"+suffix):
+    for path in folder.glob(prefix+"*"+suffix):
         fingerprint = path.name[len(prefix):-len(suffix)]
         try:
             with work_admission.lease(path, exclusive=True):
@@ -158,14 +168,16 @@ def printer_allows(method, operation, edits_on):
 
 
 def _listener_clients(path):
-    """The client list the listener serves: the database's once it has moved, else the credential file's."""
+    """The client list the listener serves: the database's once it has moved (read as the `inventory` process, role
+    inventory_r; a database that does not answer raises, it never reads as an empty list), else the credential file's."""
     if moved_store.in_database("I06"):
-        return inventory_api_clients.read(process="inventory")
+        return inventory_api_clients.load(process="inventory")
     return inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)
 
 
 def clients_from_file(path):
-    """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file."""
+    """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file.
+    In ENTERPRISE_PG a failed read raises (OSError, ClientsError) and is tried again on the next call."""
     seen = [-SWITCH_TTL, inventory_api_clients.EMPTY]     # [when it was read, what it said]
 
     def read():
@@ -282,6 +294,29 @@ async def _publish_to(listeners, events, seconds):
         await asyncio.gather(*(one(kind, socket, message) for socket in list(listeners[kind])))
 
 
+def _backend():
+    """The store the database mode names: PostgreSQL in ENTERPRISE_PG, else the file."""
+    if moved_store.in_database("I01"):
+        from .enterprise.store.inventory_repo import PostgresStoreProvider
+
+        return PostgresStoreProvider
+    return None
+
+
+def _seed_fields(store, log) -> None:
+    """The kit's fields, which the file store gets when its meta file is made. A database that is away is left to the
+    next start; `ensure-fields` adds them too."""
+    try:
+        with store.open_meta(write=True) as db, db.transaction():
+            have = {entity: {f["key"] for f in inventory_meta.list_fields(db, entity)} for entity in inventory_meta.ENTITIES}
+            for entity, key, kind in inventory_meta.KIT_FIELDS:
+                if key not in have[entity]:
+                    db.add_field(entity, key, {"name": key, "order": 0, "unit": None, "field_type": kind,
+                                               "default_value": None, "choices": None, "multi_choice": None})
+    except (InventoryError, *store.unavailable) as exc:   # also an update's maintenance window: the service still starts
+        log.warning("the inventory's fields were not checked (%s)", type(exc).__name__)
+
+
 def _installation() -> str:
     """The installation a receipt belongs to: the cutover. 503 without one, so no receipt gets an empty name."""
     cutover = getattr(datastore_mode.read_mode().record, "cutover_id", "")
@@ -308,6 +343,18 @@ def _claim(request, key: str, operation: list[str], body):
                  reverses)
 
 
+def _printer_claim(request, operation: list[str], body):
+    """The receipt claim of a printer's usage report on the 7912 listener: producer `moonraker:<printer address>`, the
+    request's `Idempotency-Key` when it sends a valid one, else a key of its own (stock Moonraker sends none)."""
+    from .enterprise.store.inventory_repo.receipts import Claim
+
+    peer = request.client.host if request.client is not None else "unknown"
+    key = request.headers.get("idempotency-key") or ""
+    if not 0 < len(key) <= 200:
+        key = "report-" + secrets.token_hex(16)
+    return Claim(_installation(), "moonraker:" + peer, key, "use", "/".join(operation), body)
+
+
 def _opened(store, method: str):
     """How `store` is opened for a request: one that only reads uses the store's readers, where it has them apart."""
     return getattr(store, "open_reads", store.open) if method in ("GET", "HEAD") else store.open
@@ -315,7 +362,7 @@ def _opened(store, method: str):
 
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
-               api_clients=None, provider: StoreProvider | None = None):
+               api_clients=None, provider: StoreProvider | None = None, generation: str = ""):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -323,11 +370,16 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     @asynccontextmanager
     async def lifespan(app):
+        if in_database and not nfc_read_only:
+            _seed_fields(store, log)
         if writer_ca is None:
             yield
         else:
             from . import work_admission
-            path = database.with_name(f".writer-{_store_identity(database)}-{writer_ca}.admission-lock")
+            if in_database:
+                path = RUNTIME_FOLDER / f".writer-{_database_identity()}-{writer_ca}.admission-lock"
+            else:
+                path = database.with_name(f".writer-{_store_identity(database)}-{writer_ca}.admission-lock")
             with work_admission.lease(path):
                 yield
 
@@ -337,6 +389,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
     clients_now = api_clients if callable(api_clients) else clients_from_file(api_clients)    # the client list, as of a few seconds ago
 
     store = provider if provider is not None else SqliteStoreProvider(database, meta_path)   # where the records are
+    in_database = getattr(store, "backend", "") == "postgresql"    # no file of the inventory is opened
+    away = {"reason": "inventory_unavailable"} if in_database else {}    # what a 503 of a database that is away adds
 
     reports: dict[str, tuple[int, int]] = {}
     nfc_reads: dict[str, tuple[int, int]] = {}
@@ -346,7 +400,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     def guard():
         """The database mode allows the store (I01): before every open, read or write."""
-        datastore_mode.guard_store("I01", database)
+        if in_database:
+            datastore_mode.guard_store("I01", backend="postgresql")
+        else:
+            datastore_mode.guard_store("I01", database)
 
     def refused(exc, headers=None):
         """A mode refusal as 503 with its reason (refusal_fields only, so the Hub's clip keeps it whole); the detail,
@@ -369,7 +426,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if nfc:
             return (200 if armed else 503) if policy is not None and host in policy.nfc_readers else 403, False, None
         printer = policy is not None and host in policy.clients
-        role = clients_now().role_for(host) if host is not None else None
+        try:
+            role = clients_now().role_for(host) if host is not None else None
+        except (OSError, inventory_api_clients.ClientsError):
+            return 503, False, None     # the client list cannot be read now: nobody is served, nobody is refused for good
         if not printer and role is None:
             return 403, False, None
         return (200 if armed else 503), printer, role
@@ -435,6 +495,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except (OSError, ValueError, *store.unavailable):
             return JSONResponse({"message": "not ready"}, status_code=503)
         body = {"name": takeover.NAME}
+        if generation:      # ENTERPRISE_PG: the policy generation this start serves, for the Hub's readiness
+            body["generation"] = generation
         nonce = request.query_params.get("nonce", "")
         key = takeover.read_ready_key() if takeover.READY_NONCE_HEX.fullmatch(nonce) else None
         if key is not None:      # the root check asks with a challenge: only this unit holds the secret of this start
@@ -443,7 +505,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     def meta_call(use, *, write=False, fallback=None):
         """Run `use(db)` on the meta file; `fallback()` answers a read when the file is absent (an older store)."""
-        datastore_mode.guard_store("I02", meta_path)
+        if in_database:
+            datastore_mode.guard_store("I02", backend="postgresql")
+        else:
+            datastore_mode.guard_store("I02", meta_path)
         if not store.meta_exists():
             if write or fallback is None:
                 raise InventoryError("inventory meta file is missing", 503)
@@ -458,6 +523,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except ValueError as exc:
             raise InventoryError(str(exc), 422) from None
         except store.unavailable:
+            if in_database:
+                raise InventoryError("inventory database unavailable", 503, dict(away)) from None
             raise InventoryError("inventory meta file unavailable", 503) from None
 
     def static_fields(entity):
@@ -551,6 +618,12 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 request.state.giving_back = claim.reverses is not None     # `once` checks it against the use
                 return repo.receipted(claim,
                                       lambda: route(repo, request, body, operation, method))
+            # Stock Moonraker's usage report on the 7912 listener: one debit, one receipt, in one transaction (a
+            # store that keeps receipts: PostgreSQL). Moonraker sends no key, so each report gets its own.
+            if legacy and method == "PUT" and operation[2:] == ["use"] and hasattr(repo, "receipted"):
+                request.state.giving_back = False
+                return repo.receipted(_printer_claim(request, operation, body),
+                                      lambda: route(repo, request, body, operation, method))
             return route(repo, request, body, operation, method)
 
     def route(repo, request, body, operation, method):
@@ -591,8 +664,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if request.query_params.get("save_replay_v1") == "true" and not legacy and not moonraker_only:
                 return {"save_replay_v1": True}     # an older service ignores the question and sends its version
             if request.query_params.get("writer_authority") == "true" and not legacy:
-                return _writer_proof(database)
-            return dict(COMPAT_INFO)
+                return _writer_proof(database, in_database)
+            return {**COMPAT_INFO, "db_type": "postgresql"} if in_database else dict(COMPAT_INFO)
         kind = operation[0]
         if kind not in ("vendor", "filament", "spool"):
             raise InventoryError("unknown inventory operation", 404)
@@ -642,7 +715,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
-            with work_admission.lease(work_admission.inventory_lock(database)):
+            with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
                 return dispatch(request, body)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
@@ -689,7 +762,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return {"status": "healthy"}, []
             if first == "info":
                 repo.check_readable()
-                return dict(COMPAT_INFO), []
+                return {**COMPAT_INFO, "db_type": "postgresql"} if in_database else dict(COMPAT_INFO), []
             if first in LOOKUP_ROUTES:
                 return inventory.lookup(first), []
             kind = first
@@ -760,7 +833,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
-            with work_admission.lease(work_admission.inventory_lock(database)):
+            with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
                 return client_dispatch(method, operation, query, body)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
@@ -778,7 +851,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         elif isinstance(exc, http_body.BodyTooLarge):
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
         elif isinstance(exc, store.unavailable) and not isinstance(exc, store.rejected):
-            return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
+            return JSONResponse({"message": "inventory database unavailable", **away}, status_code=503)
         else:
             status, text = 422, "invalid inventory record"
         if status == 422:
@@ -837,6 +910,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
             except datastore_mode.DatastoreRefused as exc:
                 return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
+            except (OSError, inventory_api_clients.ClientsError):
+                return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=503)
             if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
@@ -878,7 +953,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except (http_body.BadBody, ValueError, TypeError, OverflowError, *store.rejected):
             return JSONResponse({"message": "invalid inventory record"}, status_code=422)
         except store.unavailable:
-            return JSONResponse({"message": "inventory database unavailable"}, status_code=503)
+            return JSONResponse({"message": "inventory database unavailable", **away}, status_code=503)
 
     def event_socket(kind):
         async def serve(socket):
@@ -911,6 +986,19 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 printer_sockets.discard(socket)
         return serve
 
+    def check_database():
+        guard()
+        with _opened(store, "GET")() as repo:
+            repo.check_readable()
+
+    async def native_ready(request):
+        """ENTERPRISE_PG: 200 when the database answers at the expected schema version."""
+        try:
+            await run_in_threadpool(check_database)
+        except (datastore_mode.DatastoreRefused, *store.unavailable):
+            return JSONResponse({"ready": False, "reason": "inventory_unavailable"}, status_code=503)
+        return JSONResponse({"ready": True})
+
     nfc_route = Route("/api/v1/nfc/{uid}", nfc_lookup, methods=["GET"])
     if nfc_read_only:
         # main() serves this application only on a listener that requires a client certificate.
@@ -929,6 +1017,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                        Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])
     else:
         routes.append(Route("/api/v1/{operation:path}", endpoint, methods=["GET", "POST", "PATCH", "PUT", "DELETE"]))
+        if in_database and not moonraker_only:
+            routes.append(Route("/ready", native_ready, methods=["GET"]))
     return Starlette(routes=routes, lifespan=lifespan, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
 
@@ -984,6 +1074,11 @@ def main():
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
+    backend = _backend()    # the service's store, chosen once: activation restarts it
+
+    def provider(**options):
+        return None if backend is None else backend(**options)
+
     if args.init_empty:
         try:
             init_empty(args.db, args.meta or args.db.with_name(inventory_meta.PATH.name))
@@ -1011,7 +1106,8 @@ def main():
         if bind is None:
             parser.error("the listener needs a printer address or a listed client")
         uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
-                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file),
+                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
+                               generation=takeover.started_generation()),
                     host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return
@@ -1019,7 +1115,8 @@ def main():
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
         if args.nfc_read_only:
-            uvicorn.run(create_app(args.database, moonraker_only=False, nfc_read_only=True),
+            uvicorn.run(create_app(args.database, moonraker_only=False, nfc_read_only=True,
+                                   provider=provider(read_only=True)),
                         host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                         ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                         ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
@@ -1034,7 +1131,7 @@ def main():
             if pem.count(b"-----BEGIN CERTIFICATE-----") == 1:
                 fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
             uvicorn.run(
-                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta),
+                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta, provider=provider()),
                 host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                 ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                 ssl_ca_certs=str(frozen_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
@@ -1042,7 +1139,7 @@ def main():
         return
     if any(credentials):
         parser.error("TLS files require --moonraker-bind")
-    uvicorn.run(create_app(args.database, meta=args.meta), host="127.0.0.1", port=args.port,
+    uvicorn.run(create_app(args.database, meta=args.meta, provider=provider()), host="127.0.0.1", port=args.port,
                 proxy_headers=False, access_log=False)
 
 

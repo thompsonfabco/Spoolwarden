@@ -539,7 +539,7 @@
   </table>
   <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="inventory_outbox" template="ops" backup="data">
-    <read role="owner helper_r backup service_w" access="direct"/>
+    <read role="owner helper_r backup service_w service_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="hub_lock" template="ops" backup="schema-only">

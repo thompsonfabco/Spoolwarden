@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -596,3 +597,15 @@ def test_preset_failure_record_remains_visible_to_history_while_alerts_follow_ch
             if notifications:
                 assert notifications[0]["title"] == "PrusaSlicer preset export failed"
                 assert notifications[0]["data"] == {"target": "prusa"}
+
+
+def test_the_web_hand_over_refuses_an_event_dated_ahead_and_names_it(hub, store):
+    def at(minutes):
+        return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+
+    good = _one(1, at=at(4))
+    for ahead in (at(6), "2099-01-01T00:00:00+00:00"):
+        r = hub.post("/api/events/web", json={"events": [good, {**good, "at": ahead}]}, headers=web())
+        assert r.status_code == 400 and "event 2 of 2" in r.json()["message"]
+        assert store.last_id() == 0
+    assert hub.post("/api/events/web", json={"events": [good]}, headers=web()).status_code == 200
