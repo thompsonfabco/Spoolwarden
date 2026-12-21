@@ -481,29 +481,28 @@
   </table>
   <table schema="inventory" name="field" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
-    <write role="inventory_w" access="direct" ops="insert update delete"/>
+    <write role="inventory_w" access="direct" ops="insert update"/>
   </table>
   <table schema="inventory" name="setting" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
-    <write role="inventory_w" access="direct" ops="insert update delete"/>
+    <write role="inventory_w" access="direct" ops="insert update"/>
   </table>
   <table schema="inventory" name="meta" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
-    <write role="inventory_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="inventory" name="tare_v1" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
-    <write role="inventory_w" access="direct" ops="insert update delete"/>
+    <write role="inventory_w" access="direct" ops="insert"/>
   </table>
   <table schema="inventory" name="rating_v1" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
-    <write role="inventory_w" access="direct" ops="insert update delete"/>
+    <write role="inventory_w" access="direct" ops="insert"/>
   </table>
   <!-- inventory_w may lock the row (FOR SHARE) but never change it; only root opens a maintenance window. -->
   <table schema="inventory" name="write_gate" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
     <write role="inventory_w" access="direct" ops="update(state)"/>
-    <write role="helper_w" access="direct" ops="update"/>
+    <write role="helper_w" access="direct" ops="select update"/>
     <policy name="write_gate_lock_only" command="update" roles="inventory_w" using="true" with-check="false" mode="restrictive"/>
   </table>
 
@@ -517,7 +516,7 @@
 
   <table schema="inventory" name="usage_entry" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
-    <write role="inventory_w" access="direct" ops="insert update delete"/>
+    <write role="inventory_w" access="direct" ops="insert update"/>
   </table>
   <table schema="inventory" name="receipt" template="ops" backup="data">
     <read role="owner helper_r backup inventory_r inventory_w" access="direct"/>
@@ -1482,13 +1481,13 @@
   <!-- ======== 0052 t04_inventory_stores -->
   <table schema="ops" name="api_client_list" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w inventory_r inventory_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="storage_layout" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="follow_queue" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1497,13 +1496,13 @@
   </table>
   <table schema="ops" name="equivalence_policy" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="recall_list" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="health_acknowledged" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1512,29 +1511,29 @@
   </table>
   <table schema="ops" name="inventory_preference" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="shopping_policy" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="price_currency" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <!-- ======== 0053 t04_operations -->
   <table schema="ops" name="drill_result" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="rule_cursor" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="rule_intent" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1553,8 +1552,8 @@
   </table>
   <table schema="ops" name="assurance_setting" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="assurance_sample" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1563,18 +1562,18 @@
   </table>
   <table schema="ops" name="command_barrier" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="printer_maintenance_request" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="printer_maintenance_publication" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="ops" name="printer_maintenance_status" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1583,8 +1582,8 @@
   </table>
   <table schema="ops" name="hub_document" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
     <policy name="hub_document_web" command="select" roles="web_r" mode="restrictive" using="name = 'settings'"/>
   </table>
   <!-- ======== 0054 t04_monitoring -->
@@ -1600,8 +1599,8 @@
   </table>
   <table schema="monitoring" name="observation_cursor" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="monitoring" name="projection_evidence" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1610,49 +1609,49 @@
   </table>
   <table schema="monitoring" name="sensor_binding" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="monitoring" name="battery_state" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="monitoring" name="drying_session" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="monitoring" name="environment_policy" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="monitoring" name="alert_settings" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="monitoring" name="alert_schedule" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <!-- ======== 0055 t04_delivery -->
   <table schema="delivery" name="push_subscription" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="delivery" name="webhook_rule" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="delivery" name="webhook_delivery" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="delivery" name="share_state" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1661,8 +1660,8 @@
   </table>
   <table schema="delivery" name="pm_webhook_subscription" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="delivery" name="pm_webhook_delivery" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1722,18 +1721,18 @@
   </table>
   <table schema="printer" name="care_record" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="printer" name="care_entry" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="printer" name="care_meter_reading" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert"/>
+    <write role="helper_w" access="direct" ops="insert"/>
   </table>
   <table schema="printer" name="observed_interval" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1742,8 +1741,8 @@
   </table>
   <table schema="printer" name="observed_total" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <!-- ======== 0057 t04_devices -->
   <table schema="devices" name="hub" template="ops" backup="data">
@@ -1783,8 +1782,8 @@
   </table>
   <table schema="devices" name="reader_token_counter" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="devices" name="reader_seen" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1793,8 +1792,8 @@
   </table>
   <table schema="devices" name="reader_config" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="devices" name="endpoint_pin" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1803,16 +1802,16 @@
   </table>
   <table schema="devices" name="overview_layout" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="devices" name="connector_client" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="devices" name="connector_token" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
@@ -1828,16 +1827,14 @@
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="intake" name="failed_read" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
-    <policy name="failed_read_web" command="select" roles="web_r" mode="restrictive" using="holder = 'web'"/>
   </table>
   <table schema="intake" name="failed_read_photo" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
-    <policy name="failed_read_photo_web" command="select" roles="web_r" mode="restrictive" using="holder = 'web'"/>
   </table>
   <table schema="intake" name="pending_read" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
@@ -1943,7 +1940,7 @@
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
-    <policy name="sealed_secret_web" command="select" roles="web_r" mode="restrictive" using="store IN ('O16', 'O17', 'S08', 'S09', 'C29')"/>
+    <policy name="sealed_secret_web" command="select" roles="web_r" mode="restrictive" using="store IN ('O17', 'S08', 'S09')"/>
     <!-- 0070: only root's role writes S08, S09 and S26, as in file mode -->
     <policy name="sealed_secret_root_insert" command="insert" roles="service_w" mode="restrictive" with-check="store NOT IN ('S08', 'S09', 'S26')"/>
     <policy name="sealed_secret_root_update" command="update" roles="service_w" mode="restrictive" using="store NOT IN ('S08', 'S09', 'S26')" with-check="store NOT IN ('S08', 'S09', 'S26')"/>
@@ -1958,8 +1955,8 @@
   <!-- ======== 0066 t04_pm_webhook_store -->
   <table schema="delivery" name="pm_webhook_dropped" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
-    <write role="service_w" access="direct" ops="insert update delete"/>
-    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <!-- ======== 0071 t03_hub_usage_state -->
   <!-- The Hub's usage state over a restart (ENTERPRISE_PG). The inventory service reads only the printers' addresses,
