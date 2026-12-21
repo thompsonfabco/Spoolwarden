@@ -333,3 +333,16 @@ def test_after_the_mode_was_given_back_a_missing_source_is_listed_and_the_snapsh
     assert "state/a.xml" in told and "sudo rm -rf -- " in told and not (hub.state / "a.xml").exists()
     assert (run.source.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
 
+
+
+def test_the_walk_lists_files_and_leaves_pending_names(tmp_path):
+    from spoolwarden.enterprise.store import conversion_files, conversion_freeze
+    from spoolwarden.import_adapters import core
+
+    roots = [tmp_path / name for name in ("etc", "state", "web", "inventory")]
+    for root in roots:
+        root.mkdir()
+    (roots[1] / "reads.xml").write_text("<reads/>")
+    (roots[1] / ("half" + conversion_files.PENDING_SUFFIX)).write_text("x")
+    found = [name for name, _path, _info in conversion_freeze._walk(core.Source(*roots, tmp_path / "backups"))]
+    assert found == ["state/reads.xml"]
