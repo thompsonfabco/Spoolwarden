@@ -587,12 +587,14 @@ def refuse_bound_archive(rows: int) -> None:
         )
 
 
-def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path) -> tuple[Path, set[tuple[str, str]]]:
+def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path, *,
+                          bound_allowed: bool = False) -> tuple[Path, set[tuple[str, str]]]:
     """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables.
 
-    A dump whose sidecar counts a datastore identity row is refused here, before anything is changed."""
+    A dump whose sidecar counts a datastore identity row is refused here, before anything is changed, unless
+    `bound_allowed`: the isolated restore of a PostgreSQL dataset loads its own."""
     sidecar = manifest_sidecar_path(dump_path)
-    if sidecar.is_file():
+    if sidecar.is_file() and not bound_allowed:
         refuse_bound_archive(read_dump_manifest(sidecar).row_counts.get(".".join(DATASTORE_SINGLETON), 0))
     toc_lines = _verify_dump_toc(pg_restore_bin, dump_path)
     list_path = work_dir / "restore.list"

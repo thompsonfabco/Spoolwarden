@@ -17,10 +17,12 @@ from .pg_dump_restore import _query_dump_origin, table_digest
 _PM_UNSENT = ("queued", "retrying", "sending")
 
 
-def prove(conn, manifest: DumpManifest) -> None:
-    """Every table the manifest names holds the same number of rows with the same digest, under the same migrations.
-    An archive without digests cannot be proved and is refused."""
-    if not manifest.table_digests or set(manifest.table_digests) != set(manifest.row_counts):
+def prove(conn, manifest: DumpManifest, loaded: set[str]) -> None:
+    """Every table the load filled (`loaded`, "schema.table") holds the same number of rows with the same digest, under the same migrations.
+    An archive without digests cannot be proved and is refused. Catalogues the load does not fill come from the same
+    migrations, which are compared."""
+    if not manifest.table_digests or set(manifest.table_digests) != set(manifest.row_counts) \
+            or not loaded <= set(manifest.table_digests):
         raise Refused("manifest", "the archive does not record a count and a digest for every table, so a restore of "
                       "it cannot be checked: take a new backup")
     with conn.transaction(), conn.cursor() as cur:
@@ -28,7 +30,7 @@ def prove(conn, manifest: DumpManifest) -> None:
         if migrations != manifest.migrations:
             raise Refused("migrations", "the scratch database does not have the archive's migrations")
         differing = []
-        for name in sorted(manifest.table_digests):
+        for name in sorted(loaded):
             schema, table = name.split(".", 1)
             digest = table_digest(cur, schema, table)     # also pins the settings the count is read under
             cur.execute(f'SELECT count(*) FROM "{schema}"."{table}"')

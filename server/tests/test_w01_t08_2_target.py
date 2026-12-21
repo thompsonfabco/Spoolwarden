@@ -45,7 +45,7 @@ def _manifest(**over):
 
 
 def test_a_database_that_matches_is_accepted():
-    restore_target.prove(Database({"ops.a": 2, "ops.b": 0}), _manifest())
+    restore_target.prove(Database({"ops.a": 2, "ops.b": 0}), _manifest(), {"ops.a", "ops.b"})
 
 
 @pytest.mark.parametrize("counts,over,code", [
@@ -55,5 +55,12 @@ def test_a_database_that_matches_is_accepted():
     ({"ops.a": 2, "ops.b": 0}, {"table_digests": {}}, "manifest")])
 def test_a_difference_is_refused(counts, over, code):
     with pytest.raises(restore_journal.Refused) as refused:
-        restore_target.prove(Database(counts), _manifest(**over))
+        restore_target.prove(Database(counts), _manifest(**over), {"ops.a", "ops.b"})
     assert refused.value.code == code
+
+
+def test_a_catalogue_the_load_does_not_fill_is_not_compared_and_an_unnamed_table_is_refused():
+    restore_target.prove(Database({"ops.a": 2}), _manifest(), {"ops.a"})
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_target.prove(Database({"ops.a": 2}), _manifest(), {"ops.a", "ops.unnamed"})
+    assert refused.value.code == "manifest"
