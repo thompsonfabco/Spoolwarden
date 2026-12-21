@@ -1914,4 +1914,11 @@
     <read role="owner backup" access="direct"/>
     <definer role="sw_api" ops="select"/>
   </table>
+  <!-- ======== 0061 t04_sealed_secret -->
+  <table schema="ops" name="sealed_secret" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+    <policy name="sealed_secret_web" command="select" roles="web_r" mode="restrictive" using="store IN ('O16', 'O17', 'S08', 'C29')"/>
+  </table>
 </store-manifest>
