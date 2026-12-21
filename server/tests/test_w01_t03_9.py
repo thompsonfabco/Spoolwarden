@@ -67,7 +67,7 @@ def test_absent_sources_yield_nothing(source):
 
 
 def test_codes_and_order():
-    assert [a.codes[0] for a in import_rows.ADAPTERS] == ["I01", "I02", "I03", "I16", "I22"]
+    assert [a.codes[0] for a in import_rows.ADAPTERS] == ["I01", "I02", "I03", "I05", "I16", "I22"]
     assert ADAPTER["I01"].tables == ("inventory.vendor", "inventory.filament", "inventory.spool")
 
 
@@ -199,19 +199,19 @@ def _bambu(source):
     month.write_bytes(statexml.dumps(usage.TAG, {"entries": [_entry(BOOKED)], "undone": []}))
     old = usage._line(_entry(BOOKED))
     (folder / usage.FILE).write_bytes(
-        (old + usage._line(_entry(TAKEN_IN, error="deduction_uncertain"))
-         + usage._line({"undo": BOOKED, "at": "2026-03-05T10:00:00Z"}) + "torn{\n").encode())
-    taken = old.encode()
+        old + usage._line(_entry(TAKEN_IN, error="deduction_uncertain"))
+         + usage._line({"undo": BOOKED, "at": "2026-03-05T10:00:00Z"}) + b"torn{\n")
+    taken = old
     (folder / "usage" / usage.MIGRATED).write_bytes(
         f"usage.jsonl taken in: {len(taken)} {hashlib.sha256(taken).hexdigest()}\n".encode())
     (folder / "usage" / usage.PENDING).write_bytes(
-        (usage._line(_entry(PENDING, spool_id=None)) + usage._line(_entry(BOOKED, grams=99.0))).encode())
+        usage._line(_entry(PENDING, spool_id=None)) + usage._line(_entry(BOOKED, grams=99.0)))
     return folder
 
 
 def test_bambu_usage(source):
     folder = _bambu(source)
-    (folder / "usage" / usage.PENDING).write_bytes(usage._line(_entry(PENDING, spool_id=None)).encode())
+    (folder / "usage" / usage.PENDING).write_bytes(usage._line(_entry(PENDING, spool_id=None)))
     planned = _entry(PLANNED, print_id=PRINT)
     (folder / "usage" / f"settle-{PRINT}.json").write_text(json.dumps({
         "v": 1, "print_id": PRINT, "at": planned["at"], "job": "cube", "outcome": "finished",
