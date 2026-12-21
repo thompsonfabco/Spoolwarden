@@ -14,7 +14,7 @@ from ...bridge.klipper import moonraker
 from ...datastore_mode import DatastoreRefused, guard_store
 from ...enterprise import store
 from ...enterprise.store.repos import production_dispatch
-from . import admission_anchor, automation, control_gate, dispatch_ports as ports, external_exclusion, service
+from . import admission_anchor, artifact_store, automation, control_gate, dispatch_ports as ports, external_exclusion, service
 
 
 log = logging.getLogger(__name__)  # Keep private printer identifiers and upstream exceptions out of shared logs.
@@ -38,6 +38,12 @@ def _review_from_claim(claim):
 
 
 def _open_artifact(artifact_digest, byte_count):
+    if artifact_store.in_database():
+        try:
+            with store.get("service").write.task(_TASK_DISPATCH) as tx:
+                return artifact_store.open_stored(tx, artifact_digest, byte_count)
+        except (store.StoreError, artifact_store.PayloadDamaged, OSError) as exc:
+            raise ports.PreSendAborted("approved artifact unavailable") from exc
     artifacts_dir = config.paths().state / "production" / "artifacts"
     guard_store("O40", artifacts_dir, backend="file")
     path = artifacts_dir / artifact_digest
@@ -159,7 +165,7 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
 
             observed_config_digest = preflight["configuration_digest"]
 
-            if operation == "stage":
+            if operation == "stage" and not artifact_store.in_database():
                 # Refuse a sealed store before admission. Validate the file after admission so
                 # rejection can cancel the staging attempt and release its reservations.
                 guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
@@ -184,7 +190,7 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
 
             def _pre_send_check():
                 nonlocal io_started
-                if operation == "stage":
+                if operation == "stage" and not artifact_store.in_database():
                     guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
                 try:
                     service.require_capability("manual_execution", during_drain=during_drain)

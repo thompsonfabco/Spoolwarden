@@ -37,6 +37,9 @@ State, all under `state/profiles/`:
   build.lock, live.lock,     cross-process locks (fcntl; thread locks only where fcntl is missing);
   state.lock                 state.lock guards the read-modify-write of build-state.json
 
+In ENTERPRISE_PG `live/` (with meta.json) and `builds/` are rows of the profiles schema, not these folders: a build
+is visible once its one transaction committed. Upload and build scratch stay local temporary files.
+
 Uploads (Decision "sync uploads", Review Focus 1): the body is streamed into a temp file and refused with 413 as
 soon as it passes the cap (MAX_LIVE / MAX_SYSTEM), before reading further. The zip is then checked entry by
 entry before anything is extracted (at most MAX_ENTRIES entries, relative POSIX names only: no absolute path,
@@ -79,6 +82,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
 
+import atexit
 import hashlib
 import io
 import json
@@ -93,6 +97,7 @@ import zipfile
 import zlib
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
 
@@ -101,9 +106,11 @@ try:
 except ImportError:  # Windows dev PC
     fcntl = None
 
-from .. import config, datastore_mode, demo, pairing
+from .. import config, datastore_mode, demo, moved_store, pairing
 from .. import library as library_mod
 from ..bridge import registry
+from ..enterprise.store.errors import StoreError
+from ..enterprise.store.repos import forms
 from ..pairing import _write_atomic, make_state_dir, open_lock
 from . import generate, inapp as inapp_mod, lines as lines_mod, statexml, updates as updates_mod
 from .bbl import Store
@@ -154,6 +161,168 @@ def _not_found(what: str) -> ProfileError:
     return ProfileError(404, "not_found", what)
 
 
+# ---------- ENTERPRISE_PG: live trees (C02) and builds (C04, M18) in PostgreSQL ----------
+#
+# The database is the only authority. The readers work on files, so what they read is first copied, digest checked,
+# into a folder of this process alone under the temp dir; the copy is used only while its row stays as it was.
+
+_LIVE_FILES = forms.Records("profiles.live_file", ("tree", "rel_path"))         # live trees, but the system one
+_SYSTEM_FILES = forms.Records("profiles.live_system_file", ("rel_path",))       # live/system
+_LIVE_META = forms.Records("profiles.live_meta", ("singleton",), json_columns=("body",), version="revision")  # meta
+_BUILD = forms.Records("profiles.build", ("stamp",), json_columns=("manifest", "slicer"))  # one row for each build
+_BUILD_FILES = forms.Records("profiles.build_file", ("stamp", "tree", "name"))  # a build's files
+_BUILD_HELD = forms.Records("profiles.build_held", ("stamp", "tree", "name"))   # the slicer's held copies
+_BUILD_DIRS = ("base", generate.ORCA, "exports")                                # build_file trees below the build
+_copy_lock = threading.RLock()                                                  # one copy is made at a time
+_copy_root: Path | None = None                                                  # this process's folder of copies
+_copied: dict = {}                                                              # folder -> state of the copied row
+
+
+def _scratch() -> Path:
+    global _copy_root
+    with _copy_lock:
+        if _copy_root is None or not _copy_root.is_dir():
+            _copy_root = Path(tempfile.mkdtemp(prefix="spoolwarden-profiles-"))
+            atexit.register(shutil.rmtree, _copy_root, True)
+            _copied.clear()
+        return _copy_root
+
+
+def _checked(row: dict, where: str) -> bytes:
+    """A stored file's bytes; StoreError when they do not match their digest."""
+    data = bytes(row["content"])
+    if hashlib.sha256(data).hexdigest() != row["sha256"]:
+        raise StoreError(f"stored file {where} is damaged")
+    return data
+
+
+def _copy_out(folder: Path, files: list[tuple[str, bytes]], dirs: list[str]) -> None:
+    """Replace `folder` with exactly these files (relative POSIX paths) and folders."""
+    for rel, _data in files:
+        _safe_stored(rel)
+    stage = Path(tempfile.mkdtemp(prefix="load-", dir=_scratch()))
+    try:
+        for d in dirs:
+            stage.joinpath(*d.split("/")).mkdir(parents=True, exist_ok=True)
+        for rel, data in files:
+            dest = stage.joinpath(*rel.split("/"))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        _rmtree(folder)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage, folder)
+    finally:
+        _rmtree(stage)
+
+
+def _safe_stored(rel: str) -> None:
+    if "\\" in rel or any(part in ("", ".", "..") for part in rel.split("/")) or _DRIVE.match(rel):
+        raise StoreError(f"stored file name {rel!r} is not a relative path")
+
+
+def _pg_live() -> Path:
+    """The copy of the live trees and meta.json, made again when the meta row changed."""
+    with _copy_lock:
+        folder = _scratch() / "live"
+        with moved_store.read() as tx:
+            row = _LIVE_META.get(tx, True)
+            state = None if row is None else (row["revision"], row["updated_at"])
+            if folder.is_dir() and folder in _copied and _copied[folder] == state:
+                return folder
+            files = [(f"{r['tree']}/{r['rel_path']}", _checked(r, f"live/{r['tree']}/{r['rel_path']}"))
+                     for r in _LIVE_FILES.rows(tx)]
+            files += [(f"system/{r['rel_path']}", _checked(r, f"live/system/{r['rel_path']}"))
+                      for r in _SYSTEM_FILES.rows(tx)]
+        meta = {} if row is None else row["body"]
+        # an upload of no files still has its folder: it differs from no upload at all
+        dirs = [sub for sub, _cap, _strict, prefix in KINDS.values()
+                if meta.get(prefix + ("system_hash" if sub.endswith("system") else "live_hash"))]
+        _copied.pop(folder, None)
+        _copy_out(folder, files, dirs)
+        if row is not None:
+            statexml.write_plain(folder / "meta.json", meta)
+        _copied[folder] = state
+        return folder
+
+
+def _put_meta(tx, meta: dict) -> None:
+    _LIVE_META.put(tx, {"singleton": True, "body": meta, "updated_at": datetime.now(timezone.utc)})
+
+
+def _tree_rows(root: Path):
+    """(relative POSIX path, bytes, sha256) of every file under `root`."""
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            yield path.relative_to(root).as_posix(), data, hashlib.sha256(data).hexdigest()
+
+
+def _store_live(sub: str, tree: Path, meta: dict) -> None:
+    """One upload: its tree replaces the stored one and meta changes, in one transaction."""
+    with moved_store.write() as tx:
+        if sub == "system":
+            _SYSTEM_FILES.delete(tx, {})
+        else:
+            _LIVE_FILES.delete(tx, {"tree": sub})
+        for rel, data, sha in _tree_rows(tree):
+            row = {"rel_path": rel, "content": data, "sha256": sha}
+            if sub == "system":
+                _SYSTEM_FILES.add(tx, row)
+            else:
+                _LIVE_FILES.add(tx, {"tree": sub, **row})
+        _put_meta(tx, meta)
+
+
+def _pg_build(stamp: str) -> Path:
+    """The copy of build `stamp`; a folder that does not exist when no such build is stored."""
+    with _copy_lock:
+        folder = _scratch() / "builds" / stamp
+        with moved_store.read() as tx:
+            row = _BUILD.get(tx, stamp)
+            if row is None:
+                _copied.pop(folder, None)
+                _rmtree(folder)
+                return folder
+            if folder.is_dir() and folder in _copied and _copied[folder] == row["created_at"]:
+                return folder
+            files = [(f"{r['tree']}/{r['name']}" if r["tree"] else r["name"],
+                      _checked(r, f"builds/{stamp}/{r['tree']}/{r['name']}"))
+                     for r in _BUILD_FILES.rows(tx, {"stamp": stamp})]
+            files += [(f"{updates_mod.HELD}/{r['tree']}/{r['name']}",
+                       _checked(r, f"builds/{stamp}/held/{r['tree']}/{r['name']}"))
+                      for r in _BUILD_HELD.rows(tx, {"stamp": stamp})]
+        _copied.pop(folder, None)
+        _copy_out(folder, files, ["base", generate.ORCA] if row["has_orca"] else ["base"])
+        _copied[folder] = row["created_at"]
+        return folder
+
+
+def _store_build(stamp: str, folder: Path, manifest: dict) -> None:
+    """Publish the finished build in `folder`: the row and every file in one transaction."""
+    slicer = updates_mod.slicer(folder)
+    with moved_store.write() as tx:
+        _BUILD.add(tx, {"stamp": stamp, "manifest": manifest, "slicer": slicer,
+                        "has_orca": (folder / generate.ORCA).is_dir()})
+        for rel, data, sha in _tree_rows(folder):
+            parts = rel.split("/")
+            row = {"stamp": stamp, "content": data, "sha256": sha}
+            if len(parts) == 3 and parts[0] == updates_mod.HELD:
+                _BUILD_HELD.add(tx, {**row, "tree": parts[1], "name": parts[2]})
+            elif len(parts) == 1:
+                _BUILD_FILES.add(tx, {**row, "tree": "", "name": rel})
+            elif parts[0] in _BUILD_DIRS:
+                _BUILD_FILES.add(tx, {**row, "tree": parts[0], "name": "/".join(parts[1:])})
+            else:
+                raise StoreError(f"build {stamp}: {rel} has no place in the database")
+
+
+def _has_build(stamp: str) -> bool:
+    if moved_store.in_database("C04"):
+        with moved_store.read() as tx:
+            return _BUILD.get(tx, stamp) is not None
+    return _build_folder(stamp).exists()
+
+
 # ---------- paths and small state files ----------
 
 def _dir() -> Path:
@@ -161,19 +330,31 @@ def _dir() -> Path:
 
 
 def _live() -> Path:
+    if moved_store.in_database("C02"):
+        return _pg_live()
     folder = _dir() / "live"
     datastore_mode.guard_store("C02", folder)
     return folder
 
 
 def _builds() -> Path:
+    """The folder builds are assembled in; in the file modes also where they are kept."""
+    if moved_store.in_database("C04"):
+        return _scratch() / "builds"
     root = _dir() / "builds"
     datastore_mode.guard_store("C04", root)
     return root
 
 
 def _build_folder(stamp: str) -> Path:
-    return updates_mod.guard_build(_dir() / "builds" / stamp)
+    if moved_store.in_database("C04") and STAMP_RE.fullmatch(stamp):
+        return _pg_build(stamp)
+    return updates_mod.guard_build(_builds() / stamp)
+
+
+def _guard_live_store() -> None:
+    """The live store's guard alone, without reading it."""
+    updates_mod.guard("C02", _dir() / "live")
 
 
 def _request_path() -> Path:
@@ -189,7 +370,7 @@ def _flag(name: str) -> Path:
 def _guard_state(path: Path) -> Path:
     """State XML and its old JSON mirror are one store, sealed beside the XML."""
     if path.name == "meta.json":
-        datastore_mode.guard_store("C02", path.parent)
+        updates_mod.guard("C02", path.parent)
     elif path.name in ("BUILD.json", updates_mod.SLICER):
         updates_mod.guard_build(path.parent)
     else:
@@ -206,7 +387,7 @@ def _guard_states(*names: str) -> None:
 
 def guard_upload() -> None:
     """Check the upload, owner transition and possible rebuild before accepting any bytes."""
-    _live()
+    _guard_live_store()
     _builds()
     _guard_states("installed.json", OWNER_EDITS, "deleted.json", "build-state.json")
     _request_path()
@@ -214,7 +395,7 @@ def guard_upload() -> None:
 
 def _guard_build_outputs() -> None:
     _builds()
-    _live()
+    _guard_live_store()
     lines_mod._path()
     _guard_states("build-state.json", "current.json", "deleted.json", "installed.json", OWNER_EDITS, "updates.json")
     _flag("restore-deleted")
@@ -240,6 +421,10 @@ def _state_obj(path: Path) -> dict:
 
 def _write_json(path: Path, obj) -> None:
     """Save a state file as XML; the JSON form of an older Hub stays as it was at the move."""
+    if path.name == "meta.json" and moved_store.in_database("C02"):
+        with moved_store.write() as tx:
+            _put_meta(tx, obj)
+        return
     statexml.write(_guard_state(path), obj)
 
 
@@ -259,7 +444,7 @@ def _locked(name: str):
     """Cross-process lock on `profiles/<name>` (re-entrant within a thread)."""
     def check():
         if name == "live.lock":
-            _live()
+            _guard_live_store()
         elif name == "build.lock":
             _guard_build_outputs()
         else:
@@ -312,8 +497,9 @@ def _system_hash(meta: dict, kind: str = "system") -> str | None:
     h = meta.get(prefix + "system_hash")
     if not isinstance(h, str) or not h:
         return None
+    folder = _live().joinpath(*sub.split("/"))     # outside the try: an unreachable database is not "no presets"
     try:
-        has = any(p.suffix.casefold() == ".json" and p.is_file() for p in _live().joinpath(*sub.split("/")).rglob("*"))
+        has = any(p.suffix.casefold() == ".json" and p.is_file() for p in folder.rglob("*"))
     except OSError:
         has = False
     return h if has else None
@@ -568,7 +754,7 @@ def _extract(zpath: Path, tree: Path, *, strict_json: bool = True) -> int:
     presets) the file is kept and left for the store to report."""
     try:
         _builds()
-        datastore_mode.guard_store("C04", tree)
+        updates_mod.guard("C04", tree)
         zf = zipfile.ZipFile(zpath)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, ValueError, EOFError) as e:
         raise BadZip(f"not a readable zip ({e.__class__.__name__})") from None
@@ -600,13 +786,13 @@ def _extract(zpath: Path, tree: Path, *, strict_json: bool = True) -> int:
                     raise BadZip(f"over {MAX_TOTAL >> 20} MiB uncompressed")
                 plan.append((info, rel))
             _builds()
-            datastore_mode.guard_store("C04", tree)
+            updates_mod.guard("C04", tree)
             tree.mkdir(parents=True)
             written, jsons = 0, 0
             for info, rel in plan:
                 dest = tree.joinpath(*rel.split("/"))
                 _builds()
-                datastore_mode.guard_store("C04", tree)
+                updates_mod.guard("C04", tree)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 n = 0
                 with zf.open(info) as r, open(dest, "xb") as w:
@@ -663,7 +849,7 @@ def sweep_uploads(now: float | None = None) -> None:
             continue
         if old:
             _builds()
-            datastore_mode.guard_store("C04", p)
+            updates_mod.guard("C04", p)
             _rmtree(p)
 
 
@@ -743,10 +929,12 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
         with _locked("live.lock"):
             check_owner(device_id)
             guard_upload()
-            make_state_dir(_live())
-            dest = _live().joinpath(*sub.split("/"))
-            if dest.parent != _live():
-                make_state_dir(dest.parent)
+            database = moved_store.in_database("C02")
+            if not database:
+                make_state_dir(_live())
+                dest = _live().joinpath(*sub.split("/"))
+                if dest.parent != _live():
+                    make_state_dir(dest.parent)
             old = tmp / "old"
             meta = _meta()
             changing_pc = meta.get("owner") != device_id and (
@@ -758,16 +946,17 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                     if isinstance(stamp, str) and STAMP_RE.fullmatch(stamp):
                         _build_folder(stamp)
             saved = _old_pc_files() if changing_pc or fresh else {}
-            if dest.exists():
-                guard_upload()
-                os.replace(dest, old)
-            try:
-                guard_upload()
-                os.replace(tree, dest)
-            except BaseException:
-                if old.exists() and not dest.exists():
-                    os.replace(old, dest)
-                raise
+            if not database:
+                if dest.exists():
+                    guard_upload()
+                    os.replace(dest, old)
+                try:
+                    guard_upload()
+                    os.replace(tree, dest)
+                except BaseException:
+                    if old.exists() and not dest.exists():
+                        os.replace(old, dest)
+                    raise
             try:
                 now = time.time()
                 if changing_pc or fresh:
@@ -784,12 +973,19 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                     renew = bool(_state().get("wait_live"))
                 else:
                     meta.update({prefix + "system_hash": h, prefix + "system_at": now, prefix + "system_presets": jsons})
-                _write_json(_live() / "meta.json", meta)
+                if database:
+                    _store_live(sub, tree, meta)
+                else:
+                    _write_json(_live() / "meta.json", meta)
             except datastore_mode.DatastoreRefused:
                 # The live metadata still names the previous tree. Put it back before releasing the lock.
-                os.replace(dest, tree)
-                if old.exists():
-                    os.replace(old, dest)
+                if not database:
+                    os.replace(dest, tree)
+                    if old.exists():
+                        os.replace(old, dest)
+                _restore_pc_files(saved)
+                raise
+            except StoreError:              # the transaction rolled back: tree and meta are still the previous ones
                 _restore_pc_files(saved)
                 raise
         if renew:                               # a build waited for this upload
@@ -862,7 +1058,7 @@ def _new_stamp(now: float) -> str:
     n = 1
     while True:
         s = base if n == 1 else f"{base}-{n}"
-        if not _build_folder(s).exists() and not (_builds() / f"{s}.tmp").exists() and s != cur:
+        if not _has_build(s) and not (_builds() / f"{s}.tmp").exists() and s != cur:
             return s
         n += 1
 
@@ -871,22 +1067,29 @@ def _guard_removal(folder: Path) -> None:
     """Retention must not remove a sealed held copy along with its enclosing build."""
     updates_mod.guard_build(folder)
     held = folder / updates_mod.HELD
-    datastore_mode.guard_store("M18", held)
+    updates_mod.guard("M18", held)
     for tree in updates_mod.TREES:
-        datastore_mode.guard_store("M18", held / tree)
+        updates_mod.guard("M18", held / tree)
         for seal in (held / tree).glob(f"*{datastore_mode.SEAL_SUFFIX}"):
-            datastore_mode.guard_store("M18", seal.with_name(seal.name.removesuffix(datastore_mode.SEAL_SUFFIX)))
+            updates_mod.guard("M18", seal.with_name(seal.name.removesuffix(datastore_mode.SEAL_SUFFIX)))
 
 
 def _remove_build(folder: Path) -> None:
     _guard_removal(folder)
+    if moved_store.in_database("C04") and STAMP_RE.fullmatch(folder.name):
+        with moved_store.write() as tx:
+            _BUILD.delete(tx, {"stamp": folder.name})     # its files and held copies go with it (cascade)
     _rmtree(updates_mod.guard_build(folder))
 
 
 def _retired_builds(incoming: str | None = None) -> list[Path]:
     """Plan retention for the prospective or already published current stamp."""
     root = _builds()
-    dirs = [p.name for p in root.iterdir() if p.is_dir() and STAMP_RE.fullmatch(p.name)]
+    if moved_store.in_database("C04"):
+        with moved_store.read() as tx:
+            dirs = [row["stamp"] for row in _BUILD.rows(tx)]
+    else:
+        dirs = [p.name for p in root.iterdir() if p.is_dir() and STAMP_RE.fullmatch(p.name)]
     if incoming is not None:
         dirs.append(incoming)
     dirs.sort(key=_stamp_key)
@@ -971,7 +1174,7 @@ def _build_orca_target(
     orca_printers: dict | None, ostore, orca_live, ostamp: str | None, orca_fresh: bool,
     osnap_view: Path,
 ):
-    datastore_mode.guard_store("C04", root)
+    updates_mod.guard("C04", root)
     if orca_printers is None:
         return None
     want = orca_printers or {}
@@ -980,14 +1183,14 @@ def _build_orca_target(
     )
     opart = meta.get("orca_partial")
     obefore = _state_obj(_dir() / "deleted.json").get("orca_deleted_before")
-    osnap = updates_mod.guard_build(root / ostamp) if ostamp is not None else None
+    osnap = _build_folder(ostamp) if ostamp is not None else None
     if osnap is not None:
         osnap = updates_mod.view(osnap, generate.ORCA, _written(installed, "orca_written"), osnap_view)
     oe = _owner_edits() if osnap is None else None
     return generate.OrcaTarget(
         store=ostore, printers=oprinters, problems=oproblems, live=orca_live, snapshot=osnap,
-        partial=(updates_mod.guard_build(root / opart) if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
-                 and statexml.exists(updates_mod.guard_build(root / opart) / "BUILD.json") and opart != ostamp else None),
+        partial=(_build_folder(opart) if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
+                 and statexml.exists(_build_folder(opart) / "BUILD.json") and opart != ostamp else None),
         deleted_before={n for n in obefore if isinstance(n, str)} if isinstance(obefore, list) else set(),
         owner_edits={"inapp": oe.get("orca_inapp"), "notes": oe.get("orca_notes")} if oe else None,
         user_id=str(meta.get("orca_user_id") or ""), live_fresh=orca_fresh,
@@ -1007,7 +1210,7 @@ def _snapshot_live_inputs(
         user = _live() / "user"
         live = None
         if user.is_dir():
-            _live()
+            _guard_live_store()
             updates_mod.guard_build(live_copy)
             shutil.copytree(user, live_copy)
             live = generate.Live(live_copy, str(meta.get("user_id") or ""))
@@ -1018,14 +1221,14 @@ def _snapshot_live_inputs(
         orca_live = None
         ouser = _live() / "orca" / "user"
         if orca_on and ouser.is_dir() and meta.get("orca_live_hash"):
-            _live()
+            _guard_live_store()
             updates_mod.guard_build(orca_copy)
             shutil.copytree(ouser, orca_copy)
             orca_live = generate.Live(orca_copy, str(meta.get("orca_user_id") or ""), sub="")
         ostamp = (installed or {}).get("orca_stamp")
         ostamp = (
             ostamp if isinstance(ostamp, str) and STAMP_RE.fullmatch(ostamp)
-            and statexml.exists(updates_mod.guard_build(root / ostamp) / "BUILD.json") else None
+            and statexml.exists(_build_folder(ostamp) / "BUILD.json") else None
         )
         olive_at, oat = meta.get("orca_live_at"), (installed or {}).get("orca_at")
         orca_fresh = ostamp is not None and isinstance(olive_at, (int, float)) \
@@ -1049,6 +1252,8 @@ def _published_cleanup(label: str):
         yield
     except datastore_mode.DatastoreRefused as exc:
         logging.getLogger(__name__).warning("profile build %s deferred: %s, %s", label, exc.reason, exc.action)
+    except moved_store.Unreachable as exc:
+        logging.getLogger(__name__).warning("profile build %s deferred: %s", label, exc)
 
 
 def _build_once(sm, now: float) -> dict:
@@ -1081,14 +1286,14 @@ def _build_once(sm, now: float) -> dict:
             raise ValueError("Spoolman returned no filament list")
         models = [p.model for p in registry.load().values() if p.model]
         base_stamp = (installed or {}).get("stamp")         # None: no Bambu Studio install reported
-        snapshot = updates_mod.guard_build(root / base_stamp) if base_stamp else None
+        snapshot = _build_folder(base_stamp) if base_stamp else None
         if snapshot is not None and not snapshot.is_dir():
             snapshot = None
         if snapshot is not None:
             snapshot = updates_mod.view(snapshot, "base", _written(installed, "written"), snap_view)
         partial = (
-            updates_mod.guard_build(root / part) if isinstance(part, str) and STAMP_RE.fullmatch(part)
-            and statexml.exists(updates_mod.guard_build(root / part) / "BUILD.json") and part != (installed or {}).get("stamp") else None
+            _build_folder(part) if isinstance(part, str) and STAMP_RE.fullmatch(part)
+            and statexml.exists(_build_folder(part) / "BUILD.json") and part != (installed or {}).get("stamp") else None
         )
         owner_edits = _owner_edits() if snapshot is None else None
         before = _state_obj(_dir() / "deleted.json").get("deleted_before")
@@ -1146,7 +1351,10 @@ def _build_once(sm, now: float) -> dict:
                 _guard_removal(retired)
             _guard_build_outputs()
             updates_mod.guard_build(tmp)
-            os.replace(tmp, final)
+            if moved_store.in_database("C04"):
+                _store_build(stamp, tmp, manifest)
+            else:
+                os.replace(tmp, final)
             lines_mod.save(new_lines)
         deleted = {"deleted_before": manifest.get("deleted", [])}
         cur = {
@@ -1161,7 +1369,7 @@ def _build_once(sm, now: float) -> dict:
         _write_json(_dir() / "deleted.json", deleted)
         _write_json(_dir() / "current.json", cur)
         with _published_cleanup("acceptance cleanup"):
-            _prune_accepted(final)
+            _prune_accepted(_build_folder(stamp))
         if restore:
             with _published_cleanup("restore flag cleanup"):
                 _flag("restore-deleted")
@@ -1182,7 +1390,7 @@ def _build_once(sm, now: float) -> dict:
         if refused is not None:
             raise refused from e
         error = f"{e.__class__.__name__}: {e}"
-        if final.exists() and (current() or {}).get("stamp") != stamp:
+        if _has_build(stamp) and (current() or {}).get("stamp") != stamp:
             _remove_build(final)
         _set_state(last_attempt={"at": now, "ok": False, "error": error})
         return {"stamp": None, "ok": False, "error": error, "problems": []}
@@ -1275,9 +1483,10 @@ def preset_lineage(target, name=None):
             state = "installed" if matching and (written is None or row["name"].casefold() in names) else "unconfirmed"
             rows.append({"name": row["name"], "state": state, **({"lineage": lineage.get(name, row.get("lineage"))} if name else {})})
     elif stamp:
+        folder = _build_folder(stamp)                # outside the try: an unreachable database is not "no export"
         try:
             adapter = slicer_exports.configured_registry().get(target)
-            raw, _ = slicer_exports._read(_build_folder(stamp), adapter)
+            raw, _ = slicer_exports._read(folder, adapter)
             doc = json.loads(raw)
         except (KeyError, TypeError, ValueError, OSError):
             doc = {}
@@ -1429,7 +1638,7 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
     if install_id is not None and not (isinstance(install_id, str) and INSTALL_ID.fullmatch(install_id)):
         raise ProfileError(400, "bad_request", "install_id must be 8 to 64 letters, digits or hyphens")
     def guard_install():
-        _live()
+        _guard_live_store()
         _guard_states("installed.json", OWNER_EDITS)
         if written and any(written.values()):
             _guard_states("updates.json")
@@ -1591,7 +1800,7 @@ def apply_updates(*, line_id: str | None = None, all_: bool = False, dry_run: bo
         raise ValueError("give --line <id> or --all")
     # The state lock creates a file. Refuse sealed inputs before taking it.
     _guard_states("updates.json", "current.json", "installed.json")
-    _live()
+    _guard_live_store()
     _builds()
     current()
     with _locked("state.lock"):
@@ -1769,7 +1978,7 @@ def status() -> dict:
     _stamp, items, new = _update_items()
     return {"lines": n_lines, "presets": len(bambu_rows(m)), "orca_presets": orca_presets, "build": _build_view(),
             "updates": {**updates_mod.summary(items), "new": new,
-                        "yours": len(updates_mod.yours(_builds() / _stamp)) if _stamp else 0},
+                        "yours": len(updates_mod.yours(_build_folder(_stamp))) if _stamp else 0},
             "last_attempt": _attempt_view(), "installed": _installed_view(),
             "pc": _pc_view(o, meta, ups),
             "stale": list(m.get("stale", [])), "orca_stale": list(m.get("orca_stale", [])),

@@ -278,6 +278,9 @@ test_t02_sink_recovery_pg.py
 test_t02_web_hub_e2e_pg.py
 test_t02_write_right.py
 test_t02_zip_origin.py
+test_t04_7_artifacts.py
+test_t04_7_builds.py
+test_t04_7_library.py
 test_w00_drain_authority.py
 test_w00_drain_manifest.py
 test_w00_drain_restore.py

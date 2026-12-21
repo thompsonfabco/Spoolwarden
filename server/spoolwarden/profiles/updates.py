@@ -38,7 +38,7 @@ import shutil
 import unicodedata
 from pathlib import Path
 
-from .. import config, datastore_mode, demo
+from .. import config, datastore_mode, demo, moved_store
 from . import generate, inapp as inapp_mod, statexml
 
 log = logging.getLogger(__name__)
@@ -52,13 +52,20 @@ TARGET = {"base": generate.BAMBU_STUDIO, generate.ORCA: generate.ORCA}
 STATUS_IGNORE = {"updated_time", "setting_id", "user_id", "base_id", "is_custom_defined", "instantiation"}
 
 
+def guard(code: str, path: Path) -> None:
+    """The guard of a live or build store: nothing to seal once the store is in PostgreSQL (`path` is then a local
+    copy or scratch), else the file store's own."""
+    if not moved_store.in_database(code):
+        datastore_mode.guard_store(code, path)
+
+
 def guard_build(folder: Path) -> Path:
     """The build stamp is the authority even while its output is still in a .tmp folder."""
     if folder.parent.name == "builds":
-        datastore_mode.guard_store("C04", folder.parent)
+        guard("C04", folder.parent)
         if folder.name.endswith(".tmp"):
-            datastore_mode.guard_store("C04", folder.with_name(folder.name.split(".", 1)[0]))
-    datastore_mode.guard_store("C04", folder)
+            guard("C04", folder.with_name(folder.name.split(".", 1)[0]))
+    guard("C04", folder)
     return folder
 
 
@@ -66,9 +73,9 @@ def _guard_held(path: Path) -> None:
     """Held files have their own seals inside the build being assembled or read."""
     if path.parent.parent.name == HELD:
         guard_build(path.parents[2])
-        datastore_mode.guard_store("M18", path.parent.parent)
-    datastore_mode.guard_store("M18", path.parent)
-    datastore_mode.guard_store("M18", path)
+        guard("M18", path.parent.parent)
+    guard("M18", path.parent)
+    guard("M18", path)
 
 
 def _read_state(path: Path):
@@ -111,9 +118,9 @@ def preset_hash(path: Path) -> str | None:
 def _guard_live(folder: Path) -> None:
     """A slicer subtree or a private build copy still belongs to the live store."""
     canonical = demo.where(config.paths().state / "profiles", "profiles") / "live"
-    datastore_mode.guard_store("C02", canonical)
+    guard("C02", canonical)
     if folder != canonical:
-        datastore_mode.guard_store("C02", folder)
+        guard("C02", folder)
 
 
 def _live_index(live: Path | None) -> tuple[dict[str, str], dict[str, str]]:
@@ -163,7 +170,7 @@ def classify(out_tree: Path, live: Path | None, held: Path, root: Path | None = 
     """Every generated preset in `out_tree` against the live folder `live` (None: no upload, all new) and, for Bambu
     Studio, its filament/ folder `root`; the live copies of the ones found under their own file name go to `held`."""
     guard_build(out_tree.parent)
-    datastore_mode.guard_store("M18", held)
+    guard("M18", held)
     by_file, by_name = _live_index(live)
     top_file, top_name = _live_index(root)
     out: dict[str, dict] = {}
