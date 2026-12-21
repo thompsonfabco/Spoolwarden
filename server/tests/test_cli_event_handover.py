@@ -180,7 +180,6 @@ def test_more_than_a_batch_goes_in_several_calls():
 def as_service_user(monkeypatch):
     """No root, systemd present: what `sudo spoolwarden ...` becomes after the wrapper's runuser."""
     monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.delenv("SPOOLWARDEN_NO_SYSTEMD", raising=False)
     monkeypatch.setattr(context, "_is_root", lambda: False)
     monkeypatch.setattr(context, "_no_systemd", lambda: False)

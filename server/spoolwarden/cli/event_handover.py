@@ -42,7 +42,7 @@ class HandoverSink(event_sink.NullSink):
         return None
 
     def send(self, api) -> str:
-        """Post everything kept to the Hub through `api` (a KitApi, or None when the Hub does not answer). The reason it
+        """Post everything kept to the Hub through `api` (the paired client, or None when the Hub does not answer). The reason it
         did not all arrive, or "" when it did (or there was nothing)."""
         if not self.items and not self.unlisted:
             return ""
