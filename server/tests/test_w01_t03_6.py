@@ -321,7 +321,8 @@ def test_the_usage_cutover_reads_postgresql_and_guards_no_file(service, pg, monk
         capture = {"vendors": inventory.list_vendors(), "filaments": inventory.list_filaments(),
                    "spools": inventory.list_spools(archived=True)}
     guarded = []        # the guard calls made
-    monkeypatch.setattr(datastore_mode, "guard_store", lambda code, *a, **kw: guarded.append(code))
+    monkeypatch.setattr(datastore_mode, "guard_store", lambda code, *a, **kw: (
+        guarded.append(code), datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT))[1])
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("a SQLite file was opened"))
     assert usage_cutover._database_lists(capture) == capture
     planted = json.loads(json.dumps(capture))

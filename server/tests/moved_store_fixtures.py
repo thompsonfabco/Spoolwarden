@@ -17,9 +17,13 @@ def moved_pg(pg_store, pg_cluster, pg_db, monkeypatch, tmp_path):
     import sw_epg
 
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", "A" * 43 + "=")
-    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as connection:
-        sw_epg._bind(connection, pg_db, tmp_path, monkeypatch)
-    return pg_store
+    bound = pytest.MonkeyPatch()    # the host record's patches: undone after the harness's own check
+    try:
+        with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as connection:
+            sw_epg._bind(connection, pg_db, tmp_path, bound)
+        yield pg_store
+    finally:
+        bound.undo()
 
 
 @pytest.fixture
