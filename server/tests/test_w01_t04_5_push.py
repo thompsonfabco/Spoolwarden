@@ -316,3 +316,12 @@ def test_one_unreadable_row_does_not_block_the_others(moved_pg):
         tx.cur.execute("UPDATE ops.sealed_secret SET value_enc = 'enc:v1:AAAA' WHERE key = %s",
                        [ps.digest(sub("a")["endpoint"])])
     assert list(_hub().subs()) == [sub("b")["endpoint"]]
+
+
+def test_a_single_unreadable_row_can_be_subscribed_again(moved_pg):
+    _hub().add(sub("a"))
+    with moved_store.write() as tx:
+        tx.cur.execute("UPDATE ops.sealed_secret SET value_enc = 'enc:v1:AAAA' WHERE store = 'O16'")
+    assert _hub().subs() == {}
+    _hub().add(sub("a"))
+    assert list(_hub().subs()) == [sub("a")["endpoint"]]
