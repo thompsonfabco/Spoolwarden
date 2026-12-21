@@ -116,6 +116,26 @@ def test_another_hub_leaves_the_backup_to_the_file_restore(closed, monkeypatch, 
     assert rc == (1, None)
 
 
+@posix_only
+@pytest.mark.parametrize("journal", [None, object()])
+@pytest.mark.parametrize("kind", ["database", "file", "account"])
+def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
+    if kind == "database":
+        error = pytest.importorskip("psycopg").OperationalError("connection refused\nsecond line")
+    else:
+        error = OSError(28, "No space left on device") if kind == "file" else KeyError("name not found: postgres")
+
+    def fail() -> int:
+        raise error
+
+    said: list[str] = []
+    monkeypatch.setattr(command.restore_journal, "load", lambda: journal)
+    assert command._reported(fail, said.append) == 1
+    told = {"database": "connection refused", "file": "No space left", "account": "postgres"}[kind]
+    assert said[0].startswith("error: ") and told in said[0] and "second line" not in said[0]
+    assert ("--resume" in said[0] and "--abandon" in said[0]) is (journal is not None)
+
+
 def test_the_lost_key_is_confirmed_by_hand_even_with_yes():
     manifest = _manifest(ops__sealed_secret=1)
     found = SimpleNamespace(host="", created="now", kit="0.0.0", summary=lambda: {"files": 1})

@@ -118,6 +118,24 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
     return 0 if started else 1
 
 
+def _database_errors() -> tuple[type[BaseException], ...]:
+    """psycopg's base error; nothing on a Hub without the Enterprise packages, where none can be raised."""
+    try:
+        return (_psycopg()[0].Error,)
+    except ImportError:
+        return ()
+
+
+def _unfinished_note() -> str:
+    """The way on, added to a failure that left a journal behind."""
+    try:
+        if restore_journal.load() is None:
+            return ""
+    except Refused as e:        # a damaged journal
+        return f" {e.message}"
+    return " The restore is unfinished: sudo spoolwarden restore --resume (or --abandon)."
+
+
 def _reported(action: Callable[[], int], out) -> int:
     """`action`, its refusals and a stop signal told to the owner."""
     try:
@@ -129,6 +147,14 @@ def _reported(action: Callable[[], int], out) -> int:
         out(f"error: {e}")
     except conversion_freeze.Interrupted as e:
         out(f"error: the restore was stopped ({e}).")
+    except OSError as e:
+        out(f"error: a file or program the restore needs could not be used ({e.strerror or type(e).__name__})."
+            f"{_unfinished_note()}")
+    except KeyError as e:       # getpwnam: there is no postgres account here
+        out(f"error: something the restore needs is missing ({e.args[0] if e.args else e}).{_unfinished_note()}")
+    except _database_errors() as e:
+        first = str(e).strip().split("\n")[0] or type(e).__name__
+        out(f"error: the database could not be used ({first}).{_unfinished_note()}")
     return 1
 
 
