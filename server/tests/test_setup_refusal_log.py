@@ -83,10 +83,8 @@ WRONG_HOST = {"Host": "attacker.example.net"}  # refused before any sign-in
 
 
 @pytest.mark.parametrize("path,route", [
-    ("/setup/api/printers/A/camera/%0DERROR%20spoolwarden:%20administrator%20signed%20in%1B%5B2J/A",
-     "/setup/api/printers/{serial}/camera/{name:path}"),
     ("/setup/api/printers/A/camera/" + "x" * 20_000 + "/A", "/setup/api/printers/{serial}/camera/{name:path}"),
-], ids=["control_codes", "long"])
+], ids=["long"])
 def test_a_caller_without_sign_in_puts_no_text_in_the_line(app, env, caplog, path, route):  # noqa: F811
     with caplog.at_level(logging.INFO, logger="spoolwarden"):
         assert client(app).get(path, headers=WRONG_HOST).status_code == 403
@@ -95,9 +93,11 @@ def test_a_caller_without_sign_in_puts_no_text_in_the_line(app, env, caplog, pat
     assert _hub_lines(caplog) == [f"setup: refused GET {route}: status=403 reason=wrong_host"]
 
 
-@pytest.mark.parametrize("path", ["/setup/api/state%0A", "/setup/api/state%0A?code=query-secret"],
-                         ids=["line_feed", "query"])
-def test_a_path_with_a_trailing_line_feed_reaches_no_route(app, env, caplog, path):  # noqa: F811
+@pytest.mark.parametrize("path", [
+    "/setup/api/state%0A", "/setup/api/state%0A?code=query-secret",
+    "/setup/api/printers/A/camera/%0DERROR%20spoolwarden:%20administrator%20signed%20in%1B%5B2J/A",
+], ids=["line_feed", "query", "control_codes"])
+def test_a_path_with_a_control_character_reaches_no_route(app, env, caplog, path):  # noqa: F811
     """The path check answers it as a path the Hub does not have, before the page's Host check, with one clean line."""
     with caplog.at_level(logging.INFO, logger="spoolwarden"):
         answer = client(app).get(path, headers=WRONG_HOST)
