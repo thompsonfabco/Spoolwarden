@@ -8,8 +8,9 @@ start-up self-check, and five sample RLS reads, and tears down the throwaway
 cluster. This module contains no SQL of its own.
 
 A converted Hub (ENTERPRISE_PG) and an archive of that mode take no restore run:
-the archive is loaded and proved against its manifest (counts, digests, artifacts
-in the dump), the live epoch is raised, and the throwaway target is never bound.
+a copy of the archive in the drill's folder (opened if sealed) is loaded and proved
+against its manifest (counts, digests, artifacts in the dump), the live epoch is
+raised, and the throwaway target is never bound.
 """
 from __future__ import annotations
 
@@ -503,6 +504,7 @@ def _drill(
     removed_by_never_wider: dict[str, int] = {}
     restored: RestoreResult | None = None
     live_conninfo: str | None = None
+    record = True  # False for a refused preview: no archive was tested
     try:
         live_conninfo = restore.default_live_conninfo("backup")
         # never on a half-restored database: the host marker or the database row (either one) means one is unfinished
@@ -523,6 +525,16 @@ def _drill(
                 raise StoreError(f"drill dump manifest sidecar not found: {sidecar}")
             manifest = restore.read_dump_manifest(sidecar)
 
+        converted = datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG  # this Hub moved to PostgreSQL
+        bound = converted and manifest.mode == datastore_mode.ENTERPRISE_PG  # loaded and proved, no restore run
+        if converted and preview:
+            record = False
+        if converted and not bound:
+            raise StoreError("this archive is from before the move to PostgreSQL: it cannot be drilled on the "
+                             "converted Hub. The next backup can be tested.")
+        if bound and preview:
+            raise StoreError("a converted Hub's archive has no never-wider preview: no restore of it applies one")
+
         sock_dir = _make_socket_dir(drill_dir)
         run_id = secrets.token_hex(16)  # this run's identity, which only its own cluster is started with
         pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir, sock_dir, run_id=run_id)
@@ -537,13 +549,7 @@ def _drill(
         drill_work = drill_dir / "restore-work"
         restore.verify_drill_identity(target_conninfo, run_id)  # before the load or the restore writes anything
 
-        bound = (manifest.mode == datastore_mode.ENTERPRISE_PG
-                 and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG)
-        if manifest.mode != datastore_mode.ENTERPRISE_PG and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
-            raise StoreError("this archive is from before the move to PostgreSQL: it cannot be drilled on the converted Hub")
         if bound:
-            if preview:
-                raise StoreError("a converted Hub's archive has no never-wider preview: no restore of it applies one")
             admin_conninfo = restore.make_conninfo(
                 host=host,
                 port=port,
@@ -552,7 +558,9 @@ def _drill(
                 application_name="spoolwarden-drill",
             )
             drill_work.mkdir(mode=_PRIVATE_DIR_MODE)
-            restore.verify_drill_archive(admin_conninfo, actual_dump, manifest, drill_work)
+            opened = drill_work / "opened.dump"  # the load and the artifact check read this, not the operator's file
+            restore.pg_dump_restore._copy_dump_in(actual_dump, opened)
+            restore.verify_drill_archive(admin_conninfo, opened, manifest, drill_work)
         else:
             res = restore.run(
                 actual_dump,
@@ -579,7 +587,12 @@ def _drill(
         if bound and dump_path is not None:
             from . import datastore_epoch
 
-            datastore_epoch.record_epoch(required=True)  # the live epoch only; a dump the drill takes raises it itself
+            try:
+                datastore_epoch.record_epoch(required=True)  # the live epoch only; a dump the drill takes raises it
+            except StoreError as exc:
+                cause = exc.__cause__ or exc  # without record_epoch's own text, which is about a dump not made
+                raise StoreError("the drill passed, but the live epoch could not be raised and recorded "
+                                 f"({type(cause).__name__}: {cause})") from exc
 
         duration_s = time.monotonic() - started
         result = DrillResult(
@@ -588,7 +601,7 @@ def _drill(
             duration_s=duration_s,
             failures_in_a_row=0,
             removed_by_never_wider=removed_by_never_wider,
-            reason="",
+            reason="the live datastore epoch was raised" if bound else "",
         )
     except datastore_mode.DatastoreRefused:
         raise
@@ -598,7 +611,7 @@ def _drill(
             ok=False,
             at=now,
             duration_s=duration_s,
-            failures_in_a_row=prev_failures + 1,
+            failures_in_a_row=prev_failures + 1 if record else prev_failures,
             removed_by_never_wider=removed_by_never_wider,
             reason=str(exc) or type(exc).__name__,
         )
@@ -608,6 +621,8 @@ def _drill(
             _remove_drill_dir(sock_dir)
         _remove_drill_dir(drill_dir)
 
+    if not record:
+        return result, restored
     # Recheck after the potentially long restore and throwaway cluster shutdown.
     _save_last_result(result)
     restore.record_drill_event(
