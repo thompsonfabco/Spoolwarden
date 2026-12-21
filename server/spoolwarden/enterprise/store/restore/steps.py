@@ -197,14 +197,22 @@ def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) ->
         )
 
 
+# identity columns of the tables a dump carries (and helper_attempt); their sequences follow the loaded rows
+_IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("policy", "document", "version"),
+    ("audit", "prune_log", "id"),
+    ("identity", "helper_attempt", "id"),
+    ("inventory", "vendor", "id"),
+    ("inventory", "filament", "id"),
+    ("inventory", "spool", "id"),
+    ("inventory", "import_report", "id"),
+)
+
+
 def _sync_identity_sequences(cur: Any) -> None:
     """Advance identity sequences past max(col) after data-only pg_restore."""
     _psycopg_mod, sql, _ts = _psycopg()
-    for sch, tbl, col in (
-        ("policy", "document", "version"),
-        ("audit", "prune_log", "id"),
-        ("identity", "helper_attempt", "id"),
-    ):
+    for sch, tbl, col in _IDENTITY_COLUMNS:
         cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
         if cur.fetchone()[0] is None:
             continue

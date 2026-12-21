@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from spoolwarden.enterprise.store import migrate
-from spoolwarden.enterprise.store.restore import models, pg_dump_restore
+from spoolwarden.enterprise.store.restore import models, pg_dump_restore, steps
 from test_enterprise_pg_migrations import _fresh_owner_db
 
 BASE = 39  # the schema version the down steps lead back to
@@ -42,7 +42,7 @@ SEEDS = {
     46: ("INSERT INTO inventory.import_report (kind, finished, source_kind, source_version, vendors, filaments, spools,"
          " fields, settings, anomalies) VALUES ('file', '2026-01-01T00:00:00Z', 'native', '1', 1, 1, 1, '{}', '{}', '{}')",),
     47: ("INSERT INTO ops.inventory_outbox (operation_id, producer, method, path, request_body, request_digest, dataset_id)"
-         " VALUES ('op1', 'home-web', 'PUT', '/api/v1/spool/1/use', '{}', repeat('a', 64), repeat('b', 64))",),
+         " VALUES ('op1', 'home-web', 'PUT', '/probe/use', '{}', repeat('a', 64), repeat('b', 64))",),
     48: ("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (repeat('c', 64), 1)",),
     49: ("INSERT INTO sw_meta.migration_run (run_id, cutover_id) VALUES (repeat('1', 32), 'schema-gate')",),
     50: ("INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
@@ -458,3 +458,17 @@ def test_pg_every_seeded_table_a_dump_carries_is_cleared_before_a_restore_loads_
                 if db.execute(query).fetchone()[0]:
                     filled.add(name)
     assert filled - {f"{schema}.{table}" for schema, table in models._SEEDED_TABLES} == set()
+
+
+def test_pg_every_identity_column_a_dump_carries_has_its_sequence_set_after_a_restore(pg_cluster, pg_template_db):
+    """A restore loads ids without moving their sequence, so a table left out refuses the next insert."""
+    with _fresh_owner_db(pg_cluster) as (dbname, owner):
+        _up(owner, _above_base()[-1].version)
+        with _superuser(pg_cluster, dbname) as db:
+            made = {(f"{schema}.{table}", column) for schema, table, column in db.execute(
+                "SELECT n.nspname::text, c.relname::text, a.attname::text FROM pg_attribute a JOIN pg_class c"
+                " ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE a.attidentity <> ''"
+                " AND c.relkind IN ('r', 'p') AND NOT c.relispartition").fetchall()}
+    carried = pg_dump_restore.restore_data_tables()
+    listed = {(f"{schema}.{table}", column) for schema, table, column in steps._IDENTITY_COLUMNS}
+    assert {x for x in made if x[0] in carried} - listed == set()
