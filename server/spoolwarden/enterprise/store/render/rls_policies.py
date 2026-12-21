@@ -686,13 +686,10 @@ def _render_direct_access_policies(
         for op in op_list:
             _grant_table_cmd(cur, sql, schema, table, rname, op)
             cmds_present.add(op.cmd.upper())
-        # UPDATE/DELETE WHERE and RETURNING require SELECT privilege on the table
-        if ("UPDATE" in cmds_present or "DELETE" in cmds_present or "INSERT" in cmds_present) and "SELECT" not in cmds_present:
-            cur.execute(
-                sql.SQL("GRANT SELECT ON TABLE {}.{} TO {}").format(
-                    sql.Identifier(schema), sql.Identifier(table), sql.Identifier(rname)
-                )
-            )
+        # UPDATE/DELETE WHERE and RETURNING require SELECT privilege on the table: the manifest declares it
+        if cmds_present & {"INSERT", "UPDATE", "DELETE"} and "SELECT" not in cmds_present:
+            if rname not in direct_read_roles:
+                raise RoleCheckError(f"manifest: {rname} writes {schema}.{table} and declares no select on it")
             cmds_present.add("SELECT")
         schema_usage.setdefault(schema, set()).add(rname)
 
@@ -831,13 +828,14 @@ _CREATE_POLICY_RE = re.compile(r'^CREATE POLICY ("(?:[^"]|"")+"|[a-z_][a-z0-9_]*
 
 class _PolicyRecorder:
     """A cursor stand-in for check_rls_gate: _render_table_grants_and_rls runs against it to name the policies it would
-    create, each with its CREATE POLICY statement. Catalogue reads (plain SELECT text) go to the real cursor; every
-    other statement is recorded, never run."""
+    create, each with its CREATE POLICY statement, and the GRANTs it would run. Catalogue reads (plain SELECT text) go
+    to the real cursor; every other statement is recorded, never run."""
 
     def __init__(self, cur: Any) -> None:
         self._cur = cur
         self.policy_names: set[str] = set()
         self.statements: dict[str, str] = {}
+        self.grants: list[str] = []  # each GRANT statement, for privilege_matrix
 
     def execute(self, query: Any, params: Any = None) -> None:
         if isinstance(query, str):
@@ -845,6 +843,8 @@ class _PolicyRecorder:
                 self._cur.execute(query, params)
             return
         text = query.as_string(self._cur)
+        if text.startswith("GRANT "):
+            self.grants.append(text)
         m = _CREATE_POLICY_RE.match(text)
         if m:
             name = m.group(1)
@@ -1057,6 +1057,10 @@ def check_rls_gate(conn: Any) -> None:
         )
         for fn_sig, grantee in cur.fetchall():
             violations.append(f"{grantee} may execute {fn_sig}")
+
+    # 8. Table and column rights, table owners and role flags are what the manifest renders
+    from .privilege_matrix import privilege_mismatches  # it renders with this module
+    violations.extend(privilege_mismatches(conn))
 
     if violations:
         raise RoleCheckError("RLS gate failed: " + "; ".join(violations))

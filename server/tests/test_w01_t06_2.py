@@ -204,3 +204,20 @@ def test_discard_removes_only_the_plan_that_was_shown(tmp_path, monkeypatch):
 ])
 def test_inventory_and_backup_refusals(changes, expected):
     assert codes(dataclasses.replace(GOOD, **changes)) == [expected]
+
+
+def test_an_unset_inventory_backend_is_the_outside_one(tmp_path, monkeypatch):
+    source = _source(tmp_path)
+    monkeypatch.setattr(cp.config, "load", dict)
+    monkeypatch.setattr(cp, "read_sources", lambda s: (False, (), ()))
+    monkeypatch.setattr(cp, "_database_facts", lambda: (False, GOOD_DB, ""))
+    monkeypatch.setattr(cp, "newest_backup", lambda: None)
+    monkeypatch.setattr(dm, "find_seals", list)
+    assert cp.gather(source).backend != cp.NATIVE
+
+
+def test_a_save_and_a_stopped_print_are_refused_once():
+    stopped = core.Refused("I27", "s1", cp.STOPPED_PRINT + " before its amounts were known")
+    save = core.Refused("I30", "save 1", "unfinished", stops=True)
+    adapter = core.Adapter(("X",), 1, ("s.data",), lambda source: iter([stopped, save]))
+    assert [r.message for r in cp.read_sources(None, [adapter])[1]] == [f"s1 cannot be imported: {stopped.reason}."]

@@ -1,7 +1,10 @@
 """T03-5: the native service and apply on PostgreSQL: the store chosen by mode (AT03-7), no file of the inventory opened
-with the database away (AT03-6), the maintenance window (AT03-11) and requests kept before a restore (D457, AT03-12)."""
+with the database away (AT03-6), the maintenance window (AT03-11) with a holder that dies and one renewed past its
+lease, an update that brings a new kit field, and requests kept before a restore (D457, AT03-12)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from pathlib import Path
 import sqlite3
 import time
@@ -10,12 +13,15 @@ import pytest
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401  (fixtures)
-from spoolwarden import moved_store, native_inventory_service as nis, update_preflight
+from spoolwarden import inventory_identity, inventory_meta, moved_store, update_preflight
+from spoolwarden import native_inventory_service as nis
+from spoolwarden.apply.plan import Action, bound_actions
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider, window
 from spoolwarden.inventory import outbox
 from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_database import NativeInventory
+from fakes import hub_settings
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 
 
@@ -182,3 +188,148 @@ def test_an_updates_window_is_checked_before_the_install_and_only_warns_after_it
     with update_preflight._window():
         owner.execute(lapse)
     assert "maintenance window ended early" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------------- the window's holder, renewal, fields
+
+def _gate_locks(owner) -> int:
+    """Locks on the gate row's table that a writer or a holder takes (a plain read's lock is not one)."""
+    return owner.execute("SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation"
+                         " WHERE c.relname = 'write_gate' AND l.mode <> 'AccessShareLock'").fetchone()[0]
+
+
+def _vendor(pg, name):  # noqa: F811
+    with pg.open() as repo:
+        return NativeInventory(repo).create_vendor({"name": name})
+
+
+def test_a_holder_that_dies_while_writes_wait_leaves_nothing_locked(moved_pg, pg, pg_role_conn,  # noqa: F811
+                                                                    monkeypatch):
+    """A holder that dies while taking the window frees the waiting writer at once; one that dies holding a window
+    (no renewal, no release) holds writers off only until its lease ends. Nothing stays locked after either."""
+    owner = pg_role_conn("postgres", autocommit=True)
+    holder = pg_role_conn("helper_w")       # the holder's own session, as root's update has it
+    pid = holder.execute("SELECT pg_backend_pid()").fetchone()[0]
+    window.acquire(holder.cursor(), "update@dying")     # the gate row is locked, the window not committed yet
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(_vendor, pg, "waited")
+        for _ in range(100):        # until the writer waits for the gate row
+            if owner.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                             " AND wait_event_type = 'Lock'").fetchone()[0]:
+                break
+            time.sleep(0.02)
+        assert not waiting.done()
+        owner.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        assert waiting.result(timeout=10)["name"] == "waited"
+    assert _state(pg_role_conn) == ("idle", None) and _gate_locks(owner) == 0
+
+    monkeypatch.setattr(window, "LEASE", "1 second")
+    with moved_store.write("helper") as tx:         # taken; then its holder dies: no renewal, no release
+        window.acquire(tx.cur, "update@gone")
+    started = time.monotonic()          # when the holder died
+    with pytest.raises(InventoryError) as refused:
+        _vendor(pg, "early")
+    assert refused.value.status == 503
+    for _ in range(100):        # the writes wait for the lease to end, then go on
+        try:
+            _vendor(pg, "after")
+            break
+        except InventoryError as exc:
+            assert exc.status == 503
+            time.sleep(0.05)
+    assert time.monotonic() - started < 3.0 and _gate_locks(owner) == 0
+    with window.maintenance("next") as check:       # the next holder gets it at once
+        check()
+    assert _state(pg_role_conn) == ("idle", None)
+
+
+def test_a_window_renewed_past_its_lease_stays_held(moved_pg, pg, pg_role_conn, monkeypatch):  # noqa: F811
+    """60 s and 20 s shortened to 1 s and 0.25 s; the real renewal thread keeps the window over three leases."""
+    monkeypatch.setattr(window, "LEASE", "1 second")
+    monkeypatch.setattr(window, "RENEW", 0.25)
+    owner = pg_role_conn("postgres", autocommit=True)
+    with window.maintenance("update") as check:
+        token = _state(pg_role_conn)[1]     # the holder's
+        first = owner.execute("SELECT expires FROM inventory.write_gate").fetchone()[0]     # the end it was taken with
+        time.sleep(3.0)
+        assert _state(pg_role_conn) == ("maintenance", token)
+        assert owner.execute("SELECT expires > %s + interval '1 second' FROM inventory.write_gate",
+                             (first,)).fetchone()[0] is True
+        with pytest.raises(InventoryError) as refused:
+            _vendor(pg, "a")
+        assert refused.value.status == 503
+        check()
+    assert _state(pg_role_conn) == ("idle", None)
+    assert _vendor(pg, "a")["id"] == 1
+
+
+def test_an_update_with_a_new_kit_field_gets_it_after_the_window(moved_pg, tmp_path, monkeypatch,  # noqa: F811
+                                                                  inventory_api):
+    """Apply leaves `ensure_fields` out in the database mode; the service, restarted inside the update's window, cannot
+    add the fields there, starts anyway, and adds the new release's field once the window ends."""
+    new = ("spool", "dried_at", "datetime")     # the field the new release brings
+    monkeypatch.setattr(inventory_meta, "KIT_FIELDS", (*inventory_meta.KIT_FIELDS, new))
+    monkeypatch.setattr(nis, "FIELDS_AGAIN", 0.05)
+    planned = [Action("ensure_fields"), Action("daemon_reload")]   # the update's plan, in part
+    assert bound_actions(planned) == [Action("daemon_reload")]
+
+    def keys(client):
+        return {field["key"] for field in client.get(inventory_api + "field/spool").json()}
+
+    provider = PostgresStoreProvider()
+    try:
+        app = nis.create_app(tmp_path / "inventory.db", provider=provider)
+        with contextlib.ExitStack() as running:
+            with window.maintenance("update"):
+                client = running.enter_context(TestClient(app, base_url="http://localhost"))   # the restarted service
+                assert "dried_at" not in keys(client)      # it started, without the fields
+            for _ in range(100):
+                if "dried_at" in keys(client):
+                    break
+                time.sleep(0.05)
+            assert {"dried_at", "nfc_id"} <= keys(client)
+    finally:
+        provider.close()
+
+
+# --------------------------------------------------------------------------------- a restore with kept requests
+
+def test_requests_kept_before_a_restore_are_set_aside_counted_and_never_sent(moved_pg, pg_role_conn,  # noqa: F811
+                                                                            monkeypatch):
+    """D457 with the database's own identity: the restore raises the selection's generation (as `backup_io` does), and
+    the Hub's start sets the kept requests aside; no later send, catch-up or start sends them."""
+    sent = []       # the keys the service was given
+
+    class Service:
+        def keyed(self, method, path, body, headers):
+            sent.append(headers["Idempotency-Key"])
+            raise InventoryError("no answer", status=None, unsure=True)
+
+    monkeypatch.setattr(outbox, "_service", Service)
+    cfg = dict(hub_settings.NATIVE)      # the Hub's inventory selection: the built-in inventory
+    before = inventory_identity.authority_id(cfg)
+    for spool in (1, 2):        # two spools: neither request waits behind the other
+        with pytest.raises(InventoryError):
+            outbox.send(f"use:P1:e{spool}", "PUT", f"spool/{spool}/use", {"use_weight": 3}, dataset_id=before)
+    inventory_identity.rotate(cfg)          # the restore
+    after = inventory_identity.authority_id(cfg)
+    assert after != before
+
+    def no_retry(seconds):
+        raise AssertionError("the start's look failed")
+
+    outbox.at_start(cfg, pause=no_retry)
+    assert outbox.not_sent_count() == 2
+    assert outbox.resend_pending(after) == 0 and outbox.resend_pending(before) == 0
+    for dataset in (after, before):
+        with pytest.raises(InventoryError) as aside:
+            outbox.resend_kept("use:P1:e1", dataset_id=dataset)
+        assert aside.value.body["code"] == "outbox_other_dataset"
+    with pytest.raises(InventoryError) as again:
+        outbox.send("use:P1:e1", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id=after)
+    assert again.value.body["code"] == "outbox_other_dataset"
+    assert sent == ["use:P1:e1", "use:P1:e2"]
+    outbox.mark_seen()
+    assert outbox.not_sent_count() == 0
+    assert pg_role_conn("postgres", autocommit=True).execute(       # kept as evidence
+        "SELECT count(*) FROM ops.inventory_outbox WHERE not_sent_at IS NOT NULL").fetchone()[0] == 2

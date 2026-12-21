@@ -103,12 +103,14 @@ def _oauth_guard(app, store: auth.Store):
 
         refusals = []
         token = auth.request_refusals.set(refusals)
+        silences = []
+        silence_token = auth.request_silences.set(silences)
         started = False
 
         async def forward(message):
             nonlocal started
             # Some SDK handlers catch provider errors and build a redirect or a generic error response.
-            if refusals and not started:
+            if (refusals or silences) and not started:
                 return
             if message["type"] == "http.response.start":
                 started = True
@@ -120,17 +122,22 @@ def _oauth_guard(app, store: auth.Store):
                 await app(scope, receive, forward)
             except Exception as exc:
                 refused = datastore_mode.refusal_from(exc)
-                if started or (not refusals and refused is None):
+                if started or (not refusals and not silences and refused is None):
                     raise
-                if not refusals:
+                if not refusals and refused is not None:
                     refusals.append(refused)
             if refusals and not started:
                 fields = datastore_mode.refusal_fields(refusals[0])
                 response = JSONResponse({"error": fields["code"], **fields}, 503,
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)
+            elif silences and not started:
+                response = JSONResponse({"error": silences[0].code, "message": str(silences[0])}, 503,
+                                        headers={"Cache-Control": "no-store"})
+                await response(scope, receive, send)
         finally:
             auth.request_refusals.reset(token)
+            auth.request_silences.reset(silence_token)
 
     return wrapped
 

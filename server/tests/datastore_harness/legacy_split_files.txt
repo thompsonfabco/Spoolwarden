@@ -296,10 +296,14 @@ test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
 test_w01_t03_5_surfaces.py
+test_w01_t03_6.py
+test_w01_t03_6b.py
+test_w01_t03_7.py
 test_w01_t03_9.py
 test_w01_t04_2.py
 test_w01_t06_1.py
 test_w01_t06_2.py
+test_w01_t06_3.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
@@ -323,7 +327,12 @@ test_w01_t04_8b_1.py
 test_w01_t04_8b_3.py
 test_w01_t04_8b_2.py
 test_w01_t04_8b_rework.py
+test_w01_t05_2.py
 test_w01_t04_3_wiring.py
 test_w01_t04_3.py
 test_t04_6_r2.py
 test_w01_t04_3_review.py
+test_w01_t04_8b_rework3.py
+
+test_w01_t04_8b_p13_intents.py
+test_w01_t04_8b_p13_oauth.py

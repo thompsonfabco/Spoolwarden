@@ -104,7 +104,7 @@ def test_the_hub_failed_reads_are_imported_and_the_web_ones_listed(source):
     assert [(r["holder"], r["read_id"], r["hint"]) for r in _rows(result, "intake.failed_read")] == [
         ("hub", "read1", "blue")]
     assert [(r["read_id"], r["n"]) for r in _rows(result, "intake.failed_read_photo")] == [("read1", 0)]
-    assert [r.reason for r in result.refused] == ["a failed read the web unit kept: not carried over",
+    assert [r.reason for r in result.refused] == ["failed reads the web unit keeps are not carried over: 1",
                                                   intake.BAD_PHOTO]
 
 

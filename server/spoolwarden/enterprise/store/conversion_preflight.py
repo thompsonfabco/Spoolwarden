@@ -25,6 +25,9 @@ MAX_BACKUP_AGE = 24 * 3600.0        # seconds; the newest verified backup may be
 CLOCK_SLACK = 300.0                 # seconds a backup may seem to come from the future
 NATIVE = "native"                   # the only inventory a conversion imports
 INVENTORY_CODE = "I01"              # the inventory file: a record of it that is refused stops the conversion
+OWN_REFUSALS = ("I08", "I30")       # stores whose refusals another check names (storage list, saves)
+STOPPED_PRINT = "a print that stopped"      # how I27's reason starts for a print without amounts
+UNMEASURED = "The database's own disk was not measured: see that it has room for a second copy of the data."  # said in every report
 PROVIDERS = ("c", "b")              # collation providers that sort by bytes here (libc, builtin); "i" is ICU
 STAGING_FACTOR = 4                  # free bytes needed per source byte; not yet measured on the fixtures
 SPACE_FLOOR = 512 * 1024 * 1024     # free bytes needed even for an empty source
@@ -40,7 +43,8 @@ PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), sta
 DATABASE_ACTIONS = {                # why it did not answer -> what to do
     "settings": "restore /etc/spoolwarden/enterprise/database.xml from a backup, or turn the Enterprise module on again",
     "driver": "run the installer again: the PostgreSQL client is missing",
-    "login": "correct the owner login in database.xml, or have the database administrator restore it",
+    "login": "the server answers but refuses the owner: check the login and database in database.xml and the "
+             "server's access rules (pg_hba.conf)",
     "local": "start the database with: sudo spoolwarden enterprise db start",
     "remote": "start the database server or correct the network to it, then check again",
     "check": "report this: the check's own query failed",
@@ -101,6 +105,7 @@ class Report:
     refusals: tuple[Refusal, ...] = ()      # empty: the conversion may start
     writers: tuple[str, ...] = field(default_factory=dm.freeze_units)   # the units the conversion will stop
     listed: tuple[str, ...] = ()            # records the conversion will leave out
+    notes: tuple[str, ...] = (UNMEASURED,)  # what the check did not look at
 
     @property
     def ok(self) -> bool:
@@ -210,11 +215,14 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS):
                     user_data = user_data or item.table not in adapter.control
                     continue
                 user_data = True
-                if item.code == "I08":
-                    continue        # the storage list has its own refusal
-                if item.stops or item.code == INVENTORY_CODE:
+                if item.code in OWN_REFUSALS:
+                    continue
+                stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
+                if item.stops or stopped_print or item.code == INVENTORY_CODE:
+                    action = ("delete that record in the Hub and enter it again" if item.code == INVENTORY_CODE
+                              else "correct it")
                     stopping.append(Refusal("record", f"{item.place} cannot be imported: {item.reason}.",
-                                            "correct it or restore it from a backup, then check again"))
+                                            action + ", or restore it from a backup, then check again"))
                 else:
                     listed.append(f"{item.code} {item.place}: {item.reason}")
         except Exception as e:  # noqa: BLE001 - a store that cannot be read is not an empty one
@@ -326,7 +334,7 @@ def newest_backup() -> Backup | None:
     from ...backup import archive, assurance
     from ...backup.policy import BackupError, host
 
-    best = None
+    best, rank = None, ()
     for entry in archive.listing():         # newest file first
         try:
             result = assurance.inspect_retained(entry.name)
@@ -336,9 +344,12 @@ def newest_backup() -> Backup | None:
         if result.get("integrity") != "verified" or result.get("host") != host():
             continue
         found = Backup(made, bool(result.get("enterprise")), result.get("inventory") or "")
-        if best is None or found.at > best.at:
-            best = found
-        if time.time() - found.at <= MAX_BACKUP_AGE:
+        age = time.time() - found.at
+        # not from the future, then fresh, then holding the inventory and the database, then the newest
+        of = (age >= -CLOCK_SLACK, age <= MAX_BACKUP_AGE, found.inventory == NATIVE, found.database, found.at)
+        if best is None or of > rank:
+            best, rank = found, of
+        if all(of[:4]):
             break
     return best
 
@@ -406,9 +417,10 @@ def _database_facts() -> tuple[bool, Database | None, str]:
         with psycopg.connect(**params, connect_timeout=5) as connection:
             connection.read_only = True
             return remote, read_database(connection, dict(cfg.roles)), ""
-    except psycopg.OperationalError as e:
-        text = str(e).lower()
-        if "authentication" in text or "password" in text:
+    except psycopg.OperationalError:
+        # a server that answers at all refused the login: its words depend on its language
+        silent = psycopg.pq.PGconn.ping(psycopg.conninfo.make_conninfo(**params).encode()) == psycopg.pq.Ping.NO_RESPONSE
+        if not silent:
             return remote, None, "login"
         return remote, None, "remote" if remote else "local"
     except psycopg.Error:
@@ -434,7 +446,7 @@ def gather(source: core.Source | None = None) -> Facts:
     state = Path(source.state)
     return Facts(
         mode=dm.read_mode().mode, seals=seals, remote=remote, database=database, database_note=note,
-        backend=config.load().get("inventory_backend") or NATIVE,
+        backend=config.load().get("inventory_backend") or "spoolman",    # unset is the old outside inventory
         inventory_file=(source.inventory / "inventory.db").is_file(),
         user_data=user_data, source_bytes=size,
         free_bytes=shutil.disk_usage(state if state.exists() else state.parent).free,

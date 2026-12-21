@@ -38,14 +38,16 @@ def state(tx: Any, *, secrets: bool = True) -> dict[str, dict[str, Any]]:
     return out
 
 
-def change(tx: Any, put: dict[str, dict[str, Any]], remove: dict[str, list[str]], *, actor: str) -> None:
-    """Remove, then add or replace. AlreadyUsed leaves the caller's transaction to be rolled back."""
+def change(tx: Any, put: dict[str, dict[str, Any]], remove: dict[str, list[str]], *, actor: str,
+           revocation: bool = False) -> None:
+    """Remove, then add or replace. AlreadyUsed leaves the caller's transaction to be rolled back. `revocation`: an
+    entry that is gone already is no AlreadyUsed."""
     for name, keys in remove.items():
         for key in keys:
             if name == "clients":
                 CLIENTS.delete(tx, {"client_id": key})
                 SECRETS.delete(tx, key)
-            elif not TOKENS.delete(tx, {"token_hash": key, "kind": KINDS[name]}) and name in SINGLE_USE:
+            elif not TOKENS.delete(tx, {"token_hash": key, "kind": KINDS[name]}) and name in SINGLE_USE and not revocation:
                 raise AlreadyUsed(name)
     tx.cur.execute("DELETE FROM devices.connector_token WHERE expires_at <= now()")
     for name, entries in put.items():

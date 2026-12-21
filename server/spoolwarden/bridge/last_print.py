@@ -25,7 +25,7 @@ import re
 import threading
 from pathlib import Path
 
-from .. import datastore_mode, operational_state
+from .. import datastore_mode, moved_store, operational_state
 from . import usage
 
 log = logging.getLogger(__name__)  # this module's logger
@@ -100,12 +100,28 @@ class LastPrint:
 
     def save(self) -> None:
         with self._lock:
+            if not self._is_saved and moved_store.in_database("I27"):
+                # ENTERPRISE_PG: no file; the note is a row of the Hub's table (0071), so a restart knows it too
+                from . import usage_state
+                from ..enterprise.store.inventory_repo.hub_state import LAST_PRINT
+
+                usage_state.put(LAST_PRINT, self._serial, "", self._known)
+                self._is_saved, self._said = True, None
             if not self._is_saved:
                 datastore_mode.guard_store("I27", self._path)
                 operational_state.write(self._path, self._known)
                 self._is_saved, self._said = True, None
 
     def _read(self) -> None:
+        if moved_store.in_database("I27"):     # ENTERPRISE_PG: the note's row; a database that does not answer
+            from . import usage_state          # raises, and the note stays unread (an unsure print, never a new one)
+            from ..enterprise.store.inventory_repo.hub_state import LAST_PRINT
+
+            known = usage_state.get(LAST_PRINT, self._serial)
+            if known is not None and not _is_sound(known):
+                raise ValueError("it is damaged")
+            self._known, self._is_read = known, True
+            return
         datastore_mode.guard_store("I27", self._path)
         if self._path.parent.is_dir():
             for left in self._path.parent.iterdir():
