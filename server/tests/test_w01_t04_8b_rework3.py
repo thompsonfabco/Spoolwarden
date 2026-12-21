@@ -70,3 +70,10 @@ def test_a_short_start_ends_once_the_settings_read(monkeypatch):
     stopped = threading.Event()
     back = config.when_settings_return(stopped.set)
     assert stopped.wait(5) and back.is_set()
+
+
+def test_the_sign_in_gate_and_home_ranges_answer_with_the_database_away(moved_unreachable):
+    from spoolwarden.setup_page import proxy
+    assert proxy.sign_in_gate() == (False, None)
+    nets, damaged = proxy.home_nets()
+    assert nets and damaged is not None
