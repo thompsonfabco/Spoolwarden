@@ -16,13 +16,15 @@ from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 
 
 @pytest.fixture
-def stock(pg, tmp_path):
+def stock(pg, tmp_path, monkeypatch):
     """A service factory on PostgreSQL with spool 1 (100 g left) and spool 2; each call is a restart."""
     with pg.open() as repo:
         inventory = NativeInventory(repo)
         inventory.create_filament({"name": "PLA", "weight": 1000})
         for _ in range(2):
             inventory.create_spool({"filament_id": 1, "remaining_weight": 100})
+
+    monkeypatch.setattr(nis, "_installation", lambda: "cutover-test")
 
     def client():
         return TestClient(nis.create_app(tmp_path / "inventory.db", provider=pg), base_url="http://localhost")
@@ -142,3 +144,84 @@ def test_an_unanswered_request_stays_and_is_sent_again_under_its_key(moved_pg, m
     with pytest.raises(InventoryError):
         outbox.send("K2", "PUT", "spool/9/use", {"use_weight": 3}, dataset_id=here)
     assert outbox.resend_pending(here) == 0 and len(calls) == 3
+
+
+def test_a_length_used_is_given_back(stock, inventory_api):
+    with stock() as client:
+        client.patch(inventory_api + "filament/1", json={"density": 1.24, "diameter": 1.75})
+
+        def use(length, key, params=None):
+            return client.put(inventory_api + "spool/1/use", json={"use_length": length},
+                              headers={"Idempotency-Key": key}, params=params or {})
+        assert use(1000, "K1").status_code == 200 and _left(client, inventory_api) < 100
+        assert use(-1000, "U0").status_code == 422
+        assert use(-1000, "U1", {"reverses": "K1"}).status_code == 200
+        assert _left(client, inventory_api) == 100
+
+
+def test_two_reversals_at_once_give_back_once(stock, inventory_api):
+    with stock() as client:
+        _use(client, inventory_api, 3, "K1")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            codes = list(pool.map(lambda key: _use(client, inventory_api, -3, key, reverses="K1").status_code, ("U1", "U2")))
+        assert sorted(codes) == [200, 409] and _left(client, inventory_api) == 100
+
+
+def test_a_key_that_cannot_be_kept_is_refused(stock, inventory_api):
+    with stock() as client:
+        headers = {"Idempotency-Key": "K1"}
+        assert client.delete(inventory_api + "spool/1", headers=headers).status_code == 422
+        assert client.post(inventory_api + "setting/currency", json={"value": "EUR"}, headers=headers).status_code == 422
+
+
+def _service(monkeypatch, answers):
+    """A service that gives `answers` in order; the calls it got."""
+    calls = []      # the keys sent
+
+    class Service:
+        def keyed(self, method, path, body, headers):
+            calls.append(headers["Idempotency-Key"])
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(outbox, "_service", Service)
+    return calls
+
+
+def test_an_undo_waits_for_its_use(moved_pg, monkeypatch):  # noqa: F811
+    lost = InventoryError("no answer", status=None)
+    answers = [lost, lost]      # the use, and its resend before the undo
+    calls = _service(monkeypatch, answers)
+    here = "a" * 64
+    for key, grams, reverses in (("K1", 3, None), ("U1", -3, "K1")):
+        with pytest.raises(InventoryError):
+            outbox.send(key, "PUT", "spool/1/use", {"use_weight": grams}, dataset_id=here, reverses=reverses)
+    assert calls == ["K1", "K1"]
+    answers += [{"id": 1}, {"id": 1}]
+    assert outbox.resend_pending(here) == 2 and calls == ["K1", "K1", "K1", "U1"]
+
+
+def test_a_blocked_spool_does_not_block_the_others(moved_pg, monkeypatch):  # noqa: F811
+    broken = InventoryError("server error", status=500)
+    answers = [broken, broken]
+    calls = _service(monkeypatch, answers)
+    here = "a" * 64
+    for key, spool in (("K1", 1), ("K2", 2)):
+        with pytest.raises(InventoryError):
+            outbox.send(key, "PUT", f"spool/{spool}/use", {"use_weight": 3}, dataset_id=here)
+    answers += [broken, {"id": 2}]
+    assert outbox.resend_pending(here) == 1 and calls[-2:] == ["K1", "K2"]
+
+
+def test_the_demo_and_a_changed_inventory_send_nothing(moved_pg, monkeypatch):  # noqa: F811
+    calls = _service(monkeypatch, [InventoryError("no answer", status=None)])
+    with pytest.raises(InventoryError):
+        outbox.send("K1", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id="a" * 64)
+    with pytest.raises(InventoryError, match="another request"):
+        outbox.send("K1", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id="b" * 64)
+    monkeypatch.setattr(outbox.demo, "is_on", lambda: True)
+    assert outbox.resend_pending("a" * 64) == 0 and calls == ["K1"]
+    with pytest.raises(InventoryError, match="demo"):
+        outbox.send("K2", "PUT", "spool/1/use", {"use_weight": 3}, dataset_id="a" * 64)

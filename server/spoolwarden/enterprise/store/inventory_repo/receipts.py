@@ -59,7 +59,8 @@ def once(cursor, claim: Claim, apply):
         if row[0] != asked:
             raise InventoryError("this key was another request", status=409)
         if not row[1]:
-            raise InventoryError("this request was done; its answer is no longer kept", status=409)
+            raise InventoryError("this request was done; its answer is no longer kept", status=410,
+                                 body={"code": "receipt_answer_gone"})
         return json.loads(row[1])
     if claim.reverses is not None:
         _check_reversal(cursor, claim)

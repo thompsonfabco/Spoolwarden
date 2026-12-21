@@ -12,6 +12,7 @@ from .records import PostgresRepository
 
 class PostgresStoreProvider:
 
+    keyed = True                            # writes may carry an idempotency key
     unavailable = (StoreError,)             # the database cannot be used now
     rejected = (ConstraintViolation,)       # the database refused the record
 
