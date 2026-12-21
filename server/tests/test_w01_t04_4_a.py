@@ -160,3 +160,9 @@ def test_an_unreachable_database_admits_no_command_and_no_maintenance(moved_unre
     with pytest.raises(moved_store.Unreachable):
         work_admission.check_idle(_PRINTERS)
     assert work_admission.request_time() == 0  # as with a request file that cannot be read
+
+
+def test_a_command_keeps_its_result_when_the_database_stops_before_the_closing_barrier(moved_pg, state, monkeypatch):
+    with work_admission.command("printer-1"):
+        monkeypatch.setattr(work_admission, "_mark_barrier",
+                            lambda pid, path: (_ for _ in ()).throw(moved_store.Unreachable("gone", reason="test")))
