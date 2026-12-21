@@ -87,6 +87,9 @@ or writing the host record.
   secrets; the message gives the command that removes them, and `uninstall.sh --purge` removes them too.
 - If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
   any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
+- When the database is an older copy than the one last used (`stale_dataset`, for example a promoted standby),
+  run `sudo spoolwarden datastore rebind`. It shows what it found and asks; what was written after that copy is not
+  in it. `datastore revalidate` refuses this record.
 - Run `sudo spoolwarden datastore revalidate` only when `verify` recommends it after the cause is fixed.
   It can write only `HOME` or `LEGACY_SPLIT`. With Enterprise installed, the database must answer and
   confirm that there is no cutover row. An unreachable database cannot clear recovery.

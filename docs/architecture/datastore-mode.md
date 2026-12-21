@@ -81,6 +81,8 @@ Use a separate writable transaction through `sw_service_w` on the Hub or `sw_hel
 
 A raise that finds the database behind the record asks the root helper to check (`datastore_mark_stale`, no arguments). Root reads the database itself and, only when it is older than the record, writes `RECOVERY_REQUIRED` with reason `stale_dataset` under the record lock. `datastore revalidate` refuses that record.
 
+`sudo spoolwarden datastore rebind [--database NAME] [--yes]` is the one way from `RECOVERY_REQUIRED` back to `ENTERPRISE_PG`. It needs the record's binding, checks the cluster's system identifier and the cutover ID, refuses a standby and a database whose minimum release is newer than the program, and asks. It then raises the database epoch above both the database's and the record's, writes a changed database name to `database.xml`, and writes the record with the cutover row's generation. It takes no epoch. A restore that swapped a database in uses the same function (`datastore_rebind.bind_above`), which also accepts another cluster's identifier and writes this host's.
+
 Root copies the committed value directly or through a dedicated helper operation requested by the unprivileged caller. Read the bound database independently, recheck the binding under the record lock and retain the maximum. Ignore caller-supplied numbers. Root callers must work while the updater has stopped the helper socket. A failed raise or copy leaves an “epoch not recorded” warning naming affected backups until a successful copy. An external copy since the last raise can escape detection for about an hour at healthy cadence, longer if raises fail.
 
 ### Database installation boundary

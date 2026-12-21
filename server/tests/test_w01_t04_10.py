@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import datastore_mode as dm
+from spoolwarden import cli, datastore_mode as dm
 from spoolwarden.enterprise.auth import helper_client
-from spoolwarden.enterprise.store import datastore_copy, datastore_epoch
+from spoolwarden.enterprise.store import datastore_copy, datastore_epoch, datastore_rebind
 from spoolwarden.helper import server as helper_server
 from test_datastore_conn import _epoch, _write, authority, bound  # noqa: F401 - fixtures: a bound ENTERPRISE_PG record
 
@@ -55,3 +56,87 @@ def test_root_does_not_take_the_callers_word(bound, helper, monkeypatch):
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     assert not helper_server._handle({"op": "datastore_mark_stale", "epoch": 9000})["ok"]
     assert dm.read_mode().record == bound
+
+
+@pytest.fixture
+def stale(bound, pg_role_conn, monkeypatch):
+    """Root's view of a standby two raises behind: database epoch 7, record 9, RECOVERY_REQUIRED."""
+    with pg_role_conn("postgres") as conn:
+        conn.execute("UPDATE sw_meta.datastore_singleton SET minimum_release = '0.0.1'")
+    monkeypatch.setattr(datastore_rebind, "_connect", lambda name: pg_role_conn("sw_owner", dbname=name))
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    _write(replace(bound, epoch=9))
+    datastore_copy.mark_stale_root()
+    return SimpleNamespace(bound=bound, record=dm.read_mode().record)
+
+
+def _row(pg_role_conn):
+    with pg_role_conn("postgres") as conn:
+        return conn.execute("SELECT epoch, generation, minimum_release FROM sw_meta.datastore_singleton").fetchone()
+
+
+def test_rebind_takes_an_epoch_above_both_and_none_from_the_caller(stale, pg_role_conn):
+    seen = datastore_rebind.inspect()
+    assert (seen.epoch, seen.record.epoch) == (7, 9) and dm.read_mode().record == stale.record
+    record = datastore_rebind.rebind(replace(seen, epoch=9000))     # a caller's number changes nothing
+    assert dm.read_mode().record == record
+    assert (record.mode, record.reason, record.epoch, record.generation) == (dm.ENTERPRISE_PG, "", 10, 1)
+    assert record.cutover_id == stale.bound.cutover_id
+    assert _row(pg_role_conn) == (10, 1, "0.0.1")
+
+
+def test_bind_above_takes_a_swapped_in_copy_with_an_older_row(stale, pg_role_conn):
+    restored = replace(stale.bound, epoch=30, system_identifier="42", generation=8)     # as before the swap
+    _write(restored)
+    with dm.transition_lock():
+        record = datastore_rebind.bind_above(restored.database_name, restored)
+    assert (record.mode, record.epoch, record.generation) == (dm.ENTERPRISE_PG, 31, 1)
+    assert record.system_identifier == stale.bound.system_identifier
+    assert dm.read_mode().record == record and _epoch(pg_role_conn) == 31
+
+
+def test_the_command_rebinds_only_after_confirmation(stale, pg_role_conn, capsys):
+    assert cli.main(["datastore", "rebind"]) != 0                   # no terminal and no --yes
+    assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 7
+    assert cli.main(["datastore", "revalidate"]) == 1
+    assert cli.main(["datastore", "rebind", "--yes"]) == 0
+    assert "older than the one last used" in capsys.readouterr().out
+    assert dm.read_mode().record.epoch == _epoch(pg_role_conn) == 10
+
+
+@pytest.mark.parametrize("wrong", [{"system_identifier": "42"}, {"cutover_id": "c-2"}])
+def test_rebind_refuses_another_database(stale, pg_role_conn, wrong):
+    other = replace(stale.record, **wrong)
+    _write(other)
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        datastore_rebind.inspect()
+    assert caught.value.reason == "identity_mismatch"
+    assert dm.read_mode().record == other and _epoch(pg_role_conn) == 7
+
+
+def test_rebind_refuses_a_database_that_needs_a_newer_release(stale, pg_role_conn):
+    with pg_role_conn("postgres") as conn:
+        conn.execute("UPDATE sw_meta.datastore_singleton SET minimum_release = '999.0.0'")
+    with pytest.raises(dm.DatastoreRefused, match="999.0.0"):
+        datastore_rebind.inspect()
+    assert dm.read_mode().record == stale.record and _epoch(pg_role_conn) == 7
+
+
+def test_rebind_leaves_a_healthy_installation_alone(bound, monkeypatch):
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    with pytest.raises(dm.DatastoreRefused, match="ENTERPRISE_PG"):
+        datastore_rebind.inspect()
+    assert dm.read_mode().record == bound
+
+
+def test_a_changed_database_name_is_written_to_database_xml(tmp_path, monkeypatch):
+    path = tmp_path / "database.xml"
+    path.write_text('<enterprise-database><server mode="local" dbname="old" port="5433"/></enterprise-database>',
+                    encoding="utf-8")
+    path.chmod(0o640)
+    monkeypatch.setattr(datastore_rebind.conninfo, "database_xml_path", lambda: path)
+    datastore_rebind._write_database_name("restored")
+    written = datastore_rebind.conninfo.parse_database_xml(path.read_text(encoding="utf-8"))
+    assert (written.dbname, written.port) == ("restored", 5433)
+    assert path.stat().st_mode & 0o777 == 0o640 and list(tmp_path.iterdir()) == [path]
