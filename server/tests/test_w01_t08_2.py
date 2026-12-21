@@ -9,6 +9,7 @@ import pytest
 
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store.restore import journal as restore_journal
+from spoolwarden.enterprise.store.restore import swap as restore_swap
 
 LIVE, SCRATCH, KEPT = "spool", "spool_restore", "spool_kept"    # made-up database names
 BEFORE = {LIVE, SCRATCH}         # no rename yet
@@ -76,3 +77,48 @@ def test_abandon_gives_the_names_back_and_is_refused_once_bound():
     assert steps(journal, DONE, bound=False) == ("name-live-scratch", "name-kept-live", "drop-scratch")
     _refused("bound", steps, _journal(phase="swapped", done=True), DONE, bound=True)
     _refused("bound", steps, _journal(phase="rebound", done=True), DONE, bound=False)
+
+
+class Cluster:
+    """The superuser's connection over a set of database names; renames and drops change the set."""
+
+    def __init__(self, *names: str):
+        self.names = set(names)         # the databases there are
+        self.fail_at = ""               # a statement holding this text raises, as a stop would
+
+    def execute(self, statement, params=None):
+        text = statement if isinstance(statement, str) else statement.as_string(None)
+        if self.fail_at and self.fail_at in text:
+            raise KeyboardInterrupt
+        words = text.split('"')
+        if "RENAME TO" in text:
+            self.names.remove(words[1])
+            self.names.add(words[3])
+        elif text.startswith("DROP DATABASE"):
+            self.names.remove(words[1])
+        return SimpleNamespace(fetchall=lambda: [(name,) for name in self.names])
+
+
+@pytest.mark.parametrize("stop", ['"spool" RENAME', '"spool_restore" RENAME'])
+def test_a_stopped_swap_is_taken_up_and_keeps_the_old_database(tmp_path, stop):
+    target = tmp_path / restore_journal.NAME
+    cluster = Cluster(*BEFORE)
+    cluster.fail_at = stop
+    with pytest.raises(KeyboardInterrupt):
+        restore_swap.swap(cluster, _journal(phase="target-verified", done=True), target)
+    cluster.fail_at = ""
+    swapped = restore_swap.swap(cluster, restore_journal.load(target), target)
+    assert (swapped.phase, swapped.done, cluster.names) == ("swapped", True, DONE)
+
+
+@pytest.mark.parametrize("found", [BEFORE, HALF, DONE])
+def test_abandon_leaves_the_old_database_under_its_name(found):
+    cluster = Cluster(*found)
+    restore_swap.abandon(cluster, _journal(phase="rename-scratch"), bound=False)
+    assert cluster.names == {LIVE}
+
+
+def test_a_bound_restore_is_not_taken_back():
+    cluster = Cluster(*DONE)
+    _refused("bound", restore_swap.abandon, cluster, _journal(phase="swapped", done=True), bound=True)
+    assert cluster.names == DONE

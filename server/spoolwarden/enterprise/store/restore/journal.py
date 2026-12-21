@@ -139,6 +139,8 @@ def abandon_steps(journal: Journal, databases: set[str], *, bound: bool) -> tupl
     if bound or (journal.phase == "rebound" and journal.done):
         raise Refused("bound", "the restored database is bound to this Hub: run `restore --resume`; it cannot be "
                       "abandoned")
+    if databases & {journal.live_db, journal.scratch_db, journal.kept_db} == {journal.live_db}:
+        return ()       # only the Hub's own database is there: nothing to give back or drop
     state = swap_state(journal, databases)
     drop = ("drop-scratch",) if journal.scratch_db in databases else ()
     if state == "before":
