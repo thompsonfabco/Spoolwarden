@@ -115,3 +115,47 @@ def test_the_database_read_finds_a_leftover_row_and_writes_nothing(pg_db, pg_clu
     assert found.schema == SCHEMA and not found.cutover_row and not found.missing_roles
     assert "sw_meta.import_pending" in found.missing_tables      # its migration is T06-4's
     assert found.records == 0
+
+
+def _source(tmp_path) -> core.Source:
+    (tmp_path / "state").mkdir()
+    return core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "none", None)
+
+
+def _files(folder) -> dict:
+    return {p.name: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_no_unfinished_work_in_an_empty_state(tmp_path):
+    assert cp.unfinished_work(_source(tmp_path)) == ()
+
+
+def test_a_damaged_save_record_is_named_and_left_in_place(tmp_path):
+    source = _source(tmp_path)
+    folder = source.state / "intake-saves"
+    folder.mkdir()
+    (folder / ("a" * 64 + ".xml")).write_bytes(b"not a record")
+    (folder / ("b" * 64 + ".xml.unreadable")).write_bytes(b"not a record")
+    before = _files(source.state)
+    found = cp.unfinished_work(source)
+    assert [r.code for r in found] == ["save_damaged", "save_damaged"] and "a" * 64 in found[0].message
+    assert _files(source.state) == before
+
+
+def test_an_unfinished_printer_rename_names_the_command(tmp_path):
+    source = _source(tmp_path)
+    (source.state / cp.PRINTER_RENAME).write_text(
+        '{"serial": "S1", "old": "A", "new": "B", "authority": "x", "moves": []}', encoding="utf-8")
+    [found] = cp.unfinished_work(source)
+    assert found.code == "printer_rename" and 'printer rename S1 "B"' in found.action
+
+
+def test_a_refused_storage_list_stops_the_conversion(tmp_path):
+    source = _source(tmp_path)
+    (source.state / "storage.xml").write_text("<storage", encoding="utf-8")
+    assert [r.code for r in cp.unfinished_work(source)] == ["storage"]
+
+
+def test_unfinished_work_is_in_the_report():
+    facts = dataclasses.replace(GOOD, unfinished=(cp.Refusal("save_unfinished", "found", "do"),))
+    assert codes(facts) == ["save_unfinished"]
