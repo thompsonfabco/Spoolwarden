@@ -466,6 +466,7 @@ class KlipperFamily(LoadsMixin):
                 c.stop()
             return
         want = {p.serial: p for p in registry.load().values() if p.family == "klipper" and p.configured and p.host}
+        kusage.publish_addresses_soon(want)
         start, stop, republish = [], [], []
         with self._lock:
             for pid, c in list(self._conns.items()):

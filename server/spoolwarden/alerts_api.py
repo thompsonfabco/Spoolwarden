@@ -155,6 +155,8 @@ MESSAGES = {
     "event_catalog_updated": "updated",
     "event_title_usage_undone": "Usage undone on {printer}",
     "event_text_usage_undone": "Undid {grams} g on {job}.",
+    "event_title_usage_reported": "Filament use reported by {printer}",
+    "event_text_usage_reported": "{grams} g from spool {spool}; Moonraker's report, counted with its job.",
     "event_title_record_changed": "Intake record changed",
     "event_text_record_changed": "Record {what}.",
     "event_record_changed": "changed",
@@ -578,6 +580,9 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "usage.undone":
         return (say("event_title_usage_undone", printer=_printer(ev)),
                 say("event_text_usage_undone", grams=number(_d(ev, "grams")), job=_job(ev)))
+    if kind == "usage.reported":     # a 7912 report: an audit fact only, never counted (its job's entry counts)
+        return (say("event_title_usage_reported", printer=_d(ev, "printer") or say("alert_printer_unknown")),
+                say("event_text_usage_reported", grams=number(_d(ev, "grams")), spool=_d(ev, "spool")))
     if kind == "record.changed":
         what = _d(ev, "what") or say("event_record_changed")
         return say("event_title_record_changed"), say("event_text_record_changed", what=what)

@@ -4808,6 +4808,8 @@
   "event_catalog_updated": "aktualisiert",
   "event_title_usage_undone": "Verbrauch auf {printer} rückgängig gemacht",
   "event_text_usage_undone": "{grams} g für {job} rückgängig gemacht.",
+  "event_title_usage_reported": "Filamentverbrauch von {printer} gemeldet",
+  "event_text_usage_reported": "{grams} g von Spule {spool}; Meldung von Moonraker, gezählt mit ihrem Auftrag.",
   "event_title_record_changed": "Eingangsdatensatz geändert",
   "event_text_record_changed": "Datensatz {what}.",
   "event_record_changed": "geändert",

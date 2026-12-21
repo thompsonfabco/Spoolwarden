@@ -4440,6 +4440,8 @@ window.SW_TEXT = Object.freeze({
   "event_catalog_updated": "updated",
   "event_title_usage_undone": "Usage undone on {printer}",
   "event_text_usage_undone": "Undid {grams} g on {job}.",
+  "event_title_usage_reported": "Filament use reported by {printer}",
+  "event_text_usage_reported": "{grams} g from spool {spool}; Moonraker's report, counted with its job.",
   "event_title_record_changed": "Intake record changed",
   "event_text_record_changed": "Record {what}.",
   "event_record_changed": "changed",

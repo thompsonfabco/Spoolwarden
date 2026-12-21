@@ -275,17 +275,20 @@ def test_the_checks_texts_are_on_every_interface():
 
 # --------------------------------------------------------------------------------- the 7912 report, and controls
 
-def test_a_printers_keyed_use_gets_its_ledger_and_audit_rows(service, pg, pg_role_conn):  # noqa: F811
+def test_a_printers_keyed_use_keeps_its_receipt_and_an_uncounted_audit_fact(service, pg, pg_role_conn):  # noqa: F811
+    """D470.2: a 7912 report is no counted entry (no ledger row, no usage.recorded); its receipt and `usage.reported`
+    stay, under the address while the Hub has not named the printer at it."""
     from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
 
     claim = Claim("cutover-test", "moonraker:10.0.0.5", "report-1", "use", "spool/2/use", {"use_weight": 4})
     with pg.open() as repo:
         repo.receipted(claim, lambda: NativeInventory(repo).record_usage(2, 4))
     assert _left(service, 2) == 96
-    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE printer_id = '10.0.0.5'"
-                  " AND id = 'r-report-1' AND grams = 4") == 1
-    assert _count(pg_role_conn, "SELECT count(*) FROM audit.event WHERE kind = 'usage.recorded'"
-                  " AND 'r-report-1' = ANY(value_values)") == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry") == 0
+    assert _count(pg_role_conn, "SELECT count(*) FROM audit.event WHERE kind = 'usage.recorded'") == 0
+    assert _count(pg_role_conn, "SELECT count(*) FROM audit.event WHERE kind = 'usage.reported'"
+                  " AND 'r-report-1' = ANY(value_values) AND subject_id = '10.0.0.5'") == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.receipt WHERE operation_id = 'report-1'") == 1
 
 
 def test_a_plain_keyed_use_keeps_no_row(service, pg_role_conn):

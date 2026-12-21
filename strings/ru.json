@@ -5054,6 +5054,8 @@
   "event_catalog_updated": "обновлён",
   "event_title_usage_undone": "Расход на {printer} отменён",
   "event_text_usage_undone": "Отменено {grams} г для {job}.",
+  "event_title_usage_reported": "Расход филамента сообщён с {printer}",
+  "event_text_usage_reported": "{grams} г с катушки {spool}; отчёт Moonraker, учтён вместе с заданием.",
   "event_title_record_changed": "Запись приёмки изменена",
   "event_text_record_changed": "Запись {what}.",
   "event_record_changed": "изменена",

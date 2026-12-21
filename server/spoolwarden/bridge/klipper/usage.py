@@ -440,6 +440,42 @@ def counts() -> tuple[int, int, int]:
     return total["unidentified"], total["refused"], len(waiting)
 
 
+_published: list = [None]  # ENTERPRISE_PG: the printers (id, host, port) whose addresses the Hub's table has now
+
+
+def _printers_seen(printers: dict) -> list:
+    return sorted((pid, p.host or getattr(p, "ip", None), p.port) for pid, p in printers.items())
+
+
+def publish_addresses_soon(printers: dict) -> None:
+    """`publish_addresses` on a thread of its own when the printers changed: name lookups can take seconds."""
+    if usage_ledger.active() and _printers_seen(printers) != _published[0]:
+        threading.Thread(target=publish_addresses, args=(dict(printers),), daemon=True, name="klipper-addresses").start()
+
+
+def publish_addresses(printers: dict) -> None:
+    """ENTERPRISE_PG: name each Klipper printer's one IPv4 address in the Hub's table, so that a report on the 7912
+    listener is named by the Hub's printer id (else by its address). An address of two printers names neither. Only
+    when the printers changed; a table that cannot be written is tried again at the next change or start."""
+    if not usage_ledger.active():
+        return
+    seen = _printers_seen(printers)
+    if seen == _published[0]:
+        return
+    from ...moonraker_takeover import _addresses
+
+    owners: dict[str, set[str]] = {}
+    for pid, p in printers.items():
+        for ip in _addresses(p):
+            owners.setdefault(str(ip), set()).add(pid)
+    try:
+        usage_state.replace_addresses({ip: next(iter(ids)) for ip, ids in owners.items() if len(ids) == 1})
+    except OSError as exc:
+        log.warning("klipper usage: the printers' addresses cannot be kept (%s)", exc)
+        return
+    _published[0] = seen
+
+
 # --- which Spoolman does Moonraker report to ----------------------------------------------------------------------
 
 def _parse_host_port(url: str) -> tuple[str, int] | None:

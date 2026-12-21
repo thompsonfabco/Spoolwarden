@@ -6029,6 +6029,10 @@
     <string name="event_title_usage_undone">Usage undone on %1$s</string>
     <!-- 1=grams 2=job -->
     <string name="event_text_usage_undone">Undid %1$s g on %2$s.</string>
+    <!-- 1=printer -->
+    <string name="event_title_usage_reported">Filament use reported by %1$s</string>
+    <!-- 1=grams 2=spool -->
+    <string name="event_text_usage_reported">%1$s g from spool %2$s; Moonraker\'s report, counted with its job.</string>
     <string name="event_title_record_changed">Intake record changed</string>
     <!-- 1=what -->
     <string name="event_text_record_changed">Record %1$s.</string>

@@ -114,10 +114,20 @@ def _shown(found: tuple) -> dict:
     return out
 
 
+def audit_on(cursor) -> bool:
+    """The activity-audit switch, as the Hub's own event sink follows it for these non-security kinds (0071's
+    `api.usage_audit_on`, granted to inventory_w): off, no usage audit row is written."""
+    cursor.execute("SELECT api.usage_audit_on()")
+    return bool(cursor.fetchone()[0])
+
+
 def audit(cursor, kind: str, row: dict, grams) -> None:
-    """The audit row of a use or its undo, in the caller's transaction (`api.event_append`, granted to inventory_w)."""
+    """The audit row of a use or its undo, in the caller's transaction (`api.event_append`, granted to inventory_w),
+    when the activity-audit switch is on. The Hub's webhook and SIEM workers read it from the event log."""
     from spoolwarden.enterprise.store.repos import events
 
+    if not audit_on(cursor):
+        return
     data = {"printer": row["printer_id"], "job": row.get("file") or row.get("job"), "spool": row.get("spool_id"),
             "grams": grams, "entry": row["id"], "inventory_authority": row.get("inventory_authority"),
             "spool_registered": row.get("spool_registered")}
@@ -283,7 +293,8 @@ def used_before(cursor, claim) -> float | None:
     if len(parts) != 3 or parts[0] != "spool" or not parts[1].isdigit():
         return None
     cursor.execute("SELECT s.payload_json, f.payload_json FROM inventory.spool s"
-                   " JOIN inventory.filament f ON f.id = s.filament_id WHERE s.id = %s", (int(parts[1]),))
+                   " JOIN inventory.filament f ON f.id = s.filament_id WHERE s.id = %s FOR UPDATE OF s",
+                   (int(parts[1]),))    # held to the commit: a second report of the spool reads after this debit
     found = cursor.fetchone()
     spool, filament = (found if found and isinstance(found[0], dict) else (None, None))
     if spool is None:
@@ -299,25 +310,24 @@ def used_before(cursor, claim) -> float | None:
 
 
 def after_use(cursor, claim, before: float | None, answer) -> None:
-    """Every keyed use leaves its ledger and audit rows in the receipt's transaction. The Hub's settlement names its
-    row in the request (`debited` has linked it already); a printer's usage report on the 7912 listener (producer
-    `moonraker:<address>`) gets a row here, under that address and `r-<key>`. A use of another producer without a row
-    is left as it is: the ledger has no source kind for it."""
-    cursor.execute("SELECT ledger_entry_id FROM inventory.receipt WHERE installation = %s AND producer = %s"
-                   " AND operation_id = %s", (claim.installation, claim.producer, claim.operation_id))
-    linked = cursor.fetchone()
-    if (linked and linked[0]) or not claim.producer.startswith("moonraker:") or not isinstance(answer, dict):
+    """Every keyed use leaves its record in the receipt's transaction. The Hub's settlement names its ledger row in the
+    request (`debited` has linked it already). A printer's report on the 7912 listener (producer `moonraker:<address>`,
+    stock Moonraker or a read-write client) is one debit of a job whose entry the Hub's job log records: it keeps its
+    receipt and gets the audit fact `usage.reported`, named by the Hub's printer id where the Hub knows the address,
+    and no ledger row and no `usage.recorded` (one job, one counted entry). A use of another producer is left as it is:
+    the ledger has no source kind for it."""
+    if not claim.producer.startswith("moonraker:") or not isinstance(answer, dict):
         return
-    body = claim.body if isinstance(claim.body, dict) else {}
+    from .hub_state import printer_at
+
+    address = claim.producer[len("moonraker:"):]
     after = answer.get("used_weight")
     grams = round(after - before, 4) if type(after) in (int, float) and before is not None else None
-    now = dt.datetime.now(dt.timezone.utc)
-    row = {"state": "confirmed", "source_kind": "moonraker", "printer_id": claim.producer[len("moonraker:"):][:100],
-           "id": ("r-" + claim.operation_id)[:100], "at": now, "ended": now, "spool_id": answer.get("id"),
-           "grams": grams, "filament_mm": body.get("use_length") if type(body.get("use_length")) in (int, float) else None,
-           "month": now.strftime("%Y-%m")}
-    found = _insert(cursor, row, attempt=1)
-    if found is None:
-        raise InventoryError("this usage entry is recorded already", 409, {"code": "usage_recorded"})
-    link(cursor, claim, row)
-    audit(cursor, "usage.recorded", row, grams)
+    printer = printer_at(cursor, address) or address
+    if not audit_on(cursor):
+        return
+    from spoolwarden.enterprise.store.repos import events
+
+    data = {"printer": printer, "spool": answer.get("id"), "grams": grams, "entry": "r-" + claim.operation_id}
+    events.append_via_api(SimpleNamespace(cur=cursor), at=dt.datetime.now(dt.timezone.utc), kind="usage.reported",
+                          severity="info", subject=("printer", printer[:200], printer[:200]), actor=ACTOR, data=data)
