@@ -7,21 +7,66 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from . import alert_delivery, alerts, analytics, config, datastore_mode, demo, events, operating_report as reports, operational_state
+from . import alert_delivery, alerts, analytics, config, datastore_mode, demo, events, moved_store, operating_report as reports, operational_state
+from .enterprise.store.repos import forms
 
 _LOCK = threading.Lock()  # Serialize maintenance checks and the Settings writer in the Hub.
+_SCHEDULES = forms.Records("ops.digest_schedule", ("user_ref",), json_columns=("quiet",))  # one row for each user
 
 
 def path():
     return demo.where(config.paths().state / "workshop-digests.json", "workshop-digests.json")
 
 
+def _spec(row):
+    spec = {"cadence": row["cadence"], "quiet": row["quiet"]}
+    if row["since"] is not None:
+        spec["since"] = row["since"].timestamp()
+    for key, column in (("period", "period"), ("start", "start_date")):
+        if row[column] is not None:
+            spec[key] = row[column].isoformat()
+    if row["inbox_ref"] is not None:
+        spec["inbox"] = row["inbox_ref"]
+    return spec
+
+
+def _row(owner, spec):
+    since, period, start = spec.get("since"), spec.get("period"), spec.get("start")
+    return {"user_ref": owner, "cadence": spec["cadence"], "quiet": spec.get("quiet"),
+            "since": None if since is None else dt.datetime.fromtimestamp(since, dt.timezone.utc),
+            "period": None if period is None else dt.date.fromisoformat(period),
+            "start_date": None if start is None else dt.date.fromisoformat(start), "inbox_ref": spec.get("inbox")}
+
+
+def _read():
+    """Every schedule, as the file holds them."""
+    if moved_store.in_database("O23"):
+        with moved_store.read() as tx:
+            return {"version": 1, "users": {row["user_ref"]: _spec(row) for row in _SCHEDULES.rows(tx)}}
+    datastore_mode.guard_store("O23", path())
+    return operational_state.read(path(), {"version": 1, "users": {}})
+
+
+def _write(state):
+    """Replace the schedules in one step; the caller holds _LOCK."""
+    if not moved_store.in_database("O23"):
+        datastore_mode.guard_store("O23", path())
+        operational_state.write(path(), state)
+        return
+    with moved_store.write() as tx:
+        stored = {row["user_ref"]: _spec(row) for row in _SCHEDULES.rows(tx)}
+        for owner, spec in state["users"].items():
+            if stored.pop(owner, None) != spec:
+                _SCHEDULES.put(tx, _row(owner, spec))
+        for owner in stored:
+            _SCHEDULES.delete(tx, {"user_ref": owner})
+
+
 def settings(who, values=None, now=None):
     now = time.time() if now is None else now
     owner = hashlib.sha256(who.encode()).hexdigest()
     with _LOCK:
-        datastore_mode.guard_store("O23", path())
-        state = operational_state.read(path(), {"version": 1, "users": {}})
+        state = _read()
         if state.get("version") != 1:
             raise ValueError("Unknown digest schedule version.")
         users = state["users"]
@@ -38,21 +83,20 @@ def settings(who, values=None, now=None):
                 prior = users.get(owner, {})
                 if prior.get("cadence") != cadence or prior.get("quiet") != quiet:
                     users[owner] = {"cadence": cadence, "quiet": quiet, "since": now}
-            datastore_mode.guard_store("O23", path())
-            operational_state.write(path(), state)
+            _write(state)
         return dict(users.get(owner, {"cadence": "off"}))
 
 
 def tick(now=None):
     if demo.is_on():
         return
-    datastore_mode.guard_store("O23", path())
-    if not path().exists():
-        return
+    if not moved_store.in_database("O23"):
+        datastore_mode.guard_store("O23", path())
+        if not path().exists():
+            return
     now = time.time() if now is None else now
     with _LOCK:
-        datastore_mode.guard_store("O23", path())
-        state = operational_state.read(path(), {"version": 1, "users": {}})
+        state = _read()
         changed = False
         for spec in state["users"].values():
             quiet = spec["quiet"]
@@ -70,8 +114,7 @@ def tick(now=None):
             spec.update(period=end.isoformat(), start=start.isoformat())
             changed = True
         if changed:
-            datastore_mode.guard_store("O23", path())
-            operational_state.write(path(), state)
+            _write(state)
 
 
 def scoped_events(start, end, decision):
@@ -118,8 +161,7 @@ def view(who, decision, now=None):
     # Publish a durable inbox reference only after this recipient's authorized projection succeeded.
     # Reopening the same card reprojects live permissions without creating another inbox entry.
     with _LOCK:
-        datastore_mode.guard_store("O23", path())
-        state = operational_state.read(path(), {"version": 1, "users": {}})
+        state = _read()
         owner = hashlib.sha256(who.encode()).hexdigest()
         live = state["users"].get(owner)
         if not live or live.get("period") != spec.get("period") or live.get("quiet") != spec["quiet"]:
@@ -127,8 +169,7 @@ def view(who, decision, now=None):
         ref = hashlib.sha256(f'{owner}:hub:{spec["cadence"]}:{spec["quiet"]["zone"]}:{spec["period"]}'.encode()).hexdigest()
         if live.get("inbox") != ref:
             live["inbox"] = ref
-            datastore_mode.guard_store("O23", path())
-            operational_state.write(path(), state)
+            _write(state)
         result["channel"] = "hub"
         result["id"] = ref
     return result
