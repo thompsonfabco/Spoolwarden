@@ -23,14 +23,14 @@ CREATE TABLE devices.paired_device (  -- C13
 );
 
 CREATE TABLE devices.pairing_invite (  -- C14
-  code_hmac text PRIMARY KEY CHECK (code_hmac ~ '^[0-9a-f]{64}$'),  -- keyed digest (master key): a plain digest of six digits can be reversed
-  device_id text NOT NULL REFERENCES devices.paired_device (device_id),  -- for whom; no cascade: a code is recorded as spent before its device goes
+  code_hmac text PRIMARY KEY CHECK (code_hmac ~ '^[0-9a-f]{64}$'),  -- HMAC (master key) of the plain SHA-256 kept today, so stored digests can be imported
+  device_id text NOT NULL,  -- for whom; no reference: a purged device leaves its pending code today
   expires_at timestamptz NOT NULL,  -- expiry
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5)  -- wrong tries
 );
 
 CREATE TABLE devices.pairing_spent_code (  -- C14
-  code_hmac text NOT NULL CHECK (code_hmac ~ '^[0-9a-f]{64}$'),  -- keyed digest of a used code
+  code_hmac text NOT NULL CHECK (code_hmac ~ '^[0-9a-f]{64}$'),  -- the same HMAC of a used code
   spent_at timestamptz NOT NULL,  -- when used
   PRIMARY KEY (code_hmac, spent_at)
 );

@@ -22,8 +22,8 @@ CREATE TABLE intake.order_line (  -- S12
   weight_g double precision,  -- weight
   price double precision,  -- price; totals count int and float only
   currency text,  -- currency
-  qty bigint NOT NULL,  -- quantity; old rows have no upper bound
-  spool_id bigint,  -- matched spool
+  qty bigint NOT NULL,  -- quantity; a value beyond bigint goes to the import report
+  spool_id bigint,  -- matched spool; a value beyond bigint goes to the import report
   notes text,  -- notes
   imported_at timestamptz NOT NULL DEFAULT now()  -- imported
 );
