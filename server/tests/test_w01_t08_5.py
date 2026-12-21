@@ -195,7 +195,7 @@ def test_a_failed_epoch_raise_after_a_good_drill_does_not_speak_of_a_dump(run):
 
 
 def test_a_refused_target_fails_the_drill_without_a_live_raise(run):
-    def refuse(*args):
+    def refuse(*args, **kwargs):
         raise StoreError("drill target refused: live alias")
 
     run.monkeypatch.setattr(restore, "verify_drill_archive", refuse)
