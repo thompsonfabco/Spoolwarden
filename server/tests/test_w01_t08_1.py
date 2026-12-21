@@ -5,9 +5,11 @@ Not covered here: AT08-1's populated guest (planted secrets searched in the decr
 plain, hex and base64 form; row counts against the superuser's) needs a PostgreSQL guest with a converted Hub."""
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ import spoolwarden
 from spoolwarden import backup_crypt, config, datastore_mode as dm, update_preflight
 from spoolwarden.backup import archive, policy
 from spoolwarden.enterprise.store import import_registry, render, restore
+from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.enterprise.store.types import ChainHeadRecord, DumpManifest
 
 ETC, STATE, WEB, STATION = (name for name, _ in policy.roots())  # backup roots: settings, Hub state, web state, station
@@ -32,7 +35,7 @@ IN_DUMP = frozenset((          # rows of the database dump
     "E05 E07b E13a S04 S08 S09 S10 S12 S13 S14 S15 S16 S26 M03 M04 M05 M07 M08 M10 M11 M12 M13 M14 M15 M16 M18 M19 "
     "M20 M21 M22 M26 M27 "
 ).split())
-IN_FILES = {                   # class -> (root, path) the archive holds as a file
+IN_FILES = {                   # class -> (root, path) not excluded; a converted Hub holds the bootstrap ones
     "I04": (ETC, "config.xml"),
     "E04": (ETC, "enterprise/database.xml"),
     "E14": (ETC, "cert.pem"),
@@ -279,3 +282,81 @@ def test_at08_10_the_backup_holds_the_bound_dump_and_is_encrypted(hub, tmp_path,
     with zipfile.ZipFile(tmp_path / "plain.zip") as zf:
         assert zf.read("enterprise/spoolwarden.dump") == b"dump"
         assert f'cutover_id="{CUTOVER}"'.encode() in zf.read("manifest.xml")
+
+NOT_BOOTSTRAP = {"C22", "C23", "C31", "C32", "C33", "M06", "O04a", "O18", "O19", "S02"}  # of IN_FILES
+
+
+def test_the_bootstrap_set_is_the_classes_held_as_files():
+    for code, (root, rel) in IN_FILES.items():
+        assert (policy._bootstrap_class(root, rel) is None) == (code in NOT_BOOTSTRAP), code
+    for _code, (root, rel, _why) in EXCLUDED.items():
+        assert policy._bootstrap_class(root, rel) is None or policy._excluded(root, rel)
+
+
+def made_backup(tmp_path, monkeypatch, files):
+    """Write `files` ((root, path) pairs) into the Hub's folders, back it up, and return the manifest and member names."""
+    folders = dict(policy.roots())
+    for root, rel in files:
+        path = folders[root] / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(rel.encode())
+    load = config.load
+    monkeypatch.setattr(config, "load", lambda *a, **k: {**load(*a, **k), "inventory_backend": "none"})
+    monkeypatch.setattr(archive.bio, "enterprise_dump", lambda path: (path.write_bytes(b"dump"), manifest())[1])
+    out = archive.create(tmp_path / "backups", actor="", password=PASSWORD)
+    backup_crypt.decrypt_file(out, tmp_path / "plain.zip", PASSWORD)
+    with zipfile.ZipFile(tmp_path / "plain.zip") as zf:
+        return ET.fromstring(zf.read("manifest.xml")), set(zf.namelist())
+
+
+BOOTSTRAP = [(ETC, "cert.pem"), (ETC, "key.pem"), (ETC, "enterprise/database.xml")]  # bootstrap files of the sample Hub
+QUEUE = (WEB, "events-outbox.xml")                                                  # the file exception
+OTHER = [(WEB, "kit_token"), (STATION, "station_token"), (STATE, "printers/x/printer-report-1.xml")]  # left out
+
+
+def test_a_converted_hub_backs_up_the_bootstrap_set_and_names_the_rest(hub, tmp_path, monkeypatch):
+    root, names = made_backup(tmp_path, monkeypatch, [*BOOTSTRAP, QUEUE, *OTHER, (ETC, "reader-setup.xml")])
+    held = {(f.get("root"), f.get("path")): f for f in root.findall("bootstrap-files/file")}
+    assert set(held) == set(BOOTSTRAP)
+    for (name, rel), entry in held.items():
+        assert entry.get("sha256") == hashlib.sha256(rel.encode()).hexdigest()
+        assert f"files/{name}/{rel}" in names
+    assert f"files/{QUEUE[0]}/{QUEUE[1]}" in names
+    left = {(f.get("root"), f.get("path")): f.get("reason") for f in root.findall("left-out/file")}
+    for name, rel in OTHER:
+        assert left[(name, rel)] == "not-bootstrap" and f"files/{name}/{rel}" not in names
+    assert left[(ETC, "reader-setup.xml")] == "excluded"
+    assert left[(STATE, policy.WEBHOOK_DB)] == "in-database"
+
+
+def test_a_hub_before_the_cutover_backs_up_every_file_as_before(hub, tmp_path, monkeypatch):
+    record = dm.Record(mode=dm.LEGACY_SPLIT)
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.LEGACY_SPLIT, record=record))
+    root, names = made_backup(tmp_path, monkeypatch, [*BOOTSTRAP, *OTHER])
+    assert {f"files/{name}/{rel}" for name, rel in (*BOOTSTRAP, *OTHER)} <= names
+    assert root.find("bootstrap-files") is None and root.find("left-out") is None
+
+
+class StagingCursor:
+    """Answers the two staging queries with the given open runs and waiting rows."""
+
+    def __init__(self, runs, rows):
+        self.answers = [(True,), (runs, rows)]  # one per query, in order
+
+    def execute(self, query):
+        pass
+
+    def fetchone(self):
+        return self.answers.pop(0)
+
+
+@pytest.mark.parametrize("runs,rows", [(0, 0), (1, 0), (0, 3)], ids=["inactive", "open-run", "waiting-rows"])
+def test_a_dump_needs_the_conversion_staging_inactive(runs, rows):
+    spec = render.backup_spec()
+    assert "sw_meta.import_pending" in spec.exclude_table_data
+    check = restore.pg_dump_restore._refuse_active_staging
+    if runs or rows:
+        with pytest.raises(StoreError, match="staging is active"):
+            check(StagingCursor(runs, rows), spec)
+    else:
+        check(StagingCursor(runs, rows), spec)

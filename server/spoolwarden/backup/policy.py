@@ -298,7 +298,7 @@ def _excluded(root: str, rel: str) -> bool:
 # backup holds beside the database dump and PG_FILE_EXCEPTION_FILES. A class that EXCLUDE names is not listed.
 _ETC_ROOT = HOST_SPOOLS[0][0]             # the settings root's name in an archive
 _STATE_ROOT, _WEB_ROOT = STATE_OWNER      # the Hub state and web state roots' names
-BOOTSTRAP_FILES = {
+BOOTSTRAP_FILES = {     # what the narrowed walk admits
     _ETC_ROOT: (
         (re.compile(r"config\.(xml|json)|" + re.escape(config.SPLIT_MARKER)), "S01"),
         (re.compile(r"web_passphrase"), "S21"),
