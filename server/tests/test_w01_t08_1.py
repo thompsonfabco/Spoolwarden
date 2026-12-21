@@ -1,0 +1,281 @@
+"""W01 T08-1: the backup of a converted Hub belongs to this installation's cutover, and every class of the data
+registry is in that encrypted backup or named here as left out (AT08-1, AT08-10).
+
+Not covered here: AT08-1's populated guest (planted secrets searched in the decrypted SQL text and every member in
+plain, hex and base64 form; row counts against the superuser's) needs a PostgreSQL guest with a converted Hub."""
+from __future__ import annotations
+
+import re
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import spoolwarden
+from spoolwarden import backup_crypt, config, datastore_mode as dm, update_preflight
+from spoolwarden.backup import archive, policy
+from spoolwarden.enterprise.store import import_registry, render, restore
+from spoolwarden.enterprise.store.types import ChainHeadRecord, DumpManifest
+
+ETC = "etc/filament-kit"                       # backup root: settings
+STATE = "var/lib/filament-kit"                 # backup root: the Hub's state
+WEB = "var/lib/filament-kit-web"               # backup root: the web unit's state
+STATION = "etc/filament-kit-station"           # backup root: the station's settings
+PACKAGE = Path(spoolwarden.__file__).parent    # the product sources searched for store codes
+CLASSES = 200                                  # classes in the accepted registry
+CUTOVER = "cutover-this"                       # the live record's cutover id in these tests
+PASSWORD = "correct horse battery"             # made-up backup password
+
+# The data registry: the 200 accepted store classes. Each is in exactly one of the four groups below.
+IN_DUMP = frozenset((          # rows of the database dump
+    "I01 I02 I03 I05 I06 I08 I16 I18 I19 I22 I23 I24 I25 I26 I27 I28 O01 O02 O03 O04b O05 O06 O07 O08 O09 O10 O11 "
+    "O12 O13 O14 O15 O16 O17 O20 O21 O22 O23 O24 O25 O26 O27 O28 O29 O31 O32 O33 O34 O35 O36 O37 O38 O39 O40 O42 "
+    "O44 O45 O46 C01 C02 C03 C04 C05 C06 C07 C08 C09 C11 C12 C13 C14 C15 C16 C17 C18 C19 C21 C29 C34 C35 C36 E01 "
+    "E05 E07b E13a S04 S08 S09 S10 S12 S13 S14 S15 S16 S26 M03 M04 M05 M07 M08 M10 M11 M12 M13 M14 M15 M16 M18 M19 "
+    "M20 M21 M22 M26 M27 "
+).split())
+IN_FILES = {                   # class -> (root, path) the archive holds as a file
+    "I04": (ETC, "config.xml"),
+    "E04": (ETC, "enterprise/database.xml"),
+    "E14": (ETC, "cert.pem"),
+    "S01": (ETC, "config.xml"),
+    "S05": (ETC, "bambu_hardware.xml"),
+    "S18": (ETC, "setup_code"),
+    "S19": (ETC, "setup_lockout.xml"),
+    "S20": (ETC, "setup_trusted.xml"),
+    "S21": (ETC, "web_passphrase"),
+    "C30": (ETC, "web_passphrase"),
+    "S22": (ETC, "pending_port"),
+    "M01": (STATE, "alert-test"),
+    "M02": (STATE, "reader-fw"),
+    "M23": (WEB, ".migrated"),
+    "M06": (STATE, "printers/x/printer-report-1.xml"),
+    "S02": (ETC, "config.xml.unreadable"),
+    "O04a": (STATE, "events/db-high.xml"),
+    "O18": (WEB, "events-outbox.xml"),
+    "O19": (WEB, "events-outbox-rejected.xml"),
+    "C22": (STATION, "station_server.xml"),
+    "C23": (STATION, "station_token"),
+    "C31": (WEB, "kit_token"),
+    "C32": (STATE, "intake_kit_token"),
+    "C33": (STATE, "cli_kit_token"),
+}
+EXCLUDED = {                   # class -> (root, path, why) the backup policy leaves out
+    "I11": (STATE, "inventory-upload/import.bin", "an uploaded import file, kept only until it is imported"),
+    "C10": (STATE, "library/versions", "downloaded library versions, fetched again"),
+    "C20": (ETC, "reader-setup.xml", "a one-time reader setup handoff holding a Wi-Fi password"),
+    "E06": (ETC, "enterprise/master.key", "a key never enters a backup; key-export moves it"),
+    "E07a": (ETC, "root-mfa", "the root second-factor key never enters a backup"),
+    "E08a": (ETC, "enterprise/restore-pending.xml", "the marker of a restore running on this machine"),
+    "E10": (ETC, "enterprise/audit-spool", "local audit spool"),
+    "E11": (ETC, "enterprise/break-glass.xml", "an emergency override of this machine only"),
+    "E12": (ETC, "enterprise/network-lkg.xml", "this machine's last working network settings"),
+    "M31": (ETC, "enterprise/session_seals.xml", "old session files; a restore must not bring sessions back"),
+    "S03": (ETC, ".print-management-enabled", "this machine's own approval"),
+    "O30a": (ETC, ".print-management-admission-epoch", "local recovery epoch, never imported"),
+    "S23": (ETC, "backup_password", "the password of the backup cannot travel inside it"),
+    "S24": (STATE, "restore-upload/backup.zip", "an uploaded backup waiting to be restored"),
+}
+LEFT_OUT = {                   # class -> why no backup of a converted Hub holds it
+    "I07": "labels are generated again",
+    "I09": "Spoolman's own file, replaced by the database",
+    "I10": "a remote server holds it",
+    "I12": "a copy in the backups folder",
+    "I13": "a one-time import handoff",
+    "I14": "import staging, nothing is kept from it",
+    "I15": "report of an unfinished import",
+    "I17": "report beside a pending restore, in the backups folder",
+    "I20": "set-aside old files beside the old store",
+    "I21": "an earlier archive of old data",
+    "I29": "the operator supplies it again",
+    "O30b": "production.control is the database's own control row, rebuilt by migrations",
+    "O41a": "unfinished upload chunks",
+    "O41b": "unfinished upload sessions",
+    "O43": "the old key file; the secrets are sealed in the database under the Hub's secret store",
+    "E02": "schema state and the context key are made by the migrations",
+    "E03": "temporary control and admission rows",
+    "E08b": "rows of a restore in progress",
+    "E09": "restore work copies",
+    "E13b": "drill working tree",
+    "M09": "cluster configuration of this machine",
+    "M17": "install record outside the backed up folders",
+    "M24": "units are written again by apply",
+    "M25": "a backup does not hold backups",
+    "M28": "resources installed with the release",
+    "M29": "router setting outside the backed up folders",
+    "M30": "a report export",
+    "S06": "installed releases",
+    "S07": "installed releases",
+    "S11": "a file the operator configures and keeps",
+    "S17": "retry context on the station",
+    "S25": "passwords of pending restores",
+    "S27": "web server files, written again by apply",
+    "S28": "router files outside the backed up folders",
+    "S29": "installed hooks",
+    "S30": "router TLS files outside the backed up folders",
+    "C24": "station state",
+    "C25": "station state",
+    "C26": "station state",
+    "C27": "station state",
+    "C28": "station state",
+    "C37": "a browser cookie",
+    "C38": "kept in the phone's browser",
+    "C39": "kept on the PC",
+    "C40": "kept on the PC",
+    "C41": "kept on the PC",
+    "C42": "kept on the phone",
+    "C43": "kept on the phone",
+    "C44": "kept on the phone",
+}
+SCHEMA_ONLY = {                # table -> why the dump holds no rows of it
+    "production.lifecycle_edge": "lifecycle catalogue written by migrations",
+    "production.upload_session": "unfinished uploads",
+    "production.upload_chunk": "unfinished uploads",
+    "production.control": "control rows written by migrations",
+    "production.endpoint_target_revision": "gateway working state",
+    "production.gateway_media_ticket": "short-lived tickets",
+    "production.assignment_outbox_cursor": "a worker's position",
+    "restore_state.restore_pending": "a restore in progress",
+    "inventory.named_lock": "locks",
+    "sw_meta.import_pending": "an import in progress",
+    "ops.hub_lock": "locks",
+    "ops.schema_state": "made by the migrations",
+    "ops.schema_migration": "made by the migrations",
+    "ops.process": "seeded by migrations",
+    "ops.process_role": "seeded by migrations",
+    "ops.task": "seeded by migrations",
+    "ops.task_grant": "seeded by migrations",
+    "ops.ldap_sync_snapshot": "a snapshot the next sync makes again",
+    "policy.function": "seeded by migrations",
+    "identity.credential_type": "seeded by migrations",
+    "identity.enrol_code": "short-lived enrolment codes",
+    "identity.helper_attempt": "attempt counters",
+    "auth.session": "sessions are never restored",
+    "auth.session_seal": "sessions are never restored",
+    "auth.seal_credential": "sessions are never restored",
+    "auth.signin_pending": "sign-ins in progress",
+    "auth.signin_proof": "sign-ins in progress",
+    "auth.pkce_code": "sign-ins in progress",
+    "auth.code_grant": "sign-ins in progress",
+    "auth.attempt_counter": "attempt counters",
+    "auth.attempt": "attempt counters",
+    "auth.network_marker": "this network's marks",
+    "auth.challenge": "sign-ins in progress",
+    "federation.saml_request": "sign-ins in progress",
+    "federation.oidc_flow": "sign-ins in progress",
+    "audit.kind": "seeded by migrations",
+    "ctx.key": "a key never enters a backup",
+    "profiles.live_system_file": "bundled profiles, installed with the release",
+    "profiles.library_version": "library versions, fetched again",
+    "profiles.library_entry": "library versions, fetched again",
+}
+
+
+def test_every_class_is_in_the_backup_or_named_as_left_out():
+    groups = (IN_DUMP, set(IN_FILES), set(EXCLUDED), set(LEFT_OUT))
+    named = set().union(*groups)
+    assert sum(len(g) for g in groups) == len(named) == CLASSES
+    source = "\n".join(p.read_text(encoding="utf-8") for p in PACKAGE.rglob("*.py"))
+    used = set(re.findall(r'(?:guard_store|in_database)\(\s*"([A-Z]\d\d[a-z]?)"', source))
+    new = (used | set(import_registry.census()) | dm.PG_FILE_EXCEPTIONS) - named
+    assert not new, f"name these classes as included or left out: {sorted(new)}"
+
+
+def test_the_file_classes_are_what_the_backup_policy_says():
+    for code, (root, rel) in IN_FILES.items():
+        assert not policy._excluded(root, rel), code
+    for code, (root, rel, why) in EXCLUDED.items():
+        assert policy._excluded(root, rel) and why, code
+
+
+def test_every_table_is_dumped_or_named_as_left_out():
+    spec = render.backup_spec()
+    assert set(spec.exclude_table_data) == set(SCHEMA_ONLY) - {"restore_state.restore_pending", "ctx.key"}
+    for (schema, table) in render._load_manifest().tables:
+        name = f"{schema}.{table}"
+        assert name in restore.restore_data_tables() or name in SCHEMA_ONLY, name
+
+
+def test_every_imported_class_writes_tables_the_dump_holds():
+    for adapter in import_registry.ADAPTERS:
+        for table in set(adapter.tables) - set(adapter.control):
+            assert table in restore.restore_data_tables() or table in SCHEMA_ONLY, table
+        assert not adapter.tables or set(adapter.tables) & restore.restore_data_tables(), adapter.codes   # O41a: report only
+
+
+def test_no_migration_makes_a_large_object():
+    # pg_dump with --schema leaves large objects out; T04-1 stores binary data in bytea and files instead
+    for path in (PACKAGE / "enterprise" / "store" / "migrations").glob("*.sql"):
+        assert not re.search(r"\blo_(creat|create|import|from_bytea|put)\b", path.read_text(encoding="utf-8")), path.name
+
+
+def manifest(cutover=CUTOVER):
+    return DumpManifest(sha256="0" * 64, pg_major=16, schema_version=1, compatible_from=1, row_counts={},
+                        chain_head=ChainHeadRecord(0, 0, bytes(32), 0, None), partition_ranges={},
+                        mode=dm.ENTERPRISE_PG if cutover else dm.LEGACY_SPLIT, cutover_id=cutover,
+                        epoch=3 if cutover else 0)
+
+
+@pytest.mark.parametrize("cutover", [CUTOVER, ""], ids=["bound", "pre-cutover"])
+def test_the_dump_manifest_keeps_its_binding(cutover):
+    read = restore.parse_dump_manifest(restore.serialize_dump_manifest(manifest(cutover)))
+    assert read == manifest(cutover)
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """Empty Hub folders and a converted Hub's record; the returned call sets the saved modules (None: unreadable)."""
+    for name in ("etc", "state", "backups"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    record = dm.Record(mode=dm.ENTERPRISE_PG, cutover_id=CUTOVER)
+    monkeypatch.setattr(dm, "windows", lambda: False)
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG, record=record))
+
+    def saved(enterprise):
+        def load():
+            if enterprise is None:
+                raise OSError("unreadable")
+            return {"modules": {"server": True, "enterprise": enterprise}}
+        monkeypatch.setattr(config, "load_bootstrap", load)
+    saved(False)
+    return saved
+
+
+@pytest.mark.parametrize("cutover,accepted", [(CUTOVER, True), ("", False), ("cutover-other", False)],
+                         ids=["this-cutover", "pre-cutover", "other-cutover"])
+def test_at08_1_the_update_needs_a_dump_of_this_cutover(hub, monkeypatch, cutover, accepted):
+    from spoolwarden.enterprise.store import migrate
+
+    evidence = {"created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "source": "made", "integrity": "verified",
+                "enterprise": {"integrity": "verified", **({"cutover_id": cutover} if cutover else {})}}
+    monkeypatch.setattr(migrate, "read_schema_state", lambda: None)
+    monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda code: True)
+    monkeypatch.setattr(update_preflight, "listing", lambda: [archive.Entry("b.zip.enc", "b.zip.enc", 1, 0, "made")])
+    monkeypatch.setattr(update_preflight.assurance, "inspect_retained", lambda name: evidence)
+    if accepted:
+        update_preflight.require_backup({"inventory_backend": "native"}, "1.0.0")
+    else:
+        with pytest.raises(update_preflight.release.ReleaseError, match="verified backup"):
+            update_preflight.require_backup({"inventory_backend": "native"}, "1.0.0")
+
+
+@pytest.mark.parametrize("saved", [False, None], ids=["saved-off", "unreadable"])
+def test_at08_10_the_backup_holds_the_bound_dump_and_is_encrypted(hub, tmp_path, monkeypatch, saved):
+    hub(saved)
+
+    def dump(path):
+        path.write_bytes(b"dump")
+        return manifest()
+
+    monkeypatch.setattr(archive.bio, "enterprise_dump", dump)
+    monkeypatch.setattr(archive, "_spoolman_copy", lambda w, scratch: None)    # the inventory is in the dump
+    with pytest.raises(archive.BackupError, match="backup password is required"):
+        archive.create(tmp_path / "backups", actor="")
+    out = archive.create(tmp_path / "backups", actor="", password=PASSWORD)
+    assert out.name.endswith(".zip.enc") and backup_crypt.is_encrypted(out)
+    backup_crypt.decrypt_file(out, tmp_path / "plain.zip", PASSWORD)
+    with zipfile.ZipFile(tmp_path / "plain.zip") as zf:
+        assert zf.read("enterprise/spoolwarden.dump") == b"dump"
+        assert f'cutover_id="{CUTOVER}"'.encode() in zf.read("manifest.xml")
