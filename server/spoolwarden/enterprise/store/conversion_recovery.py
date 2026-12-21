@@ -16,9 +16,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from ... import config
-from ... import datastore_mode as dm
+from ... import datastore_mode as dm, safe_fs
 from ...import_adapters import core
 from ...inventory import import_rows
+from . import conversion_files as files
 from . import conversion_freeze as freezer
 from . import conversion_import, conversion_preflight, conversion_validate
 
@@ -232,7 +233,7 @@ def _readable(path: Path, database: bool) -> bool:
     for any other file not the run of zero bytes a lost write leaves."""
     try:
         if database:
-            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
                 return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         data = path.read_bytes()
         if path.suffix == ".xml":
@@ -258,15 +259,30 @@ def _lost(folder: Path, names: list[str]) -> list[str]:
         path, database = Path(entry.get("source")), entry.get("kind") == "database"
         if not os.path.lexists(path):
             lost.append(name)
+        elif entry.get("kind") != "link" and os.path.islink(path):
+            lost.append(name)
         elif entry.get("kind") in ("file", "database") and stat.S_ISREG(os.lstat(path).st_mode) \
                 and not _readable(path, database) and _readable(folder / name, database):
             lost.append(name)
     return lost
 
 
+def _set_aside(live: core.Source, path: Path, target: Path) -> None:
+    """Move what stands at `path` into the root-only folder: copied, then removed by its name in the opened folder."""
+    with files.folder(live, path.parent) as dfd:
+        if files.look(dfd, path.name, path) is None:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with files.read(dfd, path.name, path) as source, open(target, "xb") as copy:
+            shutil.copyfileobj(source, copy)
+            copy.flush()
+            os.fsync(copy.fileno())
+        safe_fs.unlink_at(dfd, path.name)
+
+
 def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
     """Put each of these sources back from its copy, after proving every copy. What is there now is moved, not removed,
-    into a folder beside the snapshot, which is answered."""
+    into a folder beside the snapshot, which is answered. A planted link is refused."""
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     for name in names:
         entry = entries.get(name)
@@ -276,30 +292,34 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
     evidence = folder.with_name(f"{folder.name}-changed-{uuid.uuid4().hex[:8]}")
     evidence.mkdir(mode=0o700)
     for name in sorted(names):                                  # a folder before its content
-        entry = entries.get(name)
-        path = Path(entry.get("source")) if entry is not None else _live_path(live, name)
-        kind = None if entry is None else entry.get("kind")
-        there = [path]
-        if kind == "database":                                  # a log left beside it belongs to the changed file
-            there += [path.with_name(path.name + suffix) for suffix in freezer._SIDECARS]
-        for old in there:
-            if os.path.lexists(old) and not (kind == "folder" and old.is_dir() and not old.is_symlink()):
-                target = evidence / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(old, target.with_name(old.name))
-        if kind is None or kind == "other":
-            continue
-        if kind == "folder":
-            path.mkdir(parents=True, exist_ok=True)
-        elif kind == "link":
-            os.symlink(entry.get("target"), path)
-        else:
-            shutil.copyfile(folder / name, path)
-        if kind != "link":
-            os.chmod(path, int(entry.get("mode")))
-        if hasattr(os, "chown"):
-            os.chown(path, int(entry.get("uid")), int(entry.get("gid")), follow_symlinks=False)
-        freezer._set_time(path, int(entry.get("mtime_ns")))
+        entry = entries[name]
+        path, kind = Path(entry.get("source")), entry.get("kind")
+        owner = (int(entry.get("uid")), int(entry.get("gid")))
+        with files.folder(live, path.parent) as dfd:
+            if kind == "folder":
+                safe_fs.mkdir_at(dfd, path.name)
+                with files.folder(live, path) as made:
+                    fd = safe_fs.reopen_dir(made, path)
+                    try:
+                        os.fchmod(fd, int(entry.get("mode")))
+                        os.fchown(fd, *owner)
+                    finally:
+                        os.close(fd)
+                continue
+            aside = [path.name]
+            if kind == "database":                              # a log left beside it belongs to the changed file
+                aside += [path.name + suffix for suffix in freezer._SIDECARS]
+            for old in aside:
+                _set_aside(live, path.with_name(old), evidence / Path(name).with_name(old))
+            if kind == "link":
+                os.symlink(entry.get("target"), path.name, dir_fd=dfd)
+                os.chown(path.name, *owner, dir_fd=dfd, follow_symlinks=False)
+            else:
+                with open(folder / name, "rb") as copy:
+                    files.write(dfd, path.name, copy, path, mode=int(entry.get("mode")), owner=owner,
+                                mtime_ns=int(entry.get("mtime_ns")))
+    if not any(evidence.iterdir()):
+        evidence.rmdir()
     return evidence
 
 
@@ -327,16 +347,22 @@ def abandon(live: core.Source | None = None, *, probe=None,
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
             conversion_import.drop(owner, helper, conversion.run_id)
             compared = True             # else the snapshot stays: it may hold the only good copy
-            if frozen and conversion.hashes_complete:
+            if conversion.hashes_complete:
                 try:
                     moved = freezer.changed(folder, live)
                     lost = _lost(folder, moved)
-                    if lost:
+                    if lost and frozen:
                         _restore(folder, live, lost)
                         told.append(f"Restored from the snapshot, missing or damaged: {', '.join(lost)}.")
+                    elif lost:          # the Hub has run since: it may have used up what is missing
+                        compared = False
+                        told.append(f"Missing or damaged compared with the snapshot: {', '.join(lost)}. The Hub has run "
+                                    "since, so no source was touched; the copies are in the snapshot, which is kept.")
                     newer = [name for name in moved if name not in lost]
-                    if newer:
+                    if newer and frozen:
                         told.append(f"Changed since the snapshot and left as they are: {', '.join(newer)}.")
+                except safe_fs.Refused as exc:
+                    raise freezer.FreezeRefused("link", str(exc)) from exc
                 except (OSError, ET.ParseError) as exc:
                     compared = False
                     told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
