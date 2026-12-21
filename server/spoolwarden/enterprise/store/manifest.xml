@@ -516,6 +516,11 @@
     <read role="owner helper_r backup service_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
   </table>
+  <table schema="ops" name="inventory_selection" template="ops" backup="data">
+    <read role="owner backup service_r service_w web_r helper_r helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
+  </table>
   <table schema="ops" name="workshop_center" template="ops" backup="data">
     <read role="service_r service_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
