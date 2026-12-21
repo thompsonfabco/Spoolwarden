@@ -1,5 +1,7 @@
 """ENTERPRISE_PG: the Hub's keyed writes to the native service. Each is kept before it is sent; one with no answer
-stays pending and is sent again under the same key, which the service's receipt answers without a second effect."""
+stays pending and is sent again under the same key, which the service's receipt answers without a second effect.
+The kept row names who asked (`requested_by`). A request accepted once is sent after a restart as well, also when
+that person or device was removed since: the acceptance is what is sent, not a new decision (T05-3)."""
 from __future__ import annotations
 
 import json
@@ -8,7 +10,7 @@ import re
 import time
 from urllib.parse import urlencode
 
-from .. import demo, moved_store
+from .. import demo, event_sink, moved_store
 from ..enterprise.store.errors import StoreUnavailable
 from ..inventory_client import InventoryClient, InventoryError
 
@@ -84,7 +86,8 @@ def keep(operation_id: str, method: str, path: str, body: dict, *, dataset_id: s
         path = f"{path}?{urlencode({'reverses': reverses})}"
     row = {"operation_id": operation_id, "producer": PRODUCER, "method": method, "path": path,
            "request_body": json.dumps(body, allow_nan=False), "dataset_id": dataset_id,
-           "request_digest": receipts.digest(f"{method} {path}", body)}
+           "request_digest": receipts.digest(f"{method} {path}", body),
+           "requested_by": event_sink.actor_ref(default=PRODUCER)}    # who asked; it is sent after a restart too
     with moved_store.write() as tx:
         kept = outbox.add(tx.cur, row)
     if kept[0] != row["request_digest"]:

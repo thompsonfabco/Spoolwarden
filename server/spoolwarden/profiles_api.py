@@ -365,7 +365,7 @@ def routes(authed, sm) -> list[Route]:
 
         def run() -> None:
             builds.check_owner(device)
-            builds.request_rebuild("pc sync", lh, orca_live_hash=olh)
+            builds.request_rebuild("pc sync", lh, orca_live_hash=olh, device_id=device)
         await run_in_threadpool(_audit, "sync rebuild", device, run)
         return JSONResponse({"requested": True}, status_code=202)
 

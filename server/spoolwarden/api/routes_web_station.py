@@ -22,7 +22,7 @@ MAX_KEY = 300  # characters of a pin's address
 FINGERPRINT = re.compile(r"[0-9A-Fa-f:]{32,128}")  # a certificate fingerprint as a pin holds it
 
 
-def _info(body: dict) -> dict:
+def _info(body: dict, device: str) -> dict:
     from .. import pairing
     try:
         return {"station": pairing.station_info()}
@@ -37,15 +37,16 @@ def _key(body: dict) -> tuple[str, str]:
     return kind, key
 
 
-def _pin(body: dict) -> dict:
+def _pin(body: dict, device: str) -> dict:
     return {"fingerprint": station_client.pin_get(*_key(body))}
 
 
-def _pin_first(body: dict) -> dict:
+def _pin_first(body: dict, device: str) -> dict:
     (kind, key), fingerprint = _key(body), body.get("fingerprint")
     if not isinstance(fingerprint, str) or not FINGERPRINT.fullmatch(fingerprint):
         raise ValueError("fingerprint is not a certificate fingerprint")
-    return {"fingerprint": station_client.pin_keep(kind, key, fingerprint)}    # first use only
+    # first use only; the web unit's pairing is read again in the write that keeps the pin
+    return {"fingerprint": station_client.pin_keep(kind, key, fingerprint, device=device)}
 
 
 def _handler(work):
@@ -58,10 +59,12 @@ def _handler(work):
         def run():
             if not moved_store.in_database("C21"):    # MIGRATING and RECOVERY_REQUIRED raise their refusal
                 return None
-            return work(body)
+            return work(body, device)
 
         try:
             out = await run_in_threadpool(run)
+        except station_client.NotAWebUnit:
+            return _err(403, "forbidden", "this route is for the web unit only")
         except ValueError as e:
             return _err(400, "invalid", str(e))
         if out is None:

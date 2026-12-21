@@ -537,7 +537,7 @@ _DEVICE_COLUMNS = {"id": "device_id", "name": "name", "hash": "token_hash", "sco
 _DEVICE_TIMES = {"paired": "paired_at", "last_seen": "last_seen_at", "expires": "expires_at",
                  "claimed": "claimed_at"}  # record time (epoch seconds): timestamptz column
 _REQUEST_SECRETS = ("secret", "token")  # station request fields sealed in ops.sealed_secret (store C15)
-_SEALED_BY = "hub"  # `updated_by` of the sealed station request secrets
+_SEALED_BY = "hub"  # `updated_by` of the sealed station request secrets when no person or device acts
 
 
 def _at(t) -> dt.datetime | None:
@@ -652,6 +652,7 @@ def _db_write(name: str, obj: list) -> None:
             # a handful of rows: written whole, their secrets sealed again under the new row numbers
             from . import moved_store
             sealed = moved_store.forms().Sealed("C15")
+            kept = _sealed_requests(tx, table, sealed)
             for key in sealed.keys(tx):
                 sealed.delete(tx, key)
             table.delete(tx, {})
@@ -661,7 +662,23 @@ def _db_write(name: str, obj: list) -> None:
                                         "expires_at": _at(r.get("expires", 0)), "body": body}, returning="row_id")
                 for field in _REQUEST_SECRETS:
                     if r.get(field) is not None:
-                        sealed.put(tx, f"{row_id}:{field}", str(r[field]), actor=_SEALED_BY)
+                        old = kept.get((r["id"], r["request_id"], field))
+                        # an unchanged secret keeps who sealed it; only a changed one names this change's actor
+                        by = old[1] if old is not None and old[0] == str(r[field]) else \
+                            event_sink.actor_ref(default=_SEALED_BY)
+                        sealed.put(tx, f"{row_id}:{field}", str(r[field]), actor=by)
+
+
+def _sealed_requests(tx, table, sealed) -> dict:
+    """The station requests' sealed secrets as stored: (id, request id, field) -> (value, updated_by)."""
+    out = {}
+    for row in table.rows(tx):
+        for field in _REQUEST_SECRETS:
+            key = f"{row['row_id']}:{field}"
+            stored = sealed.records.get(tx, key)
+            if stored is not None:
+                out[(row["id"], row["request_id"], field)] = (sealed.get(tx, key), stored["updated_by"])
+    return out
 
 
 def _db_hub_id() -> str:
@@ -1122,6 +1139,23 @@ def device_type(d: dict) -> str | None:
     if d.get("role") in (VIEWER_ROLE, HA_CONTROL_ROLE):
         return "home-assistant"
     return None
+
+
+def paired_in(tx, device_id: str) -> dict | None:
+    """ENTERPRISE_PG: the claimed pairing of `device_id` as the open write transaction `tx` reads it, {id, name,
+    scope, role}, or None once it was removed. The row is held (FOR SHARE) until `tx` ends, so an unpairing waits for
+    the change made in `tx`: the check of a device's right made inside the transaction that uses it (T05-3)."""
+    tx.cur.execute("SELECT name, scope, role FROM devices.paired_device"
+                   " WHERE device_id = %s AND claimed_at IS NOT NULL FOR SHARE", (str(device_id),))
+    row = tx.cur.fetchone()
+    return None if row is None else {"id": str(device_id), "name": row[0], "scope": row[1], "role": row[2]}
+
+
+def web_unit_in(tx, device_id: str) -> bool:
+    """ENTERPRISE_PG: True when `device_id` is still the web unit's pairing, read in `tx` (`paired_in`)."""
+    from .web.slots import INTAKE_DEVICE
+    d = paired_in(tx, device_id)
+    return d is not None and _authorization_scope(d) == WEB_ROLE and d["name"] != INTAKE_DEVICE
 
 
 def devices(*, include_capabilities: bool = False) -> list[dict]:

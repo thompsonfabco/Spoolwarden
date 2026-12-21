@@ -11,7 +11,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import datastore_mode as dm, moved_store
+from spoolwarden import datastore_mode as dm, moved_store, pairing
 from spoolwarden.api import middleware, routes_push
 from spoolwarden.enterprise import rbac
 from spoolwarden.web import push
@@ -119,6 +119,7 @@ def test_routes_are_the_web_units_alone():
 def _app(monkeypatch, device: str = WEB) -> TestClient:
     """The route handlers behind a stand-in for `_authed` that sets the paired device."""
     monkeypatch.setattr(routes_push, "_device_kind", lambda d, scope: "web" if d == WEB else "device")
+    monkeypatch.setattr(pairing, "web_unit_in", lambda tx, d: d == WEB)    # the check inside the write (T05-3)
 
     def with_device(handler):
         async def inner(request):

@@ -34,21 +34,24 @@ class Units:
 
 
 @pytest.fixture
-def hub(tmp_path, monkeypatch) -> core.Source:
+def hub(tmp_path):
     """Source folders and a LEGACY_SPLIT record of their own."""
+    own = pytest.MonkeyPatch()     # undone here, before the database harness looks at the record
     record = tmp_path / "authority" / dm.RECORD_NAME
-    monkeypatch.setattr(dm, "record_path", lambda: record)
+    own.setattr(dm, "record_path", lambda: record)
     for name, folder in (("ETC", "etc"), ("STATE", "state"), ("WEB_STATE", "web"), ("BACKUPS", "backups")):
         (tmp_path / folder).mkdir()
-        monkeypatch.setenv(f"SPOOLWARDEN_{name}", str(tmp_path / folder))
+        own.setenv(f"SPOOLWARDEN_{name}", str(tmp_path / folder))
     (tmp_path / "inventory").mkdir()
-    monkeypatch.setattr(dm, "seal_roots", lambda: (tmp_path / "etc", config.paths().state))
+    own.setattr(dm, "seal_roots", lambda: (tmp_path / "etc", config.paths().state))
     dm.forget_cache()
     dm.ensure_folder()
     with dm.record_lock():
         dm.write_record(dm.transition(None, dm.LEGACY_SPLIT))
-    return core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory",
+    yield core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory",
                        tmp_path / "backups")
+    own.undo()
+    dm.forget_cache()
 
 
 def _proc(tmp_path: Path, pid: int, holds: Path) -> Path:

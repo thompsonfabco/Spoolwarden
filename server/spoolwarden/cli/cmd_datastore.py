@@ -129,21 +129,37 @@ def _handle_discard_rename(args, **_kw) -> int:
         return 0
     for item in found:
         print(f"Unfinished: {item.text}.")
-        for line in item.left:
-            print(f"  did not move: {line}")
-    stop = context._confirm("Discard it? The spools stay where they are and the rename cannot be resumed.",
+        for line in (*item.left, *item.moved):
+            print(f"  {line}")
+    stop = context._confirm("Discard what is listed? The spools stay where they are and it cannot be resumed.",
                             "Discarding the rename", yes=args.yes)
     if stop is not None:
         return stop
+    for item in found:
+        try:
+            _, copy = rename_discard.discard(item.kind, item.token)
+        except datastore_mode.DatastoreRefused as e:
+            _refusal_error(e)
+            return 1
+        except Exception as e:  # noqa: BLE001 - the plan stays; say why
+            _err_line(f"the {item.text} was not discarded: {e}")
+            return 1
+        print(f"Discarded the {item.text}." + ("" if copy is None else f" The unreadable file is kept as {copy}."))
+    return 0
+
+
+def _handle_prepare_backup(args, **_kw) -> int:
+    from ..enterprise.store import conversion_preflight
+
+    if not _require_root():
+        return output.NEEDS_SUDO
     try:
-        _, copy = rename_discard.discard()
-    except datastore_mode.DatastoreRefused as e:
-        _refusal_error(e)
+        made = conversion_preflight.prepare_backup()
+    except Exception as e:  # noqa: BLE001 - the backup's own words say what is missing
+        _err_line(f"no backup was made: {e}")
         return 1
-    except Exception as e:  # noqa: BLE001 - the plan stays; say why
-        _err_line(f"the rename was not discarded: {e}")
-        return 1
-    print("Discarded." if copy is None else f"Discarded. The unreadable file is kept as {copy}.")
+    print(f"Backup with the database: {made}")
+    print("While Enterprise is off it can be restored only after Enterprise is set up again.")
     return 0
 
 
@@ -166,4 +182,6 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "discard-rename"), help="give up an unfinished location or printer rename (asks)",
                 args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
                 requires_root=True, handler=_handle_discard_rename),
+    CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
+                requires_root=True, handler=_handle_prepare_backup),
 )

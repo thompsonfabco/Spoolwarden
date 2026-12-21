@@ -64,7 +64,8 @@ class Records:
         sql = _sql()
         where, values = self._where(self._key(key))
         tail = sql.SQL(" FOR UPDATE" if lock else "")
-        tx.cur.execute(sql.SQL("SELECT * FROM {} WHERE {}{}").format(self._name(), where, tail), values)
+        statement = sql.SQL("SELECT * FROM {} WHERE {}{}").format(self._name(), where, tail)
+        tx.cur.execute(statement, values)
         rows = self._rows(tx.cur)
         return rows[0] if rows else None
 
@@ -95,8 +96,9 @@ class Records:
         """Insert a row unless one with the same key is there (waiting for a writer of it); True when inserted."""
         sql = _sql()
         row = {**row, **self.scope}
-        tx.cur.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
-            self._name(), sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join([sql.Placeholder()] * len(row))),
+        statement = sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
+            self._name(), sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join([sql.Placeholder()] * len(row)))
+        tx.cur.execute(statement,
             [self._value(c, v) for c, v in row.items()])
         return tx.cur.rowcount == 1
 
@@ -111,9 +113,10 @@ class Records:
         if self.touch and sets and self.touch not in row:
             sets.append(sql.SQL("{} = now()").format(sql.Identifier(self.touch)))
         action = sql.SQL("DO UPDATE SET {}").format(sql.SQL(", ").join(sets)) if sets else sql.SQL("DO NOTHING")
-        tx.cur.execute(sql.SQL("INSERT INTO {} AS t ({}) VALUES ({}) ON CONFLICT ({}) {}").format(
+        statement = sql.SQL("INSERT INTO {} AS t ({}) VALUES ({}) ON CONFLICT ({}) {}").format(
             self._name(), sql.SQL(", ").join(map(sql.Identifier, row)), sql.SQL(", ").join([sql.Placeholder()] * len(row)),
-            sql.SQL(", ").join(map(sql.Identifier, key)), action), [self._value(c, v) for c, v in row.items()])
+            sql.SQL(", ").join(map(sql.Identifier, key)), action)
+        tx.cur.execute(statement, [self._value(c, v) for c, v in row.items()])
 
     def change(self, tx: Any, match: Mapping[str, Any], values: Mapping[str, Any]) -> int:
         """Set `values` on the matching rows and return how many. A column in `match` that may be NULL is compared
@@ -125,13 +128,15 @@ class Records:
             sets.append(sql.SQL("{0} = {0} + 1").format(sql.Identifier(self.version)))
         if self.touch and self.touch not in values:
             sets.append(sql.SQL("{} = now()").format(sql.Identifier(self.touch)))
-        tx.cur.execute(sql.SQL("UPDATE {} SET {} WHERE {}").format(self._name(), sql.SQL(", ").join(sets), where),
+        statement = sql.SQL("UPDATE {} SET {} WHERE {}").format(self._name(), sql.SQL(", ").join(sets), where)
+        tx.cur.execute(statement,
                        [*(self._value(c, v) for c, v in values.items()), *found])
         return tx.cur.rowcount
 
     def delete(self, tx: Any, match: Mapping[str, Any]) -> int:
         where, values = self._where(match)
-        tx.cur.execute(_sql().SQL("DELETE FROM {} WHERE {}").format(self._name(), where), values)
+        statement = _sql().SQL("DELETE FROM {} WHERE {}").format(self._name(), where)
+        tx.cur.execute(statement, values)
         return tx.cur.rowcount
 
 
@@ -168,9 +173,10 @@ class Document(Records):
         if expect is None:
             sql = _sql()
             row = {**match, self.body: document, self.version: self.first}
-            tx.cur.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
+            statement = sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING").format(
                 self._name(), sql.SQL(", ").join(map(sql.Identifier, row)),
-                sql.SQL(", ").join([sql.Placeholder()] * len(row))), [self._value(c, v) for c, v in row.items()])
+                sql.SQL(", ").join([sql.Placeholder()] * len(row)))
+            tx.cur.execute(statement, [self._value(c, v) for c, v in row.items()])
             return tx.cur.rowcount == 1
         values = {self.body: document, **({self.flag: False} if self.flag else {})}
         return self.change(tx, {**match, self.version: expect}, values) == 1
@@ -189,8 +195,9 @@ class Journal(Records):
     def after(self, tx: Any, number: Any, *, limit: int = 500) -> list[dict[str, Any]]:
         sql = _sql()
         where, values = self._where({})
-        tx.cur.execute(sql.SQL("SELECT * FROM {} WHERE {} AND {} > %s ORDER BY {} LIMIT %s").format(
-            self._name(), where, sql.Identifier(self.order), sql.Identifier(self.order)), [*values, number, limit])
+        statement = sql.SQL("SELECT * FROM {} WHERE {} AND {} > %s ORDER BY {} LIMIT %s").format(
+            self._name(), where, sql.Identifier(self.order), sql.Identifier(self.order))
+        tx.cur.execute(statement, [*values, number, limit])
         return self._rows(tx.cur)
 
 
@@ -214,12 +221,13 @@ class Queue(Records):
         if lease:
             sets.append(sql.SQL("{} = now() + make_interval(secs => %s)").format(sql.Identifier(lease[0])))
             first.append(lease[1])
-        tx.cur.execute(sql.SQL(
+        statement = sql.SQL(
             "WITH picked AS MATERIALIZED (SELECT {0} FROM {1} WHERE {2} ORDER BY {3} LIMIT %s FOR UPDATE SKIP LOCKED)"
             " UPDATE {1} AS t SET {4} FROM picked WHERE {5} RETURNING t.*").format(
                 sql.SQL(", ").join(map(sql.Identifier, key)), self._name(), sql.SQL(" AND ").join(conditions),
                 sql.SQL(", ").join(map(sql.Identifier, order)), sql.SQL(", ").join(sets),
-                sql.SQL(" AND ").join(sql.SQL("t.{0} = picked.{0}").format(sql.Identifier(c)) for c in key)),
+                sql.SQL(" AND ").join(sql.SQL("t.{0} = picked.{0}").format(sql.Identifier(c)) for c in key))
+        tx.cur.execute(statement,
             [*values, limit, *first])
         rows = self._rows(tx.cur)     # RETURNING has no order of its own; NULL sorts last, as in PostgreSQL
         return sorted(rows, key=lambda row: tuple((row[c] is None, row[c]) for c in order))

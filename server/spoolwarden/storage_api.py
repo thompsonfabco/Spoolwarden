@@ -625,7 +625,6 @@ def save(sm, body) -> dict:
             _job = {"id": job_id, "state": "running", "step": None, "progress": 0.0, "text": "", "error": None, "steps": steps}
 
             def run() -> None:
-                global _job
                 n = [0]
 
                 def step(text: str) -> None:

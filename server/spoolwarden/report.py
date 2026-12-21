@@ -168,7 +168,7 @@ def _features_section(cfg: dict) -> list[str]:
         return enabled if enabled else ["(none)"]
     try:
         from . import modules
-        enabled = [m for m in modules.ALL if modules.is_on(cfg, m)]
+        enabled = sorted(modules.enabled(cfg))
         return enabled if enabled else ["(none)"]
     except Exception:  # noqa: BLE001
         return ["(unavailable)"]

@@ -9,6 +9,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import config, demo, event_kinds, safe_fs
 from ..core.constants import Timeouts
@@ -30,6 +31,9 @@ from .schema import (
     log,
 )
 from .sqlite_backend import EventStore
+
+if TYPE_CHECKING:
+    import xml.etree.ElementTree as ET
 
 # ---------------------------------------------------------------- PostgreSQL event store (Enterprise ON)
 
