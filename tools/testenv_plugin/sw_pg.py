@@ -922,7 +922,7 @@ def pg_db(
     dbname = f"t_{next(_DB_COUNTER)}"
     _clone_for_test(pg_cluster, pg_template_db, dbname, psycopg, sql)
 
-    existing_etc = os.environ.get("FK_ETC")
+    existing_etc = os.environ.get("SPOOLWARDEN_ETC") or os.environ.get("FK_ETC")     # the product's order
     if existing_etc:
         etc_dir = Path(existing_etc)
     else:

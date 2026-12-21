@@ -436,7 +436,7 @@ def _publish_in_database(rid: str, read_id: str | None, saved: list[dict], *, sa
                 if earlier.get("save") != save_key:
                     raise ValueError(f"the history record {rid} belongs to another save")
                 return None
-        kept = None if read_id is None else _repo().pending(tx, read_id)
+        kept = None if read_id is None else _repo().pending(tx, read_id, lock=True)
         read, images = kept if kept is not None else (None, [])
         rec = {**_new_record(rid, saved, read_id, read, save_key=save_key, **facts), "version": 0}
         _repo().publish(tx, rec, images, time.time())

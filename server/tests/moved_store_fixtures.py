@@ -10,10 +10,15 @@ from spoolwarden import datastore_mode
 
 
 @pytest.fixture
-def moved_pg(pg_store, monkeypatch, tmp_path):
-    """The database-backed mode, with a master key of this test's own. Gives the process stores of `pg_store`."""
-    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode.ModeState(datastore_mode.ENTERPRISE_PG))
+def moved_pg(pg_store, pg_cluster, pg_db, monkeypatch, tmp_path):
+    """The database-backed mode, with a host record and cutover row and a master key of this test's own. Gives the
+    process stores of `pg_store`."""
+    import psycopg
+    import sw_epg
+
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", "A" * 43 + "=")
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as connection:
+        sw_epg._bind(connection, pg_db, tmp_path, monkeypatch)
     return pg_store
 
 
