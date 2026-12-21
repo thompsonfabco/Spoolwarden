@@ -18,7 +18,8 @@ from pathlib import Path
 import threading
 import time
 
-from . import config, datastore_mode, demo, operational_state, telemetry_pages, telemetry_projection_pages
+from . import config, datastore_mode, demo, moved_store, operational_state, telemetry_pages, telemetry_projection_pages
+from .enterprise.store.repos import operations_b
 from .telemetry import checked_sample
 
 FILE = "telemetry-history.json"
@@ -31,6 +32,9 @@ _SNAPSHOT_LOCK = threading.RLock()  # Coordination across Hub API and setup view
 @contextmanager
 def snapshot_lock(index_path, *, code="O07"):
     """Hold across backup capture or writer publication of this index and its immutable pages."""
+    if moved_store.in_database(code):
+        yield  # the rows are the store: a transaction does this, and there are no files to hold still
+        return
     from .events.sqlite_backend import _FileLock
     from . import pairing
 
@@ -84,6 +88,10 @@ class TelemetryHistory:
         return out[-self.capacity:]
 
     def _load(self, path, now):
+        if moved_store.in_database("O07"):
+            with moved_store.read() as tx:
+                rows = operations_b.samples(tx, now - self.retention, self.capacity)
+            return self._recent(rows, now)
         pages, tail = self._index(path)
         rows = [row for ref in pages for row in telemetry_pages.read_page(path, ref)]
         return self._recent(rows + tail, now)
@@ -102,6 +110,13 @@ class TelemetryHistory:
             path = self._path()
             if real_only and demo.is_on():
                 raise ValueError("real measurements unavailable during demo")
+            if moved_store.in_database("O07"):
+                with moved_store.write() as tx:
+                    operations_b.lock_history(tx)
+                    for row in rows:
+                        operations_b.add_sample(tx, row)
+                    self._trim(tx, now)
+                return len(rows)
             with snapshot_lock(path):
                 snapshot = self._snapshot(path)
                 pages, tail = telemetry_pages.unpack(snapshot)
@@ -117,12 +132,23 @@ class TelemetryHistory:
         cutoff = int((now - self.retention) // 86400)
         return {day: rows for day, rows in snapshot.get("observation_days", {}).items() if int(day) >= cutoff}
 
+    def _first_day(self, now):
+        return int((now - self.retention) // 86400)
+
+    def _trim(self, tx, now):
+        operations_b.trim_history(tx, expired=now - self.retention, capacity=self.capacity, first_day=self._first_day(now))
+
     def daily_observations(self, metric, source):
         self.registry.get(metric)
         if not source:
             raise ValueError("scoped observation source required")
         with self._lock:
-            days = self._days(self._snapshot(self._path()), time.time())
+            if moved_store.in_database("O07"):
+                with moved_store.read() as tx:
+                    stored = operations_b.day_buckets(tx, source, self._first_day(time.time()))
+                days = {str(day): {source: bucket} for day, bucket in stored}
+            else:
+                days = self._days(self._snapshot(self._path()), time.time())
         return [{"utc_day": int(day), **rows[source]} for day, rows in sorted(days.items(), key=lambda r: int(r[0]))
                 if source in rows and rows[source]["metric"] == metric]
 
@@ -137,6 +163,8 @@ class TelemetryHistory:
             if demo.is_on():
                 raise ValueError("real measurements unavailable during demo")
             path = self._path()
+            if moved_store.in_database("O07"):
+                return self._record_row(row, source, epoch, sequence, now, aggregate_value, retain_projection)
             with snapshot_lock(path):
                 snapshot = self._snapshot(path)
                 cursors = snapshot.get("observation_cursors", {})
@@ -157,16 +185,45 @@ class TelemetryHistory:
                 if retain_projection:
                     write_projection = telemetry_projection_pages.prepare_append(
                         path, str(int(now // 86400)), source, bucket, row["observation"])
-                bucket["samples"] += 1
-                bucket["last_received"] = now
-                corrected = aggregate_value
-                if type(corrected) in (int, float) and math.isfinite(corrected):
-                    bucket["minimum"] = corrected if not bucket["valid"] else min(corrected, bucket["minimum"])
-                    bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
-                    bucket["valid"] += 1
+                self._count(bucket, now, aggregate_value)
                 telemetry_pages.publish(path, pages, self._recent(tail, now) + [row], self.capacity,
                                         cursors=cursors, rollups=days, write_projection=write_projection)
                 telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)
+        return 1
+
+    @staticmethod
+    def _count(bucket, now, corrected):
+        bucket["samples"] += 1
+        bucket["last_received"] = now
+        if type(corrected) in (int, float) and math.isfinite(corrected):
+            bucket["minimum"] = corrected if not bucket["valid"] else min(corrected, bucket["minimum"])
+            bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
+            bucket["valid"] += 1
+
+    def _record_row(self, row, source, epoch, sequence, now, aggregate_value, retain_projection):
+        """`record_observation` in the database: cursor, sample, day and evidence in one transaction."""
+        day = int(now // 86400)
+        with moved_store.write() as tx:
+            operations_b.lock_history(tx)
+            previous = operations_b.CURSORS.get(tx, source)
+            if previous is None and len(operations_b.CURSORS.rows(tx)) >= 512:
+                raise ValueError("observation enrollment capacity reached")
+            if previous and previous["epoch"] == epoch and sequence <= previous["sequence"]:
+                return 0
+            operations_b.CURSORS.put(tx, {"source": source, "epoch": epoch, "sequence": sequence})
+            bucket = operations_b.day_bucket(tx, day, source) or {
+                "metric": row["metric"], "samples": 0, "valid": 0, "minimum": None, "maximum": None,
+                "first_received": now, "last_received": now}
+            if retain_projection:
+                observation = row["observation"]
+                kept = {k: observation[k] for k in telemetry_projection_pages.FIELDS if k in observation}
+                bucket["projection_from"] = operations_b.add_evidence(
+                    tx, day, source, kept, telemetry_projection_pages.DAY_LIMIT)
+                bucket["projection_copy"] = 1 - bucket.get("projection_copy", 1)
+            self._count(bucket, now, aggregate_value)
+            operations_b.put_day(tx, day, source, bucket)
+            operations_b.add_sample(tx, row)
+            self._trim(tx, now)
         return 1
 
     def record(self, metric, source, value):
@@ -178,6 +235,11 @@ class TelemetryHistory:
             raise ValueError("invalid telemetry limit")
         with self._lock:
             path, now = self._path(), time.time()
+            if moved_store.in_database("O07"):
+                matches = [row for row in self._load(path, now)
+                           if row.get("metric") == metric and (source is None or source == row.get("source"))
+                           and (not observations or isinstance(row.get("observation"), dict))]
+                return tuple(matches[-limit:])
             pages, tail = self._index(path)
             older = (telemetry_pages.read_page(path, ref) for ref in reversed(pages))
             remaining = self.capacity
@@ -229,7 +291,8 @@ class TelemetryHistory:
         path = self._path()
         now = time.time()
         with self._lock, snapshot_lock(path):
-            days = self._days(self._snapshot(path), now)
+            database = moved_store.in_database("O07")
+            days = {} if database else self._days(self._snapshot(path), now)
             unique = {}
             def include(row):
                 when = row.get("observed_at_estimate")
@@ -238,6 +301,13 @@ class TelemetryHistory:
                 unique[(row["receiver"], row["epoch"], row["sequence"])] = row
                 if len(unique) > telemetry_projection_pages.READ_LIMIT:
                     raise ValueError("Narrow the device or time window for environmental history")
+            if database:
+                first = max(int((start - 86400) // 86400), self._first_day(now))
+                with moved_store.read() as tx:
+                    stored = operations_b.evidence(tx, metric, sources, first, int((end + 86400) // 86400),
+                                                   telemetry_projection_pages.READ_LIMIT + 1)
+                for row in stored:
+                    include(row)
             for day, series in days.items():
                 if int(day) < int((start - 86400) // 86400) or int(day) > int((end + 86400) // 86400):
                     continue
@@ -295,6 +365,11 @@ class TelemetryHistory:
     def prune(self):
         with self._lock:
             path = self._path()
+            if moved_store.in_database("O07"):
+                with moved_store.write() as tx:
+                    operations_b.lock_history(tx)
+                    self._trim(tx, time.time())
+                return
             datastore_mode.guard_store("O07", path)
             if not path.exists():
                 return
