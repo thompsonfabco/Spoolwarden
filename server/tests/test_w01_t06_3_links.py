@@ -139,6 +139,7 @@ def test_a_copy_that_fails_does_not_call_the_newer_source_damaged(source, tmp_pa
         raise OSError(errno.ENOSPC, "no space left")
 
     monkeypatch.setattr(conversion_recovery, "_private_copy", full)
-    with pytest.raises(OSError):
-        conversion_recovery._lost(tmp_path / "snapshot", ["state/sub/a.xml"], source)
+    unchecked: list[str] = []
+    assert conversion_recovery._lost(tmp_path / "snapshot", ["state/sub/a.xml"], source, unchecked) == []
+    assert len(unchecked) == 1 and "a.xml" in unchecked[0] and "no space left" in unchecked[0]
     assert (source.state / "sub" / "a.xml").read_text() == "<newer/>"

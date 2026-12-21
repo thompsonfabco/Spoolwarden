@@ -346,6 +346,29 @@ def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, t
 
 
 @posix_only
+@pytest.mark.parametrize("failure", [OSError(5, "read error"), RuntimeError("unexpected")])
+def test_a_source_that_cannot_be_checked_stays_and_the_abandon_can_be_repeated(hub, database, tmp_path, monkeypatch,
+                                                                               failure):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").write_text("<newer/>")
+
+    def fails(*_args):
+        raise failure
+
+    with monkeypatch.context() as patched:
+        patched.setattr(recovery, "_private_copy", fails)
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "not_checked" and "a.xml" in refused.value.message
+    assert (hub.state / "a.xml").read_text() == "<newer/>" and (run.source.state / "a.xml").read_text() == "<a/>"
+    assert freezer.run_file().exists()
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<newer/>" and not freezer.run_file().exists()
+
+
+@posix_only
 def test_a_refused_abandon_names_what_it_had_restored(hub, database, tmp_path):
     for name in ("a.xml", "z.xml"):
         (hub.state / name).write_text("<a/>")
