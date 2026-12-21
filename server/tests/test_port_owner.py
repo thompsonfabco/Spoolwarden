@@ -771,8 +771,9 @@ def _node(tmp_path, script: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("needs Node")
-    (tmp_path / "h.mjs").write_text(script, encoding="utf-8")
-    run = subprocess.run([node, str(tmp_path / "h.mjs")], capture_output=True, encoding="utf-8", timeout=60)
+    # on stdin: plain Node with no browser, so no script file that would count as a browser driver
+    run = subprocess.run([node, "--input-type=module"], input=script, cwd=tmp_path, capture_output=True,
+                         encoding="utf-8", timeout=60)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 
