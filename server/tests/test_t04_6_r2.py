@@ -2,13 +2,16 @@
 that cannot be saved puts the inventory's labels back; a code already stored as a digest needs no master key."""
 from __future__ import annotations
 
+import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from moved_store_fixtures import moved_pg  # noqa: F401 - fixture
 from test_web_tools import Problem, _ensure_saved, _lib, add, env, item, readers, sm, store, tools  # noqa: F401
-from spoolwarden import moved_store, pairing, station_client
+from spoolwarden import datastore_mode, moved_store, pairing, station_client
+from spoolwarden.api import routes_web_station
 from spoolwarden.profiles import lines as lines_mod
 
 
@@ -86,3 +89,39 @@ def test_a_stored_digest_needs_no_master_key(monkeypatch):
 
     monkeypatch.setattr(pairing, "_digester", no_key)
     assert pairing._stored_digest({"digest": "abc"}) == "abc"
+
+
+def test_the_first_pin_stays_when_another_is_sent(moved_pg):
+    assert station_client.pin_keep("reader", "https://reader.test:443", "AA" * 32) == "aa" * 32
+    assert station_client.pin_keep("reader", "https://reader.test:443", "bb" * 32) == "aa" * 32
+
+
+def test_the_hub_route_takes_both_kinds_of_pin():
+    for kind in ("tag", "reader"):
+        assert routes_web_station._key({"kind": kind, "key": "https://reader.test"}) == (kind, "https://reader.test")
+    with pytest.raises(ValueError):
+        routes_web_station._key({"kind": "other", "key": "https://reader.test"})
+
+
+@pytest.mark.parametrize("device", [None, "a-phone"])
+def test_only_the_web_unit_may_ask_for_the_station(monkeypatch, device):
+    monkeypatch.setattr(routes_web_station, "_device_kind", lambda *_args: "phone")
+    request = SimpleNamespace(state=SimpleNamespace(device=device))
+    for route in routes_web_station.ROUTES:
+        assert asyncio.run(route.handler(request)).status_code == 403
+
+
+@pytest.mark.parametrize("refusal", [datastore_mode.DatastoreRefused, moved_store.Unreachable])
+def test_a_database_refusal_after_the_labels_keeps_its_type(tools, sm, monkeypatch, refusal):
+    (spool,) = add(sm, item())
+    fid = sm.get(f"spool/{spool}")["filament"]["id"]
+    _ensure_saved("SUNLU", "PLA+", "PLA", bambu_parent=None, library=_lib(), store=None)
+    error = (refusal("unreadable") if refusal is datastore_mode.DatastoreRefused
+             else refusal("the database is away", reason="test"))
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(lines_mod, "save", fail)
+    with pytest.raises(refusal):
+        tools.add_filaments_to_line("SUNLU PLA+", [fid])

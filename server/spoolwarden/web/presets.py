@@ -14,7 +14,9 @@ import contextlib
 import json
 import logging
 
+from .. import datastore_mode
 from .. import library as library_mod
+from ..enterprise.store.errors import StoreUnavailable
 from ..profiles import builds, lines as lines_mod
 from .errors import Problem as PresetProblem
 
@@ -163,10 +165,15 @@ def _label(sm, product: str, fils: list[dict]) -> list[int]:
 @contextlib.contextmanager
 def _labelled(sm, product: str, fils: list[dict]):
     """`_label`, then the block that saves the line. A block, save or commit that fails after filaments were changed
-    says which: they stay, and the same request again finds them labelled and does not change them twice."""
+    says which: they stay, and the same request again finds them labelled and does not change them twice. A database
+    refusal or outage keeps its own type (a 503, not a bad request); the changed filaments go to the log."""
     changed = _label(sm, product, fils)
     try:
         yield
+    except (datastore_mode.DatastoreRefused, StoreUnavailable):
+        if changed:
+            logging.getLogger(__name__).warning("line '%s' was not saved; filaments %s keep extra.line", product, changed)
+        raise
     except Exception as e:
         if not changed:
             raise

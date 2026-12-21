@@ -311,6 +311,17 @@ def pin_get(kind: str, key: str) -> str | None:
     return _read_pins().get((kind, key)) or None
 
 
+def pin_keep(kind: str, key: str, fp: str) -> str:
+    """ENTERPRISE_PG, the Hub: keep `fp` only when (`kind`, `key`) has no pin, in one insert, so a pin kept meanwhile is
+    never replaced; the pin that is kept now."""
+    from . import moved_store
+    with moved_store.write() as tx:
+        table = _pins_table()
+        table.add_new(tx, {"kind": kind, "key": key, "fingerprint": fp.lower()})
+        row = table.get(tx, kind, key)
+    return (row["fingerprint"] or "").lower()
+
+
 def pin_set(kind: str, key: str, fp: str | None) -> None:
     """Keep `fp` for (`kind`, `key`), replacing the one there; None drops it (the owner saved the address again).
     State data: XML, written whole and owned like the state folder's other files."""
