@@ -94,10 +94,12 @@ def _keep_settings_copy() -> None:
         target = source.with_name(f"{stem}.before-conversion.{ext}")
         if not source.is_file() or target.exists():
             continue
-        with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+        pending = target.with_name(target.name + ".pending")      # a cut-off copy is never taken for the copy
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
             handle.write(source.read_bytes())
             handle.flush()
             os.fsync(handle.fileno())
+        os.replace(pending, target)
 
 
 def _identity(owner: Any) -> tuple[str, str]:

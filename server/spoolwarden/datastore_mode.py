@@ -1396,12 +1396,12 @@ def leave_migrating(lock: TransitionLock, *, path: Path | None = None, abandoned
 
 # ---- check-start ----
 
-def past_point_of_no_return(rec: Record) -> bool:
+def past_point_of_no_return(rec: Record, probe: Callable[[Path], tuple[str, str]] | None = None) -> bool | None:
     """Whether the boot check must not give an interrupted conversion's earlier mode back: the database holds the
     cutover row (the point of no return, TF-24), cannot be asked, or a source changed after its snapshot. Without a
     conversion's run file nothing was converted."""
     from .enterprise.store import conversion_recovery
-    return conversion_recovery.stays_frozen()
+    return conversion_recovery.stays_frozen(probe)
 
 
 def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]] | None = None,
@@ -1433,7 +1433,10 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                     rec = again.record
                     if rec is None or rec.mode != MIGRATING:
                         return 0, f"the record changed meanwhile ({again.mode}); left as it is"
-                    back = RECOVERY_REQUIRED if past_point_of_no_return(rec) else rec.earlier_mode
+                    frozen = past_point_of_no_return(rec) if probe is None else past_point_of_no_return(rec, probe)
+                    if frozen is None:
+                        return 0, "MIGRATING: no run file and the database does not answer; the record is left as it is"
+                    back = RECOVERY_REQUIRED if frozen else rec.earlier_mode
                     why = "migration_interrupted" if back == RECOVERY_REQUIRED else ""    # revalidate refuses it
                     write_record(transition(rec, back, reason=why), p)
                     return 0, f"MIGRATING with no migration running: mode {back} restored"

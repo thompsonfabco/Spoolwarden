@@ -104,3 +104,11 @@ def test_a_failed_transaction_leaves_no_trace_in_the_sources(connection, run, mo
         activation.commit(connection, run, ())
     assert sorted(p.name for p in config.paths().etc.iterdir()) == before
     assert count(connection, "sw_meta.datastore_singleton") == 0 and count(connection, "sw_meta.import_pending") == 1
+
+
+@pytest.mark.parametrize("found, frozen", [(dm.DB_ROW, True), (dm.DB_NO_ROW, False), (dm.DB_NO_ANSWER, None)])
+def test_the_boot_check_without_a_run_file(connection, run, found, frozen):
+    assert conversion_recovery.stays_frozen(lambda _: (found, "")) is frozen
+    assert dm.check_start(probe=lambda _: (found, ""))[0] == 0
+    after = {True: dm.RECOVERY_REQUIRED, False: dm.LEGACY_SPLIT, None: dm.MIGRATING}[frozen]
+    assert dm.read_mode().mode == after
