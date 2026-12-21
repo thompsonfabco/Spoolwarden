@@ -300,11 +300,18 @@ _ETC_ROOT = HOST_SPOOLS[0][0]             # the settings root's name in an archi
 _STATE_ROOT, _WEB_ROOT = STATE_OWNER      # the Hub state and web state roots' names
 BOOTSTRAP_FILES = {     # listed in <bootstrap-files>
     _ETC_ROOT: (
-        (re.compile(r"config\.(xml|json)|" + re.escape(config.SPLIT_MARKER)), "S01"),
+        (re.compile(r"config\.xml"), "S01"),
+        (re.compile(r"config\.json"), "S01"),
+        (re.compile(re.escape(config.SPLIT_MARKER)), "S01"),
         (re.compile(r"web_passphrase"), "S21"),
         (re.compile(r"enterprise/database\.xml"), "E04"),
-        (re.compile(r"(cert|key)\.pem|enterprise/((acme_)?csr_key\.pem|mtls_ca\.pem|mtls_client\.[^/]+)"), "E14"),
-        (re.compile(r"(bambu|klipper)_hardware\.xml(\.previous)?"), "S05"),
+        (re.compile(r"cert\.pem"), "E14"),
+        (re.compile(r"key\.pem"), "E14"),
+        (re.compile(r"enterprise/(acme_)?csr_key\.pem"), "E14"),
+        (re.compile(r"enterprise/mtls_ca\.pem"), "E14"),
+        (re.compile(r"enterprise/mtls_client\.[^/]+"), "E14"),
+        (re.compile(r"bambu_hardware\.xml(\.previous)?"), "S05"),
+        (re.compile(r"klipper_hardware\.xml(\.previous)?"), "S05"),
         (re.compile(r"setup_code(\.plain)?"), "S18"),
         (re.compile(r"setup_lockout\.xml"), "S19"),
         (re.compile(r"setup_trusted\.xml"), "S20"),
