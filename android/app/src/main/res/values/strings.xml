@@ -8279,6 +8279,8 @@
     <!-- 1=count -->
     <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
     <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
+    <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>

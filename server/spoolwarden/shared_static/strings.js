@@ -6221,6 +6221,8 @@ window.SW_TEXT = Object.freeze({
   "check_klipper_unidentified_fix": "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on",
   "check_klipper_waiting": "{count} Klipper printers have jobs waiting to be recorded in the usage history",
   "check_klipper_waiting_fix": "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice",
+  "check_klipper_refused": "{count} Klipper jobs were refused by the inventory and are not in the usage history",
+  "check_klipper_refused_fix": "Moonraker took the filament off; check those spools' weights; the Hub's log names each job",
   "save_unsupported": "This inventory cannot recognise a repeated save. Nothing was saved.",
   "save_unavailable": "The Hub cannot save right now: {reason}. Your entry is kept.",
   "save_no_space": "The Hub has no free space. Nothing was saved; your entry is kept.",

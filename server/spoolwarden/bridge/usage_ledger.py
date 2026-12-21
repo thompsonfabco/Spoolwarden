@@ -94,6 +94,15 @@ def record(printer: str, entry: dict, *, state: str = "noted", source_kind: str 
     return outbox.send(*_record(printer, entry, state, source_kind, spent), dataset_id=_dataset())
 
 
+def record_kept_first(printer: str, entry: dict, *, source_kind: str = MOONRAKER) -> dict:
+    """`record`, but a request already kept under the row's key goes out as it was kept: an entry built again later (a
+    catch-up has less to go on than the job's end had) would differ from it and be refused as another request."""
+    from ..inventory import outbox
+
+    answer = outbox.resend_kept(use_key(printer, entry["id"]))
+    return answer if answer is not None else record(printer, entry, source_kind=source_kind)
+
+
 def keep_record(printer: str, entry: dict, *, source_kind: str = BAMBU) -> None:
     """Keep a row that takes nothing off before anything of its print is sent."""
     from ..inventory import outbox

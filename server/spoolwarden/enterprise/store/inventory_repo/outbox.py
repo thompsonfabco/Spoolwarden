@@ -47,3 +47,10 @@ def not_sent_count(cursor) -> int:
 def mark_seen(cursor) -> None:
     cursor.execute("UPDATE ops.inventory_outbox SET seen_at = clock_timestamp()"
                    " WHERE not_sent_at IS NOT NULL AND seen_at IS NULL")
+
+
+def kept(cursor, producer: str, operation_id: str) -> tuple | None:
+    """(method, path, body, state) of the request kept under this key, None when none is."""
+    cursor.execute("SELECT method, path, request_body, state FROM ops.inventory_outbox"
+                   " WHERE producer = %s AND operation_id = %s", (producer, operation_id))
+    return cursor.fetchone()

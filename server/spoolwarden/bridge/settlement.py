@@ -21,7 +21,6 @@ and stops only itself."""
 from __future__ import annotations
 
 import contextlib
-import copy
 import dataclasses
 import logging
 import math
@@ -35,7 +34,7 @@ from .. import config, datastore_mode, demo, event_sink, inventory_database, ope
 from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import observation
 from ..inventory_port import inventory_provider
-from . import last_print, registry, usage, usage_ledger
+from . import last_print, registry, usage, usage_ledger, usage_state
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -75,7 +74,6 @@ _active: set[str] = set()  # print ids this process is settling now: recovery le
 _kept: dict[str, Kept] = {}  # the prints that are only in memory by print id, in the order they ended
 _storing: dict[str, Kept] = {}  # kept prints that this process has stored and carries out now, so the list still has them
 _active_lock = threading.Lock()  # guards _active, _kept and _storing
-_ledger_plans: dict[str, tuple[str, dict]] = {}  # ENTERPRISE_PG: the open plans (serial, plan) by print id, in memory
 
 
 # ---------------------------------------------------------------- the plan file
@@ -88,9 +86,8 @@ def _save(serial: str, plan: dict) -> None:
     """Write the plan so that it survives a power loss: the file, then its folder entry. Without the folder's fsync the
     rename could be lost and `sending` would read as `planned` again. Windows has no folder to flush; flushing the
     renamed file is what it offers, and on both systems the spool's own weight is checked before any resume."""
-    if usage_ledger.active():  # no plan file: what must outlast a stop is kept in the outbox (`_keep_rows`)
-        with _active_lock:
-            _ledger_plans[plan['print_id']] = (serial, copy.deepcopy(plan))
+    if usage_ledger.active():  # no plan file: the plan is a row of the Hub's own table (0071), from `begin` on
+        usage_state.put_plan(serial, plan)
         return
     path = _path(serial, plan['print_id'])
     datastore_mode.guard_store("I27", path)
@@ -103,8 +100,7 @@ def _save(serial: str, plan: dict) -> None:
 
 def _remove(serial: str, plan: dict) -> None:
     if usage_ledger.active():
-        with _active_lock:
-            _ledger_plans.pop(plan['print_id'], None)
+        usage_state.drop_plan(serial, plan['print_id'])
         return
     path = _path(serial, plan['print_id'])
     datastore_mode.guard_store("I27", path)
@@ -117,10 +113,7 @@ def _load(path: Path) -> dict | None:
     """A plan file's content; None for one that is gone, damaged or of a newer format. Such a file is noted and nothing
     is sent for it. `_tidy` sets a damaged one aside; one that a newer release wrote, or that cannot be read now, stays."""
     if usage_ledger.active():
-        name = PLAN_FILE.fullmatch(path.name)
-        with _active_lock:
-            found = _ledger_plans.get(name[1]) if name else None
-        return copy.deepcopy(found[1]) if found else None
+        return _load_row(path)
     datastore_mode.guard_store("I27", path)
     try:
         plan = operational_state.read(path, None)
@@ -137,6 +130,27 @@ def _load(path: Path) -> dict | None:
         return None
     if not _is_sound(plan) or path.name != f"settle-{plan['print_id']}.json":
         usage._report(path, "this print's settlement is damaged; nothing is sent for it")
+        return None
+    return plan
+
+
+def _load_row(path: Path) -> dict | None:
+    """`_load` in ENTERPRISE_PG: the plan's row of the Hub's table, checked as a file is."""
+    name = PLAN_FILE.fullmatch(path.name)
+    if not name:
+        return None
+    try:
+        plan = usage_state.plan(name[1])
+    except OSError as e:
+        log.warning("usage: cannot read the settlement of print %s: %s", name[1], e)
+        return None
+    if plan is None:
+        return None
+    if _is_newer(plan):
+        log.warning("usage: the settlement of print %s is from a newer release; nothing is sent for it", name[1])
+        return None
+    if not _is_sound(plan) or plan['print_id'] != name[1]:
+        log.warning("usage: the settlement of print %s is damaged; nothing is sent for it", name[1])
         return None
     return plan
 
@@ -167,10 +181,14 @@ def _is_sound_row(row, print_id: str) -> bool:
 
 
 def _names(serial: str, pattern: re.Pattern) -> list[str]:
-    if usage_ledger.active():  # only plans, and only those in memory
-        with _active_lock:
-            found = [f"settle-{pid}.json" for pid, (owner, _) in _ledger_plans.items() if owner == serial]
-        return sorted(found) if pattern is PLAN_FILE else []
+    if usage_ledger.active():  # only plans, each a row of the Hub's table
+        if pattern is not PLAN_FILE:
+            return []
+        try:
+            return sorted(f"settle-{pid}.json" for pid in usage_state.plan_ids(serial))
+        except OSError as e:    # as an unreadable folder: nothing is listed now, the next look tries again
+            log.warning("usage: printer %s: the stored settlements cannot be read: %s", serial, e)
+            return []
     try:
         return sorted(n for n in os.listdir(usage._dir(serial) / usage.DIR) if pattern.fullmatch(n))
     except OSError:
@@ -188,8 +206,11 @@ def _plans(serial: str) -> list[dict]:
 def _serials() -> list[str]:
     """Every printer with a log, set up or not."""
     if usage_ledger.active():
-        with _active_lock:
-            return sorted({owner for owner, _ in _ledger_plans.values()})
+        try:
+            return usage_state.plan_printers()
+        except OSError as e:
+            log.warning("usage: the stored settlements cannot be read: %s", e)
+            return []
     root = demo.where(config.paths().state / "printers", "printers")
     if not root.is_dir():
         return []
@@ -226,7 +247,7 @@ def _tidy() -> None:
 
 def _is_damaged(path: Path) -> bool:
     if usage_ledger.active():
-        return False  # a plan in memory cannot be damaged
+        return False  # a row that is not sound is reported and skipped when it is loaded (`_load_row`)
     datastore_mode.guard_store("I27", path)
     try:
         plan = operational_state.read(path, None)

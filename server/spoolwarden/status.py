@@ -282,10 +282,13 @@ KLIPPER_USAGE_KEY = "printers.klipper-usage"     # the row of Klipper jobs the l
 
 def klipper_usage_rows() -> Iterator[Row]:
     """ENTERPRISE_PG: Klipper jobs without a job id, which are not recorded, and printers whose jobs wait to be taken up
-    from the ledger's marker. Known only to the Hub process (as `settlement_rows`' unsaved prints); nothing when all is
-    well."""
+    from the ledger's marker, and jobs the inventory refused. Read from the Hub's table (0071), so the CLI's `status`
+    shows them too; nothing when all is well."""
     from .bridge.klipper import usage as kusage
-    unidentified, waiting = kusage.counts()
+    try:
+        unidentified, refused, waiting = kusage.counts()
+    except Exception:  # noqa: BLE001 - the Checks list goes on; the counts are shown when they can be read
+        return
     if unidentified:
         yield Row(FAIL, catalogue_text("check_klipper_unidentified", "{count} Klipper jobs had no job id and are not in the usage history", count=str(unidentified)),
                   catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on"),
@@ -294,6 +297,10 @@ def klipper_usage_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
                   catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice"),
                   group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
+    if refused:
+        yield Row(FAIL, catalogue_text("check_klipper_refused", "{count} Klipper jobs were refused by the inventory and are not in the usage history", count=str(refused)),
+                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job"),
+                  group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
 
 
 def save_rows() -> Iterator[Row]:

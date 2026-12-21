@@ -24,7 +24,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 
 from ... import config, datastore_mode, event_sink, pairing, usage_cost
-from .. import registry, usage_ledger, xmlfile
+from .. import registry, usage_ledger, usage_state, xmlfile
 from ..family import KLIPPER_ENTRY
 from .moonraker import MoonrakerError, NotFound, _host_part
 
@@ -36,9 +36,9 @@ _lock = threading.Lock()
 RETRIES = 3  # ENTERPRISE_PG: sends of one job before the printer waits for a catch-up from its marker
 RETRY_S = 2.0  # seconds before the first resend; each later one waits longer, plus up to a second of jitter
 CATCH_UP = 100  # jobs read from Moonraker's history in one catch-up
-_unidentified: dict[str, int] = {}  # ENTERPRISE_PG: jobs without a job id per printer, not recorded (this process only)
-_waiting: set[str] = set()  # ENTERPRISE_PG: printers whose jobs wait to be taken up from the ledger's marker
-_state_lock = threading.Lock()  # guards _unidentified and _waiting
+_unsaved: dict[tuple[str, str], int] = {}  # ENTERPRISE_PG: counted jobs (printer, field) the Hub's table could not take yet
+_waiting: set[str] = set()  # ENTERPRISE_PG: printers this process knows to wait for a catch-up (the table keeps it too)
+_state_lock = threading.Lock()  # guards _unsaved and _waiting
 
 
 def _outcome(status: str) -> str:
@@ -206,7 +206,8 @@ def entries(pid: str, days: float, *, by: str | None = None, evidence=False) -> 
     since = time.time() - days * 86400
     if usage_ledger.active():
         month = dt.datetime.fromtimestamp(max(since, 0), dt.timezone.utc).strftime("%Y-%m")
-        got = [_ledger_entry(row) for row in usage_ledger.rows(pid, month) if row.get("source_kind") == "moonraker"]
+        got = [_ledger_entry(row) for row in usage_ledger.rows(pid, month)        # job rows only: a 7912 report's
+               if row.get("source_kind") == "moonraker" and str(row.get("id")).startswith(KLIPPER_ENTRY)]  # row is not one
     else:
         datastore_mode.guard_store("I28", _file(pid))
         with _lock:
@@ -266,16 +267,72 @@ def _ledger_entry(row: dict) -> dict:
 
 
 def _send(pid: str, entry: dict) -> dict:
-    """One job to the native service, once under `use:<printer>:k-<job id>`: a repeat gets the same row back."""
-    return usage_ledger.record(pid, entry, source_kind="moonraker")
+    """One job to the native service, once under `use:<printer>:k-<job id>`: a repeat gets the same row back. A request
+    kept under that key before (a send that got no answer) goes out as it was kept, never rebuilt."""
+    return usage_ledger.record_kept_first(pid, entry, source_kind="moonraker")
+
+
+def _refused(exc) -> bool:
+    """The inventory answered that it will not record this job (not a mode refusal, not an outage)."""
+    return datastore_mode.refusal_from(exc) is None and getattr(exc, "status", None) in (400, 409, 422)
+
+
+def _recorded_already(exc) -> bool:
+    """The ledger has this job's row already, under another key (409 `usage_recorded`) or done long ago (410)."""
+    body = getattr(exc, "body", None)
+    return getattr(exc, "status", None) == 410 or (
+        getattr(exc, "status", None) == 409 and isinstance(body, dict) and body.get("code") == "usage_recorded")
+
+
+def _count(pid: str, field: str) -> None:
+    """One more job of `field` (unidentified, refused) for the printer, in the Hub's table (0071) so that a restart and
+    the CLI's `status` see it; in this process only while the table cannot be written."""
+    try:
+        usage_state.add_count(pid, field)
+    except OSError as exc:
+        log.warning("klipper usage %s: the count of jobs not recorded cannot be kept (%s)", pid, exc)
+        with _state_lock:
+            _unsaved[(pid, field)] = _unsaved.get((pid, field), 0) + 1
+
+
+def _set_waiting(pid: str, waiting: bool, start: dict | None = None) -> None:
+    with _state_lock:
+        (_waiting.add if waiting else _waiting.discard)(pid)
+    try:
+        usage_state.set_waiting(pid, waiting, start)
+    except OSError as exc:
+        log.warning("klipper usage %s: whether its jobs wait cannot be kept (%s)", pid, exc)
+
+
+def _kept_state(pid: str) -> dict:
+    if not usage_ledger.active():
+        return {}
+    try:
+        return usage_state.klipper_counters().get(pid) or {}
+    except OSError:
+        return {}
+
+
+def _spool(spool_id) -> dict | None:
+    """The spool as the inventory has it now, for a catch-up entry's material and name; None when unknown."""
+    if type(spool_id) is not int:
+        return None
+    try:
+        from ...inventory_backends import NATIVE_URL
+        from ...inventory_client import InventoryClient
+
+        found = InventoryClient(NATIVE_URL).get(f"spool/{spool_id}")
+    except Exception:  # noqa: BLE001 - the entry is recorded without it
+        return None
+    return found if isinstance(found, dict) else None
 
 
 def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -> dict | None:
     """A job without an id is counted (the Checks row), never recorded under an invented one. A printer that waits for
     a catch-up takes its jobs up from the marker, in order, so the marker stays the last contiguous job."""
-    if not str(job.get("job_id") or ""):
-        with _state_lock:
-            _unidentified[pid] = _unidentified.get(pid, 0) + 1
+    jid = str(job.get("job_id") or "")
+    if not jid:
+        _count(pid, "unidentified")
         log.warning("klipper usage %s: Moonraker's job has no id; it is not recorded (counted in Checks)", pid)
         return None
     spool_id = job_spool_id(job, spool_id)
@@ -288,65 +345,99 @@ def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -
             _send(pid, entry)
             break
         except Exception as exc:  # noqa: BLE001 - refused or away: tried again, then taken up from the marker
-            if datastore_mode.refusal_from(exc) is None and getattr(exc, "status", None) in (400, 409, 422):
-                log.warning("klipper usage %s: job %s refused (%s); not recorded", pid, entry["job"], exc)
+            if _recorded_already(exc):
+                break
+            if _refused(exc):
+                _count(pid, "refused")
+                log.warning("klipper usage %s: job %s refused (%s); not recorded (counted in Checks)", pid, jid, exc)
                 return None
             if attempt == RETRIES - 1:
-                with _state_lock:
-                    _waiting.add(pid)
+                _set_waiting(pid, True, {"job": jid, "started": _num(job.get("start_time"))})
                 log.warning("klipper usage %s: job %s not recorded (%s); it is taken up from the last recorded job",
-                            pid, entry["job"], type(exc).__name__)
+                            pid, jid, type(exc).__name__)
                 return None
             time.sleep(RETRY_S * (attempt + 1) + random.random())    # jitter: printers that ended together part
-    log.info("klipper usage %s: job %s %s recorded (Moonraker deducted it in Spoolman)", pid, entry["job"], entry["status"])
+    log.info("klipper usage %s: job %s %s recorded (Moonraker deducted it in Spoolman)", pid, jid, entry["status"])
     return entry
 
 
 def catch_up(pid: str, client) -> bool:
     """Record the printer's jobs from the ledger's marker on, oldest first. Only with verified overlap: the history read
     must hold the marker's own job, else a gap or a truncated history leaves the printer waiting, and the marker and
-    Moonraker's history as they are. True when nothing waits any more."""
+    Moonraker's history as they are. A printer with no recorded job yet starts at the first job that was not recorded
+    (kept when it began to wait), never at older history. A job the inventory refuses is counted and passed over; one
+    whose request was kept goes out as it was kept. True when nothing waits any more."""
     if client is None:
         return False
     try:
         mark = usage_ledger.marker(pid)
-        since = (mark.get("started") or mark.get("ended") or 0) - 1 if mark else 0
-        jobs = client.history_since(max(since, 0), CATCH_UP)
+        start = (_kept_state(pid).get("start") or {}) if not mark else {}
+        if not mark and not start.get("job"):
+            log.warning("klipper usage %s: no recorded job and no first missed job to start a catch-up from; waiting", pid)
+            return False
+        first = mark.get("started") or mark.get("ended") if mark else start.get("started")
+        jobs = client.history_since(max((first or 0) - 1, 0), CATCH_UP)
     except Exception as exc:  # noqa: BLE001 - the service or the printer is away: the printer keeps waiting
         log.warning("klipper usage %s: catch-up waits (%s)", pid, type(exc).__name__)
         return False
     ids = [str(j.get("job_id") or "") for j in jobs]
-    if mark and f"{KLIPPER_ENTRY}{ids[0] if ids else ''}" != mark["id"]:
-        log.warning("klipper usage %s: Moonraker's history does not reach back to the last recorded job; waiting", pid)
+    if mark:
+        if f"{KLIPPER_ENTRY}{ids[0] if ids else ''}" != mark["id"]:
+            log.warning("klipper usage %s: Moonraker's history does not reach back to the last recorded job; waiting", pid)
+            return False
+        jobs, ids = jobs[1:], ids[1:]
+    elif start["job"] not in ids:
+        log.warning("klipper usage %s: Moonraker's history does not hold the first missed job; waiting", pid)
         return False
-    for job, jid in zip(jobs[1:] if mark else jobs, ids[1:] if mark else ids):
+    else:
+        at = ids.index(start["job"])
+        jobs, ids = jobs[at:], ids[at:]
+    for job, jid in zip(jobs, ids):
         if job.get("status") == "in_progress":
             break
         if not jid:
-            with _state_lock:
-                _unidentified[pid] = _unidentified.get(pid, 0) + 1
+            _count(pid, "unidentified")
             continue
+        spool_id = job_spool_id(job, None)
         try:
-            _send(pid, _entry(pid, job, job_spool_id(job, None), spool=None, origin=None))
+            _send(pid, _entry(pid, job, spool_id, spool=_spool(spool_id), origin=None))
         except Exception as exc:  # noqa: BLE001 - stops here; the marker is the last job that was recorded
+            if _recorded_already(exc):
+                continue
+            if _refused(exc):
+                _count(pid, "refused")
+                log.warning("klipper usage %s: catch-up: job %s refused (%s); counted in Checks", pid, jid, exc)
+                continue
             log.warning("klipper usage %s: catch-up stopped at job %s (%s)", pid, jid, type(exc).__name__)
             return False
-    if len(jobs) >= CATCH_UP:
+    if len(jobs) >= CATCH_UP - (1 if mark else 0):
         return False        # more than one read: the next job end goes on from the new marker
-    with _state_lock:
-        _waiting.discard(pid)
+    _set_waiting(pid, False)
     return True
 
 
 def is_waiting(pid: str) -> bool:
+    """The printer's jobs wait for a catch-up: as this process knows it, or as the Hub's table kept it (a restart)."""
     with _state_lock:
-        return pid in _waiting
+        if pid in _waiting:
+            return True
+    return bool(_kept_state(pid).get("waiting"))
 
 
-def counts() -> tuple[int, int]:
-    """(jobs without an id that were not recorded, printers waiting for a catch-up), as this process knows them."""
+def counts() -> tuple[int, int, int]:
+    """(jobs without an id that were not recorded, jobs the inventory refused, printers waiting for a catch-up), as the
+    Hub's table keeps them plus what this process could not write there."""
+    try:
+        kept = usage_state.klipper_counters() if usage_ledger.active() else {}
+    except OSError:
+        kept = {}
     with _state_lock:
-        return sum(_unidentified.values()), len(_waiting)
+        unsaved, waiting = dict(_unsaved), set(_waiting)
+    total = {field: sum(int(body.get(field) or 0) for body in kept.values()) for field in ("unidentified", "refused")}
+    for (_, field), n in unsaved.items():
+        total[field] += n
+    waiting |= {pid for pid, body in kept.items() if body.get("waiting")}
+    return total["unidentified"], total["refused"], len(waiting)
 
 
 # --- which Spoolman does Moonraker report to ----------------------------------------------------------------------

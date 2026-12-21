@@ -268,7 +268,8 @@ def marker(cursor, printer: str) -> dict:
     """The last Klipper job recorded for this printer (its id and end): where the job log takes up again after a refusal
     or an outage. `{}` when none is recorded."""
     cursor.execute("SELECT id, job, started, ended FROM inventory.usage_entry WHERE printer_id = %s"
-                   " AND source_kind = 'moonraker' ORDER BY ended DESC NULLS LAST, id DESC LIMIT 1", (printer,))
+                   " AND source_kind = 'moonraker' AND id LIKE 'k-%%' ORDER BY ended DESC NULLS LAST, id DESC LIMIT 1",
+                   (printer,))    # job rows only: a 7912 report's `r-` row is in no Moonraker history
     found = cursor.fetchone()
     if found is None:
         return {}

@@ -66,14 +66,12 @@ def service(pg, moved_pg, tmp_path, monkeypatch, inventory_api):  # noqa: F811
     monkeypatch.setattr(usage_ledger, "_dataset", lambda: DATASET)
     monkeypatch.setattr(kusage.registry, "load", lambda: {})
     monkeypatch.setattr(kusage, "RETRY_S", 0.0)
-    settlement._ledger_plans.clear()
     with TestClient(nis.create_app(tmp_path / "inventory.db", provider=pg), base_url="http://localhost") as client:
         bridge = Bridge(client, inventory_api)
         monkeypatch.setattr(outbox, "_service", lambda: bridge)
         monkeypatch.setattr(usage_ledger, "_client", lambda: bridge)
         yield bridge
-    settlement._ledger_plans.clear()
-    kusage._unidentified.clear()
+    kusage._unsaved.clear()
     kusage._waiting.clear()
 
 
@@ -92,7 +90,6 @@ def _entry(grams=3.0, spool=1, **more):
 
 def _restart():
     """What a stop of the Hub loses: every print it was settling, kept only in its memory."""
-    settlement._ledger_plans.clear()
     settlement._active.clear()
 
 
@@ -227,7 +224,7 @@ def test_a_refused_klipper_job_is_taken_up_from_the_marker_once_and_never_billed
     real = kusage._send
     monkeypatch.setattr(kusage, "_send", lambda pid, entry: (_ for _ in ()).throw(InventoryError("away", status=503)))
     assert kusage.record("ender", second, None, client=History(first, second)) is None
-    assert kusage.is_waiting("ender") and kusage.counts() == (0, 1)
+    assert kusage.is_waiting("ender") and kusage.counts() == (0, 0, 1)
     monkeypatch.setattr(kusage, "_send", real)
     assert usage_ledger.marker("ender")["id"] == "k-7"
     assert kusage.catch_up("ender", History(first, second)) is True
@@ -253,7 +250,7 @@ def test_printers_with_the_same_job_id_do_not_collide(service, pg_role_conn):
 
 def test_a_job_without_an_id_is_counted_in_checks_and_not_recorded(service, pg_role_conn):
     assert kusage.record("ender", _job("", 1_800_000_000), None) is None
-    assert kusage.counts() == (1, 0)
+    assert kusage.counts() == (1, 0, 0)
     assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry") == 0
     keys = {row.key for row in status.klipper_usage_rows()}
     assert keys == {status.KLIPPER_USAGE_KEY}
