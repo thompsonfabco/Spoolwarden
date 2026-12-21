@@ -133,16 +133,36 @@ def _without_version(data):
     return {k: v for k, v in data.items() if k != "version"} if isinstance(data, dict) else data
 
 
+class _Found(tuple):
+    """What `_state` found: (data, the file that holds it), and the damaged XML form passed over, or None."""
+    torn: Path | None = None        # to be reported
+
+
 def _state(path: Path, *, tag: str | None = None, kind: type = dict, keep_version: bool = False):
     """(data, the file that holds it) of the state file `path`, given by its JSON name; None when there is none.
 
-    A recorded JSON form that is gone means the file was deleted. A damaged XML form is refused, not replaced by the
-    older JSON form. `kind` is dict or list."""
+    A recorded JSON form that is gone means the file was deleted. A damaged XML form gives way to a good JSON form, as
+    in the program, and is marked `torn`; with no good form the file is refused. `kind` is dict or list."""
     xml = path.with_suffix(".xml")
-    raw = core.read_bytes(xml, MAX_STATE)
+    torn = None
+    try:
+        raw = core.read_bytes(xml, MAX_STATE)
+    except core.Unreadable:
+        raw, torn = None, xml
+    if raw is not None:
+        from ..profiles import statexml     # not at the top: it needs defusedxml
+        try:
+            if kind is list:
+                statexml.loads_list(raw, tag or statexml.tag_of(path))
+            else:
+                statexml.loads(raw, tag or statexml.tag_of(path))
+        except (statexml.StateXmlError, RecursionError):
+            raw, torn = None, xml
     if raw is None:
         old = core.read_bytes(path, MAX_STATE)
         if old is None:
+            if torn:
+                raise core.Unreadable(BAD_FILE)
             return None
         data, holder = _json_form(old, kind), path
     else:
@@ -166,7 +186,9 @@ def _state(path: Path, *, tag: str | None = None, kind: type = dict, keep_versio
                 holder = path
     if data is None:
         raise core.Unreadable(BAD_FILE)
-    return data, holder
+    found = _Found((data, holder))
+    found.torn = torn
+    return found
 
 
 def _entries(code: str, path: Path) -> Iterator[tuple[str, int, dict] | core.Refused]:
@@ -178,6 +200,8 @@ def _entries(code: str, path: Path) -> Iterator[tuple[str, int, dict] | core.Ref
         return
     if found is None:
         return
+    if found.torn:
+        yield core.Refused(code, found.torn.name, core.TORN)
     items, holder = found
     for number, item in enumerate(items, 1):
         if isinstance(item, dict):
@@ -577,6 +601,8 @@ def _read_lines(source: core.Source) -> Iterator[core.Row | core.Refused]:
     except core.Unreadable as error:
         yield core.Refused("C01", path.name, str(error))
         return
+    if found.torn:
+        yield core.Refused("C01", found.torn.name, core.TORN)
     from ..profiles import lines            # not at the top: it needs defusedxml
     valid, invalid = {}, []
     for number, record in enumerate(data["lines"], 1):
@@ -614,6 +640,8 @@ def _read_documents(source: core.Source) -> Iterator[core.Row | core.Refused]:
         except core.Unreadable as error:
             yield core.Refused(code, file, str(error))
             continue
+        if found.torn:
+            yield core.Refused(code, found.torn.name, core.TORN)
         yield _document(name, found[0])
     yield from _read_flags(folder)
 
@@ -670,6 +698,8 @@ def _read_library(source: core.Source) -> Iterator[core.Row | core.Refused]:
                 found = _state(vendor / f"{stem}.json", tag="entry")
                 if found is None:
                     continue
+                if found.torn:
+                    yield core.Refused("C11", f"{named} XML form", core.TORN)
                 entry = _keep(found[0])
                 if library.validate(entry, local=True):
                     raise _Bad("not a valid library entry")

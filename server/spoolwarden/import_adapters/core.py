@@ -1,10 +1,10 @@
 """The shapes every import adapter uses (T03-9, T06-1).
 
 An adapter only reads its source and yields `Row` and `Refused`. It never writes, creates a folder, takes a lock or
-reads the clock, and two runs over the same source yield the same rows in the same order. It does not notice a source
-that changes under it: the conversion gives it the copies taken with every writer stopped (T06 5.1, phases 2 to 4),
-never a live folder. A source that is not there yields nothing. A record that cannot be imported is a `Refused` with its place and a fixed reason: never dropped
-silently, never repaired, and neither holds a stored value or a secret."""
+reads the clock, and two runs over the same source yield the same rows in the same order. The conversion gives it the
+copies taken with every writer stopped (T06 5.1, phases 2 to 4), never a live folder; `run` also compares the folders
+before and after. A source that is not there yields nothing. A record that cannot be imported is a `Refused` with its
+place and a fixed reason: never dropped silently, never repaired, and neither holds a stored value or a secret."""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +12,7 @@ import json
 import os
 import stat
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -44,9 +45,34 @@ class Row:
     table: str                      # "schema.table"
     key: tuple                      # what makes the row unique within the table
     values: dict                    # column -> None, bool, int, float, Decimal, str, bytes, datetime, dict or list
+    # Where the row holds the inventory's identity, which changes at the cutover: (path, form). A path is a column,
+    # "column.name" inside a JSON value, or "key.N" for a part of the key; the form is "id" or "sha256" of the id.
+    identity: tuple[tuple[str, str], ...] = ()
 
     def __repr__(self) -> str:      # values may hold secrets
         return f"Row({self.table}, {self.key!r})"
+
+
+def remap(row: Row, old: str, new: str) -> Row:
+    """The row with the old inventory identity replaced by the new one, in every place `row.identity` names. A place
+    that holds something else, or nothing, stays. The loader maps the source's rows with this before it compares
+    their digest with the target's."""
+    if not row.identity:
+        return row
+    key, values = list(row.key), dict(row.values)
+    for path, form in row.identity:
+        was, now = (old, new) if form == "id" else (hashlib.sha256(old.encode()).hexdigest(),
+                                                    hashlib.sha256(new.encode()).hexdigest())
+        first, _, rest = path.partition(".")
+        if first == "key":
+            if key[int(rest)] == was:
+                key[int(rest)] = now
+        elif not rest:
+            if values.get(first) == was:
+                values[first] = now
+        elif isinstance(values.get(first), dict) and values[first].get(rest) == was:
+            values[first] = {**values[first], rest: now}
+    return Row(row.table, tuple(key), values, row.identity)
 
 
 @dataclass(frozen=True)
@@ -64,6 +90,44 @@ class Adapter:
     tables: tuple[str, ...]         # targets, parents before children
     read: Callable[[Source], Iterator[Row | Refused]]     # the rows of one source
     control: tuple[str, ...] = ()   # tables of these whose seeded rows --abandon must keep
+
+
+TORN = "the XML form is damaged: the JSON form beside it was imported, as the program reads it"
+
+
+class SourceChanged(Exception):
+    """A source folder was written while it was being read: nothing of this run can be used."""
+
+
+def fingerprint(source: "Source | None") -> str:
+    """Name, size, write time and file number of everything under the source folders; no contents are read."""
+    out = hashlib.sha256()
+    for root in ([] if source is None else [source.etc, source.state, source.web, source.inventory, source.backups]):
+        if root is None:
+            continue
+        for folder, folders, files in os.walk(root):
+            folders.sort()
+            for name in sorted(files + folders):
+                path = os.path.join(folder, name)
+                try:
+                    info = os.lstat(path)
+                    seen = f"{info.st_size} {info.st_mtime_ns} {info.st_ino}"
+                except OSError:
+                    seen = "gone"
+                if name in folders:                 # a folder's own time moves with what is listed below
+                    seen = "folder"
+                out.update(f"{path}\0{seen}\n".encode("utf-8", "surrogateescape"))
+    return out.hexdigest()
+
+
+@contextmanager
+def unchanged(source: "Source | None") -> Iterator[None]:
+    """SourceChanged when anything under the source folders differs after the block. The loader wraps the whole
+    import in this; `run` wraps each adapter."""
+    before = fingerprint(source)
+    yield
+    if fingerprint(source) != before:
+        raise SourceChanged("a source changed while it was read")
 
 
 class Unreadable(Exception):
@@ -169,18 +233,19 @@ def run(adapter: Adapter, source: Source, sink: Callable[[Row], None] | None = N
     result, seen = Result(), set()
     keep = result.rows.append if sink is None else sink
     number = 0                      # place of the row among those read: keys can name a person or a host
-    for item in adapter.read(source):
-        if isinstance(item, Refused):
-            result.refused.append(item)
-            continue
-        number += 1
-        place = f"{item.table} row {number}"
-        if item.table not in adapter.tables:
-            result.refused.append(Refused(adapter.codes[0], place, "a table the adapter does not name"))
-        elif (item.table, repr(item.key)) in seen:
-            result.refused.append(Refused(adapter.codes[0], place, "a second record with this key"))
-        else:
-            seen.add((item.table, repr(item.key)))
-            result.lines.append(_line(item))
-            keep(item)
+    with unchanged(source):
+        for item in adapter.read(source):
+            if isinstance(item, Refused):
+                result.refused.append(item)
+                continue
+            number += 1
+            place = f"{item.table} row {number}"
+            if item.table not in adapter.tables:
+                result.refused.append(Refused(adapter.codes[0], place, "a table the adapter does not name"))
+            elif (item.table, repr(item.key)) in seen:
+                result.refused.append(Refused(adapter.codes[0], place, "a second record with this key"))
+            else:
+                seen.add((item.table, repr(item.key)))
+                result.lines.append(_line(item))
+                keep(item)
     return result
