@@ -23,13 +23,13 @@ STATE = "var/lib/filament-kit"                 # backup root: the Hub's state
 WEB = "var/lib/filament-kit-web"               # backup root: the web unit's state
 STATION = "etc/filament-kit-station"           # backup root: the station's settings
 PACKAGE = Path(spoolwarden.__file__).parent    # the product sources searched for store codes
-CLASSES = 200                                  # classes in the accepted registry
+CLASSES = 201                                  # classes in the accepted registry
 CUTOVER = "cutover-this"                       # the live record's cutover id in these tests
 PASSWORD = "correct horse battery"             # made-up backup password
 
-# The data registry: the 200 accepted store classes. Each is in exactly one of the four groups below.
+# The data registry: the 201 accepted store classes. Each is in exactly one of the four groups below.
 IN_DUMP = frozenset((          # rows of the database dump
-    "I01 I02 I03 I05 I06 I08 I16 I18 I19 I22 I23 I24 I25 I26 I27 I28 O01 O02 O03 O04b O05 O06 O07 O08 O09 O10 O11 "
+    "I01 I02 I03 I05 I06 I08 I16 I18 I19 I22 I23 I24 I25 I26 I27 I28 I30 O01 O02 O03 O04b O05 O06 O07 O08 O09 O10 O11 "
     "O12 O13 O14 O15 O16 O17 O20 O21 O22 O23 O24 O25 O26 O27 O28 O29 O31 O32 O33 O34 O35 O36 O37 O38 O39 O40 O42 "
     "O44 O45 O46 C01 C02 C03 C04 C05 C06 C07 C08 C09 C11 C12 C13 C14 C15 C16 C17 C18 C19 C21 C29 C34 C35 C36 E01 "
     "E05 E07b E13a S04 S08 S09 S10 S12 S13 S14 S15 S16 S26 M03 M04 M05 M07 M08 M10 M11 M12 M13 M14 M15 M16 M18 M19 "
