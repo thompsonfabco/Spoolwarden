@@ -708,6 +708,11 @@ def _pending_digest(p: dict, digest) -> str:
     return p["digest"] if "digest" in p else digest(p["code"])
 
 
+def _stored_digest(p: dict) -> str:
+    """`_pending_digest` that needs the master key only for a code in clear."""
+    return _pending_digest(p, lambda code: _digester()(code))
+
+
 def _pending_entry(code: str, digest) -> dict:
     """The stored part of a new pending code: the code itself in the files, its digest in the database."""
     return {"code": code} if digest is _hash else {"digest": digest(code)}
@@ -948,11 +953,10 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                 if d.get("claimed") is None:
                     _guard_lists("pending.json", "spent.json", "devices.json")
                     d["claimed"] = d["paired"] = d["last_seen"] = now
-                    digest = _digester()
                     allp = _read("pending.json")
                     pend = [p for p in allp if p["device"] != d["id"]]
                     _write("pending.json", pend)   # the QR claim uses the code up
-                    _write("spent.json", _spent_add(_spent_read(now), [_pending_digest(p, digest) for p in allp
+                    _write("spent.json", _spent_add(_spent_read(now), [_stored_digest(p) for p in allp
                                                                        if p["device"] == d["id"]], now))
                     _write("devices.json", devs)
                     kind = device_type(d) or d.get("role") or "phone"
@@ -1051,8 +1055,7 @@ def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
             # A competing station decision can win between issue and redeem. Retire its
             # predecessor's code under the same lock, including on a cleanup retry.
             pending = _read("pending.json")
-            digest = _digester()
-            codes = [_pending_digest(p, digest) for p in pending if p["device"] == device_id]
+            codes = [_stored_digest(p) for p in pending if p["device"] == device_id]
             if codes:
                 now = time.time()
                 spent = _spent_read(now)

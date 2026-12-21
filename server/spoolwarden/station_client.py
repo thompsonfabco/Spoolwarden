@@ -271,8 +271,12 @@ def pin_get(kind: str, key: str) -> str | None:
     "no pin", which would re-pin on first use."""
     from . import moved_store
     if moved_store.in_database("C21"):
-        with moved_store.read() as tx:
-            row = _pins_table().get(tx, kind, key)
+        from .enterprise.store.errors import PermissionDenied
+        try:
+            with moved_store.read() as tx:
+                row = _pins_table().get(tx, kind, key)
+        except PermissionDenied as e:    # the web unit's role may not read the pins: unknown, never "no pin"
+            raise moved_store.Unreachable("this process may not read the pins", reason="no_read_role") from e
         return (row["fingerprint"] or "").lower() or None if row is not None else None
     return _read_pins().get((kind, key)) or None
 

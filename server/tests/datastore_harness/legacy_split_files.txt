@@ -312,3 +312,4 @@ test_t04_6_b.py
 test_t04_6_c.py
 test_w01_t04_3_wiring.py
 test_w01_t04_3.py
+test_t04_6_r2.py
