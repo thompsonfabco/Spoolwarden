@@ -70,7 +70,7 @@ def _has_tag(sm, found: dict) -> bool:
         if e.status == 404:
             return False
         raise
-    return tags.stored(spool) == found["pending_uid"]
+    return tags.holds(spool, found["pending_uid"])
 
 
 def give_up(number: str, sm=None) -> bool | str:
@@ -91,7 +91,7 @@ def give_up(number: str, sm=None) -> bool | str:
             return False
         spool = _spool_of(sm, intent)
         if spool is not None:           # a spool that is gone has nothing to report
-            tag = intent["pending_uid"] if tags.stored(spool) == intent["pending_uid"] else None
+            tag = intent["pending_uid"] if tags.holds(spool, intent["pending_uid"]) else None
             if not _report(sm, intent, scope, save_id, AddResult(), _from_row(tag), None):
                 raise Unwritten()
         inventory_provider(sm).end_save_intent(scope, save_id, "conflict")     # "linked" when the spool has the tag
@@ -261,7 +261,7 @@ def _finish(sm, intent: dict, scope: str, save_id: str, result: AddResult) -> st
         return None
     state = "linked"
     try:
-        if tags.stored(spool) != uid:       # else the link arrived and only the settling is left
+        if not tags.holds(spool, uid):      # else the link arrived and only the settling is left
             if spool.get("archived"):
                 raise TagConflict(None, f"spool {sid} is marked empty (archived)")
             mutations._pkg_fn("link_tag", mutations.link_tag)(sm, sid, uid, force=False, dry=False,

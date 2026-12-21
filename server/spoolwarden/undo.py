@@ -235,8 +235,8 @@ def _refuse_taken_tags(sm, spool_id, data: dict) -> None:
     """Nothing is undone when a tag that the undo would put on a spool is on another one than `spool_id` now, or while an
     unfinished save still has to link it."""
     from .inventory import save_records, spoolman_client
-    back = {uid for uid in (data.get("before_tag"), data.get("after_tag") if data.get("took_tag_from") else "") if uid}
-    if back and any(tags.stored(s) in back and str(s["id"]) != str(spool_id) for s in spoolman_client._all_spools(sm)):
+    back = {tags.canonical(uid) for uid in (data.get("before_tag"), data.get("after_tag") if data.get("took_tag_from") else "") if uid}
+    if back and any(tags.canonical(tags.stored(s) or "") in back and str(s["id"]) != str(spool_id) for s in spoolman_client._all_spools(sm)):
         raise UndoError(TAG_TAKEN)
     if any(save_records.holder(sm, uid) is not None for uid in back):
         raise UndoError(TAG_PENDING)
