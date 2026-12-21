@@ -30,14 +30,17 @@ EXPECTED_SCHEMAS = (
     "ctx",
     "api",
     "sw_meta",
+    "inventory",
     "v_self",
     "v_manager",
     "v_auditor",
     "v_admin",
+    "monitoring", "delivery", "printer", "devices", "intake", "profiles",  # T04 stores
 )
 
 # Schemas whose durable tables participate in logical backups.
-EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit", "sw_meta"})
+EXPECTED_DATA_SCHEMAS = frozenset({"production", "ops", "policy", "identity", "auth", "federation", "audit", "sw_meta", "inventory",
+                                   "monitoring", "delivery", "printer", "devices", "intake", "profiles"})
 EXPECTED_NONE_SCHEMAS = frozenset({"restore_state", "ctx", "api", "v_self", "v_manager", "v_auditor", "v_admin"})
 
 EXPECTED_ROLES: dict[str, bool] = {
@@ -180,7 +183,30 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     ("ctx", "key"),
     ("identity", "credential_webauthn"),
     ("auth", "challenge"),
-} | {("ops", table) for table in WORKSHOP_WRITES}
+} | {("ops", table) for table in WORKSHOP_WRITES} | {
+    ("inventory", table) for table in ("vendor", "filament", "spool", "field", "setting", "meta", "tare_v1", "rating_v1",
+                                       "write_gate", "usage_entry", "receipt", "save_intent", "import_report")
+} | {("ops", "inventory_outbox"), ("ops", "inventory_selection"), ("sw_meta", "migration_run"), ("sw_meta", "import_pending")} | {("ops", table) for table in (
+    "api_client_list storage_layout follow_queue equivalence_policy recall_list health_acknowledged "
+    "inventory_preference shopping_policy price_currency drill_result rule_cursor rule_intent "
+    "digest_schedule maintenance_attempt assurance_setting assurance_sample command_barrier "
+    "printer_maintenance_request printer_maintenance_publication printer_maintenance_status "
+    "hub_document sealed_secret ").split()} | {("monitoring", table) for table in (
+    "sample observation_day observation_cursor projection_evidence sensor_binding battery_state "
+    "drying_session environment_policy alert_settings alert_schedule ").split()} | {("delivery", table) for table in (
+    "push_subscription web_event_outbox web_event_rejected webhook_rule webhook_delivery share_state "
+    "pm_webhook_subscription pm_webhook_delivery pm_webhook_seen pm_webhook_egress ").split()} | {("printer", table) for table in (
+    "registry slot_map manual_map_offer mapping_status slot_rename_intent slot_snapshot "
+    "klipper_detection klipper_slot_map care_record care_entry care_meter_reading observed_interval "
+    "observed_total ").split()} | {("devices", table) for table in (
+    "hub paired_device pairing_invite pairing_spent_code station_request pc_sync_binding reader_token "
+    "reader_token_counter reader_seen reader_config endpoint_pin overview_layout connector_client "
+    "connector_token ").split()} | {("intake", table) for table in (
+    "read_stamp order_line failed_read failed_read_photo pending_read pending_read_photo "
+    "history_record history_photo ").split()} | {("profiles", table) for table in (
+    "line line_invalid document live_file live_system_file live_meta build build_file build_held "
+    "library_version library_entry library_control library_local_entry ").split()} | {("production", table) for table in (
+    "artifact_blob artifact_chunk upload_chunk ").split()}
 
 NEW_SECURITY_KINDS = frozenset({
     "auth.factor_enrolled",
@@ -314,7 +340,8 @@ def test_0001_base_sql_ddl_lint_and_structure():
     created_schemas = set(
         re.findall(r"CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\s+AUTHORIZATION\s+sw_owner", code)
     )
-    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta"}
+    assert created_schemas == set(EXPECTED_SCHEMAS) - {"production", "sw_meta", "inventory", "monitoring", "delivery", "printer",
+                                                    "devices", "intake", "profiles"}
 
     # Exact 53 tables created in 0001_base.sql (ctx.key is created in 0002_ctx_rls.sql)
     created_tables = set(
@@ -430,7 +457,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 150
+    assert len(tables) == 260
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]

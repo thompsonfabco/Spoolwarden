@@ -28,7 +28,7 @@ _PG_VERSION_RE = re.compile(r"\b(\d+)(?:\.\d+)?\b")
 _MONTH_PART_RE = re.compile(r"^(.+)_y(\d{4})m(\d{2})$")
 _ISO_YM_RE = re.compile(r"^(\d{4})-(\d{2})")
 
-# Child-first deletion order for tables seeded by base migrations.
+# Child-first deletion order for tables seeded by migrations.
 _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("policy", "role_grant"),
     ("policy", "role"),
@@ -44,6 +44,8 @@ _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("production", "control"),  # Restore always starts with a fresh epoch and closed admission.
     ("audit", "kind"),
     ("audit", "chain_head"),
+    ("inventory", "write_gate"),       # the one gate row; the dump's row replaces the seeded one
+    ("ops", "inventory_selection"),    # the native selection's row, likewise
 )
 
 # The one row that binds a PostgreSQL dataset to its installation. An ordinary restore never loads it.

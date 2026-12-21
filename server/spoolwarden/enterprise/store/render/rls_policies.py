@@ -168,6 +168,8 @@ def _views_expr_for_table(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
     key = (tbl.schema, tbl.name)
     fixed = _VIEWS_RLS_EXPRS.get(key)
     if fixed is not None:
+        if key == ("audit", "event") and "unchained_security" not in cols:  # a schema before 0063
+            fixed = fixed.replace(" AND NOT unchained_security", "")
         return sql.SQL(fixed)
     if tbl.template == "owned":
         return _owned_read_expr(sql, tbl, cols)
@@ -179,7 +181,7 @@ def _views_expr_for_table(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
 _VIEWS_RLS_EXPRS: dict[tuple[str, str], str] = {
     # F-076: non-security events to every verified context, security events at auditor level only
     ("audit", "event"): (
-        "(NOT security AND (SELECT ctx.kind()) IS NOT NULL) "
+        "(NOT security AND NOT unchained_security AND (SELECT ctx.kind()) IS NOT NULL) "
         "OR (SELECT ctx.at_least('auditor', NULL))"
     ),
     ("audit", "chain_head"): "(SELECT ctx.at_least('auditor', NULL))",

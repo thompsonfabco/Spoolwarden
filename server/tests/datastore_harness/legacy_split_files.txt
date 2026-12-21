@@ -98,6 +98,7 @@ test_enterprise_pg_ctx_catalog_grants.py
 test_enterprise_pg_delegated_admin.py
 test_enterprise_pg_dispatch_drift.py
 test_enterprise_pg_drill.py
+test_enterprise_pg_event_import_o01.py
 test_enterprise_pg_events.py
 test_enterprise_pg_external_runs.py
 test_enterprise_pg_fleet_overview.py
@@ -121,6 +122,7 @@ test_enterprise_pg_restore_scope.py
 test_enterprise_pg_rls.py
 test_enterprise_pg_root_install.py
 test_enterprise_pg_schema.py
+test_enterprise_pg_schema_gate.py
 test_enterprise_pg_setup_control_proof.py
 test_enterprise_pg_siem.py
 test_enterprise_policy_eval.py

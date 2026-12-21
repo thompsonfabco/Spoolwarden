@@ -167,7 +167,7 @@ def _fresh_owner_db(pg_cluster):
 
 
 def test_schema_xml_requirement_and_parser():
-    assert migrate.schema_requirement() == (40, 4)
+    assert migrate.schema_requirement() == (63, 4)
     assert migrate.parse_schema_xml(b'<schema version="5" compatible_from="4"/>') == (5, 4)
 
     for bad in (
@@ -734,7 +734,7 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
             cur.execute("UPDATE ops.workshop_fact SET person='second',department='wrong',evidence=3,"
                         "provenance='checkout' WHERE kind='usage.recorded'")
         inspect = pg_role_conn("postgres", dbname=db_name, autocommit=True)
-        journal = "SELECT to_jsonb(e) FROM audit.event e ORDER BY id"
+        journal = "SELECT to_jsonb(e) - 'unchained_security' FROM audit.event e ORDER BY id"  # the rows without the later marker
         before = inspect.execute(journal).fetchall()
         assert len(before) == 14
         assert inspect.execute("SELECT person,evidence,department FROM ops.workshop_fact WHERE event_id=4").fetchone() == (

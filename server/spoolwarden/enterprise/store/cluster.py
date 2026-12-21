@@ -64,6 +64,7 @@ CLUSTER_CONFIG_TABLE: tuple[tuple[str, str], ...] = (
     ("unix_socket_directories", "'/run/spoolwarden-db'"),
     ("unix_socket_permissions", "0770"),
     ("max_connections", "60"),
+    ("max_locks_per_transaction", "256"),  # a restore rebuilds every table in one transaction
     ("superuser_reserved_connections", "3"),
     ("reserved_connections", "4"),
     ("password_encryption", "'scram-sha-256'"),
