@@ -113,7 +113,7 @@ def run(monkeypatch, tmp_path):
     """drill._drill with no cluster; `calls` records what it did to the target and the live database."""
     calls = []
     _live(monkeypatch)
-    monkeypatch.setenv("FK_DRILL_TMP", str(tmp_path / "base"))
+    monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(tmp_path / "base"))
     dump = tmp_path / "d.dump"
     dump.write_bytes(b"x")
     restore.manifest_sidecar_path(dump).write_bytes(b"x")
