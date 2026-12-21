@@ -70,7 +70,7 @@ def test_the_manifest_counts_are_the_superusers_counts_of_the_same_snapshot(epg,
         snapshot = cur.fetchone()[0]
         with epg.connect() as late:      # committed after the snapshot: in neither count
             late.execute(sql.SQL("INSERT INTO {} (payload) VALUES ('{{}}')").format(sql.Identifier(*TABLE.split("."))))
-        with epg.connect() as su:
+        with epg.connect() as su, su.transaction():      # autocommit: one block keeps the isolation level and snapshot
             su.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             su.execute(sql.SQL("SET TRANSACTION SNAPSHOT {}").format(sql.Literal(snapshot)))
             tables = su.execute(
