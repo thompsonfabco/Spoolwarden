@@ -149,7 +149,7 @@ class OtherPc(ProfileError):
 
 class NotPaired(ProfileError):
     def __init__(self):
-        super().__init__(403, "not_paired", "this PC is no longer paired with this server; pair it again")
+        super().__init__(403, "unpaired", "this PC is no longer paired with this server; pair it again")
 
 
 class BadZip(ProfileError):
