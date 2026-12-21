@@ -38,6 +38,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'check that it is on, then try again.',
     'check that the Hub and the inventory service are running, then try again.',
     "check that the Hub's state folder can be written.",
+    'check that the spools you added last are in the list once and have their tags, then remove the files',
     'check the SIEM target under Enterprise, SIEM Forwarding',
     "check the address, or leave the serial empty to take the printer's own.",
     'check the inventory settings: spoolwarden config',
@@ -49,6 +50,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'enter it under Settings',
     'find the process that holds it (fuser -v), stop it, and run the command again.',
     "free disk space or make the Hub's state folder writable; until then do not stop the Hub, which has them only in memory",
+    "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself",
     'give a number such as 1412, or a time such as 2026-11-17 04:00.',
     'give an entry file instead: spoolwarden catalog add <file>',
     'give it after the slot: spoolwarden printer load <name> <slot> <spool n>',
@@ -156,4 +158,6 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'use spoolwarden printer show --json for one reading.',
     'wait until a read is 24 hours old, or raise Reads per day in spoolwarden config.',
     'write each change as field=value, for example nozzle=230.',
+    'the Hub tries again every minute. Give up, in Checks on the Hub page, leaves the spools as they are and frees the tag',
+    'update the Hub to the release that wrote them',
 })
