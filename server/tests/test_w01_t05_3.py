@@ -122,3 +122,84 @@ def test_f1_replay_refused_when_the_session_ends_before_the_write(webhook_api, m
     assert webhook_api.sent == []
     assert count("SELECT count(*) FROM delivery.pm_webhook_delivery WHERE delivery_id = %s AND lease_until IS NULL",
                  queued["delivery_id"]) == 1
+
+
+# ---- F2: the web unit's routes (push subscriptions, connector sign-ins)
+
+WEB_UNIT = "dev-t05-web"  # the web unit's paired device id in the F2 cases
+PHONE = {"endpoint": "https://fcm.googleapis.com/fcm/send/t05", "keys": {"p256dh": "k1", "auth": "a1"}}  # a phone
+
+
+@pytest.fixture
+def web_unit(moved_pg, pg_role_conn, monkeypatch):
+    """The web unit paired in the database, and a client that calls the push and connector routes as that unit."""
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from spoolwarden.api import routes_oauth, routes_push
+
+    root = pg_role_conn("postgres", autocommit=True)
+    root.execute("INSERT INTO devices.paired_device (device_id, name, token_hash, role, paired_at, claimed_at)"
+                 " VALUES (%s, 'web', %s, 'web', now(), now())", (WEB_UNIT, "f" * 64))
+    for module in (routes_push, routes_oauth):    # the route's first check; the one inside the write is real
+        monkeypatch.setattr(module, "_device_kind", lambda d, scope: "web" if d == WEB_UNIT else "device")
+
+    def as_unit(handler):
+        async def inner(request):
+            request.state.device = WEB_UNIT
+            return await handler(request)
+        return inner
+
+    routes = [Route(s.path, as_unit(s.handler), methods=["POST"]) for s in (*routes_push.ROUTES, *routes_oauth.ROUTES)]
+    return SimpleNamespace(root=root, client=TestClient(Starlette(routes=routes)))
+
+
+def unpair(unit):
+    return lambda: unit.root.execute("DELETE FROM devices.paired_device WHERE device_id = %s", (WEB_UNIT,))
+
+
+def add_phone(unit, session=None):
+    from spoolwarden.web import push
+    return unit.client.post(push.HUB_PATHS["add"], json={"subscription": PHONE, "session": session})
+
+
+def test_f2_a_paired_web_unit_adds_a_subscription(web_unit, monkeypatch):
+    from spoolwarden.api import middleware
+    monkeypatch.setattr(middleware, "_auth_on", lambda: False)
+    assert add_phone(web_unit).status_code == 200
+    assert count("SELECT count(*) FROM delivery.push_subscription") == 1
+
+
+def test_f2_push_refused_when_the_web_unit_is_unpaired_before_the_write(web_unit, monkeypatch):
+    from spoolwarden.api import middleware
+    monkeypatch.setattr(middleware, "_auth_on", lambda: False)
+    at_next_write(monkeypatch, unpair(web_unit))
+    refused = add_phone(web_unit)
+    assert refused.status_code == 403 and refused.json()["error"] == "forbidden"
+    assert count("SELECT count(*) FROM delivery.push_subscription") == 0
+    assert count("SELECT count(*) FROM ops.sealed_secret WHERE store = 'O16'") == 0
+
+
+def test_f2_push_refused_when_the_person_signs_out_before_the_write(web_unit, pg_role_conn, monkeypatch):
+    from test_print_management_ownership import _login
+    from spoolwarden.api import middleware
+
+    monkeypatch.setattr(middleware, "_auth_on", lambda: True)
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    with owner.transaction(), owner.cursor() as cur:
+        user_id, token = _login(cur, "t05-person", "administrator")
+    at_next_write(monkeypatch, lambda: web_unit.root.execute("DELETE FROM auth.session WHERE user_id = %s", (user_id,)))
+    refused = add_phone(web_unit, session=token)
+    assert refused.status_code == 403 and refused.json()["error"] == "session_expired"
+    assert count("SELECT count(*) FROM delivery.push_subscription") == 0
+
+
+def test_f2_connector_change_refused_when_the_web_unit_is_unpaired_before_the_write(web_unit, monkeypatch):
+    from spoolwarden.api import routes_oauth
+
+    change = {"put": {"clients": {"c1": {"client_id": "c1", "client_secret": "client-secret-value"}}}}
+    at_next_write(monkeypatch, unpair(web_unit))
+    refused = web_unit.client.post(routes_oauth.PREFIX + "change", json=change)
+    assert refused.status_code == 403 and refused.json()["error"] == "forbidden"
+    assert count("SELECT count(*) FROM devices.connector_client") == 0
+    assert count("SELECT count(*) FROM ops.sealed_secret WHERE store = 'C29'") == 0

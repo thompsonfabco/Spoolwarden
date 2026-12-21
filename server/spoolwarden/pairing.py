@@ -1124,6 +1124,23 @@ def device_type(d: dict) -> str | None:
     return None
 
 
+def paired_in(tx, device_id: str) -> dict | None:
+    """ENTERPRISE_PG: the claimed pairing of `device_id` as the open write transaction `tx` reads it, {id, name,
+    scope, role}, or None once it was removed. The row is held (FOR SHARE) until `tx` ends, so an unpairing waits for
+    the change made in `tx`: the check of a device's right made inside the transaction that uses it (T05-3)."""
+    tx.cur.execute("SELECT name, scope, role FROM devices.paired_device"
+                   " WHERE device_id = %s AND claimed_at IS NOT NULL FOR SHARE", (str(device_id),))
+    row = tx.cur.fetchone()
+    return None if row is None else {"id": str(device_id), "name": row[0], "scope": row[1], "role": row[2]}
+
+
+def web_unit_in(tx, device_id: str) -> bool:
+    """ENTERPRISE_PG: True when `device_id` is still the web unit's pairing, read in `tx` (`paired_in`)."""
+    from .web.slots import INTAKE_DEVICE
+    d = paired_in(tx, device_id)
+    return d is not None and _authorization_scope(d) == WEB_ROLE and d["name"] != INTAKE_DEVICE
+
+
 def devices(*, include_capabilities: bool = False) -> list[dict]:
     _guard_lists("devices.json")
     with _locked():
