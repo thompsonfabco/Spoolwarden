@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, demo, output
+from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, demo, output, pairing
 from ... import secrets_store
 from ....apply import executor
 from ....backup import policy, restore_flow, verifier
@@ -205,8 +205,23 @@ def _reported(action: Callable[[], int], out) -> int:
     return 1
 
 
+def _certificate_lines() -> list[str]:
+    """A new machine keeps its own certificate (D547): said before the confirmation and again when the restore ends."""
+    try:
+        fp = pairing.fingerprint((config.paths().etc / "cert.pem").read_bytes())
+    except (OSError, ValueError):
+        shown = ["  it could not be read here: `sudo spoolwarden certificate` shows it"]
+    else:
+        groups = [fp[i:i + 4] for i in range(0, len(fp), 4)]
+        shown = ["  " + " ".join(groups[i:i + 8]) for i in range(0, len(groups), 8)]
+    return ["This machine has its own certificate; the backup's is not restored.",
+            "Paired devices will notice the change and must be paired again. Compare this fingerprint on each device "
+            "before you trust the certificate:", *shown]
+
+
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
-               ask: Callable[[str], str], out, sign_in: list[str] | None = None) -> bool:
+               ask: Callable[[str], str], out, sign_in: list[str] | None = None,
+               certificate: list[str] | tuple[str, ...] = ()) -> bool:
     out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
@@ -218,7 +233,9 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
             out(f"  {kind}")
         for line in sign_in or ():
             out(line)
-    elif yes:
+    for line in certificate:
+        out(line)
+    if not lost and yes:
         return True
     word = _LOST_WORD if lost else _WORD       # the lost key is confirmed by hand, whatever --yes says
     try:
@@ -277,12 +294,15 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 # who can sign in afterwards, read from the dump before the owner is asked
                 sign_in = (lost_key.report(lost_key.dump_rows(dump_file, manifest)) if without_sealed_secrets
                            else [])
+                new_machine = dm.read_mode().mode != dm.ENTERPRISE_PG
+                certificate = _certificate_lines() if new_machine else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
-                                  sign_in=sign_in):
+                                  sign_in=sign_in, certificate=certificate):
                     out("Nothing changed.")
                     return output.CANCELLED
-                call = bound_run.start if dm.read_mode().mode == dm.ENTERPRISE_PG else files.restore_new
-                return _with_services_stopped(lambda: [*call(connect, dump_file, manifest, work), *sign_in], run, out)
+                call = files.restore_new if new_machine else bound_run.start
+                return _with_services_stopped(
+                    lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate], run, out)
 
     rc = _reported(action, out)
     return (None, other[0]) if other and rc == 0 else (rc, None)
@@ -298,7 +318,8 @@ def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
         _unfinished_restore()
-        rc = _with_services_stopped(lambda: bound_run.resume(connect), run, out)
+        certificate = _certificate_lines() if files.is_new_machine(restore_journal.load()) else []
+        rc = _with_services_stopped(lambda: [*bound_run.resume(connect), *certificate], run, out)
         leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it
         return rc
 

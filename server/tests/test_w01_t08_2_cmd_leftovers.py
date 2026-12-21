@@ -56,6 +56,7 @@ def test_a_resumable_restore_keeps_its_folder_and_check_start_names_it(parent, m
 def test_the_ending_of_a_restore_removes_the_folder(parent, monkeypatch, action):
     dead = _left(parent, ".restore-db-dead")
     monkeypatch.setattr(command, "_unfinished_restore", lambda: None)
+    monkeypatch.setattr(command.files, "is_new_machine", lambda _journal: False)
     monkeypatch.setattr(command, "_with_services_stopped", lambda *_a: 0)
     assert getattr(command, action)(out=lambda _line: None) == 0
     assert not dead.exists()
