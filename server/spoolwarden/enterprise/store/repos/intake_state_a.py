@@ -99,9 +99,9 @@ def stash(tx: Any, read_id: str, body: dict, images: list[bytes], now: float) ->
         _PENDING_PHOTOS.add(tx, {"read_id": read_id, "n": n, "jpeg": data})
 
 
-def pending(tx: Any, read_id: str) -> tuple[dict, list[bytes]] | None:
+def pending(tx: Any, read_id: str, *, lock: bool = False) -> tuple[dict, list[bytes]] | None:
     """`(body, photos)` of a read set aside, or None."""
-    row = _PENDING.get(tx, read_id, lock=True)
+    row = _PENDING.get(tx, read_id, lock=lock)     # a read-only transaction takes no row lock
     if row is None:
         return None
     photos = _PENDING_PHOTOS.rows(tx, {"read_id": read_id}, order=("n",))

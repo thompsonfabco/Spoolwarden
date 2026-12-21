@@ -20,9 +20,17 @@ log = logging.getLogger(__name__)    # the window's logger
 class Busy(StoreError):
     """Another holder has a live window, or writers did not finish in time."""
 
+    def __init__(self, message: str, *, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason     # the refusal's word, "maintenance"
+
 
 class Lost(StoreError):
     """The window is no longer this holder's."""
+
+    def __init__(self, message: str, *, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason     # the refusal's word, "maintenance"
 
 
 def acquire(cursor, holder: str) -> str:
