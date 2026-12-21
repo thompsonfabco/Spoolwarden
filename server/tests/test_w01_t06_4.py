@@ -3,9 +3,11 @@ writes the source. Stand-in adapters; the store adapters have their own tests (T
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.import_adapters import core
 
@@ -122,3 +124,28 @@ def test_secrets_go_through_the_helper_and_drop_removes_them(connection, source,
     assert count(connection, "ops.sealed_secret") == 1
     ci.drop(connection, connection, RUN)
     assert count(connection, "ops.sealed_secret") == 0
+
+
+def test_an_identity_is_bound_to_the_generation_and_drop_takes_it_back(connection, source):
+    key = "d" * 64
+    connection.execute(f"INSERT INTO {SELECTION} (selection_key, generation) VALUES (%s, 3)", (key,))
+    identity = core.Row(SELECTION, (key,), {"selection_key": key, "imported_identity": "a" * 64})
+    adapters = (core.Adapter(("I05",), 1, (SELECTION,), lambda s: iter([identity]), control=(SELECTION,)),)
+    ci.open_run(connection, RUN, "cut-1", adapters)
+    ci.import_all(connection, None, RUN, source, adapters)
+    query = f"SELECT imported_generation FROM {SELECTION} WHERE selection_key = %s"
+    assert connection.execute(query, (key,)).fetchone()[0] == 3
+    ci.drop(connection, None, RUN)
+    assert connection.execute(query, (key,)).fetchone()[0] is None
+
+
+def test_a_frozen_run_is_imported_only_from_a_split_installation(connection, source):
+    phases = []
+    run = SimpleNamespace(run_id=RUN, cutover_id="cut-1", source=source, earlier=dm.HOME, set_phase=phases.append)
+    with pytest.raises(ci.ImportStopped, match="split"):
+        ci.import_frozen(connection, None, run, (FIRST,))
+    assert phases == [] and ci.current_run(connection) is None
+    run.earlier = dm.LEGACY_SPLIT
+    assert ci.import_frozen(connection, None, run, (FIRST,)).rows == {"A": 1}
+    assert ci.import_frozen(connection, None, run, (FIRST,)).rows == {"A": 1}
+    assert phases == ["import", "import"]

@@ -17,15 +17,18 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from ... import datastore_mode as dm
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import import_registry
+from .inventory_repo import selection
 
 STAGED_SCHEMAS = ("audit", "production")    # the running Enterprise's records: staged, never inserted before activation
 PHASE_IMPORT = 5                            # sw_meta.migration_run.phase while rows are imported
 SEQUENCES = "_sequences"                    # journal entry: the counters as they were before this run moved them
 SECRETS = "_secrets"                        # journal entry: [store, key] of every secret written or about to be
 SECRET_TABLE = "ops.sealed_secret"          # written by the helper's role only
+IDENTITY_TABLE = "ops.inventory_selection"  # holds the identity an imported inventory keeps (I05)
 ACTOR = "conversion"                        # updated_by of an imported secret
 
 
@@ -130,18 +133,31 @@ class _Sink:
         self.count = 0                  # rows written or staged
         self.tables: list[str] = []     # tables inserted into
         self.shared: list[list] = []    # [table, {key column: value}] of rows in shared tables
+        self.identities: list[list] = []    # [selection key, the columns before or None for a new row]
         self._json: dict[str, set] = {}     # table -> its json columns
 
     def __call__(self, row: core.Row) -> None:
         if row.table == "audit.event" and not self._event_is_missing(row):
             return
-        if row.table in self.adapter.control or row.table.split(".")[0] in STAGED_SCHEMAS:
+        if row.table == IDENTITY_TABLE and "imported_identity" in row.values:
+            self._keep_identity(row)
+        elif row.table in self.adapter.control or row.table.split(".")[0] in STAGED_SCHEMAS:
             self._stage(row)
         elif core.SECRET_COLUMN in row.values:
             pass        # written before this transaction, by the helper (_seal)
         else:
             self._insert(row)
         self.count += 1
+
+    def _keep_identity(self, row: core.Row) -> None:
+        """Through the store's own write, which binds the identity to the row's generation (`imported_generation`)."""
+        key = row.values["selection_key"]
+        with self.connection.cursor() as cur:
+            cur.execute("SELECT imported_identity, imported_generation FROM ops.inventory_selection"
+                        " WHERE selection_key = %s", (key,))
+            before = cur.fetchone()
+            selection.keep_imported(_Tx(cur), key, row.values["imported_identity"])
+        self.identities.append([key, None if before is None else list(before)])
 
     def _event_is_missing(self, row: core.Row) -> bool:
         """Turning Enterprise on already copied the file events up to the chain head: only later ones are staged."""
@@ -248,7 +264,8 @@ def _import_domain(connection, helper, run_id, source, adapter, journal, done: I
         if stopping:
             raise ImportStopped(f"{stopping[0].place}: {stopping[0].reason}")
         _note(connection, run_id, name,
-              {"rows": sink.count, "source": result.digest, "tables": sink.tables, "shared": sink.shared})
+              {"rows": sink.count, "source": result.digest, "tables": sink.tables, "shared": sink.shared,
+               "identities": sink.identities})
     done.rows[name] = sink.count
     done.refused.extend(result.refused)
 
@@ -299,6 +316,20 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
     return done
 
 
+def import_frozen(connection: Any, helper: Any, run: Any, adapters=import_registry.ADAPTERS) -> Imported:
+    """The import inside `conversion_freeze.conversion(...)`: `run` is what it yields, the lock is held. Only a split
+    installation is converted; the run file is written before the database says the phase."""
+    if run.earlier != dm.LEGACY_SPLIT:
+        raise ImportStopped(f"only a split installation is converted, not {run.earlier}")
+    run.set_phase("import")
+    found = current_run(connection)
+    if found is None:
+        open_run(connection, run.run_id, run.cutover_id, adapters)
+    elif found.run_id != run.run_id:
+        raise ImportStopped("an earlier run is not finished")
+    return import_all(connection, helper, run.run_id, run.source, adapters)
+
+
 def drop(connection: Any, helper: Any, run_id: str) -> None:
     """Remove everything the run put into the database, put the counters back and close the run as abandoned. The
     secrets go first, by the helper; the rest is one transaction. Nothing to do for a run that is already closed."""
@@ -321,6 +352,13 @@ def drop(connection: Any, helper: Any, run_id: str) -> None:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)
                 connection.execute(sql.SQL("DELETE FROM {} WHERE {}").format(_identifier(table), where),
                                    list(key.values()))
+        for _name, entry in entries:
+            for key, before in entry["identities"]:
+                if before is None:
+                    connection.execute("DELETE FROM ops.inventory_selection WHERE selection_key = %s", (key,))
+                else:
+                    connection.execute("UPDATE ops.inventory_selection SET imported_identity = %s,"
+                                       " imported_generation = %s WHERE selection_key = %s", (*before, key))
         tables = dict.fromkeys(t for _name, entry in entries for t in entry["tables"]
                                if t not in import_registry.SHARED_TABLES)
         for table in reversed(list(tables)):     # children before parents
