@@ -136,8 +136,8 @@ def test_x0191_head_on_the_webhook_list_and_item_answers_like_get(monkeypatch):
     monkeypatch.setattr(webhooks_api.companion_auth, "scoped_tx",
                         lambda _p, **kw: kw["callback"](SimpleNamespace(), {"actor_id": "usr_1"}))
     monkeypatch.setattr(webhooks_api.production_gateway_clients, "scope_match", lambda *_a, **_kw: True)
-    monkeypatch.setattr(webhooks, "list_subscriptions", lambda _owner: [sub])
-    monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner: sub)
+    monkeypatch.setattr(webhooks, "list_subscriptions", lambda _owner, **_kw: [sub])
+    monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner, **_kw: sub)
     for path, sub_id in (("/api/production/v1/webhooks", None), ("/api/production/v1/webhooks/sub-1", "sub-1")):
         head = webhooks_api._handle_sync(_webhook_request("HEAD", path, sub_id), b"")
         get = webhooks_api._handle_sync(_webhook_request("GET", path, sub_id), b"")
@@ -149,7 +149,7 @@ def test_x0191_head_on_a_missing_webhook_is_still_not_found(monkeypatch):
     monkeypatch.setattr(service, "require_capability", lambda *_a, **_kw: {})
     monkeypatch.setattr(webhooks_api.companion_auth, "scoped_tx",
                         lambda _p, **kw: kw["callback"](SimpleNamespace(), {"actor_id": "usr_1"}))
-    monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner: None)
+    monkeypatch.setattr(webhooks, "get_subscription", lambda _sid, _owner, **_kw: None)
     head = webhooks_api._handle_sync(_webhook_request("HEAD", "/api/production/v1/webhooks/none", "none"), b"")
     assert head.status_code == 404
 

@@ -33,6 +33,28 @@ class _SignedOut(Exception):
     """A person call with sign-in on and no valid session token."""
 
 
+class _Unpaired(Exception):
+    """The web unit's pairing was removed after the route's first check."""
+
+
+def _still_allowed(device: str, person: str | None, token):
+    """The check made again inside each write transaction (T05-3): the web unit is still paired and, for a person
+    call, the session still belongs to that person. A pairing removed or a session ended before this read refuses
+    the change, and nothing is written. The pairing row is then held (FOR SHARE) until the write commits, so an
+    unpairing waits for it; the session row is read, not held: a sign-out that commits after this read and before
+    the write's commit does not stop that one write (the plan's level: read again inside the write)."""
+    def check(tx) -> None:
+        from .. import pairing
+        if not pairing.web_unit_in(tx, device):
+            raise _Unpaired()
+        if person is not None:
+            from ..enterprise import sessions
+            sess = sessions.validate_session(token, touch=False, tx=tx)
+            if str((sess or {}).get("user_id") or "") != person:
+                raise _SignedOut()
+    return check
+
+
 def _person(body: dict) -> str | None:
     """The verified user id a person call is for; None without sign-in. _SignedOut when sign-in is on and the token
     is missing or no longer valid."""
@@ -135,13 +157,16 @@ def _handler(work):
             if "session" not in body and work.__name__ in PERSON_ONLY:
                 raise ValueError("session is required: this change is made for a person")
             person = _person(body) if "session" in body else None
+            check = _still_allowed(device, person, body.get("session"))
             return work(push_subscriptions.HubSubscriptions(actor=f"user:{person}" if person else f"device:{device}",
-                                                            person=person), body)
+                                                            person=person, check=check), body)
 
         try:
             out = await run_in_threadpool(run)
         except _SignedOut:
             return _err(403, "session_expired", EXPIRED)
+        except _Unpaired:
+            return _err(403, "forbidden", "this route is for the web unit only")
         except ValueError as e:
             return _err(400, "invalid", str(e))
         if out is None:

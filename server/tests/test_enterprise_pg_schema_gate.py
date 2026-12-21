@@ -334,6 +334,9 @@ COLUMNS["ops.hub_usage_state"] = "kind printer name body updated_at"
 # 0072: the identity an imported inventory keeps
 SEEDS[72] = ("UPDATE ops.inventory_selection SET imported_identity = repeat('a', 64), imported_generation = 1"
              " WHERE selection_key = repeat('c', 64)",)
+# 0074: who asked for a kept inventory request
+SEEDS[74] = ("UPDATE ops.inventory_outbox SET requested_by = 'user:u'",)
+COLUMNS["ops.inventory_outbox"] += " requested_by"
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
