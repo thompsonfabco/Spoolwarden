@@ -913,6 +913,12 @@ def _finish_activation(ex: _Exec) -> None:
     try:
         for line in activation_archive.finish():
             print(line)
+    except datastore_mode.TransitionBusy:
+        # the updater (or another root parent) handed this apply the lock and still holds it until it ends; a
+        # standalone apply or the installer's exec had the only copy, so there finish() got it and ran
+        print("The transition lock is still held by the process that started this apply, so the move to the database "
+              "is not finished here. The Hub runs on PostgreSQL; the next `sudo spoolwarden modules apply` or "
+              "`sudo spoolwarden datastore migrate --resume` finishes it.")
     except Exception as e:  # noqa: BLE001 - FreezeRefused("ready") and the rest: the run file stays for --resume
         _fail(Action("datastore_activate_fresh"),
               ApplyError(f"{e}. The Hub stays on PostgreSQL; `sudo spoolwarden datastore show`, then "

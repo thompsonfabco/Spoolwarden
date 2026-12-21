@@ -3,6 +3,7 @@ the plan is filtered again and the run is finished once the lock is free; a Hub 
 conversion offered. The conversion's entry points are faked: their own tests are T06's and T07-2's."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from spoolwarden.enterprise.store import (activation_archive, conversion_freeze,
                                           conversion_recovery)
 from spoolwarden.import_adapters import core
 
+REAL_FINISH = activation_archive.finish  # the real step 5.1.6, before any test fakes it
 INSTALL_SH = Path(__file__).resolve().parents[2] / "install" / "install.sh"  # the installer whose --restore sets the flag
 FILE_LISTENER = Action("enable", takeover.UNIT)  # a listener start planned from the local client file
 DB_INSTALL = [Action("install_unit", takeover.UNIT)]  # the listener install the database's client list gives
@@ -246,6 +248,25 @@ def test_a_hub_not_ready_after_the_activation_names_resume(tmp_path, monkeypatch
         _run(tmp_path)
     assert hub.mode == dm.ENTERPRISE_PG and hub.run_file.exists()      # what --resume or a later apply finishes
     assert "FAIL datastore_activate_fresh" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the transition lock is flock, which the Windows Hub does not use")
+def test_a_lock_still_held_by_the_parent_leaves_the_run_and_does_not_fail(tmp_path, monkeypatch, capsys):
+    import fcntl
+
+    hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
+    hub.run_file.write_text("run", encoding="utf-8")            # an earlier finish() that was not ready left it
+    monkeypatch.setattr(activation_archive, "finish", REAL_FINISH)
+    dm.ensure_folder()
+    parent = dm._open_lock_file(dm.transition_lock_path())      # the updater, which keeps the lock until it ends
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _run(tmp_path)                                          # the real finish() meets TransitionBusy
+    finally:
+        os.close(parent)
+    assert hub.calls == ["release"] and hub.run_file.exists() and hub.mode == dm.ENTERPRISE_PG
+    out = capsys.readouterr().out
+    assert "--resume" in out and "FAIL" not in out
 
 
 def test_dry_run_and_a_missing_lock_activate_nothing(tmp_path, monkeypatch):
