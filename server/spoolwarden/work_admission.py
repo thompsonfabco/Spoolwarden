@@ -8,7 +8,8 @@ import time
 import threading
 from contextlib import contextmanager
 
-from . import config, datastore_mode, demo, elapsed, operational_state, pairing
+from . import config, datastore_mode, demo, elapsed, moved_store, operational_state, pairing
+from .enterprise.store.repos import forms
 
 FRESH_SECONDS = 120  # Maximum age of an actual provider state observation for maintenance admission.
 WATCHER_GRACE = 3.0  # Seconds a running watcher gets to answer a maintenance request before the printers are asked directly.
@@ -17,6 +18,7 @@ DIRECT_TIMEOUT = 4.0  # Seconds one direct Moonraker job-state query may take.
 
 _SOURCE = {}  # Actual printer job-state field receipts for this running Hub.
 _SOURCE_LOCK = threading.Lock()  # Protect source receipt samples across printer listener threads.
+_BARRIERS = forms.Records("ops.command_barrier", ("printer_ref",))  # last command of each printer
 
 
 class WorkBusy(RuntimeError):
@@ -87,9 +89,14 @@ def _barrier(pid):
 
 
 def _guard_barrier(path):
-    datastore_mode.guard_store("O28", path.parent)
-    datastore_mode.guard_store("O28", path)
+    if not moved_store.in_database("O28"):
+        datastore_mode.guard_store("O28", path.parent)
+        datastore_mode.guard_store("O28", path)
     return path
+
+
+def _ref(pid):
+    return hashlib.sha256(pid.encode()).hexdigest()
 
 
 def _barrier_mark(path):
@@ -97,8 +104,12 @@ def _barrier_mark(path):
     return path.with_name(path.name.removesuffix(".json") + ".mark.json")
 
 
-def _mark_barrier(path):
+def _mark_barrier(pid, path):
     wall = time.time()
+    if moved_store.in_database("O28"):
+        with moved_store.write() as tx:
+            _BARRIERS.put(tx, {"printer_ref": _ref(pid), "wall": wall, "mark": elapsed.seconds()})
+        return
     operational_state.write(path, wall)
     mark = _barrier_mark(path)
     _guard_barrier(mark)
@@ -111,14 +122,14 @@ def command(pid):
     _guard_barrier(path)
     with lease(printer_lock()):
         _guard_barrier(path)
-        _mark_barrier(path)
+        _mark_barrier(pid, path)
         try:
             yield
         finally:
             # The command may already have reached the printer. Keep its result even if the barrier is now sealed.
             try:
                 _guard_barrier(path)
-                _mark_barrier(path)
+                _mark_barrier(pid, path)
             except datastore_mode.DatastoreRefused as exc:
                 logging.getLogger(__name__).warning("Printer command barrier refresh refused: %s", exc.reason)
 
@@ -239,9 +250,15 @@ def _after_command(row, pid, mark):
     """Whether the state came after the printer's last command. On the clock that no setting moves when both have a
     time on it from this run of the computer (a setting of the date and time between them changes nothing then), else on
     the date and time."""
-    path = _barrier(pid)
-    barrier = operational_state.read(_guard_barrier(path), 0)
-    marked = operational_state.read(_guard_barrier(_barrier_mark(path)), {})
+    if moved_store.in_database("O28"):
+        with moved_store.read() as tx:
+            stored = _BARRIERS.get(tx, _ref(pid))
+        barrier = 0 if stored is None else stored["wall"]
+        marked = {} if stored is None else {"wall": stored["wall"], "mark": stored["mark"]}
+    else:
+        path = _barrier(pid)
+        barrier = operational_state.read(_guard_barrier(path), 0)
+        marked = operational_state.read(_guard_barrier(_barrier_mark(path)), {})
     if (isinstance(marked, dict) and marked.get("wall") == barrier and _is_time(marked.get("mark"))
             and _is_time(row.get("mark")) and marked["mark"] <= mark):
         return row["mark"] > marked["mark"]
