@@ -54,6 +54,8 @@ _fds_on = bio.fds_on
 
 
 class _Writer:
+    with_database = False     # dump the Enterprise database even while the module is saved off (conversion)
+
     def __init__(self, fh):
         self.storage_capture: _StorageCapture | None = None
         self.zf = bio.zip_writer(fh)
@@ -557,7 +559,7 @@ def _webhook_copy(w, scratch):
 
 
 def _enterprise_dump(w: _Writer, scratch: Path) -> None:
-    if "enterprise" not in _modules_here():
+    if not w.with_database and "enterprise" not in _modules_here():
         return
     dump_file = scratch / "spoolwarden.dump"
     try:
@@ -582,8 +584,10 @@ def create(
     step: Callable[[str], None] | None = None,
     actor: str = "hub",
     password: str | None = None,
+    database: bool = False,
 ) -> Path:
-    """Write a backup zip (or `.zip.enc` when a backup password is set) into `dest`."""
+    """Write a backup zip (or `.zip.enc` when a backup password is set) into `dest`. `database` adds the Enterprise
+    database whatever the saved modules are, and then a password is required."""
     if demo.is_on():
         raise InDemo()
     step = step or (lambda _text: None)
@@ -595,6 +599,8 @@ def create(
     mods = _modules_here()
     if "enterprise" in mods and pwd is None:
         raise BackupError("a backup password is required while the Enterprise module is enabled")
+    if database and pwd is None:
+        raise BackupError("a backup password is required for a backup that holds the database")
     encrypted = pwd is not None
     name = zip_name(prefix, now, encrypted=encrypted)
     out, n = dest / name, 1
@@ -610,6 +616,7 @@ def create(
             try:
                 with fh, ExitStack() as stack:
                     w = _Writer(fh)
+                    w.with_database = database
                     stack.callback(w.zf.close)
                     _capture_inventory_and_state(w, scratch_dir, step, out)
                     step("Writing the zip")
