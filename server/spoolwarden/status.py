@@ -15,13 +15,16 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, datastore_mode, demo, hostlayout, modules, moved_store, output, pairing, remote
+from . import address_texts, config, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"
+BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has finished nothing for this long
+BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
 _MARKS = {"OK": OK, "--": INFO}
 
 
