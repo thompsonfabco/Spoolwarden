@@ -141,6 +141,13 @@ def marker(printer: str) -> dict:
     return dict(_client().get("usage/marker?" + urlencode({"printer": printer})) or {})
 
 
+def has_receipt(printer: str, entry_id: str) -> bool:
+    """Whether the row's debit (`use:<printer>:<entry id>`) reached the service and was done (the Hub's own receipts:
+    the route names the producer `hub` when no other is given)."""
+    found = _client().get("usage/receipt?" + urlencode({"key": use_key(printer, entry_id)}))
+    return bool((found or {}).get("receipt"))
+
+
 def file_record(row: dict) -> dict:
     """A ledger row in the form of the month files' records (`usage._read`)."""
     out = {name: row.get(name) for name in FIELDS if row.get(name) is not None}

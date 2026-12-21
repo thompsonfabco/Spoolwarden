@@ -751,9 +751,26 @@ def resolve(entry_id: str, taken_off: bool, attempt: int, sm) -> dict:
         if row['state'] != UNCERTAIN or row['attempt'] != attempt:
             raise usage.AlreadySettled(f"usage entry {entry_id} changed meanwhile; look at it again")
         deducted = False
-        if usage_ledger.active() and row['attempt'] > 0:
-            # its debit went out with no clear answer: only the same key goes again, which the receipt answers, so the
-            # owner's word cannot take the grams off twice (an unclear answer never licenses another debit)
+        if usage_ledger.active() and row['attempt'] > 0 and taken_off:
+            # its debit went out with no clear answer, and the owner says the grams are off (maybe by hand): the kept
+            # request is withdrawn first, so no start sends it later, then the receipt tells whether it arrived. Done:
+            # the debit's own row stands. Not done: nothing is sent; the row is recorded without a debit, as file
+            # mode's "taken off" is.
+            withdrawn = usage_ledger.withdraw_debit(serial, row['id'])
+            arrived = usage_ledger.has_receipt(serial, row['id'])
+            row['state'] = CONFIRMED
+            row['ledger'] = arrived            # a debit that arrived wrote its row; else `advance` records one
+            if not arrived and not withdrawn:
+                log.warning("usage: printer %s: entry %s: its debit has no receipt and was not pending; recorded "
+                            "without a debit", serial, entry_id)
+            if _asked_for(row) == REPEATED and not arrived:
+                row['state'] = NOTED
+                row['entry'] = {**{k: v for k, v in row['entry'].items() if k not in PRICE_FIELDS}, 'grams': None,
+                                'error': REPEATED}
+            _save(serial, plan)
+        elif usage_ledger.active() and row['attempt'] > 0:
+            # "not taken off": only the same key goes again, which the receipt answers when it arrived, so the grams
+            # come off once (an unclear answer never licenses a debit under another key)
             _send(serial, plan, row, sm)
             deducted = row['state'] == CONFIRMED
         elif taken_off:

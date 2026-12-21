@@ -780,6 +780,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return usage.rows(cursor, params["printer"], params.get("since"))
             if method == "GET" and operation == ["usage", "marker"] and params.get("printer"):
                 return usage.marker(cursor, params["printer"])
+            if method == "GET" and operation == ["usage", "receipt"] and params.get("key"):
+                producer = "local:" + request.headers.get("x-spoolwarden-producer", "hub")
+                return {"receipt": usage.has_receipt(cursor, _installation(), producer, params["key"])}
             if method == "POST" and operation == ["usage"]:
                 claim = getattr(request.state, "claim", None)
                 if claim is None:       # a row without a key could be recorded twice

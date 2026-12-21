@@ -287,6 +287,14 @@ def marker(cursor, printer: str) -> dict:
                                                  for name, value in (("started", found[2]), ("ended", found[3]))}}
 
 
+def has_receipt(cursor, installation: str, producer: str, operation_id: str) -> bool:
+    """Whether a keyed request of this producer was done (its receipt is committed): what the owner's word on an
+    unclear debit needs to know before anything is sent or withdrawn."""
+    cursor.execute("SELECT 1 FROM inventory.receipt WHERE installation = %s AND producer = %s AND operation_id = %s",
+                   (installation, producer, operation_id))
+    return cursor.fetchone() is not None
+
+
 def used_before(cursor, claim) -> float | None:
     """The spool's used weight before a keyed use, as `record_usage` reads it; None when it cannot be told."""
     parts = claim.target.split("/")
