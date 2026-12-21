@@ -183,3 +183,11 @@ def test_a_stop_hands_over_what_was_refused(connection, source):
     with pytest.raises(ci.ImportStopped) as stopped:
         ci.import_all(connection, None, RUN, source, (first, bad))
     assert [r.place for r in stopped.value.done.refused] == ["file 0", "file 1"]
+
+
+def test_a_run_whose_drop_has_begun_is_not_continued(connection, source):
+    ci.open_run(connection, RUN, "0" * 32, (FIRST,))
+    with connection.transaction():
+        ci._note(connection, RUN, ci.DROPPING, {})
+    with pytest.raises(ci.ImportStopped, match="being dropped"):
+        ci.import_all(connection, None, RUN, source, (FIRST,))

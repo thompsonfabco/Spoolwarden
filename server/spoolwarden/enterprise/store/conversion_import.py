@@ -27,7 +27,8 @@ from .inventory_repo import selection
 STAGED_SCHEMAS = ("audit", "production")    # the running Enterprise's records: staged, never inserted before activation
 PHASE_IMPORT = 5                            # sw_meta.migration_run.phase while rows are imported
 SEQUENCES = "_sequences"                    # journal entry: the counters as they were before this run moved them
-SECRETS = "_secrets"                        # journal entry: [store, key] of every secret written or about to be
+SECRETS = "_secrets"                        # journal entry: [store, key, domain] of every secret written or about to be
+DROPPING = "_dropping"                      # journal entry: a drop has begun, so the run cannot be continued
 SECRET_TABLE = "ops.sealed_secret"          # written by the helper's role only
 REPORT = "_report"                          # journal entry: the collisions of the last check (conversion_validate)
 IDENTITY_TABLE = "ops.inventory_selection"  # holds the identity an imported inventory keeps (I05)
@@ -235,14 +236,19 @@ def _seal(connection, helper, run_id: str, source, adapter) -> None:
     if helper is None:
         raise ImportStopped("secrets can be written only by the helper's role")
     keys = current_run(connection).domains.get(SECRETS, [])
+    owners = {(store, name): domain for store, name, domain in keys}
+    mine, seen = _domain(adapter), set()
     for row in secrets:
         key = [row.values["store"], row.values["key"]]
-        if key in keys:
+        if tuple(key) in seen or owners.get(tuple(key), mine) != mine:
+            raise ImportStopped(f"store {key[0]} has two secrets under one key")
+        seen.add(tuple(key))
+        if tuple(key) in owners:
             continue
         with helper.transaction():
             if helper.execute("SELECT 1 FROM ops.sealed_secret WHERE store = %s AND key = %s", key).fetchone():
                 raise ImportStopped(f"a secret of store {key[0]} is in the database already")
-        keys.append(key)
+        keys.append([*key, mine])
     with connection.transaction():
         _note(connection, run_id, SECRETS, keys)
     with helper.transaction(), helper.cursor() as cur:
@@ -314,6 +320,8 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
     run = current_run(connection)
     if run is None or run.run_id != run_id:
         raise ImportStopped("there is no open run with this id")
+    if DROPPING in run.domains:
+        raise ImportStopped("the run is being dropped: finish dropping it")
     set_phase(connection, run_id, PHASE_IMPORT)
     done = Imported()
     try:
@@ -368,14 +376,16 @@ def drop(connection: Any, helper: Any, run_id: str) -> None:
     if run is None or run.run_id != run_id:
         return
     secrets = run.domains.get(SECRETS, [])
+    if secrets and helper is None:
+        raise ImportStopped("secrets can be removed only by the helper's role")
+    with connection.transaction():     # committed before anything goes: a resume would skip finished domains
+        _note(connection, run_id, DROPPING, {})
     if secrets:
-        if helper is None:
-            raise ImportStopped("secrets can be removed only by the helper's role")
         with helper.transaction():
-            for key in secrets:
-                helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", key)
+            for store, name, _domain_name in secrets:
+                helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", (store, name))
     with connection.transaction():
-        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT)]
+        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, DROPPING)]
         for _name, entry in reversed(entries):
             for table, key in entry["shared"]:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)
