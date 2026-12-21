@@ -1,0 +1,167 @@
+"""The shapes every import adapter uses (T03-9, T06-1).
+
+An adapter only reads its source and yields `Row` and `Refused`. It never writes, creates a folder, takes a lock or
+reads the clock, and two runs over the same source yield the same rows in the same order. A source that is not there
+yields nothing. A record that cannot be imported is a `Refused` with its place and a fixed reason: never dropped
+silently, never repaired, and neither holds a stored value or a secret."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from .. import config
+
+SECRET_COLUMN = "secret"            # plaintext in a row of ops.sealed_secret; the loader seals it
+MAX_FILE = 512 * 1024 * 1024        # no source file read here is larger
+
+
+@dataclass(frozen=True)
+class Source:
+    """Where the stores to import are."""
+    etc: Path                       # settings folder
+    state: Path                     # the Hub's state folder
+    web: Path                       # the web unit's state folder
+    inventory: Path                 # the native inventory's folder
+
+    @classmethod
+    def installed(cls) -> "Source":
+        paths = config.paths()
+        return cls(paths.etc, paths.state, paths.web, Path("/var/lib/spoolwarden-inventory"))
+
+
+@dataclass(frozen=True)
+class Row:
+    """One row for one table. `values` holds the key columns too; columns the database fills itself are left out."""
+    table: str                      # "schema.table"
+    key: tuple                      # what makes the row unique within the table
+    values: dict                    # column -> None, bool, int, float, Decimal, str, bytes, datetime, dict or list
+
+    def __repr__(self) -> str:      # values may hold secrets
+        return f"Row({self.table}, {self.key!r})"
+
+
+@dataclass(frozen=True)
+class Refused:
+    """A record that is not imported, for the import report."""
+    code: str                       # store code
+    place: str                      # file name and record id, never contents
+    reason: str                     # fixed wording
+
+
+@dataclass(frozen=True)
+class Adapter:
+    codes: tuple[str, ...]          # the store codes it reads
+    version: int                    # raised whenever the rows it yields for the same source change
+    tables: tuple[str, ...]         # targets, parents before children
+    read: Callable[[Source], Iterator[Row | Refused]]     # the rows of one source
+    control: tuple[str, ...] = ()   # tables of these whose seeded rows --abandon must keep
+
+
+class Unreadable(Exception):
+    """A source file that is there and cannot be used; the text is a fixed reason."""
+
+
+def read_bytes(path: Path, cap: int = MAX_FILE) -> bytes | None:
+    """The bytes of a regular file, links not followed; None when it is not there."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Unreadable("cannot be opened") from None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode) or path.is_symlink():
+            raise Unreadable("not a regular file")
+        data = handle.read(cap + 1)
+    if len(data) > cap:
+        raise Unreadable("too large")
+    return data
+
+
+def read_json(path: Path, cap: int = MAX_FILE):
+    """The parsed JSON file, or None when it is not there."""
+    data = read_bytes(path, cap)
+    if data is None:
+        return None
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Unreadable("not valid JSON") from None
+
+
+def entries(folder: Path) -> list[Path]:
+    """The names in `folder`, sorted; empty when it is not there. A link in its place is refused."""
+    if folder.is_symlink():
+        raise Unreadable("a link instead of a folder")
+    try:
+        return sorted(folder.iterdir(), key=lambda p: p.name)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise Unreadable("cannot be listed") from None
+
+
+def _canonical(value):
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (float, Decimal)):
+        return int(value) if value == int(value) else {"f": repr(float(value))}
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"b": hashlib.sha256(bytes(value)).hexdigest()}
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise ValueError("a time without a zone")
+        return {"t": value.astimezone(timezone.utc).isoformat()}
+    if isinstance(value, dict):
+        return {str(k): _canonical(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(v) for v in value]
+    raise TypeError(f"a {type(value).__name__} has no canonical form")
+
+
+def digest(rows: Iterable[Row]) -> str:
+    """SHA-256 over the rows in a fixed order: the same for the rows of the source and those read from the target."""
+    lines = sorted(json.dumps([r.table, _canonical(list(r.key)), _canonical(r.values)], sort_keys=True,
+                              separators=(",", ":"), ensure_ascii=True) for r in rows)
+    out = hashlib.sha256()
+    for line in lines:
+        out.update(line.encode("ascii") + b"\n")
+    return out.hexdigest()
+
+
+@dataclass
+class Result:
+    rows: list[Row] = field(default_factory=list)             # what to import
+    refused: list[Refused] = field(default_factory=list)      # for the report
+
+    @property
+    def digest(self) -> str:
+        return digest(self.rows)
+
+
+def run(adapter: Adapter, source: Source) -> Result:
+    """All of one adapter's rows. A second row with a key already seen, or one outside its tables, is refused."""
+    result, seen = Result(), set()
+    for item in adapter.read(source):
+        if isinstance(item, Refused):
+            result.refused.append(item)
+            continue
+        place = f"{item.table} {_canonical(list(item.key))}"
+        if item.table not in adapter.tables:
+            result.refused.append(Refused(adapter.codes[0], place, "a table the adapter does not name"))
+        elif (item.table, repr(item.key)) in seen:
+            result.refused.append(Refused(adapter.codes[0], place, "a second record with this key"))
+        else:
+            seen.add((item.table, repr(item.key)))
+            result.rows.append(item)
+    return result
