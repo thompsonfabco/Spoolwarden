@@ -823,6 +823,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
             "timezone = 'UTC'",
             "log_timezone = 'UTC'",
             "max_connections = 60",
+            "max_locks_per_transaction = 256",
             "superuser_reserved_connections = 3",
             "reserved_connections = 4",
             "log_statement = 'none'",

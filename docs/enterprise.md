@@ -191,6 +191,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
   - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).
   - `unix_socket_directories = '/run/spoolwarden-db'` and `unix_socket_permissions = 0770`.
+  - `max_locks_per_transaction = 256` (a restore rebuilds every table in one transaction; an installed cluster takes it at its next restart, and an external server needs the same setting).
   - `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4` (`pg_use_reserved_connections` granted `WITH INHERIT TRUE` to `sw_helper_w` and `sw_owner`).
   - `password_encryption = 'scram-sha-256'`, `wal_level = replica`, `max_wal_senders = 0`, `max_replication_slots = 0`, `archive_mode = off`, `shared_preload_libraries = ''`, `jit = off`.
   - `timezone = 'UTC'`, `log_timezone = 'UTC'`, `log_connections = on`, `log_disconnections = on`, `log_statement = 'none'`, `log_min_duration_statement = -1`, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`.
