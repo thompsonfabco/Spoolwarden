@@ -11,7 +11,7 @@ from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.enterprise.store.conversion_freeze import FreezeRefused
 from test_w01_t06_4 import connection  # noqa: F401 - fixture: the owner's connection
 
-pytestmark = pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record")
+pytestmark = pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record")  # Linux only
 
 RUN = "2" * 32                  # the run of these tests
 CUTOVER = "3" * 32              # its reserved cutover id
