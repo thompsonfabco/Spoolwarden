@@ -149,3 +149,53 @@ def test_the_lost_key_is_confirmed_by_hand_even_with_yes():
     assert "without secrets" in asked[0]
     assert command._confirmed(manifest, found, yes=True, lost=False, ask=answer, out=lambda _t: None) is True
     assert len(asked) == 1
+
+
+# ---------------------------------------------------------------- install.sh --key-file
+
+@pytest.fixture
+def unused(monkeypatch, tmp_path):
+    """A machine with no record, database or master key, with the command open."""
+    paths = SimpleNamespace(database=tmp_path / "database.xml", key=tmp_path / "master.key",
+                            new=tmp_path / "master.key.new", credential=tmp_path / "credential")
+    monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY", raising=False)
+    monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", True)
+    monkeypatch.setattr(command.dm, "read_mode", lambda: SimpleNamespace(record=None, reason="record_missing"))
+    monkeypatch.setattr(command.conninfo, "database_xml_path", lambda: paths.database)
+    monkeypatch.setattr(secrets_store, "_master_key_path", lambda: paths.key)
+    monkeypatch.setattr(secrets_store, "_new_master_key_path", lambda: paths.new)
+    monkeypatch.setattr(secrets_store, "credential_path", lambda: paths.credential)
+    return paths
+
+
+def test_a_key_file_is_accepted_on_an_unused_machine(unused):
+    assert command.check_key_file() == 0
+
+
+def test_a_key_file_is_refused_while_closed(unused, monkeypatch, capsys):
+    monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", False)
+    assert command.check_key_file() == 1 and "not finished" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("held", ["database", "key", "new", "credential"])
+def test_a_key_file_is_refused_where_a_database_or_key_is(unused, held):
+    getattr(unused, held).write_bytes(b"stand-in")
+    assert command.check_key_file() == 1
+
+
+@pytest.mark.parametrize("record,reason", [
+    (None, "record_unreadable"),
+    (SimpleNamespace(mode="ENTERPRISE_PG", cutover_id="c", system_identifier="1"), ""),
+    (SimpleNamespace(mode="LEGACY_SPLIT", cutover_id="", system_identifier="1"), ""),
+])
+def test_a_key_file_is_refused_on_a_bound_or_unknown_machine(unused, monkeypatch, record, reason):
+    monkeypatch.setattr(command.dm, "read_mode", lambda: SimpleNamespace(record=record, reason=reason))
+    assert command.check_key_file() == 1
+
+
+def test_a_key_file_is_refused_when_the_machine_cannot_be_examined(unused, monkeypatch):
+    def fail(_path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(command, "_present", fail)
+    assert command.check_key_file() == 1

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, demo, output
+from ... import secrets_store
 from ....apply import executor
 from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
@@ -60,6 +61,46 @@ def connect(database_name: str, autocommit: bool) -> Any:
 def _require_open() -> None:
     if not RESTORE_COMMAND_OPEN:
         raise Refused("unfinished", _NOT_FINISHED)
+
+
+def _present(path: Path) -> bool:
+    """Whether anything is at `path`. Only "no such file" is an answer of no: every other error is the caller's."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _key_file_refusal() -> str:
+    """Why `install.sh --key-file` is not accepted here; "" when it is. The import replaces the master key, so it is
+    for a machine bound to no database and holding nothing sealed under a key of its own."""
+    if not RESTORE_COMMAND_OPEN:
+        return _NOT_FINISHED
+    state = dm.read_mode()
+    record = state.record
+    if record is None:
+        if state.reason != "record_missing":
+            return "it cannot be told whether this Hub is bound to a database"
+    elif record.mode not in dm.FILE_MODES or record.cutover_id or record.system_identifier:
+        return "this Hub is bound to a database"
+    if _present(conninfo.database_xml_path()):
+        return "this Hub has an Enterprise database already"
+    keys = (secrets_store._master_key_path(), secrets_store._new_master_key_path(), secrets_store.credential_path())
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or any(_present(path) for path in keys):
+        return "this Hub has a master key of its own, and secrets may be sealed under it"
+    return ""
+
+
+def check_key_file() -> int:
+    """For install.sh, before the set-up: 0 when --key-file is accepted, else 1 with the reason printed."""
+    try:
+        why = _key_file_refusal()
+    except Exception as e:  # noqa: BLE001 - what cannot be determined is refused
+        why = f"this Hub could not be examined ({type(e).__name__})"
+    if why:
+        print(f"--key-file: {why}")
+    return 1 if why else 0
 
 
 def database_hub() -> bool:
