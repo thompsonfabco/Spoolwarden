@@ -189,7 +189,27 @@ def _handle_migrate(args, **_kw) -> int:
             for line in conversion_recovery.abandon():
                 print(line)
             return 0
-        done = conversion_recovery.resume() if args.resume else conversion_recovery.start()
+        declined: list[int] = []        # the exit status when the question was not answered with yes
+
+        def accept(report) -> bool:
+            print("These units stop until the conversion ends: " + ", ".join(report.writers))
+            if report.listed:
+                print(f"These {len(report.listed)} records will be left out:")
+                for line in report.listed:
+                    print(f"  {line}")
+            for line in report.notes:
+                print(f"Note: {line}")
+            stop = context._confirm("Stop the Hub and convert it to PostgreSQL?", "Converting", yes=args.yes)
+            if stop is not None:
+                declined.append(stop)
+            return stop is None
+
+        try:
+            done = conversion_recovery.resume() if args.resume else conversion_recovery.start(accept=accept)
+        except FreezeRefused:
+            if declined:
+                return declined[0]
+            raise
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e)
         return 1

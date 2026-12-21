@@ -12,7 +12,7 @@ from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixtu
 from spoolwarden import datastore_mode as dm, hostlayout
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
-from spoolwarden.enterprise.store import conversion_validate
+from spoolwarden.enterprise.store import conversion_preflight, conversion_validate
 from spoolwarden.import_adapters import core
 
 
@@ -204,4 +204,15 @@ def test_a_finding_stops_the_run_frozen_and_its_collision_can_be_resolved(hub, d
     with pytest.raises(freezer.FreezeRefused):
         recovery.resolve(report, "existing", [1])      # not a collision
     assert recovery.resolve(report, "existing") == 1 and database.chosen == [("ops.b", '["2"]', "existing")]
+
+
+@posix_only
+def test_a_new_conversion_shows_the_report_and_stops_nothing_when_declined(hub, database, monkeypatch):
+    report = conversion_preflight.Report(listed=("S01 a.xml: damaged",), notes=("not measured",))
+    monkeypatch.setattr(conversion_preflight, "check", lambda source=None: report)
+    shown, units = [], Units(hostlayout.HUB_UNIT)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.start(hub, accept=lambda r: shown.append(r) is not None, run=units.run, is_active=units.active)
+    assert refused.value.code == "declined" and shown == [report] and units.calls == []
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and not freezer.run_file().exists()
 

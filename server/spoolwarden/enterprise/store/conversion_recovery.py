@@ -122,13 +122,17 @@ def resolve(report: Path, keep: str, rows: list[int] | None = None) -> int:
     return len(pairs)
 
 
-def start(live: core.Source | None = None, **conversion) -> conversion_import.Imported:
+def start(live: core.Source | None = None, *, accept: Callable[[conversion_preflight.Report], bool],
+          **conversion) -> conversion_import.Imported:
     """A new conversion: preflight, then freeze, snapshot, import and validation. It ends with the record MIGRATING:
-    seals and activation follow in later tasks, and abandon returns the installation."""
+    seals and activation follow in later tasks, and abandon returns the installation. `accept` is shown the preflight's
+    report before anything stops, and may decline."""
     live = live or core.Source.installed()
     report = conversion_preflight.check(live)
     if report.refusals:
         raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
+    if not accept(report):
+        raise freezer.FreezeRefused("declined", "nothing was changed")
     with _connections() as (owner, helper), freezer.conversion(live, **conversion) as run:
         done = conversion_import.import_frozen(owner, helper, run)
         _validate(owner, run)
