@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import re
+import secrets
 import time
 from pathlib import Path
 import sqlite3
@@ -167,14 +168,16 @@ def printer_allows(method, operation, edits_on):
 
 
 def _listener_clients(path):
-    """The client list the listener serves: the database's once it has moved, else the credential file's."""
+    """The client list the listener serves: the database's once it has moved (read as the `inventory` process, role
+    inventory_r; a database that does not answer raises, it never reads as an empty list), else the credential file's."""
     if moved_store.in_database("I06"):
-        return inventory_api_clients.read(process="inventory")
+        return inventory_api_clients.load(process="inventory")
     return inventory_api_clients.EMPTY if path is None else inventory_api_clients.read(path)
 
 
 def clients_from_file(path):
-    """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file."""
+    """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file.
+    In ENTERPRISE_PG a failed read raises (OSError, ClientsError) and is tried again on the next call."""
     seen = [-SWITCH_TTL, inventory_api_clients.EMPTY]     # [when it was read, what it said]
 
     def read():
@@ -340,6 +343,18 @@ def _claim(request, key: str, operation: list[str], body):
                  reverses)
 
 
+def _printer_claim(request, operation: list[str], body):
+    """The receipt claim of a printer's usage report on the 7912 listener: producer `moonraker:<printer address>`, the
+    request's `Idempotency-Key` when it sends a valid one, else a key of its own (stock Moonraker sends none)."""
+    from .enterprise.store.inventory_repo.receipts import Claim
+
+    peer = request.client.host if request.client is not None else "unknown"
+    key = request.headers.get("idempotency-key") or ""
+    if not 0 < len(key) <= 200:
+        key = "report-" + secrets.token_hex(16)
+    return Claim(_installation(), "moonraker:" + peer, key, "use", "/".join(operation), body)
+
+
 def _opened(store, method: str):
     """How `store` is opened for a request: one that only reads uses the store's readers, where it has them apart."""
     return getattr(store, "open_reads", store.open) if method in ("GET", "HEAD") else store.open
@@ -347,7 +362,7 @@ def _opened(store, method: str):
 
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
-               api_clients=None, provider: StoreProvider | None = None):
+               api_clients=None, provider: StoreProvider | None = None, generation: str = ""):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -411,7 +426,10 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if nfc:
             return (200 if armed else 503) if policy is not None and host in policy.nfc_readers else 403, False, None
         printer = policy is not None and host in policy.clients
-        role = clients_now().role_for(host) if host is not None else None
+        try:
+            role = clients_now().role_for(host) if host is not None else None
+        except (OSError, inventory_api_clients.ClientsError):
+            return 503, False, None     # the client list cannot be read now: nobody is served, nobody is refused for good
         if not printer and role is None:
             return 403, False, None
         return (200 if armed else 503), printer, role
@@ -477,6 +495,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except (OSError, ValueError, *store.unavailable):
             return JSONResponse({"message": "not ready"}, status_code=503)
         body = {"name": takeover.NAME}
+        if generation:      # ENTERPRISE_PG: the policy generation this start serves, for the Hub's readiness
+            body["generation"] = generation
         nonce = request.query_params.get("nonce", "")
         key = takeover.read_ready_key() if takeover.READY_NONCE_HEX.fullmatch(nonce) else None
         if key is not None:      # the root check asks with a challenge: only this unit holds the secret of this start
@@ -597,6 +617,12 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 claim = _claim(request, key, operation, body)
                 request.state.giving_back = claim.reverses is not None     # `once` checks it against the use
                 return repo.receipted(claim,
+                                      lambda: route(repo, request, body, operation, method))
+            # Stock Moonraker's usage report on the 7912 listener: one debit, one receipt, in one transaction (a
+            # store that keeps receipts: PostgreSQL). Moonraker sends no key, so each report gets its own.
+            if legacy and method == "PUT" and operation[2:] == ["use"] and hasattr(repo, "receipted"):
+                request.state.giving_back = False
+                return repo.receipted(_printer_claim(request, operation, body),
                                       lambda: route(repo, request, body, operation, method))
             return route(repo, request, body, operation, method)
 
@@ -869,6 +895,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
             except datastore_mode.DatastoreRefused as exc:
                 return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
+            except (OSError, inventory_api_clients.ClientsError):
+                return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=503)
             if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
@@ -1063,7 +1091,8 @@ def main():
         if bind is None:
             parser.error("the listener needs a printer address or a listed client")
         uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
-                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file),
+                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
+                               generation=takeover.started_generation()),
                     host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return

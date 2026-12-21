@@ -10,6 +10,8 @@ from . import datastore_mode as dm
 _log = logging.getLogger(__name__)  # Server-side probe diagnostics.
 _probe_lock = Lock()  # Share one PostgreSQL probe across concurrent callers.
 _cache: tuple[dm.Record, float, dict[str, str | bool]] | None = None  # Binding, expiry and last public result.
+LISTENER_ACTION = ("wait a few seconds for the printer listener to restart with the new settings; if it stays pending, "
+                   "run `sudo spoolwarden modules apply`")  # What to do while the listener serves an older policy.
 
 
 def probe() -> dict[str, str | bool]:
@@ -27,9 +29,19 @@ def probe() -> dict[str, str | bool]:
         if _cache is not None and _cache[0] is state.record and monotonic() < _cache[1]:
             return _cache[2].copy()
         result = _probe_database()
+        if result["ready"] and _listener_pending():
+            result = {"ready": False, "mode": dm.ENTERPRISE_PG, "reason": "listener_pending", "action": LISTENER_ACTION}
         if state.record is not None:
             _cache = (state.record, monotonic() + 2, result.copy())
         return result
+
+
+def _listener_pending() -> bool:
+    """The printer listener (7912) has not yet reported the policy generation its installed drop-in names. A stale
+    policy is its own reason, never an unavailable inventory. No store is opened."""
+    from . import moonraker_takeover
+
+    return moonraker_takeover.listener_pending()
 
 
 def _probe_database() -> dict[str, str | bool]:

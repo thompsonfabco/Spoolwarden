@@ -144,7 +144,6 @@ def test_overview_layout_saved_per_account(moved_pg, tmp_path):
 # ---------- S04 ----------
 
 def test_registry_rows_and_sealed_secrets(moved_pg, tmp_path, monkeypatch):
-    monkeypatch.setattr(registry, "_pending_slot_rename", lambda: None)   # M07 moves on another branch
     registry.add_bambu(SERIAL, "Bench", "X1C", "192.0.2.10", CODE)
     p = registry.load()[SERIAL]
     assert (p.name, p.ip, p.access_code, p.configured) == ("Bench", "192.0.2.10", CODE, True)
@@ -170,7 +169,6 @@ def test_registry_rows_and_sealed_secrets(moved_pg, tmp_path, monkeypatch):
 
 def test_registry_change_rolls_back_with_a_refused_event(moved_pg, monkeypatch):
     from spoolwarden import event_sink
-    monkeypatch.setattr(registry, "_pending_slot_rename", lambda: None)
     registry.add_bambu(SERIAL, "Bench", "X1C", "192.0.2.10", CODE)
 
     def refuse(*a, **kw):
