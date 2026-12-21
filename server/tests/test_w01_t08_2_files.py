@@ -264,7 +264,7 @@ def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(
 def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     """`restore_new` on stand-ins up to the swap; `done` gets the checks and the take-back in the order they run."""
     done = []
-    state = SimpleNamespace(mode=dm.LEGACY_SPLIT, record=SimpleNamespace(cutover_id="", generation=1))
+    state = SimpleNamespace(mode=dm.LEGACY_SPLIT, record=SimpleNamespace(mode=dm.LEGACY_SPLIT, cutover_id="", generation=1))
     monkeypatch.setattr(dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(dm, "read_mode", lambda *a: state)
     monkeypatch.setattr(restore_files, "_admit_new", lambda *a: None)
