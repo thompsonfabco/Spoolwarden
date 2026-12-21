@@ -1,5 +1,5 @@
 """T03-6 rework (D468.4, D470, D472, review round 2): the Hub's usage state over a restart in ENTERPRISE_PG (migration
-0071), a usage entry's `why` and `earlier` (0069), a 7912 report counted once, the Klipper catch-up after a real outage,
+0071), a usage entry's `why` and `earlier` (0069), a printer's report counted once, the Klipper catch-up after an outage,
 a kept request after an inventory restore, the owner's word on an unclear debit, a debit cut off by a stop, a start
 while the Hub's table cannot be read, removed printers in the analytics, the activity-audit switch on the inventory
 service's audit rows, and the built-in inventory's production enrolment and its renewal after a restore from PostgreSQL
@@ -135,6 +135,21 @@ def test_a_report_and_its_job_count_once_under_the_hubs_printer_id(service, pg, 
     assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry WHERE printer_id = %s", KLIPPER) == 1
     assert [e["id"] for e in kusage.entries(KLIPPER, 100000)] == ["k-7"]
     assert usage_ledger.marker(KLIPPER)["id"] == "k-7"
+
+
+def test_another_producers_keyed_use_keeps_its_receipt_and_one_reported_fact(service, pg_role_conn):
+    """D474.2: a keyed use by a producer that is neither the Hub nor a printer, with no ledger row, keeps its receipt and
+    gets one `usage.reported` under its producer, and no ledger row and no `usage.recorded`."""
+    headers = {"Idempotency-Key": "scale-1", "X-Spoolwarden-Producer": "scale-station"}    # another producer's request
+    for _ in range(2):      # sent again: the receipt answers, nothing more is written
+        service.keyed("PUT", "spool/2/use", {"use_weight": 4}, headers)
+    assert _left(service, 2) == 96
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.receipt WHERE operation_id = 'scale-1'"
+                  " AND producer = 'local:scale-station' AND ledger_entry_id IS NULL") == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM audit.event WHERE kind = 'usage.reported'"
+                  " AND subject_id = 'local:scale-station' AND 'r-scale-1' = ANY(value_values)") == 1
+    assert _count(pg_role_conn, "SELECT count(*) FROM audit.event WHERE kind = 'usage.recorded'") == 0
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.usage_entry") == 0
 
 
 def test_a_long_report_key_is_never_cut(service, pg, pg_role_conn):  # noqa: F811

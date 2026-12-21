@@ -19,9 +19,9 @@ from spoolwarden.apply.plan import Action, bound_actions
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider, window
 from spoolwarden.inventory import outbox
-from spoolwarden.inventory_backends import NATIVE_URL
 from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_database import NativeInventory
+from fakes import hub_settings
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 
 
@@ -270,8 +270,8 @@ def test_an_update_with_a_new_kit_field_gets_it_after_the_window(moved_pg, tmp_p
     new = ("spool", "dried_at", "datetime")     # the field the new release brings
     monkeypatch.setattr(inventory_meta, "KIT_FIELDS", (*inventory_meta.KIT_FIELDS, new))
     monkeypatch.setattr(nis, "FIELDS_AGAIN", 0.05)
-    planned = [Action("ensure_fields"), Action("enable", "filament-kit.service")]   # the update's plan, in part
-    assert bound_actions(planned) == [Action("enable", "filament-kit.service")]
+    planned = [Action("ensure_fields"), Action("daemon_reload")]   # the update's plan, in part
+    assert bound_actions(planned) == [Action("daemon_reload")]
 
     def keys(client):
         return {field["key"] for field in client.get(inventory_api + "field/spool").json()}
@@ -306,7 +306,7 @@ def test_requests_kept_before_a_restore_are_set_aside_counted_and_never_sent(mov
             raise InventoryError("no answer", status=None, unsure=True)
 
     monkeypatch.setattr(outbox, "_service", Service)
-    cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}      # the Hub's inventory selection
+    cfg = dict(hub_settings.NATIVE)      # the Hub's inventory selection: the built-in inventory
     before = inventory_identity.authority_id(cfg)
     for spool in (1, 2):        # two spools: neither request waits behind the other
         with pytest.raises(InventoryError):
