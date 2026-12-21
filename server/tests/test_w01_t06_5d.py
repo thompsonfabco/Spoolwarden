@@ -191,3 +191,13 @@ def test_a_refused_line_whose_id_stands_twice_is_named_by_its_position(source, t
     database = {k: v for k, v in files.items() if k != unloaded[0]}
     report = import_look.judge((question,), {question.name: (files, database)}, side.notes, accepted)
     assert report.ok and [d.record for d in report.left_out] == unloaded
+
+
+@pytest.mark.parametrize("line_id", [[], {}])
+def test_a_line_id_that_is_not_text_does_not_stop_the_look(source, tmp_path, line_id):
+    """L1: a list or an object as line_id is a row that does not load, not a failed question."""
+    _json(source.state / "profiles" / "lines.json", {"version": 2, "lines": [LINE, {**LINE, "line_id": line_id}]})
+    side = import_look.Side(import_look.FILES, source=import_look._copy(source, tmp_path / "look"))
+    files = import_look._ask(QUESTION["lines"], side, dm.LEGACY_SPLIT)
+    assert "line example-pla" in files
+    assert len([label for label in files if label.startswith(import_look.left_out.UNLOADED)]) == 1
