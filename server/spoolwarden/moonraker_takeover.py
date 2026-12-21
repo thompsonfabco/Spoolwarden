@@ -135,9 +135,9 @@ def check_listener_credential() -> None:
     The listener cannot enter the settings folder to see the seal next to the original.
     Check that source on every start, including restarts with an existing drop-in.
     """
-    from . import datastore_mode, inventory_api_clients
+    from . import datastore_mode, inventory_api_clients, moved_store
 
-    if inventory_api_clients.listener_path() is None:
+    if moved_store.in_database("I06") or inventory_api_clients.listener_path() is None:
         return
     try:
         datastore_mode.guard_store("I06", inventory_api_clients.path(), backend="file")
@@ -322,7 +322,10 @@ def dropin_text(policy: Policy | None, api_clients=None) -> str:
     dropin = "[Service]\nIPAddressAllow=localhost\n"
     if allowed:
         dropin += f"IPAddressAllow={' '.join(allowed)}\n"
-    if api_clients is not None and api_clients.clients:
+    from . import moved_store
+
+    # once the list has moved, the listener reads the database and gets no file
+    if api_clients is not None and api_clients.clients and not moved_store.in_database("I06"):
         # The listener's user cannot enter the settings folder (root:group 2750): systemd hands it the root-owned
         # file at start. A change restarts the unit (sync_clients), so it always reads the current list.
         from . import inventory_api_clients
@@ -936,7 +939,7 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     before = config.load_raw()
     config.save({**before, "native_moonraker": policy.config()})
     try:
-        _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients()),
+        _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write()),
                    apply.Action("daemon_reload"), apply.Action("enable", UNIT), apply.Action("wait_http", URL + READY)],
                   policy.policy_action(armed=True, printer_edits=printer_edits(cfg)), retry="try again.")
     except TakeoverError:
@@ -983,6 +986,7 @@ def disable(cfg: dict) -> None:
     """Switch the listener off and forget its policy (root). Safe to run again."""
     from . import apply, config
 
+    clients = _api_clients_to_write()     # before any change: an unknown list stops the call
     try:
         policy, _ = read_policy(POLICY)
         apply.execute([policy.policy_action(armed=False)])      # closed first, so nothing is admitted while it stops
@@ -991,7 +995,6 @@ def disable(cfg: dict) -> None:
     raw = config.load_raw()
     if "native_moonraker" in raw:
         config.save({k: v for k, v in raw.items() if k != "native_moonraker"})
-    clients = _api_clients()
     if clients.clients:     # the D12 clients keep the listener: it stays up for them alone (plan 3.3)
         sync_clients({k: v for k, v in config.load().items() if k != "native_moonraker"}, clients)
         return
@@ -1162,6 +1165,20 @@ def _api_clients():
     from . import inventory_api_clients
 
     return inventory_api_clients.read()
+
+
+def _api_clients_to_write():
+    """The list for a caller that writes the listener's settings. One the database does not give raises TakeoverError:
+    an empty one would drop its clients."""
+    from . import inventory_api_clients, moved_store
+
+    if not moved_store.in_database("I06"):
+        return _api_clients()
+    try:
+        return inventory_api_clients.load()
+    except (OSError, inventory_api_clients.ClientsError) as exc:
+        raise TakeoverError("The client list could not be read, so the listener was not changed. Check that "
+                            "PostgreSQL is running, then try again.") from exc
 
 
 def _listener_is_on(cfg: dict) -> bool:

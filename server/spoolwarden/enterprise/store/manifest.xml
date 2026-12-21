@@ -1471,7 +1471,7 @@
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <table schema="ops" name="storage_layout" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>

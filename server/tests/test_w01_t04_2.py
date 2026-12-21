@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import inventory_api_clients, inventory_migration, shopping_list, storage, usage_cost
+from spoolwarden import inventory_api_clients, inventory_migration, moved_store, shopping_list, storage, usage_cost
 from spoolwarden.enterprise.store import drill
 from spoolwarden.enterprise.store.types import DrillResult
 from spoolwarden.inventory import advice, recalls
@@ -73,3 +73,28 @@ def test_an_unreachable_database_admits_no_client_and_shows_no_drill(moved_unrea
     assert drill.last_result() is None
     with pytest.raises(OSError):
         shopping_list.policies("auth")
+
+
+def test_pg_waiting_follow_is_run_without_a_queue_file(moved_pg, monkeypatch):
+    applied = []  # the change batches the job handed to the listener
+    monkeypatch.setattr(inventory_migration, "FOLLOW_SETTLE_S", 0)
+    monkeypatch.setattr(inventory_migration.takeover, "follow_printers", lambda cfg, changes: applied.append(changes) or [])
+    inventory_migration.queue_follow("p1", "add")
+    assert inventory_migration.follow_waiting()
+    assert inventory_migration.run_pending() == 0
+    assert applied == [[("p1", True)]] and not inventory_migration.follow_waiting()
+
+
+def test_pg_unreadable_location_list_is_kept_when_overwritten(moved_pg):
+    first = storage.migrate({})
+    with moved_store.transaction("I08") as tx:
+        storage._records().put(tx, {"singleton": True, "document": {"xml": "<broken"}})
+    storage.save(first)
+    with moved_store.reading() as tx:
+        assert storage._records().get(tx, True)["document"]["unreadable"] == "<broken"
+
+
+def test_an_unreachable_database_puts_no_other_location_list_in_force(moved_unreachable):
+    with pytest.raises(storage.Unanswered):
+        storage.current()
+    assert "PostgreSQL" in storage.checks_row()["fix"]

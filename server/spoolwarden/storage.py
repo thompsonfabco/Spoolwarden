@@ -420,6 +420,16 @@ def _identity(st: os.stat_result) -> tuple:
     return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+class Unanswered(Unreadable):
+    """The database does not answer: the saved list is not known, so no other list stands in for it."""
+
+
+def _no_answer() -> Unanswered:
+    why = "the database does not answer"
+    return Unanswered([Problem(None, "file", f"The storage locations cannot be read: {why}.",
+                               "Check that PostgreSQL is running, then try again.")], why)
+
+
 def _cannot_read(f: Path, why: str) -> Unreadable:
     return Unreadable([Problem(None, "file", f"The storage locations file cannot be read: {why}.",
                                f"Check the owner and mode of {f} (the Hub's user reads it), or restore it from a "
@@ -451,7 +461,7 @@ def load() -> Storage | None:
             with moved_store.reading() as tx:
                 row = _records().get(tx, True)
         except OSError:
-            raise _cannot_read(_file(), "the database does not answer") from None
+            raise _no_answer() from None
         return from_xml(row["document"]["xml"]) if row else None
     f = _file()
     datastore_mode.guard_store("I08", f, backend="file")
@@ -490,6 +500,8 @@ def _state_for_write() -> tuple[Storage | None, bool]:
     """(the list on disk, whether the file is there but unreadable)."""
     try:
         return load(), False
+    except Unanswered:
+        raise
     except Unreadable:
         return None, True
 
@@ -798,7 +810,13 @@ def _write(st: Storage, keep_unreadable: bool = False) -> None:
             x.id = st.new_id()
     if moved_store.in_database("I08"):      # the same XML the file holds, so it is read and checked the same way
         with moved_store.transaction("I08") as tx:
-            _records().put(tx, {"singleton": True, "document": {"xml": to_xml(st)}})
+            row = _records().get(tx, True)
+            old = row["document"] if row else {}
+            document = {"xml": to_xml(st)}
+            kept = old.get("xml") if keep_unreadable else old.get("unreadable")     # the copy the file mode keeps
+            if kept:
+                document["unreadable"] = kept
+            _records().put(tx, {"singleton": True, "document": document})
         return
     f = _file()
     datastore_mode.guard_store("I08", f, backend="file")
@@ -870,6 +888,8 @@ def current() -> Storage:
     The migration is deterministic, so ids and names are the same the file will get."""
     try:
         st = load()
+    except Unanswered:
+        raise     # a database outage must not put the old settings' places in force
     except Unreadable as e:
         _log_once(logging.ERROR, f"{READ_FAILED.format(reason=e.reason)} Using the list from the old settings.")
         st = None
@@ -892,7 +912,7 @@ def checks_row(hub_running: bool = False) -> dict | None:
                 "fix": fields["action"]}
     except Unreadable as e:
         return {"group": "Hub", "state": "Needs a look", "text": READ_FAILED.format(reason=e.reason),
-                "fix": FIX_NOT_READ.format(file=f)}
+                "fix": e.problems[0].fix if isinstance(e, Unanswered) else FIX_NOT_READ.format(file=f)}
     reason = _save_failed or (f"{f.name} is not in {f.parent}" if hub_running else None)
     if reason:
         return {"group": "Hub", "state": "Needs a look", "text": SAVE_FAILED.format(reason=reason),
