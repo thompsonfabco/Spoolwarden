@@ -359,7 +359,7 @@ COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 404
 # +2: a stored configuration key kept in the bootstrap files (config.py) and an import of the adapter module (inventory/save_intent.py)
 # +1: T06-1's inventory import reads the stored attempt error "spoolman_failed" of the old store format
-COUNT | N7 | server/spoolwarden/ | 502
+COUNT | N7 | server/spoolwarden/ | 508
 COUNT | N7 | server/spoolwarden/api/ | 19
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
