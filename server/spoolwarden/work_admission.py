@@ -19,6 +19,9 @@ DIRECT_TIMEOUT = 4.0  # Seconds one direct Moonraker job-state query may take.
 _SOURCE = {}  # Actual printer job-state field receipts for this running Hub.
 _SOURCE_LOCK = threading.Lock()  # Protect source receipt samples across printer listener threads.
 _BARRIERS = forms.Records("ops.command_barrier", ("printer_ref",))  # last command of each printer
+_REQUEST = forms.Records("ops.printer_maintenance_request", ("singleton",))  # one row: when states were asked for
+_PUBLICATION = forms.Records("ops.printer_maintenance_publication", ("singleton",))  # one row: when states were sampled
+_STATUS = forms.Records("ops.printer_maintenance_status", ("printer_id",))  # one row for each sampled printer
 
 
 class WorkBusy(RuntimeError):
@@ -169,13 +172,46 @@ def request_path():
 
 
 def _guard_status(path):
-    datastore_mode.guard_store("O29", path)
+    if not moved_store.in_database("O29"):
+        datastore_mode.guard_store("O29", path)
     return path
+
+
+def _read_request():
+    if not moved_store.in_database("O29"):
+        return operational_state.read(_guard_status(request_path()), 0)
+    with moved_store.read() as tx:
+        row = _REQUEST.get(tx, True)
+    return 0 if row is None else row["requested_at"]
+
+
+def _write_request(when):
+    if not moved_store.in_database("O29"):
+        operational_state.write(_guard_status(request_path()), when)
+        return
+    with moved_store.write() as tx:
+        _REQUEST.put(tx, {"singleton": True, "requested_at": when})
+
+
+def _read_status():
+    """The published printer states, as the file holds them."""
+    if not moved_store.in_database("O29"):
+        return operational_state.read(_guard_status(_live_path()), {})
+    with moved_store.read() as tx:
+        # The publication first: rows read after it are never older than it.
+        publication = _PUBLICATION.get(tx, True)
+        rows = _STATUS.rows(tx)
+    if publication is None:
+        return {}
+    state = {key: publication[key] for key in ("sampled", "sampled_mark") if publication[key] is not None}
+    state["printers"] = {row["printer_id"]: {key: value for key, value in row.items()
+                                             if key != "printer_id" and value is not None} for row in rows}
+    return state
 
 
 def request_time():
     try:
-        when = operational_state.read(_guard_status(request_path()), 0)
+        when = _read_request()
         return when if type(when) in (int, float) and 0 <= time.time()-when <= 20 else 0
     except (ValueError, OSError):
         return 0
@@ -188,12 +224,12 @@ def refresh(printers):
         raise WorkBusy("The configured printer provider has no verified live job-state source")
     started = time.time()
     _guard_status(_live_path())
-    operational_state.write(_guard_status(request_path()), started)
+    _write_request(started)
     begun = time.monotonic()
     until = begun + 18
     asked = False
     while time.monotonic() < until:
-        state = operational_state.read(_guard_status(_live_path()), {})
+        state = _read_status()
         rows = state.get("printers", {})
         if state.get("sampled", 0) >= started and all(rows.get(pid, {}).get("observed", 0) >= started
                                                       for pid, p in printers.items() if p.configured):
@@ -212,7 +248,7 @@ def _ask_klipper(printers, started):
     and publish the receipts the way the watcher would. A printer that does not answer is left unconfirmed
     as a state-less receipt, which `check_idle` refuses."""
     from .bridge.klipper.moonraker import Moonraker, MoonrakerError
-    rows = dict(operational_state.read(_guard_status(_live_path()), {}).get("printers", {}))
+    rows = dict(_read_status().get("printers", {}))
     for pid, p in printers.items():
         if not p.configured or p.family != "klipper" or rows.get(pid, {}).get("observed", 0) >= started:
             continue
@@ -232,9 +268,19 @@ def _live_path():
 
 
 def publish(rows, wall):
-    if not demo.is_on():
+    if demo.is_on():
+        return
+    if not moved_store.in_database("O29"):
         operational_state.write(_guard_status(_live_path()), {"sampled": wall, "sampled_mark": elapsed.seconds(),
                                                               "printers": rows})
+        return
+    with moved_store.write() as tx:
+        # The publication first: its row lock makes a second publisher wait, then replace this whole set.
+        _PUBLICATION.put(tx, {"singleton": True, "sampled": wall, "sampled_mark": elapsed.seconds()})
+        _STATUS.delete(tx, {})
+        for pid, row in rows.items():
+            _STATUS.add(tx, {"printer_id": pid, **{key: row.get(key)
+                                                   for key in ("family", "state", "online", "observed", "mark")}})
 
 
 def _is_time(value):
@@ -271,7 +317,7 @@ def check_idle(printers, *, now=None):
         return
     now = time.time() if now is None else now
     mark = elapsed.seconds()
-    state = operational_state.read(_guard_status(_live_path()), {})
+    state = _read_status()
     if not _fresh(now, mark, state.get("sampled", 0), state.get("sampled_mark"), 15):
         raise WorkBusy("Fresh printer connection status is unavailable")
     rows = state.get("printers", {})
