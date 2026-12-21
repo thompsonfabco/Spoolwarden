@@ -212,12 +212,16 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path) -> None:
 
 
 def _unchanged_by_others(entries: list[dict[str, str]]) -> None:
-    """Every file already begun holds what it held before or what the archive holds: anything else is not discarded."""
+    """Every file already begun holds what it held before or what the archive holds, or was moved aside: anything else
+    is not discarded."""
     for entry in entries:
         if entry["prior"] not in ("absent", "present"):
             continue
         with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
-            if _current(dir_fd, path) not in (entry["sha256"], entry.get("prior_sha256")):
+            found = _current(dir_fd, path)
+            if found is None and entry["prior"] == "present":
+                continue        # moved aside, as the refusal below asks
+            if found not in (entry["sha256"], entry.get("prior_sha256")):
                 raise Refused("foreign", f"{path} was changed during the restore, so no file is written: move it "
                               "aside, then run this again")
 
@@ -275,7 +279,7 @@ def undo(journal: Journal) -> None:
             for number, entry in enumerate(entries):
                 if entry["prior"] not in ("absent", "present"):
                     continue
-                with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
+                with _beside(entry["root"], entry["path"], make=entry["prior"] == "present") as (dir_fd, path):
                     if dir_fd is None or _current(dir_fd, path) == entry.get("prior_sha256"):
                         continue
                     if entry["prior"] == "absent":

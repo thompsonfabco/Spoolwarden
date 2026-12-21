@@ -111,6 +111,21 @@ def test_apply_does_nothing_once_the_re_bind_began(host):
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"the Hub's own since" and host.own.exists()
 
 
+@pytest.mark.parametrize("step, content", [("apply", b"new"), ("undo", b"old")])
+def test_a_changed_file_moved_aside_lets_the_restore_go_on(host, step, content):
+    live = host.roots[ETC] / "config.xml"
+    live.write_bytes(b"old")
+    _archive(host, {(ETC, "config.xml"): b"new"})
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    live.write_bytes(b"other")
+    with pytest.raises(restore_journal.Refused):
+        getattr(restore_files, step)(_journal())
+    live.rename(host.tmp / "aside")
+    getattr(restore_files, step)(_journal())
+    assert live.read_bytes() == content
+
+
 def test_seals_locks_and_host_files_are_never_written(host):
     seal = host.roots[STATE] / ("events" + dm.SEAL_SUFFIX)
     seal.write_text("this run\n")
