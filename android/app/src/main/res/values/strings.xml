@@ -6034,7 +6034,7 @@
     <!-- 1=printer -->
     <string name="event_title_usage_reported">Filament use reported by %1$s</string>
     <!-- 1=grams 2=spool -->
-    <string name="event_text_usage_reported">%1$s g from spool %2$s; Moonraker\'s report, counted with its job.</string>
+    <string name="event_text_usage_reported">%1$s g from spool %2$s; a report without a usage entry of its own.</string>
     <string name="event_title_record_changed">Intake record changed</string>
     <!-- 1=what -->
     <string name="event_text_record_changed">Record %1$s.</string>
@@ -8285,6 +8285,7 @@
     <!-- 1=count -->
     <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
     <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
+    <!-- 1=count -->
     <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
     <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>

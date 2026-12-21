@@ -329,13 +329,20 @@ def after_use(cursor, claim, before: float | None, answer) -> None:
     request (`debited` has linked it already). A printer's report on the 7912 listener (producer `moonraker:<address>`,
     stock Moonraker or a read-write client) is one debit of a job whose entry the Hub's job log records: it keeps its
     receipt and gets the audit fact `usage.reported`, named by the Hub's printer id where the Hub knows the address,
-    and no ledger row and no `usage.recorded` (one job, one counted entry). A use of another producer is left as it is:
-    the ledger has no source kind for it."""
-    if not claim.producer.startswith("moonraker:") or not isinstance(answer, dict):
+    and no ledger row and no `usage.recorded` (one job, one counted entry). A use of any other producer without a
+    ledger row keeps the same two, named by its producer: the ledger has no source kind for it (D474.2)."""
+    if not isinstance(answer, dict):
         return
     from .hub_state import printer_at
 
-    address = claim.producer[len("moonraker:"):]
+    printed = claim.producer.startswith("moonraker:")      # a printer's report on the 7912 listener
+    if not printed:
+        cursor.execute("SELECT ledger_entry_id FROM inventory.receipt WHERE installation = %s AND producer = %s"
+                       " AND operation_id = %s", (claim.installation, claim.producer, claim.operation_id))
+        row = cursor.fetchone()
+        if row is not None and row[0]:      # its ledger row has its own audit fact
+            return
+    address = claim.producer[len("moonraker:"):] if printed else claim.producer
     after = answer.get("used_weight")
     grams = round(after - before, 4) if type(after) in (int, float) and before is not None else None
     printer = printer_at(cursor, address) or address
