@@ -1,7 +1,7 @@
 /* Settings (S2.19): the sub-navigation beside the groups; tablet chips; on a phone the list of groups, then one group */
 .settings { display: grid; grid-template-columns: calc(var(--s7) * 4 + var(--s1) * 2) minmax(0, 1fr); gap: var(--s4) var(--s5); align-items: start; }
 .settings__main, .settings__groups { display: grid; gap: var(--s4); min-width: 0; }
-.settings__group { scroll-margin-top: calc(var(--top) + var(--s5)); min-width: 0; }
+.settings__group { scroll-margin-top: calc(var(--bar, var(--top)) + var(--s5)); min-width: 0; }
 .settings .subnav__list { margin: 0; padding: 0; }
 .settings__list, .settings__back { display: none; }
 .settings__list { list-style: none; margin: 0; padding: 0; }

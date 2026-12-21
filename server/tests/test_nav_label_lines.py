@@ -311,3 +311,49 @@ export default async function run(page) {
 def test_changing_the_look_raises_no_resize_observer_notice(hub, tmp_path):  # noqa: F811
     log = drive(hub, OBSERVER_STEPS, {"looks": LOOKS * 2, "widths": [601, 1024]}, tmp_path)
     assert log == [{"errors": []}], log
+
+
+# Browser driver steps: in every look, tablet width and text size, scroll a long page and log how far the top bar covers the navigation
+COVERED_STEPS = r"""
+export default async function run(page) {
+  const { looks, widths, sizes } = JSON.parse(page.arg);
+  await page.waitFor("document.querySelectorAll('.shell > .nav .nav__item').length > 3", "the navigation");
+  await page.settled();
+  for (const look of looks) for (const width of widths) for (const size of sizes) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.eval(`SW.setLook("${look}"); document.documentElement.style.fontSize = "${size}%"; true`);
+    const seen = await page.eval(`(async () => {
+      const frame = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      document.querySelector(".shell__main").style.minHeight = "4000px";
+      scrollTo(0, 0);
+      await new Promise((ok) => setTimeout(ok, 200));
+      scrollTo(0, 900);
+      await frame();
+      const nav = document.querySelector(".shell > .nav"), bar = document.querySelector(".topbar").getBoundingClientRect();
+      return { sticky: getComputedStyle(nav).position === "sticky", scrolled: scrollY, bar: bar.height,
+        covered: bar.bottom - nav.getBoundingClientRect().top };
+    })()`);
+    page.log({ look, width, size, ...seen });
+  }
+}
+"""
+COVERED_WIDTHS = [601, 700, 768, 1024]  # tablet widths, where the top bar can wrap
+COVERED_SIZES = [100, 150, 200]  # text size in percent of the browser's default
+
+
+def check_covered(url, tmp_path):
+    views = drive(url, COVERED_STEPS, {"looks": LOOKS, "widths": COVERED_WIDTHS, "sizes": COVERED_SIZES}, tmp_path)
+    assert len(views) == len(LOOKS) * len(COVERED_WIDTHS) * len(COVERED_SIZES), len(views)
+    assert all(v["sticky"] and v["scrolled"] > 100 for v in views), [v for v in views if not (v["sticky"] and v["scrolled"] > 100)][:8]
+    covered = [(v["look"], v["width"], v["size"], v["bar"], v["covered"]) for v in views if v["covered"] > 0.5]
+    assert not covered, f"the top bar covers the navigation in {len(covered)} of {len(views)} views: {covered[:12]}"
+
+
+@pytest.mark.browser_audit
+def test_hub_top_bar_covers_no_navigation(hub, tmp_path):  # noqa: F811
+    check_covered(hub, tmp_path)
+
+
+@pytest.mark.browser_audit
+def test_web_top_bar_covers_no_navigation(web, tmp_path):
+    check_covered(web, tmp_path)

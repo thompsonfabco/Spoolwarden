@@ -145,6 +145,11 @@ function keepNavFocusVisible(nav, topbar) {
 // ----- the shell (2.1 to 2.5): shell({hub, home, titleOf(section), onSection(section)}) -----
 export function shell(o = {}) {
   const nav = $(".nav"), more = $(".nav__more", nav), frame = nav.parentElement, topbar = $(".topbar", frame);
+  // what sticks below the top bar starts at its real height: at large text the bar wraps and is taller than --top
+  if (topbar && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => requestAnimationFrame(() => doc.documentElement.style.setProperty("--bar", topbar.offsetHeight + "px")))
+      .observe(topbar, { box: "border-box" });
+  }
   let last = "", drawn = false, via = false, offSet = null;
   if (o.hub != null) conf.hub = o.hub;
   const section = () => location.hash.slice(1).split(/[/?]/)[0] || o.home || "";
