@@ -75,7 +75,7 @@ def test_every_source_ends_in_one_place_and_the_seals_stay(hub, sources, activat
     assert not freezer.run_file().exists()
     records = folder / archive.RECORDS
     assert (records / freezer.DUMP).exists() and (records / freezer.MANIFEST).exists()
-    assert _finish(hub, activated, tmp_path) == []      # nothing left to do
+    assert "complete" in _finish(hub, activated, tmp_path)[0]       # nothing left to do
 
 
 @posix_only
@@ -222,6 +222,77 @@ def test_a_check_that_fails_is_asked_again(hub, sources, activated, tmp_path):
     assert _finish(hub, activated, tmp_path, failing=look, sleep=lambda s: None) and not answers
 
 
+@posix_only
+def test_the_listener_is_brought_up_from_the_database_and_must_answer(hub, sources, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)     # on before the conversion
+    recovery.start(hub, accept=lambda report: True, work=tmp_path / "work", siem_targets=(), dump=_dump,
+                   run=units.run, is_active=units.active, proc_root=tmp_path / "none", activate=_activate)
+    units.calls.clear()
+
+    def silent():
+        raise RuntimeError("the listener does not answer")
+
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        _finish(hub, units, tmp_path, listener=silent, ready_seconds=0)
+    assert hostlayout.MOONRAKER_INVENTORY_UNIT in refused.value.message
+    assert ("start", hostlayout.MOONRAKER_INVENTORY_UNIT) not in units.calls      # never with the old setting
+    assert _finish(hub, units, tmp_path, listener=lambda: units.running.add(hostlayout.MOONRAKER_INVENTORY_UNIT))
+
+
+@posix_only
+def test_a_lost_run_file_is_made_good_from_the_archive_journal(hub, sources, activated, tmp_path):
+    run = freezer.load_run()
+    archive.record_run(run, tmp_path / "archive")
+    freezer.run_file().unlink()
+    _finish(hub, activated, tmp_path)
+    assert not any(path.exists() for path in sources) and hostlayout.HUB_UNIT in activated.running
+
+
+@posix_only
+def test_a_lost_run_file_without_a_journal_is_an_error(hub, sources, activated, tmp_path):
+    freezer.run_file().unlink()
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        _finish(hub, activated, tmp_path, work=tmp_path / "work")      # the snapshot is still there
+    assert refused.value.code == "run_lost" and "modules apply" in refused.value.message
+
+
+@posix_only
+def test_a_healthy_converted_hub_without_journal_or_snapshot_has_nothing_left(hub, sources, activated, tmp_path):
+    shutil.rmtree(freezer.load_run().source.state.parent)
+    freezer.run_file().unlink()
+    assert "complete" in _finish(hub, activated, tmp_path, work=tmp_path / "work")[0]
+
+
+@posix_only
+def test_the_archive_step_alone_runs_under_the_callers_lock_and_starts_nothing(hub, sources, activated, tmp_path):
+    with dm.transition_lock() as lock:
+        archive.archive_sources(lock, hub, run_units=activated.run, is_active=activated.active,
+                                archive=tmp_path / "archive")
+    assert not any(path.exists() for path in sources) and freezer.run_file().exists()
+    assert {verb for verb, _unit in activated.calls} == {"stop"}
+    assert _finish(hub, activated, tmp_path) and not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_conversion_takes_the_lock_its_caller_holds(hub, sources, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    with dm.transition_lock() as lock:
+        recovery.start(hub, accept=lambda report: True, work=tmp_path / "work", siem_targets=(), dump=_dump,
+                       run=units.run, is_active=units.active, proc_root=tmp_path / "none", activate=_activate,
+                       lock=lock)
+    assert dm.read_mode().mode == dm.ENTERPRISE_PG
+
+
+def test_abandon_removes_only_an_archive_folder_that_holds_nothing(tmp_path):
+    for name, files in (("unused", [archive.JOURNAL]), ("used", [archive.JOURNAL, archive.FILES])):
+        (tmp_path / name).mkdir()
+        for file in files:
+            (tmp_path / name / file).write_text("<archive/>")
+        archive.forget(name, tmp_path)
+    archive.forget("never-made", tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["used"]
+
+
 def test_the_archive_lies_outside_every_seal_root_and_backup_root():
     from spoolwarden import config
 
@@ -318,10 +389,15 @@ def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
 
 
 def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():
+    from spoolwarden import config
     from spoolwarden.apply import plan as apply_plan
 
     assert apply_plan._unit_files(hostlayout.ARCHIVE_EXPIRE_TIMER) == [
         hostlayout.ARCHIVE_EXPIRE_TIMER, hostlayout.ARCHIVE_EXPIRE_UNIT]
     units = Path(__file__).resolve().parents[2] / "install" / "systemd"
     service = (units / hostlayout.ARCHIVE_EXPIRE_UNIT).read_text(encoding="utf-8")
-    assert f"-m {archive.__name__}\n" in service and f"ReadWritePaths=-{archive.ARCHIVE.as_posix()}\n" in service
+    acts = [(a.kind, a.arg) for a in apply_plan.plan(config.load())]
+    for step in (("install_unit", hostlayout.ARCHIVE_EXPIRE_UNIT), ("install_unit", hostlayout.ARCHIVE_EXPIRE_TIMER),
+                 ("enable", hostlayout.ARCHIVE_EXPIRE_TIMER)):
+        assert step in acts, step
+    assert f"-I -m {archive.__name__}\n" in service and f"ReadWritePaths=-{archive.ARCHIVE.as_posix()}\n" in service

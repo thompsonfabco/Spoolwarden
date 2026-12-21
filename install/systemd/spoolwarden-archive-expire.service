@@ -3,7 +3,7 @@ Description=Spoolwarden: remove the files of a database conversion once their re
 
 [Service]
 Type=oneshot
-ExecStart=/opt/filament-kit/venv/bin/python -m spoolwarden.enterprise.store.activation_archive
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.enterprise.store.activation_archive
 Nice=10
 IOSchedulingClass=idle
 # Root, and writes only the archive.

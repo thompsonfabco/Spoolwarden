@@ -425,6 +425,9 @@ def abandon(live: core.Source | None = None, *, probe=None,
             if hasattr(os, "sync"):
                 os.sync()       # what was restored or moved is on the disk before the record and the copies go
         conversion_seals.remove(conversion.cutover_id, live)
+        from . import activation_archive
+
+        activation_archive.forget(conversion.cutover_id)     # made before a commit that did not happen
         if frozen:
             dm.leave_migrating(lock, abandoned=conversion.earlier)
         if identical:
