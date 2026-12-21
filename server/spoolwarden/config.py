@@ -299,7 +299,7 @@ def _refuse_missing_settings() -> None:
     from . import datastore_mode
     raise datastore_mode.DatastoreRefused(
         "recovery_required", "the Hub's settings are not in its database", mode=datastore_mode.ENTERPRISE_PG,
-        action="The Hub's settings are not in its database. Restore the database from a backup, or import the settings.")
+        action="The Hub's settings are not in its database. Restore the database from a backup.")
 
 
 def load_raw() -> dict:
