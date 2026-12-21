@@ -85,3 +85,13 @@ def test_an_outage_is_not_no_orca_printers(moved_unreachable):
     from spoolwarden.profiles import builds
     with pytest.raises(moved_store.Unreachable):
         builds._orca_config()
+
+
+def test_the_old_slot_token_is_found_in_the_database(moved_pg, monkeypatch, tmp_path):
+    from spoolwarden import web_access
+    revoked = []  # the paths whose grant was taken back
+    monkeypatch.setattr(web_access.acl, "revoke", lambda path, uids: revoked.append(path))
+    token = tmp_path / "token"
+    config.save({"slot_service": {"token_file": str(token)}})
+    web_access._revoke_old_slot_token(1234)
+    assert revoked == [token]
