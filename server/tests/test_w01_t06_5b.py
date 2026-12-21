@@ -18,6 +18,7 @@ from spoolwarden import datastore_mode as dm, inventory_database
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.enterprise.store import conversion_validate as cv
+from spoolwarden.enterprise.store import import_registry
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory import import_look, import_rows
 
@@ -350,7 +351,7 @@ def test_a_true_import_of_a_filled_hub_answers_the_same_to_every_question(split_
     _every_compared_store(split_enterprise)
     paths = config.paths()
     source = core.Source(paths.etc, paths.state, paths.web, split_enterprise.inventory, paths.backups)
-    _imported(connection, source, import_rows.ADAPTERS)
+    _imported(connection, source, import_registry.ADAPTERS)    # every store, as the conversion imports them
     asked, ask = {}, import_look._ask
 
     def counted(question, side, mode):
