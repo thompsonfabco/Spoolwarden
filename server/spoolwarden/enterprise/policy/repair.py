@@ -6,7 +6,7 @@ defaults with the admin IP allow-list on. The allow-list is never left off by th
 the list from `--allow-list`, else from the last known network policy (`network-lkg.xml`), and without either the
 repair stops with nothing changed. The toggles of the damaged row (typed columns, which a damaged document text does
 not touch, and which the database enforces meanwhile) stay in force on both paths: a restored version keeps its
-settings except the toggles, so a repair never turns sign-in off or on by itself (ruling D430).
+settings except the toggles, so a repair never turns sign-in off or on by itself.
 """
 from __future__ import annotations
 
