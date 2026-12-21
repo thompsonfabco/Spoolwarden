@@ -285,6 +285,7 @@ test_t04_7_library.py
 test_t06_1_delivery.py
 test_t06_1_devices.py
 test_t06_1_events.py
+test_t06_1_intake.py
 test_t06_1_payload.py
 test_t06_1_state.py
 test_w00_drain_authority.py
@@ -321,5 +322,8 @@ test_t04_6_c.py
 test_w01_t04_8b_1.py
 test_w01_t04_8b_3.py
 test_w01_t04_8b_2.py
+test_w01_t04_8b_rework.py
 test_w01_t04_3_wiring.py
 test_w01_t04_3.py
+test_t04_6_r2.py
+test_w01_t04_3_review.py

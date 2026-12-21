@@ -385,8 +385,7 @@ COUNT | N5 | server/tests/ | 47
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
-# +1: an import of the adapter module (test_w01_t04_8b_3.py)
-COUNT | N7 | server/tests/ | 1967
+COUNT | N7 | server/tests/ | 1966
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0

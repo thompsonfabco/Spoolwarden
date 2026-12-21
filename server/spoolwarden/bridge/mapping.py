@@ -73,7 +73,7 @@ STOPPED = "mapping was stopped (the server or command is stopping); the slots we
 SHUTDOWN_WAIT = 60.0      # seconds the service waits at shutdown for a stopped job's restore
 ABORT_PENDING_TTL = 5.0   # seconds a stop that found no job stays pending for a job about to register
 RECOVER_WAIT = 60.0       # seconds the service waits at start for a printer with a pending snapshot to connect
-RECOVER_RETRY = 5.0       # seconds between tries while the database is away at start
+RECOVER_RETRY = 5.0       # seconds between tries of the start-up check after a database error
 # What the map view's `outcome` and `reason` can be. Each client keeps its own words for them; OUTCOME_TEXT and
 # NEXT_STEP are the CLI's and the web app's. A client that meets a value it does not know falls back to the flags.
 OUTCOMES = ("none", "running", "confirmed", "partial", "not_confirmed", "failed", "stale", "suspect")
@@ -707,10 +707,10 @@ class Mapper:
     def recover_pending(self, wait: float = RECOVER_WAIT) -> None:
         """Service start: for each printer with a pending slot snapshot (a job was killed), restore the slots from
         it once the printer is connected and idle (on a thread each; logged). Otherwise the next job does it.
-        While the database does not answer, the check is tried again (on a thread) until it has run once."""
+        After any database error the check is tried again (on a thread) until it has run once."""
         try:
             self._recover_pending_once(wait)
-        except moved_store.Unreachable as exc:
+        except moved_store.StoreError as exc:
             log.warning("mapping: pending slot snapshots not checked yet, trying again: %s", exc)
             self._recover_thread(self._recover_later, (wait,), "mapping-recover-check")
 
@@ -725,18 +725,29 @@ class Mapper:
             try:
                 self._recover_pending_once(wait)
                 return
-            except moved_store.Unreachable:
+            except moved_store.StoreError:
                 continue
             except datastore_mode.DatastoreRefused as exc:
                 log.warning("mapping: pending slot snapshots not checked: %s; %s", exc, exc.action)
                 return
 
     def _recover_pending_once(self, wait: float) -> None:
-        """One check for pending slot snapshots; `Unreachable` when the database does not answer."""
+        """One check for pending slot snapshots; `moved_store.StoreError` when the database fails it."""
         for serial in snapshot.pending_serials():
             self._recover_thread(self._recover, (serial, wait), f"mapping-recover-{serial}")
 
     def _recover(self, serial: str, wait: float) -> None:
+        """Restore one printer's pending snapshot, again after a database error until it has run once."""
+        while True:
+            try:
+                return self._recover_once(serial, wait)
+            except moved_store.StoreError as exc:
+                log.warning("mapping on %s: snapshot recovery failed in the database, trying again: %s",
+                            registry.log_label(serial), exc)
+            if self._closing.wait(RECOVER_RETRY):
+                return
+
+    def _recover_once(self, serial: str, wait: float) -> None:
         deadline = time.monotonic() + wait
         while not self._closing.is_set():
             if self._m.state(serial) in slottest.ONLINE and \
@@ -773,6 +784,8 @@ class Mapper:
         except datastore_mode.DatastoreRefused as exc:
             log.warning("mapping on %s: snapshot recovery paused: %s %s",
                         registry.log_label(serial), exc.reason, exc.action)
+        except moved_store.StoreError:
+            raise      # `_recover` tries again
         except Exception:
             log.exception("mapping on %s: restore from the slot snapshot failed", registry.log_label(serial))
         finally:

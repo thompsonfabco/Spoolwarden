@@ -9,9 +9,9 @@ from spoolwarden.enterprise.store import import_registry as registry
 from spoolwarden.import_adapters import core
 
 
-def test_the_census_has_the_104_stores_that_move():
+def test_the_census_has_the_105_stores_that_move():
     codes = registry.census()
-    assert len(codes) == len(set(codes)) == 104
+    assert len(codes) == len(set(codes)) == 105
 
 
 def test_every_store_is_accounted_for_exactly_once():
@@ -58,3 +58,26 @@ def test_neither_the_result_nor_a_refusal_shows_a_stored_value():
     assert [r.place for r in result.refused] == ["t.a row 2"]
     shown = repr(result) + "".join(result.lines)
     assert "s3cr3t-value" not in shown and "host.example" not in repr(result.refused)
+
+
+def test_every_place_of_the_inventory_identity_is_mapped():
+    import hashlib
+    digest = hashlib.sha256(b"old").hexdigest()
+    row = core.Row("t.a", ("s", "old"), {"authority": "old", "hash": digest, "document": {"authority": "old", "n": 1}},
+                   (("key.1", "id"), ("authority", "id"), ("hash", "sha256"), ("document.authority", "id")))
+    got = core.remap(row, "old", "new")
+    assert got.key == ("s", "new") and got.values == {
+        "authority": "new", "hash": hashlib.sha256(b"new").hexdigest(), "document": {"authority": "new", "n": 1}}
+    assert row.values["document"]["authority"] == "old" and core.remap(row, "other", "new") == row
+
+
+def test_a_source_written_during_a_run_stops_it(tmp_path):
+    source = core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory")
+    source.state.mkdir()
+
+    def writes(_source):
+        (source.state / "late").write_text("x")
+        yield core.Row("t.a", (1,), {"id": 1})
+
+    with pytest.raises(core.SourceChanged):
+        core.run(core.Adapter(("Z99",), 1, ("t.a",), writes), source)

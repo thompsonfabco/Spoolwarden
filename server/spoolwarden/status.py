@@ -254,18 +254,23 @@ def _hardware_rows() -> Iterator[Row]:
 
 
 def rename_rows() -> Iterator[Row]:
-    """A location or printer rename that stopped half-way, with the button that gives it up. Nothing when there is none."""
+    """A location or printer rename that stopped half-way, with the button that gives it up. Nothing when there is none,
+    and no button while the inventory is being changed."""
     from . import rename_discard
     try:
         found = rename_discard.unfinished()
+        busy = bool(found) and rename_discard.running()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "hub.renames", "Hub")
+        return
     except Exception as e:  # noqa: BLE001 - the check says it could not look
         yield Row(FAIL, f"unfinished renames could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.renames")
         return
-    for item in found:
+    for item in [] if busy else found:
         yield Row(FAIL, catalogue_text("check_rename_unfinished", "Unfinished {what}", what=item.text),
                   catalogue_text("check_rename_unfinished_fix", "run the rename again to finish it, or discard it: the spools stay where they are"),
-                  action=f"rename_discard:{item.kind}", group="Hub", key=f"hub.rename.{item.kind}")
-        for number, line in enumerate(item.left[:20]):
+                  action=f"rename_discard:{item.kind}:{item.token}", group="Hub", key=f"hub.rename.{item.kind}")
+        for number, line in enumerate((*item.left, *item.moved)[:20]):
             yield Row(DETAIL, line, group="Hub", key=f"hub.rename.{item.kind}.{number}")
 
 
@@ -639,10 +644,10 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
                       key="label-reader.reads-today")
         yield from save_rows()
+    yield from rename_rows()
     if "printers" in on:
         yield from hardware_rows()
         yield from settlement_rows()
-        yield from rename_rows()
     if "presets" in on:
         yield from profile_rows()
     elif "library" in on:

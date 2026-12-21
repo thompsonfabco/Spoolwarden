@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from spoolwarden import inventory_database, inventory_meta, inventory_migration
-from spoolwarden.bridge import usage
+from spoolwarden.bridge import settlement, usage
 from spoolwarden.bridge.klipper import usage as klipper_usage
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory import import_rows, observations
@@ -291,3 +291,43 @@ def test_why_an_entry_is_open_and_its_earlier_reports_are_kept():
     assert values["why"] == "repeated" and values["earlier"] == ["a1", "a2"]
     assert import_rows._usage_values("bambu", "p1", "e1", {})["earlier"] is None
     assert import_rows._usage_values("bambu", "p1", "e1", {"earlier": "a1"}) is None
+
+
+def test_klipper_values_are_read_as_the_program_reads_them(source):
+    folder = source.state / "printers" / "voron"
+    folder.mkdir(parents=True)
+    ended = datetime(2026, 4, 2, 12, tzinfo=timezone.utc).timestamp()
+    (folder / "usage.xml").write_text(
+        f'<usage version="1"><entry id="k-000001" status="cancelled" outcome="odd" ended="{ended}" grams="many" '
+        f'filament-mm="nan" spool-id="x" /></usage>', encoding="utf-8")
+    result = _run("I22", source)
+    (row,) = result.rows
+    assert not result.refused and row.values["outcome"] == "cancelled"
+    assert (row.values["grams"], row.values["filament_mm"], row.values["spool_id"]) == (None, None, None)
+
+
+def test_left_out_usage_files_and_folders_are_reported(source):
+    folder = source.state / "printers" / SERIAL / "usage"
+    folder.mkdir(parents=True)
+    (source.state / "printers" / "not a printer").mkdir()
+    (folder / "2026-03.xml").write_bytes(
+        statexml.dumps(usage.TAG, {"entries": [_entry(BOOKED, print_id=PRINT)], "undone": []}))
+    (folder / f"settle-{PRINT}.json").write_text(json.dumps(
+        {"v": 1, "print_id": PRINT, "at": "2026-03-04T10:00:00Z", "job": "cube", "outcome": "finished"}),
+        encoding="utf-8")
+    (folder / f"settle-{PRINT}.json.ab12.tmp").write_bytes(b"{")
+    result = _run("I22", source)
+    assert [row.key[1] for row in result.rows] == [BOOKED]
+    assert sorted((r.code, r.place) for r in result.refused) == [
+        ("I22", "printers/not a printer"), ("I27", f"printers/{SERIAL}/usage/settle-{PRINT}.json"),
+        ("I27", f"printers/{SERIAL}/usage/settle-{PRINT}.json.ab12.tmp")]
+
+
+@pytest.mark.parametrize("error", [settlement.BACKEND_REFUSED, "spool_changed", "migrating"])
+def test_a_refused_deduction_stays_refused(source, error):
+    folder = source.state / "printers" / SERIAL / "usage"
+    folder.mkdir(parents=True)
+    (folder / "2026-03.xml").write_bytes(
+        statexml.dumps(usage.TAG, {"entries": [_entry(BOOKED, error=error)], "undone": []}))
+    (row,) = _run("I22", source).rows
+    assert (row.values["state"], row.values["error"], row.values["event_published"]) == ("refused", error, False)

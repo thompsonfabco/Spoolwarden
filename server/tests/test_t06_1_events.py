@@ -194,3 +194,26 @@ def test_absent_sources_yield_nothing(source):
     for adapter in events.ADAPTERS:
         result = core.run(adapter, source)
         assert not result.rows and not result.refused, adapter.codes
+
+
+def test_long_party_texts_are_shortened_and_the_chain_stays(source):
+    store = EventStore(source.state / "events")
+    store.write("auth.denied", {"type": "printer", "id": "i" * 1001, "name": "n" * 1001}, "hub", now=WHEN)
+    store.write("auth.denied", "hub", "hub", now=WHEN)
+    result = _run("O01", source)
+    first, second = _rows(result, "audit.event")
+    assert not result.refused and second["prev_hash"] == first["hash"]
+    assert first["subject_id"] == "i" * 997 + "..." and first["subject_name"] == "n" * 997 + "..."
+
+
+def test_a_chain_start_without_a_high_water_mark_is_reported(source):
+    store = EventStore(source.state / "events")
+    for day in (WHEN, WHEN.replace(month=4)):
+        store.write("auth.denied", "hub", "hub", now=day)
+    (source.state / "events" / "2026-03.xml").unlink()
+    (source.state / "events" / "high-water").unlink(missing_ok=True)
+    result = _run("O02", source)
+    assert [(item.code, item.place) for item in result.refused] == [("O02", "events id 2")]
+    assert _rows(result, "audit.chain_head")[0]["pruned_below"] == 0
+    (source.state / "events" / "high-water").write_bytes(b"1\n")
+    assert not _run("O02", source).refused

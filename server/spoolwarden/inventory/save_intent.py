@@ -11,8 +11,8 @@ from .. import datastore_mode, demo, event_sink, intake_history, save_identity, 
 from ..inventory_client import InventoryError
 from ..inventory_identity import client_authority
 from . import mutations, save_records as records, save_replay
+from .mutations import _LOCK, AddFailed, AddResult, TagConflict, TagReserved, _record_lines
 from .provider import inventory_provider
-from .spoolman_client import _LOCK, AddFailed, AddResult, TagConflict, TagReserved, _record_lines
 
 log = logging.getLogger(__name__)  # this module's logger
 
@@ -63,7 +63,9 @@ def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, s
 def _find(sm, scope: str, save_id: str) -> dict | None:
     """The recorded save; an inventory that does not answer is never "no save"."""
     try:
-        return inventory_provider(sm).save_intent(producer=scope, save_id=save_id)
+        inventory = inventory_provider(sm)
+        return (inventory.save_intent(producer=scope, save_id=save_id)     # else one finished before the conversion
+                or inventory.save_intent(producer=records.IMPORTED, save_id=records.key_of(scope, save_id)))
     except InventoryError as e:
         raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
 

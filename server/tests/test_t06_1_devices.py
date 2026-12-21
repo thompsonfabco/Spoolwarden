@@ -231,3 +231,12 @@ def test_a_damaged_file_is_refused(source, code, name):
     path.write_bytes(b"<damaged")
     result = _run(code, source)
     assert result.rows == [] and [r.code for r in result.refused] == [code]
+
+
+def test_a_torn_xml_form_gives_way_to_the_good_json_form(source):
+    folder = source.state / "profiles"
+    folder.mkdir()
+    (folder / "lines.xml").write_bytes(b"<damaged")
+    (folder / "lines.json").write_text('{"version": 1, "lines": []}', encoding="utf-8")
+    result = _run("C01", source)
+    assert [(r.place, r.reason) for r in result.refused] == [("lines.xml", core.TORN)]

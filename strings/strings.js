@@ -3034,6 +3034,8 @@ window.SW_TEXT = Object.freeze({
   "tag_unlinked_text": "Link it to a sealed spool you are opening, or add the spool as new.",
   "tag_unlinked_title": "This tag is not linked to a spool yet",
   "cli_access_code_saved": "Saved the Access Code of {name}.",
+  "cli_database_unreachable": "database unreachable: what the Hub keeps in it was not read",
+  "cli_database_unreachable_fix": "start PostgreSQL, then run the command again",
   "cli_events_not_recorded": "the change was made, but {count} event log entries were not recorded: {reason}",
   "cli_events_not_recorded_fix": "check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing",
   "cli_events_reason_down": "the Hub is not running or does not answer",

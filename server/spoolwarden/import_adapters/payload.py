@@ -133,14 +133,29 @@ def _object(raw: bytes) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _state(path: Path, *, keep_version: bool = False) -> tuple[dict, Path] | None:
+class _Found(tuple):
+    """What `_state` found: (data, the file that holds it), and the damaged XML form passed over, or None."""
+    torn: Path | None = None        # to be reported
+
+
+def _state(path: Path, *, keep_version: bool = False) -> "_Found | None":
     """(data, the file that holds it) of the state file `path`, given by its JSON name; None when there is none.
 
     statexml.read's choice of form, without its writes: the XML form wins, unless the JSON form changed after the
-    program last wrote it, and a recorded JSON form that is gone means the file was deleted. A damaged XML form is
-    refused, not replaced by the older JSON form."""
+    program last wrote it, and a recorded JSON form that is gone means the file was deleted. A damaged XML form gives
+    way to a good JSON form, as in the program, and is marked `torn`; with no good form the file is refused."""
     xml = path.with_suffix(".xml")
-    raw = core.read_bytes(xml, _MAX_STATE)
+    torn = None
+    try:
+        raw = core.read_bytes(xml, _MAX_STATE)
+    except core.Unreadable:
+        raw, torn = None, xml
+    if raw is not None:
+        from ..profiles import statexml     # not at the top: it needs defusedxml
+        try:
+            statexml.loads(raw, statexml.tag_of(path))
+        except (statexml.StateXmlError, RecursionError):
+            raw, torn = None, xml
     data = None
     if raw is not None:
         from ..profiles import statexml     # not at the top: it needs defusedxml
@@ -162,12 +177,16 @@ def _state(path: Path, *, keep_version: bool = False) -> tuple[dict, Path] | Non
     else:
         old = core.read_bytes(path, _MAX_STATE)
         if old is None:
+            if torn:
+                raise core.Unreadable(_BAD_STATE)
             return None
         data = _object(old)
         source = path
     if data is None or not _storable(data):
         raise core.Unreadable(_BAD_STATE)
-    return data, source
+    found = _Found((data, source))
+    found.torn = torn
+    return found
 
 
 # ---------------------------------------------------------------- C02: live slicer files
@@ -215,6 +234,8 @@ def _read_live(source: core.Source) -> Iterator[core.Row | core.Refused]:
         yield core.Refused("C02", "live/meta", str(error))
         return
     if meta is not None:
+        if meta.torn:
+            yield core.Refused("C02", "live/meta.xml", core.TORN)
         yield core.Row("profiles.live_meta", (True,),
                        {"singleton": True, "body": meta[0], "updated_at": _time(meta[1])})
 
@@ -230,6 +251,9 @@ def _read_build(folder: Path, root: Path) -> Iterator[core.Row | core.Refused]:
     except core.Unreadable as error:
         reason = str(error)
     if reason is None:
+        for found in (manifest, slicer):
+            if found is not None and found.torn:
+                yield core.Refused("C04", _place(found.torn, root), core.TORN)
         trees = {} if slicer is None else {t: v for t, v in slicer[0].items()
                                            if t in _HELD_TREES and isinstance(v, dict)}
         yield core.Row("profiles.build", (stamp,), {
@@ -351,6 +375,8 @@ def _read_library(source: core.Source) -> Iterator[core.Row | core.Refused]:
             continue
         if found is None:
             continue
+        if found.torn:
+            yield core.Refused("C09", f"{name}.xml", core.TORN)
         body, path = found
         if pointer:
             version = body.get("dir")

@@ -8,13 +8,13 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
-from ...import_adapters import core, delivery, devices, events, payload, state
+from ...import_adapters import core, delivery, devices, events, intake, payload, state
 from ...inventory import import_rows
 
 REGISTRY_VERSION = 1        # raised when a store is added, removed or given another disposition
 
 CENSUS: dict[str, str] = {      # batch that moves the store -> its store codes
-    "T03": "I01 I02 I03 I05 I14 I15 I16 I22 I23 I24 I25 I26 I27 I28 S16",
+    "T03": "I01 I02 I03 I05 I14 I15 I16 I22 I23 I24 I25 I26 I27 I28 S16 I30",
     "T04-2": "I06 I08 I18 I19 M13 M14 M15 M19 M20 M21 O01 O02 O03 O04b M10 M11 E13a",
     "T04-4": "O06 O07 O08 O09 O10 O11 O12 O13 O14 O15 O23 O24 O25 O26 O27 O28 O29",
     "T04-5": "O16 O18 O19 O20 O21 O22 C34 O42",
@@ -26,19 +26,21 @@ CENSUS: dict[str, str] = {      # batch that moves the store -> its store codes
 NO_ROWS: dict[str, str] = {     # store -> why it has no adapter of its own
     "I05": "retired: the dataset identity comes from the cutover row and the selection",
     "I14": "staging pair of the old importer: nothing is kept from it",
+    "O43": "the key that only opens secrets, which the O42 adapter seals anew",
     "S16": "the same save receipt and spool effect as I01",
     "O18": "the web unit's event outbox stays its own file (T04-5); a repeated hand-over makes no second event",
     "O19": "the web unit's event outbox stays its own file (T04-5), as O18",
 }
 
 # Stores whose batch is not on the line yet; their adapters come with it. (C09 and M18 moved early with T04-7.)
-PENDING: tuple[str, ...] = tuple(CENSUS["T04-8"].split())
+PENDING: tuple[str, ...] = ()
 
-SHARED_TABLES = ("ops.sealed_secret",)      # one table, several stores: the row's `store` column tells them apart
+# one table, several stores: the row's `store` column, or its name in ops.hub_document, tells them apart
+SHARED_TABLES = ("ops.sealed_secret", "ops.hub_document")
 
 ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
     *import_rows.ADAPTERS, *events.ADAPTERS, *state.ADAPTERS, *delivery.ADAPTERS, *payload.ADAPTERS,
-    *devices.ADAPTERS)
+    *devices.ADAPTERS, *intake.ADAPTERS)
 
 
 class RegistryError(Exception):

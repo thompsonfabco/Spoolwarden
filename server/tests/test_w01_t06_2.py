@@ -76,9 +76,12 @@ def test_user_data_is_a_row_an_install_does_not_seed():
 
     source = None       # these adapters read nothing
     seeded = core.Row("s.control", (1,), {})
-    assert not cp.has_user_data(source, [adapter(seeded)])
-    assert cp.has_user_data(source, [adapter(seeded, core.Row("s.data", (1,), {}))])
-    assert cp.has_user_data(source, [adapter(core.Refused("X", "file 1", "damaged"))])
+    assert not cp.read_sources(source, [adapter(seeded)])[0]
+    assert cp.read_sources(source, [adapter(seeded, core.Row("s.data", (1,), {}))])[0]
+    found, stopping, listed = cp.read_sources(source, [adapter(core.Refused("X", "file 1", "damaged"))])
+    assert found and not stopping and listed == ("X file 1: damaged",)
+    stopping = cp.read_sources(source, [adapter(core.Refused("I01", "inventory.db", "damaged"))])[1]
+    assert [r.code for r in stopping] == ["record"]
 
 
 def test_the_source_size_leaves_out_the_backups(tmp_path):
@@ -165,16 +168,17 @@ def test_discarding_an_unreadable_printer_rename_keeps_a_copy(tmp_path, monkeypa
     from spoolwarden import rename_discard
 
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path))
-    (tmp_path / cp.PRINTER_RENAME).write_text("{not json", encoding="utf-8")
-    assert [(u.kind, u.text) for u in rename_discard.unfinished()] == [("printer", "printer rename that cannot be read")]
-    found, copy = rename_discard.discard()
-    assert [u.kind for u in found] == ["printer"] and not (tmp_path / cp.PRINTER_RENAME).exists()
+    (tmp_path / cp.PRINTER_RENAME).write_text("[]", encoding="utf-8")
+    (item,) = rename_discard.unfinished()
+    assert (item.kind, item.token) == ("printer", rename_discard.UNREADABLE)
+    _, copy = rename_discard.discard(item.kind, item.token)
+    assert not (tmp_path / cp.PRINTER_RENAME).exists()
     with open(copy, encoding="utf-8") as kept:
-        assert kept.read() == "{not json"
+        assert kept.read() == "[]"
     assert rename_discard.unfinished() == []
 
 
-def test_discarding_a_printer_rename_names_what_did_not_move(tmp_path, monkeypatch):
+def test_discard_removes_only_the_plan_that_was_shown(tmp_path, monkeypatch):
     from spoolwarden import rename_discard
 
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path))
@@ -182,6 +186,21 @@ def test_discarding_a_printer_rename_names_what_did_not_move(tmp_path, monkeypat
     (tmp_path / cp.PRINTER_RENAME).write_text(
         '{"serial": "S1", "old": "A", "new": "B", "authority": "x",'
         ' "moves": [[1, "A slot 1", "B slot 1"], [2, "A slot 2", "B slot 2"]]}', encoding="utf-8")
-    found, copy = rename_discard.discard()
-    assert copy is None and found[0].left == ("spool 2 is at 'A slot 2', not 'B slot 2'",)
+    (item,) = rename_discard.unfinished()
+    assert item.left == ("spool 2 stays at 'A slot 2'",)
+    assert item.moved == ("spool 1 is at 'B slot 1' and needs a place by hand",)
+    with pytest.raises(rename_discard.Changed):
+        rename_discard.discard(item.kind, "another")
+    assert (tmp_path / cp.PRINTER_RENAME).exists()
+    assert rename_discard.discard(item.kind, item.token)[1] is None
     assert not (tmp_path / cp.PRINTER_RENAME).exists()
+
+
+@pytest.mark.parametrize("changes, expected", [
+    ({"backend": "another"}, "inventory_backend"),
+    ({"inventory_file": False}, "inventory_missing"),
+    ({"backup": cp.Backup(NOW + 3600, True)}, "backup_future"),
+    ({"backup": cp.Backup(NOW - 60, True, "missing")}, "backup_inventory"),
+])
+def test_inventory_and_backup_refusals(changes, expected):
+    assert codes(dataclasses.replace(GOOD, **changes)) == [expected]
