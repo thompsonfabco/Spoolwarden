@@ -29,6 +29,9 @@ _START_DATABASE = "start the database, then run this again"  # what to do when t
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
 
 
+RESTORED = "restored.txt"    # in the snapshot folder: what an abandon has put back
+
+
 def _cutover(probe: Callable[[Path], tuple[str, str]] | None) -> str:
     """What the database says about the cutover row (dm.DB_*)."""
     return (probe or dm.probe_database)(config.paths().etc / "enterprise" / "database.xml")[0]
@@ -340,6 +343,22 @@ def _set_aside(live: core.Source, path: Path, target: Path) -> None:
         safe_fs.unlink_at(dfd, path.name)
 
 
+def _restored_line(folder: Path) -> str:
+    """What this and earlier abandons of the run put back, as a sentence; "" for nothing."""
+    try:
+        names = (folder / RESTORED).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return ""
+    return f"Restored from the snapshot, missing or damaged: {', '.join(sorted(set(names)))}."
+
+
+def _note_restored(folder: Path, name: str) -> None:
+    with open(folder / RESTORED, "a", encoding="utf-8") as noted:
+        noted.write(name + "\n")
+        noted.flush()
+        os.fsync(noted.fileno())
+
+
 def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
     """Put each of these sources back from its copy, after proving every copy. What is there now is moved, not removed,
     into a folder beside the snapshot, which is answered. A planted link is refused."""
@@ -365,6 +384,7 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
                         os.fchown(fd, *owner)
                     finally:
                         os.close(fd)
+                _note_restored(folder, name)
                 continue
             aside = [path.name]
             if kind == "database":                              # a log left beside it belongs to the changed file
@@ -378,6 +398,7 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
                 with open(folder / name, "rb") as copy:
                     files.write(dfd, path.name, copy, path, mode=int(entry.get("mode")), owner=owner,
                                 mtime_ns=int(entry.get("mtime_ns")))
+        _note_restored(folder, name)        # a later refusal must still be able to say what was put back
     if not any(evidence.iterdir()):
         evidence.rmdir()
     return evidence
@@ -414,18 +435,19 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         lost = _lost(folder, freezer.changed(folder, live))
                         if lost:
                             _restore(folder, live, lost)
-                            told.append(f"Restored from the snapshot, missing or damaged: {', '.join(lost)}.")
                     unlike = _unlike(folder, live)
                     if unlike:
                         identical = False
                         told.append(("Left as they are" if frozen else "The Hub has run since, so no source was touched")
                                     + f"; these differ from the snapshot, which is kept: {', '.join(unlike)}.")
                 except safe_fs.Refused as exc:
-                    raise freezer.FreezeRefused("link", str(exc)) from exc
+                    raise freezer.FreezeRefused("link", " ".join(filter(None, (str(exc), _restored_line(folder))))) from exc
                 except (OSError, ET.ParseError) as exc:
                     identical = False
                     told.append(f"The sources could not be compared with the snapshot ({type(exc).__name__}): nothing "
-                                "was restored, they are as they are now.")
+                                "further was restored, they are as they are now.")
+            if restored := _restored_line(folder):
+                told.append(restored)
             if hasattr(os, "sync"):
                 os.sync()       # what was restored or moved is on the disk before the record and the copies go
         conversion_seals.remove(conversion.cutover_id, live)

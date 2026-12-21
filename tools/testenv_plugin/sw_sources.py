@@ -72,7 +72,8 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
     from spoolwarden.inventory_identity import authority_id
     from spoolwarden.setup_console import inventory_advice_tab
 
-    config.save({**config.load(), "inventory_backend": "native", "placement": {"box_count": 2}})
+    config.save({**config.load(), "inventory_backend": "native", "inventory_url": url,
+                 "placement": {"box_count": 2}})     # save writes the older address key with it
     InventoryClient(url).ensure_fields()
     cfg = config.load()
     authority = authority_id(cfg)

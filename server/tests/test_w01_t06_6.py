@@ -327,6 +327,23 @@ def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, t
 
 
 @posix_only
+def test_a_refused_abandon_names_what_it_had_restored(hub, database, tmp_path):
+    for name in ("a.xml", "z.xml"):
+        (hub.state / name).write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").unlink()                          # restored first, in name order
+    (hub.state / "z.xml").unlink()
+    (hub.state / "z.xml").symlink_to(tmp_path / "outside")
+    for _try in range(2):
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+        assert "state/a.xml" in refused.value.message
+    (hub.state / "z.xml").unlink()
+    assert "state/a.xml" in " ".join(recovery.abandon(run=units.run, is_active=units.active))
+
+
+@posix_only
 def test_after_the_mode_was_given_back_a_missing_source_is_listed_and_the_snapshot_kept(hub, database, tmp_path):
     (hub.state / "a.xml").write_text("<a/>")
     units = Units(hostlayout.HUB_UNIT)

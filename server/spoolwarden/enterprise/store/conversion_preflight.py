@@ -472,4 +472,4 @@ def prepare_backup() -> Path:
     not changed. Run it before the check, with the database started."""
     from ...backup import archive
 
-    return archive.create(database=True, actor="conversion")
+    return archive.create(database=True, actor="cli")
