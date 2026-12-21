@@ -132,7 +132,7 @@ def https_local_refusal(url: str) -> str:
         with error:
             try:
                 why = json.load(error).get("reason", "")
-            except (ValueError, AttributeError, OSError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):    # the Hub stopped mid-body
                 why = ""
         return f"{url} answered {error.code} {why}".rstrip()
     except (OSError, ValueError, http.client.HTTPException) as error:
