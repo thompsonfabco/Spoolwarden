@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from .. import migrate, render
@@ -20,6 +21,45 @@ from .pg_dump_restore import _query_dump_metadata, inspect_dumped_blobs, restore
 from .steps import _append_owner_security_event, _cutover_refusal
 
 log = logging.getLogger(__name__)   # this module's log
+
+DRILL_RUN_SETTING = "spoolwarden.drill_run"  # server setting a drill starts its own cluster with: that run's identity
+_DRILL_RUN_ID_RE = re.compile(r"[0-9a-f]{32}")  # the only shape of a run identity (it is written into SQL text)
+_NOT_THIS_RUNS = "drill target refused: this drill run did not create it"  # one reason, in SQL and in Python
+
+
+def drill_identity_guard(run_id: str) -> str:
+    """The statement a drill puts ahead of its bootstrap script: the same session stops, before the first write,
+    on any server that was not started with this run's identity."""
+    if not _DRILL_RUN_ID_RE.fullmatch(run_id):
+        raise StoreError(_NOT_THIS_RUNS)
+    return (f"DO $guard$ BEGIN IF current_setting('{DRILL_RUN_SETTING}', true) IS DISTINCT FROM '{run_id}' "
+            f"THEN RAISE EXCEPTION '{_NOT_THIS_RUNS}'; END IF; END $guard$;\n")
+
+
+def verify_drill_identity(target_conninfo: str, run_id: str) -> None:
+    """Refuse a target this run did not create, by reading only: the server must hold the identity the run started
+    its own cluster with, and must not be the live cluster under another address. No name is trusted."""
+    conn = _connect(target_conninfo, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            _check_drill_identity(cur, run_id)
+    finally:
+        conn.close()
+
+
+def _check_drill_identity(cur, run_id: str) -> None:
+    """The reads of ``verify_drill_identity`` on an open connection."""
+    from .... import datastore_mode
+
+    record = datastore_mode.read_mode().record
+    cur.execute("SELECT current_setting(%s, true)", (DRILL_RUN_SETTING,))
+    held = cur.fetchone()[0]
+    if not _DRILL_RUN_ID_RE.fullmatch(run_id) or held != run_id:
+        raise StoreError(_NOT_THIS_RUNS)
+    if record is not None:
+        cur.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+        if str(cur.fetchone()[0]) == record.system_identifier:
+            raise StoreError("drill target refused: it is the live database's cluster")
 
 
 def verify_drill_target(target_conninfo: str, *, created: str = "") -> str:
@@ -47,17 +87,22 @@ def verify_drill_target(target_conninfo: str, *, created: str = "") -> str:
     return system
 
 
-def verify_drill_archive(target_conninfo: str, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> None:
+def verify_drill_archive(target_conninfo: str, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
+                         run_id: str) -> None:
     """Load a converted Hub's archive into the drill's own cluster and prove it, without binding the target.
 
     ``target_conninfo`` is the throwaway cluster's superuser. The load is the restore's own, which checks the dump's
     SHA-256, every loaded table's count and digest and the migrations against the manifest. Then the copied cutover row
-    must still hold the archive's cutover and epoch, and every artifact the manifest names must be whole in the dump."""
+    must still hold the archive's cutover and epoch, and every artifact the manifest names must be whole in the dump.
+    The loading connection itself must reach the server started with ``run_id``."""
     from . import load as restore_load
 
     created = verify_drill_target(target_conninfo)
     conn = _connect(target_conninfo, autocommit=False)
     try:
+        with conn.cursor() as cur:
+            _check_drill_identity(cur, run_id)  # a new connection: it may not reach the server checked before
+        conn.rollback()  # the load starts with no transaction open
         restore_load.load(conn, dump_file, manifest, work_dir)
     finally:
         conn.close()

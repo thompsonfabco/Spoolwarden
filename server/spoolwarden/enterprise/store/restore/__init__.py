@@ -37,10 +37,13 @@ from .steps import (
     run,
 )
 from .verifier import (
+    DRILL_RUN_SETTING,
+    drill_identity_guard,
     record_drill_event,
     verify_drill_archive,
     verify_drill_audit_chain,
     verify_drill_counts,
+    verify_drill_identity,
     verify_drill_rls_samples,
     verify_drill_self_check,
     verify_drill_target,
@@ -49,6 +52,7 @@ from .verifier import (
 # Public restore API and compatibility hooks.
 __all__ = [
     "DEFAULT_MARKER_REL",
+    "DRILL_RUN_SETTING",
     "DestinationRefused",
     "WORK_KEEP_DAYS",
     "_after_step_hook",
@@ -61,6 +65,7 @@ __all__ = [
     "default_live_conninfo",
     "default_marker_path",
     "destination_refusal",
+    "drill_identity_guard",
     "lock_refusal",
     "dump_sha256",
     "dump_to_file",
@@ -82,6 +87,7 @@ __all__ = [
     "verify_drill_archive",
     "verify_drill_audit_chain",
     "verify_drill_counts",
+    "verify_drill_identity",
     "verify_drill_rls_samples",
     "verify_drill_self_check",
     "verify_drill_target",
