@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import intake, intake_history, moved_store, orders_import, share_queue
+from spoolwarden import intake, intake_history, moved_store, orders_import, reader_corrections, share_queue
 
 JPEG = b"\xff\xd8\xff synthetic"  # a made-up photo
 SAVED = [{"values": {"vendor": "Acme", "name": "Red", "material": "PLA"}, "spool_ids": [7], "filament_id": 3}]  # one add
@@ -96,3 +96,9 @@ def test_the_history_is_not_empty_without_a_database(moved_unreachable):
         intake_history.list_records(False)
     with pytest.raises(moved_store.Unreachable):
         intake_history.record_save(SAVED, source="cli", save_key="save-1")
+
+
+def test_pg_a_record_in_the_database_is_kept_for_the_waiting_list(moved_pg):
+    rid = intake_history.record_save(SAVED, source="cli")
+    assert reader_corrections._kept(intake_history._dir(rid))
+    assert not reader_corrections._kept(intake_history._dir("0123456789ab"))
