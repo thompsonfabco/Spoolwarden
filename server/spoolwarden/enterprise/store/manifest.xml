@@ -514,6 +514,9 @@
   <table schema="sw_meta" name="migration_run" template="ops" backup="data">
     <read role="owner" access="direct"/>
   </table>
+  <table schema="sw_meta" name="import_pending" template="ops" backup="schema-only">
+    <read role="owner" access="direct"/>
+  </table>
   <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="inventory_outbox" template="ops" backup="data">
     <read role="owner helper_r backup service_w" access="direct"/>
