@@ -1917,6 +1917,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/restore/live_state.py": ROOTONLY + " (live.xml security-state capture)",
     "enterprise/store/restore/command.py": ROOTONLY + " (the restore command and its superuser connection)",
     "enterprise/store/restore/key_check.py": ROOTONLY + " (master key check of a restore)",
+    "enterprise/store/restore/lost_key.py": ROOTONLY + " (restore without the sealed secrets)",
     "enterprise/store/restore/models.py": ROOTONLY + " (restore-pending marker, database.xml, pg binary lookup)",
     "enterprise/store/restore/never_wider.py": ROOTONLY + " (last-admin scratch dir)",
     "enterprise/store/restore/pg_dump_restore.py": ROOTONLY + " (pg_dump/pg_restore scratch and encrypted dump)",

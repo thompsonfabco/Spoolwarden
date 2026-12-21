@@ -1,0 +1,143 @@
+"""A restore without the sealed secrets (D541), the master key being lost for good. A sign-in provider that cannot
+work without its secret is switched off with its settings kept; sign-in stays required and roles stay. No second
+factor is removed, so an account whose factor this Hub cannot read stays refused until an administrator resets it.
+`report` says all of this from the dump before the confirmation; `remove` does it in the scratch database."""
+from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from types import SimpleNamespace
+
+from ... import policy as policy_mod, root_mfa
+from ..types import DumpManifest
+from . import steps
+from .journal import Refused
+from .load import _as_owner
+from .pg_dump_restore import find_pg_binary
+
+Rows = Callable[[str], list[dict[str, str]]]   # the rows of one "schema.table" of the dump, by column name
+
+# the sign-in providers that need a sealed secret: the policy toggle, the secret's name, what to enter again
+_PROVIDERS = (
+    ("ldap_sso", "ldap_bind_pw", "LDAP sign-in: the bind password"),
+    ("oidc_sso", "oidc_client_secret", "OpenID sign-in: the client secret"),
+    ("saml_sso", "saml_sp_key", "SAML sign-in: a new key and certificate, registered at the identity provider again"),
+)
+# the authenticator seeds: each opens only with this Hub's root MFA key, which is in no backup
+_TOTP_SEEDS = ("SELECT c.user_id, c.id, t.seed_enc FROM identity.credential_totp t JOIN identity.credential c "
+               "ON c.id = t.credential_id WHERE c.state = 'active'")
+_READ_TIMEOUT_S = 600   # reading one table of the dump
+
+
+def _unreadable(seeds: Iterable[tuple[str, str, str]]) -> set[str]:
+    """The accounts among (user id, credential id, sealed seed) whose second factor cannot be read here."""
+    out: set[str] = set()      # user ids
+    for user_id, credential_id, seed_enc in seeds:
+        try:
+            root_mfa.decrypt_seed(user_id, seed_enc, credential_id=credential_id)
+        except root_mfa.RootMfaError:
+            out.add(user_id)
+    return out
+
+
+def dump_rows(dump_file: Path, manifest: DumpManifest) -> Rows:
+    """Read one table of the dump as text, without loading it."""
+    def read(table: str) -> list[dict[str, str]]:
+        schema, name = table.split(".", 1)
+        program = find_pg_binary("pg_restore", preferred_major=manifest.pg_major)
+        res = subprocess.run([str(program), "--data-only", f"--schema={schema}", f"--table={name}", "-f", "-",
+                              str(dump_file)], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                             timeout=_READ_TIMEOUT_S, check=False)
+        if res.returncode != 0:
+            raise Refused("archive", "the database dump of the backup cannot be read. Nothing was changed.")
+        columns: list[str] = []
+        rows: list[dict[str, str]] = []
+        for line in res.stdout.split("\n"):
+            if not columns:
+                head = re.match(rf"COPY {re.escape(table)} \((.*)\) FROM stdin;", line)
+                columns = [column.strip() for column in head.group(1).split(",")] if head else []
+                continue
+            if line.rstrip("\r") == "\\.":
+                break
+            rows.append(dict(zip(columns, line.rstrip("\r").split("\t"))))
+        return rows
+
+    return read
+
+
+def report(read: Rows) -> list[str]:
+    """What the owner is told before the confirmation: the providers switched off, the accounts whose second factor
+    cannot be read, and, when no local administrator can sign in afterwards, the root commands that see to it."""
+    secrets = {row["name"] for row in read("policy.config_secret")}
+    latest = max(read("policy.document"), key=lambda row: int(row["version"]), default=None)
+    on = set(latest["toggles_on"].strip("{}").split(",")) if latest else set()
+    credentials = {c["id"]: c for c in read("identity.credential") if c["state"] == "active"}   # by credential id
+    broken = _unreadable((credentials[t["credential_id"]]["user_id"], t["credential_id"], t["seed_enc"])
+                         for t in read("identity.credential_totp") if t["credential_id"] in credentials)
+    with_password = {c["user_id"] for c in credentials.values() if c["type"] == "password"}
+    admins = [u for u in read("identity.app_user")
+              if u["role_id"] == "administrator" and u["source"] == "local" and u["active"] == "t"
+              and u["id"] in with_password and u["id"] not in broken]
+    lines: list[str] = []
+    off = [text for toggle, secret, text in _PROVIDERS if toggle in on and secret in secrets]
+    if off:
+        lines.append("These ways to sign in are switched off, their settings kept. Enter again, then switch on:")
+        lines.extend(f"  {text}" for text in off)
+    if broken:
+        lines.append(f"{len(broken)} account(s) have a second factor this Hub cannot read. Each is refused until an "
+                     "administrator resets it: sudo spoolwarden enterprise reset-mfa USERNAME")
+    if "local_accounts" not in on or not admins:
+        text = ("No local administrator with a password can sign in after this restore. Once it is done, make one: "
+                "sudo spoolwarden enterprise create-admin USERNAME")
+        if "local_accounts" not in on:
+            text += " and switch local sign-in on: sudo spoolwarden enterprise enable-local-accounts"
+        lines.append(text)
+    return lines
+
+
+def _switch_off(cur, secrets: set[str]) -> list[str]:
+    """The toggles switched off in a new policy version; nothing else of the policy is changed."""
+    wanted = [toggle for toggle, secret, _text in _PROVIDERS if secret in secrets]
+    if not wanted:
+        return []
+    tx = SimpleNamespace(cur=cur)
+    policy = policy_mod.load_policy(tx=tx, apply_break_glass=False)
+    off = [toggle for toggle in wanted if policy["toggles"].get(toggle)]
+    if off:
+        for toggle in off:
+            policy["toggles"][toggle] = False
+        try:
+            policy_mod.save_policy(policy, actor_type="restore", actor_id="restore", actor_name="restore",
+                                   reason="restored without sealed secrets: sign-in providers off", tx=tx)
+        except policy_mod.PolicyError as e:
+            raise Refused("policy", f"the sign-in providers could not be switched off ({e}); the Hub was not "
+                          "changed.") from None
+    return off
+
+
+def remove(cur, tables: Iterable[str]) -> None:
+    """Empty `tables`, switch off the providers that lost their secret and write one audit event, all in the caller's
+    transaction on the scratch database."""
+    cur.execute("SELECT name FROM policy.config_secret")
+    secrets = {str(row[0]) for row in cur.fetchall()}
+    cur.execute(_TOTP_SEEDS)
+    broken = _unreadable((str(u), str(c), str(seed)) for u, c, seed in cur.fetchall())
+    for table in tables:        # as the superuser: row security would hide rows from the owner
+        cur.execute(f"DELETE FROM {table}")     # noqa: S608 - names from key_check's tuples
+    _as_owner(cur)
+    off = _switch_off(cur, secrets)
+    steps._append_owner_security_event(
+        cur,
+        kind="enterprise.sso_changed",
+        severity="high",
+        subject=("database", "restore", "enterprise"),
+        actor=("cli", "restore", "restore"),
+        values={
+            "change": "restored without sealed secrets",
+            "providers_off": ",".join(off),
+            "secrets_removed": ",".join(sorted(secrets)),
+            "second_factors_unreadable": str(len(broken)),
+        },
+    )

@@ -1,7 +1,8 @@
 """The enterprise master key a restore needs (D540). The key is in no backup, so the archive's sealed secrets open only
 on a Hub that was given it with `enterprise key-import`. `check_key` runs before the first write and compares the
 archive's fingerprint; `check_key_opens` runs on the loaded scratch database, before the swap, and opens every sealed
-value. For a key that is lost for good, inside `without_sealed_secrets` the second one removes them all instead."""
+value. For a key that is lost for good, inside `without_sealed_secrets` the second one removes them all instead
+(lost_key)."""
 from __future__ import annotations
 
 import contextlib
@@ -63,8 +64,9 @@ def check_key_opens(scratch_conn, manifest: DumpManifest) -> None:
     """After the load, before the swap, on root's connection to the scratch database."""
     with scratch_conn.transaction(), scratch_conn.cursor() as cur:
         if _without:
-            for table in (*_DEAD_WITHOUT_SECRETS, *(table for table, _text in _SEALED)):
-                cur.execute(f"DELETE FROM {table}")     # noqa: S608 - names from the tuples above
+            from . import lost_key      # root's restore only: it loads the policy and MFA modules
+
+            lost_key.remove(cur, [*_DEAD_WITHOUT_SECRETS, *(table for table, _text in _SEALED)])
             return
         tx = SimpleNamespace(cur=cur)
         sealed = secrets_repo.sealed_names(tx)
