@@ -193,11 +193,17 @@ def test_an_unreadable_census_keeps_the_hub_split(tmp_path, monkeypatch):
     assert hub.mode == dm.LEGACY_SPLIT and hub.calls == ["release"]
 
 
-def _first_install(tmp_path, monkeypatch) -> core.Source:
-    """The stores a first install leaves before `datastore_activate_fresh`, written by the program's own code: the
-    Getting started list (install.sh `firstrun new`, then the name and storage questions), the empty inventory pair
-    (`native_init`) and the web unit's pairing (`web_state`), with the real event store as the sink, as `modules apply`
-    as root has it: the pairing's `device.paired` event and its chain starts are written too."""
+def _first_install(tmp_path, monkeypatch, *, enterprise: bool, add=None) -> core.Source:
+    """The stores a Hub leaves before `datastore_activate_fresh`, written by the program's own code: the Getting started
+    list (install.sh `firstrun new`, then the name and storage questions), the empty inventory pair (`native_init`) and
+    the web unit's pairing (`web_state`), with the real event store as the sink, as `modules apply` as root has it.
+    `web_state` runs after `datastore_record` wrote HOME (no database.xml yet) and before `enterprise_db`. With
+    `enterprise` on in the settings (a first install with Enterprise on) the pairing's `device.paired` event belongs to
+    the Enterprise log, which has no database yet: it waits in root's audit spool and the file event store gets nothing
+    (events.sink.enterprise_log, PgEventStore._pg_commit). With it off (a HOME Hub; Enterprise on later) the event
+    and its chain starts are written to the file event store. `add` writes the user's own rows in the same state."""
+    import importlib
+
     from spoolwarden import event_sink, firstrun, native_inventory_service, pairing
     from spoolwarden.web import slots
 
@@ -207,22 +213,48 @@ def _first_install(tmp_path, monkeypatch) -> core.Source:
         monkeypatch.setenv(f"FK_{name}", str(path))
     state.mkdir()
     inventory.mkdir()
-    pairing.make_cert("hub", [], etc)
-    assert firstrun.install_first(("features",))
-    firstrun.mark("name")
-    firstrun.mark("storage")
-    native_inventory_service.init_empty(inventory / "inventory.db", inventory / "inventory-meta.db")
-    slots.pair_token(web / "kit_token", role=pairing.WEB_ROLE)
-    return core.Source(etc, state, web, inventory, None)
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), "server")    # the settings of this apply
+    cfg["modules"].update(web=True, enterprise=enterprise)
+    home = dm.ModeState(dm.HOME)            # what `datastore_record` wrote: no database.xml yet
+    with monkeypatch.context() as mp:       # the census after it reads LEGACY_SPLIT, as after the recompute
+        mp.setattr(dm, "read_mode", lambda path=None: home)
+        mp.setattr(config, "load_bootstrap", lambda: cfg)
+        mp.setattr(importlib.import_module("spoolwarden.events.sink"), "_is_root", lambda: True)   # as root
+        pairing.make_cert("hub", [], etc)
+        assert firstrun.install_first(("features",))
+        firstrun.mark("name")
+        firstrun.mark("storage")
+        native_inventory_service.init_empty(inventory / "inventory.db", inventory / "inventory-meta.db")
+        slots.pair_token(web / "kit_token", role=pairing.WEB_ROLE)
+        source = core.Source(etc, state, web, inventory, None)
+        if add is not None:
+            add(source)
+    return source
 
 
-def test_the_real_census_finds_a_first_install_empty(tmp_path, monkeypatch):
-    source = _first_install(tmp_path, monkeypatch)
+def _spooled_pairings(source: core.Source) -> int:
+    """How many `device.paired` events wait in root's audit spool."""
+    import xml.etree.ElementTree as ET
+
+    from spoolwarden.enterprise.store import audit_spool
+    folder = audit_spool.spool_dir("root")
+    return sum(ET.fromstring((folder / name).read_bytes()).get("kind") == "device.paired"
+               for name in audit_spool._list_spool_files(folder))
+
+
+@pytest.mark.parametrize("enterprise", [True, False])
+def test_the_real_census_finds_a_first_install_empty(tmp_path, monkeypatch, enterprise):
+    source = _first_install(tmp_path, monkeypatch, enterprise=enterprise)
     user_data, stopping, listed = conversion_preflight.read_sources(source)
     assert not user_data and not stopping
     held = import_registry.Seeded(source)
     assert not conversion_preflight.read_sources(source, seeded=held)[0]
-    assert held.device and len(held._events) == 1 and held._starts   # the event was written and matched
+    if enterprise:      # the event is in root's spool, drained to the database later: the census has no event to match
+        assert _spooled_pairings(source) == 1
+        assert held.device is None and not held._events and not held._starts
+    else:               # the event and its chain starts are in the file store, and matched
+        assert _spooled_pairings(source) == 0
+        assert held.device and len(held._events) == 1 and held._starts
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
     seeded = executor._fresh_census()
     assert seeded is not None and set(listed) == seeded       # only the web pairing's used code is left out
@@ -271,8 +303,8 @@ def _event(source: core.Source) -> None:
 
 @pytest.mark.parametrize("add", [_spool, _phone, _step_done, _event])
 def test_the_real_census_finds_data_beside_the_install_rows(tmp_path, monkeypatch, add):
-    source = _first_install(tmp_path, monkeypatch)
-    add(source)
+    # a HOME Hub, Enterprise turned on later: the user's rows, an event of another device too, are in the files
+    source = _first_install(tmp_path, monkeypatch, enterprise=False, add=add)
     assert conversion_preflight.read_sources(source)[0]
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: source))
     assert executor._fresh_census() is None
@@ -402,13 +434,18 @@ def test_dry_run_and_a_missing_lock_activate_nothing(tmp_path, monkeypatch):
 
 def _plan(tmp_path, monkeypatch, *, mode: str, reason: str = "", enterprise: bool) -> list[str]:
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
-    monkeypatch.setattr(dm, "read_mode", lambda path=None: SimpleNamespace(mode=mode, reason=reason))
+    if reason == "record_missing":      # a first install: no record at all (the test carries the datastore_record mark)
+        monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "absent" / dm.RECORD_NAME)
+    else:
+        state = dm.ModeState(mode, reason)  # the record as the plan reads it
+        monkeypatch.setattr(dm, "read_mode", lambda path=None: state)
     cfg = modules.set_mode(config._merge(config.DEFAULTS, dict(NATIVE)), "server")
     cfg["modules"]["enterprise"] = enterprise
     return [a.kind for a in apply.plan(cfg)]
 
 
-@pytest.mark.parametrize("mode,reason", [(dm.HOME, ""), (dm.RECOVERY_REQUIRED, "record_missing")])
+@pytest.mark.parametrize("mode,reason", [
+    (dm.HOME, ""), pytest.param(dm.RECOVERY_REQUIRED, "record_missing", marks=pytest.mark.datastore_record)])
 def test_the_plan_places_the_action_after_the_check_enable(tmp_path, monkeypatch, mode, reason):
     kinds = _plan(tmp_path, monkeypatch, mode=mode, reason=reason, enterprise=True)
     assert kinds.count("datastore_activate_fresh") == 1

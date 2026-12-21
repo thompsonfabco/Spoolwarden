@@ -210,7 +210,7 @@ def test_inventory_and_backup_refusals(changes, expected):
 def test_an_unset_inventory_backend_is_the_outside_one(tmp_path, monkeypatch):
     source = _source(tmp_path)
     monkeypatch.setattr(cp.config, "load", dict)
-    monkeypatch.setattr(cp, "read_sources", lambda s: (False, (), ()))
+    monkeypatch.setattr(cp, "read_sources", lambda s, **kw: (False, (), ()))
     monkeypatch.setattr(cp, "_database_facts", lambda: (False, GOOD_DB, ""))
     monkeypatch.setattr(cp, "newest_backup", lambda: None)
     monkeypatch.setattr(dm, "find_seals", list)
