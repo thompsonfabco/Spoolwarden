@@ -1479,16 +1479,19 @@
     <function schema="sw_meta" name="raise_datastore_epoch" args="" owner="sw_owner" execute="sw_owner sw_service_w sw_helper_w"/>
   </functions>
   <!-- ======== 0052 t04_inventory_stores -->
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="api_client_list" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w inventory_r inventory_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="storage_layout" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="follow_queue" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1525,16 +1528,19 @@
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <!-- ======== 0053 t04_operations -->
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="drill_result" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="rule_cursor" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="rule_intent" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1545,6 +1551,7 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="maintenance_attempt" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1560,26 +1567,31 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="command_barrier" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="printer_maintenance_request" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="printer_maintenance_publication" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="printer_maintenance_status" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="ops" name="hub_document" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
@@ -1587,21 +1599,25 @@
     <policy name="hub_document_web" command="select" roles="web_r" mode="restrictive" using="name = 'settings'"/>
   </table>
   <!-- ======== 0054 t04_monitoring -->
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="monitoring" name="sample" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="monitoring" name="observation_day" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="monitoring" name="observation_cursor" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="monitoring" name="projection_evidence" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1627,6 +1643,7 @@
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="monitoring" name="alert_settings" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
@@ -1643,16 +1660,19 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="delivery" name="webhook_rule" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="delivery" name="webhook_delivery" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="delivery" name="share_state" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1679,72 +1699,86 @@
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <!-- ======== 0056 t04_printer -->
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="registry" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="slot_map" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="manual_map_offer" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="mapping_status" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="slot_rename_intent" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="slot_snapshot" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="klipper_detection" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="klipper_slot_map" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="care_record" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="care_entry" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="care_meter_reading" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert"/>
     <write role="helper_w" access="direct" ops="insert"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="observed_interval" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="printer" name="observed_total" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <!-- ======== 0057 t04_devices -->
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="devices" name="hub" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1775,26 +1809,31 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="devices" name="reader_token" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="devices" name="reader_token_counter" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="devices" name="reader_seen" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="devices" name="reader_config" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="devices" name="endpoint_pin" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1821,6 +1860,7 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="intake" name="order_line" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1836,37 +1876,44 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="intake" name="pending_read" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="intake" name="pending_read_photo" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="intake" name="history_record" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="intake" name="history_photo" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <!-- ======== 0059 t04_profiles_library -->
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="line" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="line_invalid" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="document" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
@@ -1887,36 +1934,43 @@
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="build" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="build_file" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="build_held" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="library_version" template="ops" backup="schema-only">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="library_entry" template="ops" backup="schema-only">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="library_control" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
+  <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="profiles" name="library_local_entry" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>

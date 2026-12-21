@@ -15,7 +15,7 @@ import time
 
 import logging
 
-from . import config, datastore_mode, demo, locks, moved_store, pairing, safe_fs, webhook_transport
+from . import config, datastore_mode, demo, event_sink, locks, moved_store, pairing, safe_fs, webhook_transport
 
 KINDS = ("hub.started", "hub.updated", "backup.finished", "backup.failed")  # Public operational event types permitted for delivery.
 MAX_TRIES = 4  # Stop automatic delivery after this many network attempts.
@@ -221,7 +221,7 @@ def _configure_database(data, ent, issuer):
         rid = rid or secrets.token_hex(12)
         outbox.save_rule(tx, {"id": rid, "version": row["version"] + 1 if row else 1, "url": url, "private_ip": exception,
                               "kinds": kinds, "enabled": True, "enterprise": bool(ent), "issuer": issuer},
-                         key, actor="setup console")
+                         key, actor=event_sink.actor_ref(default="setup console"))
         outbox.set_position(tx, rid, head)
         if row:
             outbox.revoke_pending(tx, rid)

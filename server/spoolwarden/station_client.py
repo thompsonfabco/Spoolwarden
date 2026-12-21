@@ -311,11 +311,18 @@ def pin_get(kind: str, key: str) -> str | None:
     return _read_pins().get((kind, key)) or None
 
 
-def pin_keep(kind: str, key: str, fp: str) -> str:
+class NotAWebUnit(PermissionError):
+    """The device that asked to keep a pin is not, or no longer, the paired web unit (read in the write)."""
+
+
+def pin_keep(kind: str, key: str, fp: str, *, device: str | None = None) -> str:
     """ENTERPRISE_PG, the Hub: keep `fp` only when (`kind`, `key`) has no pin, in one insert, so a pin kept meanwhile is
-    never replaced; the pin that is kept now."""
-    from . import moved_store
+    never replaced; the pin that is kept now. For the web unit's request (`device`), its pairing is read again in the
+    same transaction, held until the commit; NotAWebUnit when it is gone, and nothing is kept."""
+    from . import moved_store, pairing
     with moved_store.write() as tx:
+        if device is not None and not pairing.web_unit_in(tx, device):
+            raise NotAWebUnit(device)
         table = _pins_table()
         table.add_new(tx, {"kind": kind, "key": key, "fingerprint": fp.lower()})
         row = table.get(tx, kind, key)

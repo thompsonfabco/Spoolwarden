@@ -10,9 +10,10 @@ from spoolwarden import datastore_mode
 
 
 @pytest.fixture
-def moved_pg(pg_store, pg_cluster, pg_db, monkeypatch, tmp_path):
+def moved_pg(pg_store, pg_cluster, pg_db, monkeypatch, tmp_path_factory):
     """The database-backed mode, with a host record and cutover row and a master key of this test's own. Gives the
-    process stores of `pg_store`."""
+    process stores of `pg_store`. The record has a folder of its own: the test's `tmp_path` holds only what the code
+    under test writes."""
     import psycopg
     import sw_epg
 
@@ -20,7 +21,7 @@ def moved_pg(pg_store, pg_cluster, pg_db, monkeypatch, tmp_path):
     bound = pytest.MonkeyPatch()    # the host record's patches: undone after the harness's own check
     try:
         with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as connection:
-            sw_epg._bind(connection, pg_db, tmp_path, bound)
+            sw_epg._bind(connection, pg_db, tmp_path_factory.mktemp("host-record"), bound)
         yield pg_store
     finally:
         bound.undo()

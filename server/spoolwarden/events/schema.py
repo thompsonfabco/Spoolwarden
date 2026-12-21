@@ -26,6 +26,10 @@ text, as stored). The catalogue of kinds and value names is event_kinds.py.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from .sqlite_backend import _Dir
+
 import contextlib
 import copy
 import errno

@@ -334,6 +334,9 @@ COLUMNS["ops.hub_usage_state"] = "kind printer name body updated_at"
 # 0072: the identity an imported inventory keeps
 SEEDS[72] = ("UPDATE ops.inventory_selection SET imported_identity = repeat('a', 64), imported_generation = 1"
              " WHERE selection_key = repeat('c', 64)",)
+# 0074: who asked for a kept inventory request
+SEEDS[74] = ("UPDATE ops.inventory_outbox SET requested_by = 'user:u'",)
+COLUMNS["ops.inventory_outbox"] += " requested_by"
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
@@ -503,3 +506,17 @@ def test_pg_every_identity_column_a_dump_carries_has_its_sequence_set_after_a_re
     carried = pg_dump_restore.restore_data_tables()
     listed = {(f"{schema}.{table}", column) for schema, table, column in steps._IDENTITY_COLUMNS}
     assert {x for x in made if x[0] in carried} - listed == set()
+
+
+def test_pg_an_existing_database_loses_the_web_units_production_views(pg_cluster, pg_template_db):
+    """D478.1: a render keeps the grants of a view it keeps, so 0073 itself has to take them back."""
+    with _fresh_owner_db(pg_cluster) as (dbname, owner):
+        _up(owner, 72)
+        with _superuser(pg_cluster, dbname) as db:
+            db.execute("CREATE VIEW v_self.production_left_over AS SELECT 1 AS one")
+            db.execute("ALTER VIEW v_self.production_left_over OWNER TO sw_views")
+            db.execute("GRANT SELECT ON v_self.production_left_over TO sw_web_r")
+        _up(owner, 73)
+        with _superuser(pg_cluster, dbname) as db:
+            assert db.execute("SELECT has_table_privilege('sw_web_r', 'v_self.production_left_over',"
+                              " 'SELECT')").fetchone() == (False,)

@@ -178,6 +178,8 @@ def routes(page):
             observations.transfer(device, body.get("epoch"), body.get("revision"), target, request.state.principal.id)
         except manual.SessionConflict as exc:
             raise Refused(409, str(exc)) from None
+        except observations.NotAStation:    # unpaired after the list above was read
+            raise Refused(404, "Unknown station") from None
         return {"ok": True}
 
     async def move_sensor(request, body):

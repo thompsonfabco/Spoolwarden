@@ -340,3 +340,10 @@ test_w01_t04_8b_rework3.py
 
 test_w01_t04_8b_p13_intents.py
 test_w01_t04_8b_p13_oauth.py
+test_w01_t05_3.py
+test_w01_at03_4.py
+test_w01_at04_7.py
+test_w01_at04_8.py
+test_w01_at05_1.py
+test_w01_at06_5.py
+test_w01_at06_7.py

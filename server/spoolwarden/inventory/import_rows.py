@@ -7,6 +7,7 @@ No adapter: I14 is the importer's staging pair (no target
 table) and S16 is the save receipt and spool effect of I01."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json

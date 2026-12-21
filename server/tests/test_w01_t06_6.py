@@ -286,3 +286,31 @@ def test_abandon_without_the_snapshot_gives_the_hub_back_and_restores_nothing(hu
     assert dm.read_mode().mode == dm.LEGACY_SPLIT and units.running == {hostlayout.HUB_UNIT}
     assert not freezer.run_file().exists()
 
+
+@posix_only
+def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    outside = tmp_path / "outside"
+    outside.write_text("root's own")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    (hub.state / "a.xml").unlink()
+    (hub.state / "a.xml").symlink_to(outside)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "link" and "a.xml" in refused.value.message
+    assert outside.read_text() == "root's own" and (hub.state / "a.xml").is_symlink()
+    assert freezer.run_file().exists()
+
+
+@posix_only
+def test_after_the_mode_was_given_back_a_missing_source_is_listed_and_the_snapshot_kept(hub, database, tmp_path):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    dm.check_start()
+    (hub.state / "a.xml").unlink()
+    told = " ".join(recovery.abandon(run=units.run, is_active=units.active))
+    assert "state/a.xml" in told and "sudo rm -rf -- " in told and not (hub.state / "a.xml").exists()
+    assert (run.source.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
+

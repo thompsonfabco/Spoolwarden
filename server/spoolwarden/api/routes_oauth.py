@@ -10,13 +10,17 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import moved_store
+from .. import moved_store, pairing
 from .middleware import _device_kind, _err, _json
 from .router import route
 
 PREFIX = "/api/oauth/web/"  # every route of this file
 NOT_HERE = "The connector sign-ins are kept by the web unit in this mode."  # the 404 outside ENTERPRISE_PG
 USED = "The code or token was already used."  # the 409 of a second use
+
+
+class _Unpaired(Exception):
+    """The web unit's pairing was removed after the route's first check."""
 
 
 def _checked(body: dict) -> tuple[dict, dict]:
@@ -81,6 +85,8 @@ async def oauth_change(request: Request) -> JSONResponse:
         from ..enterprise.store.repos import connector
         put, remove = _checked(body)
         with moved_store.write() as tx:
+            if not pairing.web_unit_in(tx, device):    # unpaired after the first check: nothing changes (T05-3)
+                raise _Unpaired()
             connector.change(tx, put, remove, actor=f"device:{device}", revocation=body.get("revocation") is True)
         return {"ok": True}
 
@@ -89,6 +95,8 @@ async def oauth_change(request: Request) -> JSONResponse:
         return _answer(await run_in_threadpool(run))
     except connector.AlreadyUsed:
         return _err(409, "oauth_used", USED)
+    except _Unpaired:
+        return _err(403, "forbidden", "this route is for the web unit only")
     except ValueError as e:
         return _err(400, "invalid", str(e))
 
