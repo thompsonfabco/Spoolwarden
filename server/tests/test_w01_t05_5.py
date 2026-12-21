@@ -215,6 +215,24 @@ def test_a_timeout_with_free_places_is_not_busy(monkeypatch):
     assert not isinstance(caught.value, StoreBusy) and caught.value.reason == "PoolTimeout"
 
 
+def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):
+    class TooManyRequests(Exception):
+        __module__ = "psycopg_pool"
+
+    @contextmanager
+    def connection(timeout):
+        raise TooManyRequests("the queue is full")
+        yield
+
+    monkeypatch.setattr(pool, "_check_before_connect", lambda: None)
+    connector = pool._PooledConnector(None, "service_r", pool.PoolSpec(pooled=True, max_size=4))
+    connector._pool = SimpleNamespace(connection=connection)
+    with pytest.raises(StoreBusy) as caught:
+        with connector.connection():
+            pytest.fail("no pool connection")
+    assert caught.value.reason == "pool_exhausted"
+
+
 def test_every_pool_bounds_its_wait_queue():
     specs = [spec for pair in pool.POOL_SPECS.values() for spec in pair if spec is not None]
-    assert all(0 < spec.max_waiting and 0 < spec.timeout for spec in specs)
+    assert all(40 <= spec.max_waiting and 0 < spec.timeout for spec in specs)    # 40 worker threads can ask at once

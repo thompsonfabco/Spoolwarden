@@ -44,7 +44,7 @@ class PoolSpec:
     timeout: float = 2.0
     max_idle: float = 300.0
     max_lifetime: float = 3600.0
-    max_waiting: int = 16  # requests that may wait for a connection of a full pool; the next one is refused at once
+    max_waiting: int = 64  # requests that may wait for a connection, above the 40 worker threads that can ask at once
 
 
 POOL_SPECS: dict[ProcessName, tuple[PoolSpec, PoolSpec | None]] = {    # (read pool, write pool) of each process
@@ -592,8 +592,11 @@ class _PooledConnector:
                     check_binding(cur)
                 yield conn
         except Exception as exc:
-            # A database that does not answer also times out here: only a pool whose callers hold all of it is busy.
-            if not held and type(exc).__name__ in ("PoolTimeout", "TooManyRequests") and self._taken >= self._spec.max_size:
+            # A full wait queue is always busy (a pool still opening its connections has none taken). A database that does
+            # not answer also times out here: a timeout is busy only when callers hold the whole pool.
+            refused = type(exc).__name__
+            if not held and (refused == "TooManyRequests"
+                             or refused == "PoolTimeout" and self._taken >= self._spec.max_size):
                 raise StoreBusy() from exc
             translated = translate_db_error(exc)
             if translated is not None and translated is not exc:
