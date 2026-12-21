@@ -640,7 +640,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from siem_rows(cfg)
     if "enterprise" in on or _converted():
         yield from enterprise_db_rows(cfg)
-    if "enterprise" in on:
+    if "enterprise" in on or datastore_mode.enterprise_auth_forced():
         yield from admin_sign_in_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")
@@ -895,7 +895,7 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     failures: the Hub alert, through the Checks row's check.failed), how many events never reached the SIEM, and a
     warning when syslog goes without TLS."""
     cfg = cfg if cfg is not None else config.load()
-    if "enterprise" not in modules.enabled(cfg):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(cfg):
         return
     from . import alerts_api
     try:
@@ -1047,7 +1047,7 @@ def admin_sign_in_rows(cfg: dict | None = None) -> Iterator[Row]:
     as the state check (database maintenance, an LDAP pass that could not disable the last administrator) left it.
     Nothing when the condition cannot be read."""
     cfg = cfg if cfg is not None else config.load()
-    if "enterprise" not in modules.enabled(cfg):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(cfg):
         return
     from . import alerts_api
     try:

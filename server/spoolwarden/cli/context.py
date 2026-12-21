@@ -466,7 +466,7 @@ def write_passphrase(text: str) -> Path:
 
 
 def _remember_network_lkg() -> None:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(config.load()):
         return
     from ..enterprise import policy
     try:

@@ -354,7 +354,7 @@ def serve_options(cfg: dict, etc) -> dict:
         "forwarded_allow_ips": "",
         "access_log": False,
     }
-    if "enterprise" in modules.enabled(cfg):
+    if datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(cfg):
         from . import enterprise
         from .enterprise.store.errors import StoreUnavailable
         ca_path = etc / "enterprise" / "mtls_ca.pem"

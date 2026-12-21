@@ -7,7 +7,7 @@ import ipaddress
 import anyio
 from starlette.requests import Request
 
-from ... import config, demo, modules, redact
+from ... import config, datastore_mode, demo, modules, redact
 from ...enterprise import policy
 from .context import EnterpriseRouteCtx, _rbac_schema
 from .routes_audit_siem import _before_audit_change
@@ -79,7 +79,7 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         toggles = dict(pol["toggles"])
         database = await anyio.to_thread.run_sync(_db_panel_summary)
         return {
-            "enabled": "enterprise" in on,
+            "enabled": datastore_mode.enterprise_auth_forced() or "enterprise" in on,
             "toggles": toggles,
             "policy": pol,
             "counts": {"users": 0, "roles": 0, "sessions": 0},
@@ -138,7 +138,7 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         cert_summary = {"configured": False, "demo": True}
     database = await anyio.to_thread.run_sync(_db_panel_summary)
     out = {
-        "enabled": "enterprise" in on,
+        "enabled": datastore_mode.enterprise_auth_forced() or "enterprise" in on,
         "toggles": toggles,
         "policy": pol,
         "counts": counts,

@@ -170,3 +170,19 @@ def test_an_update_stops_the_units_kept_for_the_database(hub):
     hub(dm.ENTERPRISE_PG, False)
     _services, timers = updates._units({"modules": {}})
     assert hostlayout.BACKUP_TIMER in timers
+
+
+@pytest.mark.parametrize("mode, kept", [(dm.ENTERPRISE_PG, True), (dm.HOME, False)])
+def test_protection_and_account_pages_follow_a_converted_hub(hub, monkeypatch, mode, kept):
+    """D503: with Enterprise saved off, audit forwarding, the config-missing record and the account pages stay."""
+    from spoolwarden.enterprise.siem import config as siem_config
+    from spoolwarden.enterprise.store import conninfo
+    from spoolwarden.setup_console import enterprise as pages
+
+    hub(mode, False)
+    saved = {"modules": {"server": True, "enterprise": False}}
+    monkeypatch.setattr(config, "load", lambda: saved)
+    monkeypatch.setattr(siem_config.policy, "load_policy", lambda *a, **k: {})
+    assert siem_config.audit_state(saved)["module"] is kept
+    assert conninfo._enterprise_on() is kept
+    assert pages._enterprise_on() is kept

@@ -509,9 +509,9 @@ async def _wait_for_port(port: int, context: ssl.SSLContext, pin: bytes) -> bool
 
 def _probe_mtls(cfg: dict) -> bool:
     """Match the Hub's effective network policy, including its outage fallback."""
-    from spoolwarden import modules
+    from spoolwarden import datastore_mode, modules
 
-    if "enterprise" not in modules.enabled(cfg):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(cfg):
         return False
 
     from spoolwarden import enterprise
