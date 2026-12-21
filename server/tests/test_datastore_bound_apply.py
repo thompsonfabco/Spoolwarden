@@ -200,7 +200,7 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
                  "_enterprise_key_mode", "_ensure_service_spool_parent", "_ensure_root_audit_spool",
                  "_write_enterprise_db_dropins", "_regrant_web_access", "_enterprise_egress_dropin"):
         monkeypatch.setattr(executor, name, Mock())
-    monkeypatch.setattr(executor, "_wait_http", Mock(side_effect=AssertionError("probed retired inventory")))
+    monkeypatch.setattr(executor, "_wait_http", Mock())    # the native service answers from PostgreSQL
     monkeypatch.setattr(context, "_remember_network_lkg", Mock())
     monkeypatch.setattr(inventory_migration, "write_missing_report", lambda: False)
     monkeypatch.setattr(updates, "_read_state", lambda: {})
@@ -241,12 +241,12 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
     # Every omitted local operation must have a reason. All unaffected actions keep their arguments and order.
     assert ENTERPRISE_PG_SKIPS == {
         "read_for_install": "I06", "listener": "I06", "native_init": "I01", "native_meta_init": "I02",
-        "wait_http": "I01", "ensure_fields": "I01", "import_from_files": "O01",
+        "import_from_files": "O01",
         "web_state": "C17",
         "_library_missing": "C09/C10/C11", "library_fetch": "C09/C10/C11",
     }
     omitted = [a for a in prepared if a.kind in ENTERPRISE_PG_SKIPS or a.arg == takeover.UNIT]
-    expected = {"disable", "native_init", "native_meta_init", "wait_http", "ensure_fields"}
+    expected = {"disable", "native_init", "native_meta_init"}
     if cfg["modules"]["library"]:
         expected.add("library_fetch")
     if cfg["modules"]["web"]:
