@@ -205,6 +205,20 @@ def test_a_restored_version_keeps_the_sign_in_toggles_in_force(pg_cluster, pg_db
     assert now["password"]["min_length"] != 15 and now["network"]["admin_allowlist"] == [LAN]  # v2's other settings
 
 
+def test_the_restore_says_which_version_and_that_the_sign_in_settings_were_kept(pg_cluster, pg_db, pg_store,
+                                                                               monkeypatch, capsys):
+    _save(network={"admin_allowlist": [LAN]})
+    _save(password={"min_length": 15})
+    rows = _rows(pg_cluster, pg_db)
+    _damage(pg_cluster, pg_db, rows[-1][0], CUT_DOC)
+
+    rc, out, err = _run(monkeypatch, capsys, "enterprise", "policy", "repair", "--yes")
+
+    assert rc == 0, err
+    assert f"version {rows[-2][0]}" in out and "sign-in settings in force kept" in out
+    assert "written again" not in out
+
+
 def test_the_repair_itself_refuses_a_caller_that_is_not_root(pg_cluster, pg_db, pg_store, monkeypatch):
     from spoolwarden.enterprise.auth import helper_client
     from spoolwarden.enterprise.policy import repair

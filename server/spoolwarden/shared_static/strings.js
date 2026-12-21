@@ -5908,7 +5908,7 @@ window.SW_TEXT = Object.freeze({
   "ent_policy_unreadable_banner": "The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: sudo spoolwarden enterprise policy repair",
   "cli_policy_repair_question": "Write a new whole Enterprise policy in place of the damaged one?",
   "cli_policy_repair_readable": "The Enterprise policy reads fine; nothing was changed.",
-  "cli_policy_repair_version": "Enterprise policy repaired: version {version} was written again as the current policy. Admin IP allow-list: {allowlist}.",
+  "cli_policy_repair_version": "Enterprise policy repaired: the settings of version {version} were written as the current policy, with the sign-in settings in force kept (not that version's own). Admin IP allow-list: {allowlist}.",
   "cli_policy_repair_defaults": "Enterprise policy repaired: no earlier version reads, so the defaults were written, with the admin IP allow-list on: {allowlist}.",
   "cli_policy_repair_allowlist_none": "none (it was off in that version)",
   "cli_policy_repair_no_allowlist": "The Enterprise policy is damaged, no earlier version reads and no admin IP allow-list is known; nothing was changed.",
