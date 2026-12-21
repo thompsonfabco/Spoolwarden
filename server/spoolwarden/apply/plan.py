@@ -33,19 +33,16 @@ class Action:
 
 
 NATIVE_INFO = NATIVE_URL + "/api/v1/info"  # Only this readiness probe reads the native inventory.
-# Apply operations that depend on retired local stores once PostgreSQL is authoritative.
+# Apply operations that depend on retired local stores once PostgreSQL is authoritative and have no PostgreSQL path.
+# The listener (I06), the library (C09-C11) and web_state (C17) run from PostgreSQL there (T04-3).
 ENTERPRISE_PG_SKIPS = {
-    "read_for_install": "I06",
-    "listener": "I06",
     "native_init": "I01",
     "native_meta_init": "I02",
     "wait_http": "I01",
     "ensure_fields": "I01",
     "import_from_files": "O01",
-    "_library_missing": "C09/C10/C11",
-    "library_fetch": "C09/C10/C11",
-    "web_state": "C17",
 }
+LISTENER_SOURCE = Action("listener_source", "postgresql")   # marks a plan whose listener actions were made from PostgreSQL (I06)
 
 
 def log_retired_store(kind: str) -> None:
@@ -56,18 +53,22 @@ def log_retired_store(kind: str) -> None:
 def _listener_action(a: Action) -> bool:
     if a.kind in ("install_unit", "enable", "disable"):
         return a.arg == takeover.UNIT
-    if a.kind == "install_file":
-        return a.arg[0] in (takeover.DROPIN, str(takeover.POLICY))
+    if a.kind in ("install_file", "remove_file"):
+        return (a.arg[0] if a.kind == "install_file" else a.arg) in (takeover.DROPIN, str(takeover.POLICY))
     return a.kind == "wait_http" and a.arg == takeover.URL + takeover.READY
 
 
 def bound_actions(actions: list[Action]) -> list[Action]:
-    """Keep unit management but leave the existing printer listener and retired stores untouched."""
+    """Keep unit management but leave retired stores untouched. Listener actions are kept only when the plan made them
+    from PostgreSQL (LISTENER_SOURCE): a plan made from the local client file before the cutover would install a
+    drop-in that hands the listener a retired file, so its listener actions are left out and the listener stays as it is."""
+    from_database = LISTENER_SOURCE in actions
     kept = []
     for action in actions:
-        if _listener_action(action):
-            log_retired_store("listener")
-        elif action.kind in ("native_init", "native_meta_init", "ensure_fields", "library_fetch", "web_state") or (
+        if _listener_action(action) and not from_database:
+            logging.getLogger(__name__).info("Skipping the listener actions planned from the local client list (I06); "
+                                             "the next apply plans them from PostgreSQL")
+        elif action.kind in ("native_init", "native_meta_init", "ensure_fields") or (
                 action.kind == "wait_http" and action.arg == NATIVE_INFO):
             log_retired_store(action.kind)
         else:
@@ -92,11 +93,27 @@ def _library_missing() -> bool:
         return False
 
 
+def _library_missing_database() -> bool:
+    """ENTERPRISE_PG: whether no library version is downloaded (C09/C10 rows, read by root's helper role). A database
+    that does not answer raises (moved_store.Unreachable): it never reads as "missing" or "present"."""
+    from .. import library
+
+    return library.load().source == "none"
+
+
 def _api_clients():
     """Plan the listener even on first install, before the Hub has written its mode record."""
     from .. import inventory_api_clients
 
     return inventory_api_clients.read_for_install()
+
+
+def _api_clients_database():
+    """ENTERPRISE_PG: the client list (I06) from ops.api_client_list, read by root's helper role (helper_r). A list
+    that cannot be read raises (OSError, ClientsError): an empty one would switch the listener off."""
+    from .. import inventory_api_clients
+
+    return inventory_api_clients.load()
 
 
 def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
@@ -116,19 +133,21 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     bound = datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
     listener_install, listener_start = [], []
     if "server" in on:
-        if bound:
-            log_retired_store("read_for_install")
-        else:
-            listener_install, listener_start = takeover.listener_actions(cfg, _api_clients())
+        clients = _api_clients_database() if bound else _api_clients()
+        listener_install, listener_start = takeover.listener_actions(cfg, clients)
     if native_inventory:
         # Both files are made before the unit exists; an existing file is never touched, and no lease is taken.
         acts += [A("user", "spoolwarden-inventory"), A("native_init", str(native_store)),
                  A("native_meta_init", str(native_store.with_name("inventory-meta.db"))),
                  A("install_unit", NATIVE_UNIT)]
+    if bound:
+        acts.append(LISTENER_SOURCE)
     if listener_install:
         acts.extend(listener_install)
     else:
         acts.append(A("disable", takeover.UNIT))
+        if bound:   # no drop-in may name a policy generation nobody serves: /api/ready would wait for it
+            acts.append(A("remove_file", takeover.DROPIN))
     if not native_inventory:
         acts.append(A("disable", NATIVE_UNIT))
     if "enterprise" in on:
@@ -233,12 +252,8 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("enable", hostlayout.STATION_OTA_PATH))
     if rs:  # last, so the rules are the final thing on screen before the closing line
         acts.append(A("remote_print", (rs["hostname"], rs["route"], rs["window"] or "", tuple(rs["lan"]))))
-    if "library" in on:
-        if bound:
-            log_retired_store("_library_missing")
-            log_retired_store("library_fetch")
-        elif _library_missing():
-            acts.append(A("library_fetch"))      # switching the library on downloads it (never fatal)
+    if "library" in on and (_library_missing_database() if bound else _library_missing()):
+        acts.append(A("library_fetch"))      # switching the library on downloads it (never fatal)
     if "presets" in on:
         acts.append(A("first_build"))
     return bound_actions(acts) if bound else acts

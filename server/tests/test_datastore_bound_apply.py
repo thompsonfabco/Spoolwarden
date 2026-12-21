@@ -19,7 +19,7 @@ from fakes.hub_settings import NATIVE, hub_modules
 from spoolwarden import api, apply, cli, config, datastore_mode as dm, output
 from spoolwarden import inventory_api_clients, inventory_migration, library, moonraker_takeover as takeover, updates
 from spoolwarden.apply import executor, systemd_units
-from spoolwarden.apply.plan import ENTERPRISE_PG_SKIPS
+from spoolwarden.apply.plan import ENTERPRISE_PG_SKIPS, LISTENER_SOURCE, NATIVE_INFO, Action
 from spoolwarden.cli import context
 from spoolwarden.enterprise.store import cluster, event_import, migrate
 from spoolwarden.inventory_backends import NATIVE_UNIT
@@ -183,9 +183,15 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
     imported = Mock(side_effect=AssertionError("read retired events"))
     monkeypatch.setattr(inventory_api_clients, "read_for_install", read)
     monkeypatch.setattr(event_import, "import_from_files", imported)
-    catalog = Mock(side_effect=AssertionError("read retired library"))
+    # T04-3: the library state and the client list (I06) come from PostgreSQL; the listener is planned from them.
+    catalog = Mock(return_value=SimpleNamespace(source="none"))
     monkeypatch.setattr(library, "load", catalog)
-    monkeypatch.setattr(takeover, "listener_actions", Mock(side_effect=AssertionError("rewrote listener")))
+    clients = Mock(wraps=inventory_api_clients.load)
+    monkeypatch.setattr(inventory_api_clients, "load", clients)
+    listener = Mock(wraps=takeover.listener_actions)
+    monkeypatch.setattr(takeover, "listener_actions", listener)
+    web_state = Mock()
+    monkeypatch.setattr(executor, "_web_state", web_state)
     monkeypatch.setattr(cluster, "provision_local_cluster", lambda **kw: (SimpleNamespace(major=16), False))
     owners = []
 
@@ -233,26 +239,33 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
     assert [executor.WRAPPER, "status"] in commands
     read.assert_not_called()
     imported.assert_not_called()
-    catalog.assert_not_called()
+    # T04-3 (changed ENTERPRISE_PG expectation): the library is read from PostgreSQL when it is on, never from files.
+    assert catalog.called == bool(cfg["modules"]["library"])
+    assert clients.called
+    assert listener.called and all(call.args[1] == inventory_api_clients.EMPTY for call in listener.call_args_list)
+    assert web_state.called == bool(cfg["modules"]["web"])
+    # Stores that moved are guarded as PostgreSQL stores only; no retired file store is guarded or opened.
     retired = {"C12", "I01", "I02", "I06", "O01", "C09", "C10", "C11", "C17"}
-    assert not [call for call in guard.call_args_list if call.args[0] in retired]
+    assert not [call for call in guard.call_args_list
+                if call.args[0] in retired and call.kwargs.get("backend", "file") != "postgresql"]
     assert ["systemctl", "restart", NATIVE_UNIT] in commands
 
     # Every omitted local operation must have a reason. All unaffected actions keep their arguments and order.
     assert ENTERPRISE_PG_SKIPS == {
-        "read_for_install": "I06", "listener": "I06", "native_init": "I01", "native_meta_init": "I02",
+        "native_init": "I01", "native_meta_init": "I02",
         "wait_http": "I01", "ensure_fields": "I01", "import_from_files": "O01",
-        "web_state": "C17",
-        "_library_missing": "C09/C10/C11", "library_fetch": "C09/C10/C11",
     }
-    omitted = [a for a in prepared if a.kind in ENTERPRISE_PG_SKIPS or a.arg == takeover.UNIT]
-    expected = {"disable", "native_init", "native_meta_init", "wait_http", "ensure_fields"}
-    if cfg["modules"]["library"]:
-        expected.add("library_fetch")
-    if cfg["modules"]["web"]:
-        expected.add("web_state")
-    assert {a.kind for a in omitted} == expected
-    assert actions == [a for a in prepared if a not in omitted]
+    native = {"native_init", "native_meta_init", "ensure_fields"}
+    expected = []
+    for a in prepared:
+        if a.kind in native or (a.kind == "wait_http" and a.arg == NATIVE_INFO):
+            continue
+        if a == Action("disable", takeover.UNIT):
+            # no listener: planned from the empty database list, marked, and its drop-in removed
+            expected += [LISTENER_SOURCE, a, Action("remove_file", takeover.DROPIN)]
+            continue
+        expected.append(a)
+    assert actions == expected
 
 
 def test_bound_apply_leaves_existing_native_databases_alone(installation, tmp_path):
