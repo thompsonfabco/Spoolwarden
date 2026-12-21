@@ -282,6 +282,12 @@ test_t02_zip_origin.py
 test_t04_7_artifacts.py
 test_t04_7_builds.py
 test_t04_7_library.py
+test_t06_1_delivery.py
+test_t06_1_devices.py
+test_t06_1_events.py
+test_t06_1_intake.py
+test_t06_1_payload.py
+test_t06_1_state.py
 test_w00_drain_authority.py
 test_w00_drain_manifest.py
 test_w00_drain_restore.py
@@ -290,7 +296,9 @@ test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
 test_w01_t03_5_surfaces.py
+test_w01_t03_9.py
 test_w01_t04_2.py
+test_w01_t06_1.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
