@@ -45,10 +45,22 @@ def test_nobody_else_may_hand_over_command_line_events(hub, store):  # noqa: F81
     assert store.last_id() == 0
 
 
-@pytest.mark.parametrize("kind", ["spool.moved", "auth.denied", "enterprise.session_revoked", "hub.started", "audit.spool_broken"])
+@pytest.mark.parametrize("kind", ["device.removed", "spool.moved", "auth.denied", "enterprise.session_revoked", "hub.started", "audit.spool_broken"])
 def test_only_the_listed_kinds_pass_and_all_or_none(hub, store, kind):  # noqa: F811
     r = hub.post("/api/events/cli", json={"events": [RENAMED, {**RENAMED, "kind": kind}]}, headers=command_line())
     assert r.status_code == 400 and store.last_id() == 0        # not even the good one before it
+
+
+def test_an_event_dated_ahead_is_refused_with_400_and_a_near_one_passes(hub, store):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+    def stamp(delta):
+        return (datetime.now(timezone.utc) + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for at in ("2099-01-01T00:00:00Z", stamp(timedelta(minutes=6))):
+        r = hub.post("/api/events/cli", json={"events": [{**RENAMED, "at": at}]}, headers=command_line())
+        assert r.status_code == 400
+    assert store.last_id() == 0
+    r = hub.post("/api/events/cli", json={"events": [{**RENAMED, "at": stamp(timedelta(minutes=4))}]}, headers=command_line())
+    assert r.status_code == 200 and store.last_id() == 1
 
 
 def test_a_malformed_hand_over_is_refused(hub, store):  # noqa: F811

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import functools
 import math
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -120,6 +120,7 @@ async def events_web(request: Request):
     return JSONResponse({"ok": True, "ids": written})
 
 
+CLI_FUTURE_SLACK = timedelta(minutes=5)      # how far ahead of the Hub's clock a handed-over event may be dated (D432)
 _CLI_ACTOR_NAMES = {"cli": "command line", "page": "command line (Hub page job)", "hub": "command line (scheduled)"}    # what the log shows as the origin
 
 
@@ -140,6 +141,8 @@ async def events_cli(request: Request):
             raise BadRequest("the command line may hand over printer, device, record and catalog events only", "events")
         at = it.get("at")
         when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
+        if when is not None and when > datetime.now(timezone.utc) + CLI_FUTURE_SLACK:
+            raise BadRequest("an event may not be dated more than 5 minutes ahead", "at")
         origin = it.get("actor") if isinstance(it.get("actor"), dict) else {}
         batch.append({"kind": it["kind"], "subject": it.get("subject") or {"type": "hub"},
                       "actor": {"type": "device", "id": str(device), "name": _CLI_ACTOR_NAMES.get(origin.get("type"), "command line")},
