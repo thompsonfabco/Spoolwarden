@@ -292,3 +292,44 @@ def test_f5_the_timer_keeps_a_save_made_meanwhile(moved_pg, monkeypatch):
     ann, bob = workshop_digest.settings("ann"), workshop_digest.settings("bob")
     assert ann["cadence"] == "daily" and ann["start"] < ann["period"]
     assert bob["cadence"] == "weekly"
+
+
+# ---- F4: sensor enrollment
+
+STATION = "station-t05"  # the paired Weigh Station of the F4 cases
+
+
+def enroll_form() -> dict:
+    from datetime import datetime, timedelta, timezone
+    at = datetime.now(timezone.utc) - timedelta(days=1)
+    return {"revision": 0, "location": "Cabinet", "firmware": "1.2", "model": "AHT20", "reference": "fixture",
+            "calibrated_at": at.isoformat(), "min_c": 0, "max_c": 60, "min_rh": 0, "max_rh": 100,
+            "battery_policy": "fixture detector", "battery_fresh_s": 60}
+
+
+@pytest.fixture
+def station(moved_pg, pg_role_conn, monkeypatch):
+    """A paired station, environment monitoring on, and a superuser connection to take the pairing away."""
+    from spoolwarden import config
+    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native",
+                                                 "modules": {"server": True, "environment_monitoring": True}})
+    root = pg_role_conn("postgres", autocommit=True)
+    root.execute("INSERT INTO devices.paired_device (device_id, name, token_hash, scope, paired_at, claimed_at)"
+                 " VALUES (%s, 'station', %s, 'station', now(), now())", (STATION, "c" * 64))
+    return SimpleNamespace(unpair=lambda: root.execute("DELETE FROM devices.paired_device WHERE device_id = %s",
+                                                       (STATION,)))
+
+
+def test_f4_a_paired_station_is_enrolled(station):
+    from spoolwarden.plugins.environment_monitoring import observations
+    row = observations.enroll(STATION, "workshop", enroll_form(), {STATION})
+    assert row["revision"] == 1
+    assert count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 1
+
+
+def test_f4_enrollment_refused_when_the_station_is_unpaired_before_the_write(station, monkeypatch):
+    from spoolwarden.plugins.environment_monitoring import observations
+    at_next_write(monkeypatch, station.unpair)
+    with pytest.raises(ValueError, match="paired station"):
+        observations.enroll(STATION, "workshop", enroll_form(), {STATION})
+    assert count("SELECT count(*) FROM monitoring.sensor_binding WHERE device = %s", STATION) == 0
