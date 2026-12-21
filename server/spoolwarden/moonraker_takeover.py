@@ -222,18 +222,23 @@ def _holds(spec: str) -> bool:
     return False
 
 
+_JOINED = r"(?:\s+\.\s+\w+(?:\s+\w+){0,2})*"  # nft: what a concatenation joins after `dport` (`. ip daddr`)
+
+
 def _matches_port(head: str) -> bool:
     """Whether the matching part of a rule (all before its action) names PORT as the destination port. The action's own
     address and port are not part of it."""
     found = re.findall(r"(!\s*)?--(?:dport|dports|destination-port|destination-ports)\s+([0-9:,]+)", head)
-    found += re.findall(r"(?<![\w-])dport\s+(!=\s*)?(\{[^}]*\}|[0-9][0-9-]*)", head)
+    found += re.findall(rf"(?<![\w-])dport{_JOINED}\s+(!=\s*)?(\{{[^}}]*\}}|[0-9][0-9-]*)", head)
     return any(_holds(spec) != bool(negated) for negated, spec in found)
 
 
 def _entries(spec: str, named: dict[str, str]) -> list[tuple[str, str]]:
     """The (key, value) pairs of a set or map as a rule names it: written in place, or `@name` of the listing."""
     text = named.get(spec[1:], "") if spec.startswith("@") else spec.strip("{}")
-    return [tuple(entry.partition(" : ")[::2]) for entry in text.split(",")]
+    pairs = [entry.partition(" : ")[::2] for entry in text.split(",")]
+    # an element of a named set may carry a counter or a time: `47922 counter packets 0 bytes 0`
+    return [(re.split(r"\s+(?:counter|timeout|expires)\b", key)[0], value) for key, value in pairs]
 
 
 def _rules(listing: str):
@@ -270,7 +275,7 @@ def _redirects_port(listing: str) -> bool:
             break
         sending |= more
     for _, line in rules:
-        for kind, spec in re.findall(r"dport\s+(v?map)\s+(\{[^}]*\}|@[\w.-]+)", line):
+        for kind, spec in re.findall(rf"dport{_JOINED}\s+(v?map)\s+(\{{[^}}]*\}}|@[\w.-]+)", line):
             for key, value in _entries(spec, named):
                 leads = (re.search(redirect, line) if kind == "map"
                          else any(to in sending for to in re.findall(jump, value)))
@@ -280,8 +285,8 @@ def _redirects_port(listing: str) -> bool:
         if action is None:
             continue
         head = line[:action.start()]
-        for spec in re.findall(r"(?<![\w-])dport\s+(?:!=\s*)?(@[\w.-]+)", head):
-            if any(_holds(key) for key, _ in _entries(spec, named)) != bool(re.search(rf"dport\s+!=\s*{re.escape(spec)}", head)):
+        for negated, spec in re.findall(rf"(?<![\w-])dport{_JOINED}\s+(!=\s*)?(@[\w.-]+)", head):
+            if any(_holds(key) for key, _ in _entries(spec, named)) != bool(negated):
                 return True
         if _matches_port(head):
             return True

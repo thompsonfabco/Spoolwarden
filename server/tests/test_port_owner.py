@@ -551,6 +551,20 @@ def test_an_indirect_rule_for_the_port_is_seen(listing, redirected):
     assert takeover._redirects_port(listing) is redirected
 
 
+PORT_SET = "set ports {\n type inet_service\n elements = { 80,\n %s }\n}"  # a named set of an nft listing
+
+
+@pytest.mark.parametrize("listing", [
+    _nft(PORT_SET % f"{takeover.PORT} counter packets 0 bytes 0", PRE % "tcp dport @ports dnat to 192.0.2.9:80"),
+    _nft(PORT_SET % f"{takeover.PORT} timeout 1h expires 59m", PRE % "tcp dport @ports dnat to 192.0.2.9:80"),
+    _nft(PRE % ("tcp dport . ip daddr { %s . 192.0.2.5 } dnat to 192.0.2.9:80" % takeover.PORT)),
+    _nft("set pairs {\n type inet_service . ipv4_addr\n elements = { %s . 192.0.2.5 }\n}" % takeover.PORT,
+         PRE % "tcp dport . ip daddr @pairs dnat to 192.0.2.9:80"),
+], ids=["element-counter", "element-timeout", "port-first", "port-first-named"])
+def test_a_port_in_a_set_element_with_extras_or_before_an_address_is_seen(listing):
+    assert takeover._redirects_port(listing) is True
+
+
 def test_the_nat_rules_of_the_computer_are_read_with_every_tool_there_is(monkeypatch):
     ran = []        # the commands asked
 
