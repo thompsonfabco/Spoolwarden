@@ -19,6 +19,7 @@ import pytest
 
 _PASSWORD = "Qv7#Tide-Lamp-9183"                 # every made user's password
 _LOOKUP = "93.184.216.34"                        # the stubbed address of the webhook target; nothing connects
+_HOOK_HOST = "hooks.example.test"                # the webhook target's host, the only name the stub resolves
 ROLES = ("administrator", "operator", "viewer")  # one user of each
 
 
@@ -95,9 +96,17 @@ def _side_stores(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
         inventory_api_clients.Client("192.168.1.40", "Label tool", "read-write"),)))
     inventory_migration.queue_follow("printer-a", "add")
     pairing.redeem_code(pairing.issue("source-phone").code)     # one paired device
-    monkeypatch.setattr(socket, "getaddrinfo",
-                        lambda host, port, *args, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))])
-    webhooks.configure({"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]})
+    real = socket.getaddrinfo
+
+    def lookup(host, port, *args, **kw):
+        """Only the webhook's own host is stubbed: every other name, the inventory service's 127.0.0.1 among them,
+        resolves as it does, so the Hub's later calls reach it."""
+        if host == _HOOK_HOST:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (_LOOKUP, port))]
+        return real(host, port, *args, **kw)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    webhooks.configure({"url": f"https://{_HOOK_HOST}/delivery", "kinds": ["backup.finished"]})
     event_sink.set_sink(event_sink.StoreSink())
     try:
         event_sink.emit("backup.finished", {"type": "hub", "name": "workshop"}, {"file": "source-backup.tar"})
