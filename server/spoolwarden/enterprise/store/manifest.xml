@@ -30,6 +30,8 @@
 
   <schema name="printer" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w"/>
 
+  <schema name="devices" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w sw_web_r"/>
+
   <schema name="production" backup="data" usage="sw_owner sw_views sw_ctx sw_backup"/>
   <table schema="production" name="artifact_blob_hold" template="ops" backup="data">
     <definer role="sw_ctx" ops="select"/>
@@ -1724,6 +1726,77 @@
   </table>
   <table schema="printer" name="observed_total" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <!-- ======== 0057 t04_devices -->
+  <table schema="devices" name="hub" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="paired_device" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="pairing_invite" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="pairing_spent_code" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="station_request" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="pc_sync_binding" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="reader_token" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="reader_token_counter" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="reader_seen" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="reader_config" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="endpoint_pin" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="overview_layout" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="connector_client" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+    <write role="helper_w" access="direct" ops="insert update delete"/>
+  </table>
+  <table schema="devices" name="connector_token" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w helper_w web_r" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
