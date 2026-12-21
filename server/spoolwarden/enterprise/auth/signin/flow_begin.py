@@ -54,7 +54,7 @@ def begin(
     if "first" not in provider.roles:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     perm_denied = _fd._permission_denied_exc()
     constraint_viol = _fd._constraint_violation_exc()
     # starting an SSO sign-in guesses nothing: it has its own per-address bucket (`saml_login`, `oidc_login`) and
@@ -448,7 +448,7 @@ def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcom
     registry.ensure_builtins_loaded()
     proof_map = proof if isinstance(proof, dict) else {}
     username = str(proof_map.get("username") or "").strip()
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     try:
         pol = _fd._load_policy()
         account: AccountRef | None = None

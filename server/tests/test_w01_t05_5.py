@@ -400,6 +400,11 @@ def test_a_busy_store_inside_sign_in_reaches_every_final_answer(isolated_registr
     _assert_busy_sign_in(isolated_registry, monkeypatch, step, StoreBusy(), "pool_exhausted")
 
 
+@pytest.mark.parametrize("step", ["begin_identify", "begin"])
+def test_a_lost_transaction_inside_sign_in_answers_busy(isolated_registry, monkeypatch, step):
+    _assert_busy_sign_in(isolated_registry, monkeypatch, step, TransactionConflict("lost", sqlstate="40001"), "conflict")
+
+
 def _assert_busy_sign_in(registry, monkeypatch, step, error, reason):
     """A sign-in whose account read raises `error` answers busy through the API and the setup page."""
     _InMemoryHarness().install(monkeypatch)

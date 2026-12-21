@@ -75,6 +75,14 @@ def _store_unavailable_exc():
     return store_errors.StoreUnavailable
 
 
+def _lost_store_excs() -> tuple[type[BaseException], ...]:
+    """What a sign-in step answers as a 503, never as a wrong try: the store is down or busy, or the transaction
+    lost to another one."""
+    from ...store import errors as store_errors
+
+    return _store_unavailable_exc(), store_errors.TransactionConflict
+
+
 def _store_refusal(exc: BaseException) -> SignInOutcome:
     """The 503 answer to a sign-in the store could not serve; a busy store's reason goes with it."""
     from ...store import errors as store_errors

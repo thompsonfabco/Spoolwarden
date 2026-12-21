@@ -126,7 +126,7 @@ def step_up_verify(
     if int(principal.assurance.aal) >= 2 and provider.kind == Kind.KNOWLEDGE:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     try:
         pol = _fd._load_policy()
         retry_after = _lockout._check_ip_rate_limit(client.client_ip, "step_up", pol)

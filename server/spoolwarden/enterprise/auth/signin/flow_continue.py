@@ -77,7 +77,7 @@ def continue_step(
     except KeyError:
         return SignInOutcome(state="REFUSED", error_code="provider_unknown", http_status=400)
 
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     perm_denied = _fd._permission_denied_exc()
     constraint_viol = _fd._constraint_violation_exc()
     try:
@@ -513,7 +513,7 @@ def complete(
             http_status=403 if outcome.refusal_code == "admins_local_only" else 401,
         )
 
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     try:
         pol = _fd._load_policy()
         st = _fd._store()
@@ -680,7 +680,7 @@ def exchange_pkce(
     if not _PKCE_VERIFIER_RE.fullmatch(code_verifier):
         return SignInOutcome(state="REFUSED", error_code="invalid_code", http_status=401)
 
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     try:
         pol = _fd._load_policy()
         retry_after = _lockout._check_ip_rate_limit(client.client_ip, "pkce_exchange", pol)
