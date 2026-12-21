@@ -121,15 +121,13 @@ def _append_given_ids(root: ET.Element, cur: Any) -> None:
 
 
 def _append_given_ids_of_damaged(root: ET.Element, live_conninfo: str) -> None:
-    """Disaster mode: read the ids if the database still answers and is one that was in use. An empty rebuilt database
-    says nothing about what the old one gave out, so it adds nothing."""
+    """Disaster mode: add whatever ids the database still answers with. Nothing here says they are all of them (a
+    rebuilt host, a half-finished restore), so a disaster restore leaves its gap on top of them in every case."""
     try:
         conn = _connect(live_conninfo, autocommit=False)
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT EXISTS (SELECT 1 FROM policy.document)")
-                if cur.fetchone()[0] is True:
-                    _append_given_ids(root, cur)
+                _append_given_ids(root, cur)
             conn.rollback()
         finally:
             conn.close()
@@ -489,6 +487,38 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
     ET.indent(root)
     _atomic_write_bytes(live_xml_path, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", 0o600)
     return "same_host"
+
+
+def _raise_saved_ids(cur: Any, live_xml_path: Path) -> None:
+    """Read the ids again in the transaction that is about to drop the schemas, after locking what is read, and keep
+    the higher values in `live.xml`: what was given out since the first read does not come back. A file that carries
+    no ids is left as it is (the restore then leaves a gap)."""
+    from .steps import _IDENTITY_COLUMNS  # steps imports this module
+
+    raw = safe_fs.read_bytes(live_xml_path) if safe_fs.supported() else live_xml_path.read_bytes()
+    root = SafeET.fromstring(raw)
+    given = root.find("given-ids")
+    if given is None:
+        return
+    _psycopg_mod, sql, _ts = _psycopg()
+    for sch, tbl in [(s, t) for s, t, _c in _IDENTITY_COLUMNS] + [("ops", "inventory_selection")]:
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is not None:
+            cur.execute(sql.SQL("LOCK TABLE {}.{} IN ACCESS EXCLUSIVE MODE").format(*map(sql.Identifier, (sch, tbl))))
+    fresh = ET.Element("live")  # holds the second reading
+    _append_given_ids(fresh, cur)
+    now = fresh.find("given-ids")
+    if now is None:
+        raise StoreError("the live database's ids cannot be read again, so nothing was changed")
+    for tag, names, value in (("identity", ("schema", "table", "column"), "last"), ("selection", ("key",), "generation")):
+        saved = {tuple(el.get(n) for n in names): el for el in given.findall(tag)}  # the first reading, by name
+        for el in now.findall(tag):
+            old = saved.get(tuple(el.get(n) for n in names))
+            if old is None:
+                given.append(el)
+            elif int(el.get(value) or "0") > int(old.get(value) or "0"):
+                old.set(value, el.get(value) or "0")
+    _atomic_write_bytes(live_xml_path, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", 0o600)
 
 
 def _row_dict(el: ET.Element) -> dict[str, Any]:
