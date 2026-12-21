@@ -79,3 +79,9 @@ def test_a_missing_settings_row_is_not_all_defaults(moved_pg):
         config.load()
     with pytest.raises(datastore_mode.DatastoreRefused):
         config.save({"server_name": "Other"})
+
+
+def test_an_outage_is_not_no_orca_printers(moved_unreachable):
+    from spoolwarden.profiles import builds
+    with pytest.raises(moved_store.Unreachable):
+        builds._orca_config()
