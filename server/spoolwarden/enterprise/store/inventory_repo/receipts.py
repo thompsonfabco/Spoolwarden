@@ -1,0 +1,78 @@
+"""The receipts of keyed inventory writes (inventory.receipt): a request sent again under its key gives the first answer
+and writes nothing. Claim, effect and receipt are one transaction, so a committed effect always has its receipt."""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import NamedTuple
+
+from spoolwarden.inventory_client import InventoryError
+
+
+class Claim(NamedTuple):
+    """One keyed request."""
+
+    installation: str           # the cutover the receipt belongs to
+    producer: str               # who asked, as <namespace>:<principal>
+    operation_id: str           # the producer's key
+    kind: str                   # "use", "reversal", "create_spool" and so on
+    target: str                 # the path asked for
+    body: object                # the request's JSON body
+    reverses: str | None = None     # the operation id this one gives back
+
+
+def _number(value):
+    """3 and 3.0 are one quantity."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {name: _number(item) for name, item in value.items()}
+    return [_number(item) for item in value] if isinstance(value, list) else value
+
+
+def digest(target: str, body, reverses: str | None = None) -> str:
+    text = json.dumps([target, _number(body), reverses], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _check_reversal(cursor, claim: Claim) -> None:
+    """A credit gives back exactly one committed debit of the same spool by the same producer."""
+    cursor.execute("SELECT request_digest FROM inventory.receipt WHERE installation = %s AND producer = %s"
+                   " AND operation_id = %s AND operation_kind = 'use'",
+                   (claim.installation, claim.producer, claim.reverses))
+    row = cursor.fetchone()
+    body = claim.body if isinstance(claim.body, dict) else {}
+    debit = {name: -value for name, value in body.items() if type(value) in (int, float)}
+    if row is None or len(debit) != len(body) or row[0] != digest(claim.target, debit):
+        raise InventoryError("this reversal does not match a recorded use", status=409)
+
+
+def once(cursor, claim: Claim, apply):
+    """`apply()` under the key, or the recorded answer of the first time. The caller holds the write transaction."""
+    key = (claim.installation, claim.producer, claim.operation_id)
+    asked = digest(claim.target, claim.body, claim.reverses)
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (json.dumps(["receipt", *key]),))
+    cursor.execute("SELECT request_digest, response FROM inventory.receipt"
+                   " WHERE installation = %s AND producer = %s AND operation_id = %s", key)
+    row = cursor.fetchone()
+    if row is not None:
+        if row[0] != asked:
+            raise InventoryError("this key was another request", status=409)
+        if not row[1]:
+            raise InventoryError("this request was done; its answer is no longer kept", status=410,
+                                 body={"code": "receipt_answer_gone"})
+        return json.loads(row[1])
+    if claim.reverses is not None:
+        _check_reversal(cursor, claim)
+    cursor.execute(
+        "INSERT INTO inventory.receipt (installation, producer, operation_id, operation_kind, request_digest,"
+        " dataset_generation, outcome, reversed_operation_id) VALUES (%s, %s, %s, %s, %s, 0, 'committed', %s)"
+        " ON CONFLICT DO NOTHING", (*key, claim.kind, asked, claim.reverses))
+    if cursor.rowcount != 1:        # the key was free above, so the debit has its reversal already
+        raise InventoryError("this use was given back already", status=409)
+    answer = apply()
+    cursor.execute(
+        "UPDATE inventory.receipt SET result_kind = %s, result_id = %s, response_status = 200, response = %s,"
+        " completed_at = clock_timestamp() WHERE installation = %s AND producer = %s AND operation_id = %s",
+        (claim.target.split("/")[0], str(answer.get("id", "")), json.dumps(answer, allow_nan=False), *key))
+    return answer

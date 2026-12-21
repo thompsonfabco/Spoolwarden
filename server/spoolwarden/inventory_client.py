@@ -135,7 +135,7 @@ class InventoryClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def _request(self, method: str, path: str, body: Any = None) -> Any:
+    def _request(self, method: str, path: str, body: Any = None, extra: dict | None = None) -> Any:
         from . import demo      # here: the demo imports this module
         if demo.is_on():        # the demo's own inventory answers; the real Spoolman is never reached
             return names_as_text(self._demo(method, path, body))
@@ -145,6 +145,7 @@ class InventoryClient:
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
+        headers.update(extra or {})
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         t0 = time.monotonic()
         try:
@@ -194,6 +195,10 @@ class InventoryClient:
 
     def put(self, path: str, body: Any) -> Any:
         return self._request("PUT", path, body)
+
+    def keyed(self, method: str, path: str, body: Any, headers: dict) -> Any:
+        """A write with its idempotency headers (`inventory.outbox`)."""
+        return self._request(method, path, body, headers)
 
     def delete(self, path: str) -> Any:
         return self._request("DELETE", path)
