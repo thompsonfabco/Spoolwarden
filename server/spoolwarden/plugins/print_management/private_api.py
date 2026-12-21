@@ -14,7 +14,7 @@ from ... import config, modules
 from ...datastore_mode import guard_store
 from ...enterprise import store
 from ...enterprise.store.repos import production
-from . import service
+from . import artifact_store, service
 
 _JOB_STATUSES = frozenset({
     "all",
@@ -110,6 +110,8 @@ def _read(request):
 
 def _download(proof, artifact_id):
     service.require_capability("core", during_drain=True)
+    if artifact_store.in_database():
+        return _download_stored(proof, artifact_id)
     artifacts_dir = config.paths().state / "production" / "artifacts"
     guard_store("O40", artifacts_dir, backend="file")
     token, user_id = proof
@@ -140,7 +142,26 @@ def _download(proof, artifact_id):
     except BaseException:
         stream.close()
         raise
+    return _send(proof, artifact_id, stream, size)
 
+
+def _download_stored(proof, artifact_id):
+    token, user_id = proof
+    with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
+        row = production.open_artifact(tx, artifact_id)
+    if not row:
+        return _reply({"error": "not_found"}, 404)
+    digest, size = row
+    try:
+        # A second transaction: the access record above stays, as it does when the file is unavailable.
+        with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
+            stream = artifact_store.open_stored(tx, digest, size)
+    except artifact_store.PayloadDamaged:
+        return _reply({"error": "artifact_unavailable"}, 503)
+    return _send(proof, artifact_id, stream, size)
+
+
+def _send(proof, artifact_id, stream, size):
     def content():
         try:
             while _scoped(proof, lambda tx: production.can_download(tx, artifact_id)):
