@@ -165,3 +165,36 @@ def test_the_siem_status_answers_with_the_reason(rec, monkeypatch, on):
         monkeypatch.setattr(status_mod.modules, "enabled", lambda cfg: ["enterprise"])
         rows = list(status_mod.siem_rows(cfg={}))
         assert len(rows) == 1 and rows[0].key == "hub.siem-forwarding" and dm.REASONS["cutover_row"] in str(rows[0])
+
+
+def test_the_siem_worker_logs_a_stopped_database_as_one_plain_line(monkeypatch, caplog):
+    from spoolwarden.enterprise.siem import pump
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+    passes = []  # one entry per poll: the first three find the database stopped, the fourth finds it back
+
+    def run_pump(upto=None):
+        passes.append(1)
+        if len(passes) <= 3:
+            raise StoreUnavailable("connection refused\n  is the server running?", reason="connect_failed")
+
+    def wait(timeout=None):
+        if len(passes) >= 4:
+            pump._STOP.set()
+
+    monkeypatch.setattr(pump, "_refused_reason", "")
+    monkeypatch.setattr(pump, "_store_down", False)
+    monkeypatch.setattr(pump, "_pump", run_pump)
+    monkeypatch.setattr(pump, "_maybe_anchor", lambda: None)
+    monkeypatch.setattr(pump._WAKE, "wait", wait)
+    monkeypatch.setattr(pump, "_retry_at", 0.0)
+    pump._STOP.clear()
+    try:
+        with caplog.at_level(logging.WARNING, logger="spoolwarden.enterprise.siem"):
+            pump._worker_loop()
+    finally:
+        pump._STOP.clear()
+    lines = [r.getMessage() for r in caplog.records]
+    assert [ln.split(":")[0] for ln in lines] == ["SIEM forwarding paused", "SIEM forwarding resumed"]
+    assert "\n" not in lines[0] and "connection refused" in lines[0]
+    assert not any(r.exc_info for r in caplog.records)
