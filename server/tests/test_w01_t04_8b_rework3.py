@@ -7,7 +7,9 @@ import threading
 import pytest
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fixtures
-from spoolwarden import config
+from spoolwarden import config, status
+from spoolwarden.inventory import save_intent, save_records, save_replay
+from test_w01_t04_8b_3 import SAVE_ID, UID, _lose, _save, client, pg  # noqa: F401 - helpers and fixtures
 
 SAVED = {"server_name": "Bench", "web": {"port": 8101, "public_url": "https://hub.example.test/filament",
                                          "lan": ["192.168.7.0/24"]}}   # what the owner saved
@@ -77,3 +79,18 @@ def test_the_sign_in_gate_and_home_ranges_answer_with_the_database_away(moved_un
     assert proxy.sign_in_gate() == (False, None)
     nets, damaged = proxy.home_nets()
     assert nets and damaged is not None
+
+
+def test_a_left_over_save_is_given_up_in_checks(client, monkeypatch):
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    assert save_intent.left_over(client) == []             # still young: the station may be sending it again
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    monkeypatch.setattr(save_intent, "_inventory", lambda: client)
+    [row] = status.station_save_rows()
+    number = save_records.key_of("station:one", SAVE_ID)[:save_records.SHOWN]
+    assert row.action == f"save_give_up:{number}" and f"inventory end-save {number}" in row.fix
+    assert save_replay.give_up(number) and not save_replay.give_up(number)
+    assert save_records.holder(client, UID) is None and len(client.get("spool")) == 1
+    assert _save(client).tag_refused                       # the resend links nothing

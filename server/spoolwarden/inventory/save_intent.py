@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 
-from .. import datastore_mode, demo, event_sink, intake_history, save_identity, tags
+from .. import config, datastore_mode, demo, event_sink, intake_history, save_identity, tags
 from ..inventory_client import InventoryError
 from ..inventory_identity import client_authority
 from . import mutations, save_records as records, save_replay
@@ -15,6 +15,7 @@ from .mutations import _LOCK, AddFailed, AddResult, TagConflict, TagReserved, _r
 from .provider import inventory_provider
 
 log = logging.getLogger(__name__)  # this module's logger
+LEFT_OVER_S = 300  # a tag still pending this long after its spool was made: the save did not finish
 
 
 def offered(sm, scope: str) -> bool:
@@ -25,6 +26,39 @@ def offered(sm, scope: str) -> bool:
         save_replay._require_marks(sm)
     except (save_replay.SaveError, InventoryError, datastore_mode.DatastoreRefused):
         return False
+    return True
+
+
+def _inventory():
+    """The built-in inventory where intents can be (the Enterprise database, not the demo), else None."""
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG or demo.is_on():
+        return None
+    from ..inventory_backends import configured_client
+    sm = configured_client(config.load())
+    return sm if getattr(sm, "inventory_backend_key", None) == "native" else None
+
+
+def left_over(sm=None) -> list[dict]:
+    """The station saves that did not finish, their tag still reserved: {number, producer, save_id, spool_id,
+    pending_uid, at}. [] where there can be none; an inventory that does not answer raises."""
+    sm = sm if sm is not None else _inventory()
+    if sm is None:
+        return []
+    return [{**found, "number": records.key_of(found["producer"], found["save_id"])[:records.SHOWN]}
+            for found in inventory_provider(sm).left_over_intents(LEFT_OVER_S)]
+
+
+def give_up(number: str, sm=None) -> bool:
+    """End the left-over save `number`, as a person asks: the spool stays, the tag is free, and a later resend of the
+    save is answered that its tag is not linked. False: there is no such save."""
+    sm = sm if sm is not None else _inventory()
+    if sm is None:
+        return False
+    found = next((x for x in left_over(sm) if x["number"] == number), None)
+    if found is None:
+        return False
+    inventory_provider(sm).end_save_intent(found["producer"], found["save_id"], "conflict")
+    log.warning("the pending tag of spool %s is given up", found["spool_id"])
     return True
 
 

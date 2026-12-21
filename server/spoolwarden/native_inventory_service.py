@@ -671,6 +671,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if (operation == ["spool", "intent"] and not legacy and not moonraker_only   # the Hub's pending tags
                 and hasattr(repo, "add_intent")):
             if method == "GET":
+                older = request.query_params.get("older_than_s")
+                if older is not None:       # the list for Checks: the saves that did not finish
+                    if not older.isdecimal():
+                        raise InventoryError("invalid age", status=422)
+                    return {"intents": inventory.left_over_intents(_installation(), int(older))}
                 asked = {k: request.query_params.get(k) for k in ("producer", "save_id", "uid")}
                 return {"intent": inventory.save_intent(_installation(), **asked)}
             if method == "POST":

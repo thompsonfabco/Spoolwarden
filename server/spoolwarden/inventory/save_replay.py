@@ -637,7 +637,8 @@ def give_up(number: str) -> bool:
     written now and Checks shows the save for that."""
     key = next((k for k in records.keys() if k.startswith(number)), None) if len(number) >= records.SHOWN else None
     if key is None:
-        return False
+        from . import save_intent     # it imports this module
+        return save_intent.give_up(number)     # ENTERPRISE_PG: a station save's pending tag
     try:
         finish(key)
     except Exception as e:  # noqa: BLE001 - what cannot be finished is what a person gives up

@@ -208,6 +208,10 @@ class PostgresRepository:
         with self.connection.cursor() as cursor:
             return intents.find(cursor, installation, producer=producer, save_id=save_id, uid=uid)
 
+    def left_over_intents(self, installation, older_s):
+        with self.connection.cursor() as cursor:
+            return intents.left_over(cursor, installation, older_s)
+
     def end_intent(self, installation, producer, save_id, state):
         with self.connection.cursor() as cursor:
             intents.end(cursor, installation, producer, save_id, state)

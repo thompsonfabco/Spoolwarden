@@ -1,6 +1,6 @@
 """Inventory CLI commands (plan 5.2): `inventory import --pending`, `klipper-compat --pending`, `inventory old-data
 [remove]`, `inventory report`, `inventory fields ...`, `inventory set currency`, `inventory vendor edit`,
-`inventory delete`, `inventory not-sent [seen]` (D457), and `demo start`.
+`inventory delete`, `inventory not-sent [seen]` (D457), `inventory end-save`, and `demo start`.
 
 The root commands run the pending request NI-5's helper jobs write (`inventory_migration.run_pending()`,
 `remove_old_data()`) and return their exit status; the others call the inventory service as the Hub's pages do.
@@ -122,6 +122,35 @@ def cmd_old_data_remove(yes: bool) -> int:
                              word="remove")) is not None:
         return rc
     return int(inventory_migration.remove_old_data())
+
+
+def cmd_end_save(number: str) -> int:
+    """End a Weigh Station save that did not finish, as Give up in Checks does: the spool stays and its tag is free."""
+    from .. import datastore_mode
+    from ..inventory import save_intent
+    from ..station.page import catalogue_text
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    rerun = f"sudo spoolwarden inventory end-save {number}"
+    try:
+        ended = save_intent.give_up(number)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_mode.refusal_fields(exc)
+        output.error(f"{fields['message']} ({exc.reason})", fields["action"])
+        return output.FAILED
+    except Exception as exc:    # the inventory or its database does not answer
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        output.error(catalogue_text("check_station_saves_unknown", "The Hub could not look for unfinished Weigh Station saves ({reason})", reason=reason),
+                     "run it again when the Hub's database answers.", cmd=rerun)
+        return output.FAILED
+    if not ended:
+        output.error(catalogue_text("check_saves_none", "This save is finished or gone."), "look at the unfinished saves with: spoolwarden status",
+                     cmd="spoolwarden status")
+        return output.FAILED
+    context._hub_audit(f"save {number} of new spools given up")
+    output.emit({"given_up": number})
+    output.result(catalogue_text("check_station_save_ended", "The save is ended. The spool stays and its tag is free."))
+    return 0
 
 
 def cmd_not_sent(seen: bool) -> int:
@@ -340,6 +369,9 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
                 handler=lambda _a, **_kw: cmd_not_sent(False)),
     CommandSpec(path=("inventory", "not-sent", "seen"), help="mark the changes never sent after a restore as seen",
                 handler=lambda _a, **_kw: cmd_not_sent(True)),
+    CommandSpec(path=("inventory", "end-save"), help="end an unfinished Weigh Station save; the spool stays (root)",
+                args=(ArgSpec(("number",), {"help": "the number Checks gives the save"}),), requires_root=True,
+                handler=lambda a, **_kw: cmd_end_save(a.number)),
     CommandSpec(path=("inventory", "fields"), help="field definitions: list, set"),
     CommandSpec(path=("inventory", "fields", "list"), help="the field definitions of spool, filament or vendor",
                 args=(ArgSpec(("entity",), {"help": "spool, filament or vendor"}),),

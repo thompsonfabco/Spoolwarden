@@ -702,6 +702,7 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
     yield from not_sent_rows()
+    yield from station_save_rows()
 
 
 NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept before a restore and never sent (D457)
@@ -728,6 +729,30 @@ def not_sent_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not confirmed and are not sent again", count=str(count)),
                   catalogue_text("check_not_sent_fix", "the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory not-sent seen"),
                   action=NOT_SENT_ACTION, group="Hub", key=NOT_SENT_KEY)
+
+
+def station_save_rows() -> Iterator[Row]:
+    """The Weigh Station saves that did not finish, their tag still reserved (ENTERPRISE_PG). An inventory that does not
+    answer is a row that says so."""
+    from .inventory import save_intent
+    try:
+        waiting = save_intent.left_over()
+    except datastore_mode.DatastoreRefused as exc:
+        yield _refusal_row(exc, "hub.station-saves", "Hub")
+        return
+    except Exception as exc:    # unknown, not none
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        yield Row(FAIL, catalogue_text("check_station_saves_unknown", "The Hub could not look for unfinished Weigh Station saves ({reason})", reason=reason),
+                  catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
+                  group="Hub", key="hub.station-saves")
+        return
+    for rec in waiting:
+        number = rec["number"]
+        yield Row(FAIL, catalogue_text("check_station_save", "The tag {tag} is still to be linked to spool {id}, added on {at}. The save did not finish",
+                                       tag=rec["pending_uid"], id=str(rec["spool_id"]), at=rec["at"]),
+                  catalogue_text("check_station_save_fix", "save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo {command} inventory end-save {number}",
+                                 command=address_texts.COMMAND, number=number),
+                  action=f"save_give_up:{number}", group="Hub", key=f"hub.station-saves.{number}")
 
 
 def _forwarded_loopback_rows() -> Iterator[Row]:
