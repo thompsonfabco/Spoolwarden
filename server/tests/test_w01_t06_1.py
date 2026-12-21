@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import pytest
 
@@ -60,18 +61,7 @@ def test_neither_the_result_nor_a_refusal_shows_a_stored_value():
     assert "s3cr3t-value" not in shown and "host.example" not in repr(result.refused)
 
 
-def test_every_place_of_the_inventory_identity_is_mapped():
-    import hashlib
-    digest = hashlib.sha256(b"old").hexdigest()
-    row = core.Row("t.a", ("s", "old"), {"authority": "old", "hash": digest, "document": {"authority": "old", "n": 1}},
-                   (("key.1", "id"), ("authority", "id"), ("hash", "sha256"), ("document.authority", "id")))
-    got = core.remap(row, "old", "new")
-    assert got.key == ("s", "new") and got.values == {
-        "authority": "new", "hash": hashlib.sha256(b"new").hexdigest(), "document": {"authority": "new", "n": 1}}
-    assert row.values["document"]["authority"] == "old" and core.remap(row, "other", "new") == row
-
-
-def test_a_source_written_during_a_run_stops_it(tmp_path):
+def test_a_source_written_during_the_import_stops_it(tmp_path):
     source = core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory")
     source.state.mkdir()
 
@@ -79,5 +69,18 @@ def test_a_source_written_during_a_run_stops_it(tmp_path):
         (source.state / "late").write_text("x")
         yield core.Row("t.a", (1,), {"id": 1})
 
-    with pytest.raises(core.SourceChanged):
+    with pytest.raises(core.SourceChanged), core.unchanged(source):
         core.run(core.Adapter(("Z99",), 1, ("t.a",), writes), source)
+
+
+def test_a_change_that_keeps_size_and_time_is_seen(tmp_path):
+    source = core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory",
+                         tmp_path / "backups")
+    source.state.mkdir()
+    path = source.state / "a"
+    path.write_text("x")
+    info = path.stat()
+    before = core.fingerprint(source)
+    path.write_text("y")
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert core.fingerprint(source) != before

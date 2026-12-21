@@ -73,6 +73,9 @@ def _cutover_id() -> str:
 def _database_dataset_id(tx, key: str) -> str:
     from .enterprise.store.inventory_repo import selection
 
+    kept = selection.imported(tx, key)     # the file-side identity, until the generation moves (D471.1)
+    if kept is not None:
+        return kept
     return hashlib.sha256(json.dumps((_cutover_id(), key, selection.generation(tx, key))).encode()).hexdigest()
 
 

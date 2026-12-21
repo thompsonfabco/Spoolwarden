@@ -16,7 +16,8 @@ person doing so, with fresh preferences and one event (the phone changed hands; 
 today.
 
 A sealed row that cannot be opened is skipped with a log line, so a single damaged row can be subscribed again; when
-two or more rows fail and none opens (the key, not the rows), the error is raised."""
+two or more rows fail and none opens (the key, not the rows), the error is raised. Another person's damaged row
+cannot be taken over: the keys that prove the phone cannot be read."""
 from __future__ import annotations
 
 import contextlib
@@ -81,7 +82,7 @@ class HubSubscriptions(push.Store):
         self._tx = None  # the open transaction, inside `lock`
         self._seen: dict = {}  # the subscriptions as read in this transaction
         self.person = person  # the signed-in person this store is for; None: every row
-        self._others: set[str] = set()  # endpoints of other people's rows, read in this transaction
+        self._others: dict[str, str] = {}  # other people's rows read in this transaction: endpoint digest -> owner id
         self._unowned: set[str] = set()  # digests of rows without an owner, read in this transaction
 
     def _guard(self) -> None:
@@ -91,13 +92,13 @@ class HubSubscriptions(push.Store):
         self._guard()
         from .enterprise.secrets_store import SecretsError
         out: dict = {}
-        self._others, self._unowned = set(), set()
+        self._others, self._unowned = {}, set()
         bad: list[Exception] = []  # why each unreadable row did not open
         for row in ROWS.rows(self._tx, order=("seq",)):
             if row["owner_user_id"] is None:
                 self._unowned.add(row["endpoint_sha256"])
             elif self.person is not None and row["owner_user_id"] != self.person:
-                self._others.add(row["endpoint_sha256"])
+                self._others[row["endpoint_sha256"]] = row["owner_user_id"]
                 continue
             try:
                 raw = SEALED.get(self._tx, row["endpoint_sha256"])
@@ -148,7 +149,8 @@ class HubSubscriptions(push.Store):
         for ep in moved:
             tx.event("settings.changed", {"type": "device", "id": digest(ep)[:12], "name": "phone notifications"},
                      {"type": "user", "id": self.person, "name": self.person},
-                     {"group": "Notifications", "changes": "A phone's notifications moved to the signed-in person."})
+                     {"group": "Notifications",
+                      "changes": f"A phone's notifications moved from user {self._others[digest(ep)]} to the signed-in person."})
         for ep, sub in subs.items():
             old = self._seen.get(ep)
             if old == sub:

@@ -253,6 +253,22 @@ def _hardware_rows() -> Iterator[Row]:
         yield Row(INFO, f"printer hardware data: {w}", key=f"printers.hardware-data.note-{n}")
 
 
+def rename_rows() -> Iterator[Row]:
+    """A location or printer rename that stopped half-way, with the button that gives it up. Nothing when there is none."""
+    from . import rename_discard
+    try:
+        found = rename_discard.unfinished()
+    except Exception as e:  # noqa: BLE001 - the check says it could not look
+        yield Row(FAIL, f"unfinished renames could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.renames")
+        return
+    for item in found:
+        yield Row(FAIL, catalogue_text("check_rename_unfinished", "Unfinished {what}", what=item.text),
+                  catalogue_text("check_rename_unfinished_fix", "run the rename again to finish it, or discard it: the spools stay where they are"),
+                  action=f"rename_discard:{item.kind}", group="Hub", key=f"hub.rename.{item.kind}")
+        for number, line in enumerate(item.left[:20]):
+            yield Row(DETAIL, line, group="Hub", key=f"hub.rename.{item.kind}.{number}")
+
+
 def settlement_rows() -> Iterator[Row]:
     """The ended prints whose filament the Hub cannot settle: a damaged record that was set aside, and prints that cannot
     be saved (known only to the Hub process: `status` does not see them). Nothing when all is well."""
@@ -275,6 +291,32 @@ def settlement_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_settlement_unsaved", "{count} ended prints cannot be saved; nothing is taken off a spool for them yet", count=str(kept)),
                   catalogue_text("check_settlement_unsaved_fix", "free disk space or make the Hub's state folder writable; until then do not stop the Hub, which has them only in memory"),
                   group="Printers", key="printers.settlement-unsaved")
+
+
+KLIPPER_USAGE_KEY = "printers.klipper-usage"     # the row of Klipper jobs the ledger does not have (TF-15)
+
+
+def klipper_usage_rows() -> Iterator[Row]:
+    """ENTERPRISE_PG: Klipper jobs without a job id, which are not recorded, and printers whose jobs wait to be taken up
+    from the ledger's marker, and jobs the inventory refused. Read from the Hub's table (0071), so the CLI's `status`
+    shows them too; nothing when all is well."""
+    from .bridge.klipper import usage as kusage
+    try:
+        unidentified, refused, waiting = kusage.counts()
+    except Exception:  # noqa: BLE001 - the Checks list goes on; the counts are shown when they can be read
+        return
+    if unidentified:
+        yield Row(FAIL, catalogue_text("check_klipper_unidentified", "{count} Klipper jobs had no job id and are not in the usage history", count=str(unidentified)),
+                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on"),
+                  group="Printers", key=KLIPPER_USAGE_KEY)
+    if waiting:
+        yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
+                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice"),
+                  group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
+    if refused:
+        yield Row(FAIL, catalogue_text("check_klipper_refused", "{count} Klipper jobs were refused by the inventory and are not in the usage history", count=str(refused)),
+                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job"),
+                  group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
 
 
 def save_rows() -> Iterator[Row]:
@@ -626,6 +668,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "printers" in on:
         yield from hardware_rows()
         yield from settlement_rows()
+        yield from klipper_usage_rows()
+        yield from rename_rows()
     if "presets" in on:
         yield from profile_rows()
     elif "library" in on:

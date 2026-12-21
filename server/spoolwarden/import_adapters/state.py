@@ -142,12 +142,11 @@ def _iso(value):
     return _INVALID if parsed is None else parsed
 
 
-def _row(code, place, table, keys, values, identity=()):
-    """The row, or why it cannot be stored. `keys` are the values that make it unique, `identity` the places that hold
-    the inventory's identity (core.Row)."""
+def _row(code, place, table, keys, values):
+    """The row, or why it cannot be stored. `keys` are the values that make it unique."""
     if all(_fits(kind, values.get(name)) for name, kind in _COLUMNS[table].items() if name in values
            or not kind.endswith("?")):
-        return core.Row(table, keys, values, identity)
+        return core.Row(table, keys, values)
     return core.Refused(code, place, _ALWAYS)
 
 
@@ -305,8 +304,7 @@ def _telemetry(source):
             return core.Refused(code, place, _ALWAYS)
         natural = (str(values["metric"]), values["source"], str(row.get("at")))
         seen[natural] += 1
-        return _row(code, place, "monitoring.sample", (*natural, seen[natural]), values,
-                    (("observation.policy_authority", "id"),))
+        return _row(code, place, "monitoring.sample", (*natural, seen[natural]), values)
 
     for slot, skip in pages:
         page = telemetry_pages.page_path(path, slot)
@@ -393,8 +391,7 @@ def _projected(place, day, name, row):
                   received_at=_seconds(row.get("received_at")),
                   quality="" if row.get("quality") is None else row["quality"])
     return _row("O09", place, "monitoring.projection_evidence",
-                (name, str(values["epoch"]), str(values["sequence"]), str(values["receiver"])), values,
-                (("policy_authority", "id"),))
+                (name, str(values["epoch"]), str(values["sequence"]), str(values["receiver"])), values)
 
 
 # ---------------------------------------------------------------- O10 to O13 environment
@@ -508,7 +505,7 @@ def _drying(source):
                 continue
             yield _row("O12", place, "monitoring.drying_session", (scope, authority, sid), {
                 **record, "scope": scope, "authority": authority, "started_at": _iso(record.get("started_at")),
-                "ended_at": _iso(record.get("ended_at"))}, (("authority", "id"), ("key.1", "id")))
+                "ended_at": _iso(record.get("ended_at"))})
 
 
 def _policies(source):
@@ -518,8 +515,7 @@ def _policies(source):
             continue
         name, scope, authority, document = item
         yield _row("O13", name, "monitoring.environment_policy", (scope, authority), {
-            "scope": scope, "authority": authority, "revision": document.get("revision"), "document": document},
-            (("authority", "id"), ("document.authority", "id"), ("key.1", "id")))
+            "scope": scope, "authority": authority, "revision": document.get("revision"), "document": document})
 
 
 # ---------------------------------------------------------------- O14 O15 alerts
@@ -735,8 +731,7 @@ def _assurance(source):
             continue
         bucket = int(at // 21600)  # one sample in six hours, as the program keeps them
         yield _row("O27", place, "ops.assurance_sample", (bucket,),
-                   {"bucket": bucket, "at": _seconds(at), "authority": row.get("authority"), "document": row},
-                   (("authority", "id"), ("document.authority", "id")))
+                   {"bucket": bucket, "at": _seconds(at), "authority": row.get("authority"), "document": row})
 
 
 def _barriers(source):

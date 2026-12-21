@@ -217,12 +217,14 @@ def _note(folder: Path) -> tuple[dict, bool]:
 
 def _read_failed(source: core.Source) -> Iterator[core.Row | core.Refused]:
     # The web unit's own failed reads are listed, not imported: in the database only the Hub's are ever swept away.
+    held = 0                        # they live 24 hours (D471.2): the report only counts them
     for item in _folders("S13", source.web / "failed", "web failed"):
         if isinstance(item, core.Refused):
             yield item
         else:
-            yield _refuse("S13", _place("web failed", "read", item[1].name, item[0]),
-                          "a failed read the web unit kept: not carried over")
+            held += 1
+    if held:
+        yield _refuse("S13", "web failed", f"failed reads the web unit keeps are not carried over: {held}")
     holder, label = "hub", "failed"
     for item in _folders("S13", source.state / "failed", label):
         if isinstance(item, core.Refused):
