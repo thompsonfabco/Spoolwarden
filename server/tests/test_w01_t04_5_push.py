@@ -17,7 +17,7 @@ from spoolwarden.enterprise import rbac
 from spoolwarden.web import push
 from spoolwarden.web.slots import SlotError
 
-KEYS = {"p256dh": "k1", "auth": "a1"}  # a phone's subscription keys
+KEYS = {"p256dh": "phone-public-key-one", "auth": "a1"}  # a phone's subscription keys
 WEB = "web-1"  # the web unit's paired device id in these tests
 
 
@@ -157,7 +157,7 @@ def test_hub_keeps_subscriptions_sealed_and_survives_a_restart(moved_pg):
     with moved_store.read() as tx:
         tx.cur.execute("SELECT key, value_enc FROM ops.sealed_secret WHERE store = 'O16' ORDER BY key")
         sealed = tx.cur.fetchall()
-    assert len(sealed) == 2 and all(v.startswith("enc:v1:") and "k1" not in v for _, v in sealed)
+    assert len(sealed) == 2 and all(v.startswith("enc:v1:") and KEYS["p256dh"] not in v for _, v in sealed)
     again = _hub().subs()                                  # a new request: nothing held in memory
     assert list(again) == [sub("a")["endpoint"], sub("b")["endpoint"]]
     assert again[sub("a")["endpoint"]]["info"] == sub("a") and again[sub("a")["endpoint"]]["lang"] == "de"
