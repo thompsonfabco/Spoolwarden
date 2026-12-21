@@ -3,6 +3,7 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import uuid
@@ -16,9 +17,10 @@ from ... import datastore_mode as dm
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_freeze as freezer
-from . import conversion_import, conversion_preflight
+from . import conversion_import, conversion_preflight, conversion_validate
 
 _START_DATABASE = "start the database, then run this again"  # what to do when the database is down
+REPORT = "report.json"                          # the last validation's findings, in the run's folder
 
 
 def _cutover(probe: Callable[[Path], tuple[str, str]] | None) -> str:
@@ -78,17 +80,59 @@ def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool
     return False
 
 
-# ---------------------------------------------------------------- start and resume
+# ---------------------------------------------------------------- start, resume and resolve
+
+def _validate(owner, run: freezer.Conversion) -> None:
+    """Check the import. A finding stops the run, frozen: the report is kept for `resolve`."""
+    report = conversion_validate.validate_frozen(owner, run)
+    if report.ok:
+        return
+    path = run.source.state.parent / REPORT
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(conversion_validate.describe(report))
+    listed = "".join(f"\n  {number}. {f.kind}: {f.table} {f.key} ({f.store})"
+                     for number, f in enumerate(report.findings, 1))
+    raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n"
+                                "For a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep "
+                                "existing|source`, then `--resume`. Or `--abandon`.")
+
+
+def resolve(report: Path, keep: str, rows: list[int] | None = None) -> int:
+    """Record what to keep for the collisions of a saved report: those numbered in `rows`, or all of them. Answers how
+    many were recorded. The source is not touched; `resume` checks again."""
+    try:
+        saved = json.loads(Path(report).read_text(encoding="utf-8"))
+        revision, findings = int(saved["revision"]), list(saved["findings"])
+        chosen = [findings[n - 1] for n in rows if n > 0] if rows else [f for f in findings if f["kind"] == "collision"]
+        if rows and (len(chosen) != len(rows) or any(f["kind"] != "collision" for f in chosen)):
+            raise ValueError("only collisions can be resolved")
+        pairs = [(f["table"], f["key"]) for f in chosen]
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise freezer.FreezeRefused("report", f"{report} is not a report that can be resolved: {exc}") from exc
+    if not pairs:
+        raise freezer.FreezeRefused("report", f"{report} lists no collision")
+    with dm.transition_lock():
+        run = _unfinished_run()
+        with _connections() as (owner, _helper):
+            for table, key in pairs:
+                try:
+                    conversion_validate.resolve(owner, run.run_id, revision, table, key, keep)
+                except conversion_validate.ChoiceRefused as exc:
+                    raise freezer.FreezeRefused("choice", f"{table} {key}: {exc}") from exc
+    return len(pairs)
+
 
 def start(live: core.Source | None = None, **conversion) -> conversion_import.Imported:
-    """A new conversion: preflight, then freeze, snapshot and import. It ends with the record MIGRATING: validation,
+    """A new conversion: preflight, then freeze, snapshot, import and validation. It ends with the record MIGRATING:
     seals and activation follow in later tasks, and abandon returns the installation."""
     live = live or core.Source.installed()
     report = conversion_preflight.check(live)
     if report.refusals:
         raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
     with _connections() as (owner, helper), freezer.conversion(live, **conversion) as run:
-        return conversion_import.import_frozen(owner, helper, run)
+        done = conversion_import.import_frozen(owner, helper, run)
+        _validate(owner, run)
+        return done
 
 
 def _unfinished_run() -> freezer.Conversion:
@@ -125,7 +169,9 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                     if moved:
                         raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run: "
                                                     + ", ".join(moved))
-                return conversion_import.import_frozen(owner, helper, run)
+                done = conversion_import.import_frozen(owner, helper, run)
+                _validate(owner, run)
+                return done
             finally:
                 frozen.release()
 

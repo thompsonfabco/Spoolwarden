@@ -3,6 +3,7 @@ database is a stand-in that records what was asked of it."""
 from __future__ import annotations
 
 import contextlib
+import json
 import shutil
 
 import pytest
@@ -11,6 +12,7 @@ from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixtu
 from spoolwarden import datastore_mode as dm, hostlayout
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
+from spoolwarden.enterprise.store import conversion_validate
 from spoolwarden.import_adapters import core
 
 
@@ -21,6 +23,8 @@ class Database:
         self.answer = dm.DB_NO_ROW     # what the cutover probe says
         self.dropped: list[str] = []   # run ids whose rows were removed
         self.imported: list[str] = []  # run ids imported
+        self.findings: list = []       # what validation finds
+        self.chosen: list[tuple] = []  # (table, key, keep) recorded
 
     def probe(self, _database_xml):
         return self.answer, ""
@@ -38,6 +42,10 @@ def database(hub, monkeypatch) -> Database:
     monkeypatch.setattr(conversion_import, "drop", lambda owner, helper, run_id: db.dropped.append(run_id))
     monkeypatch.setattr(conversion_import, "import_frozen",
                         lambda owner, helper, run: db.imported.append(run.run_id))
+    monkeypatch.setattr(conversion_validate, "validate_frozen",
+                        lambda owner, run: conversion_validate.Report(1, list(db.findings)))
+    monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
+                        db.chosen.append((table, key, keep)))
     monkeypatch.setattr(dm, "probe_database", db.probe)
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: hub))
     monkeypatch.setattr(dm, "find_seals", lambda *a, **k: [])
@@ -180,3 +188,20 @@ def test_resume_takes_the_snapshot_again_when_it_was_never_complete(hub, databas
     recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none", dump=_dump)
     assert (run.source.state / "a.xml").read_text() == "<a/>" and freezer.load_run().hashes_complete
     assert database.imported == [run.run_id]
+
+
+@posix_only
+def test_a_finding_stops_the_run_frozen_and_its_collision_can_be_resolved(hub, database, tmp_path):
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    database.findings = [conversion_validate.Finding("S01", "ops.a", '["1"]', "missing"),
+                         conversion_validate.Finding("S02", "ops.b", '["2"]', "collision", "s", "t")]
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
+    report = run.source.state.parent / recovery.REPORT
+    assert refused.value.code == "validation" and str(report) in refused.value.message
+    assert dm.read_mode().mode == dm.MIGRATING and len(json.loads(report.read_text())["findings"]) == 2
+    with pytest.raises(freezer.FreezeRefused):
+        recovery.resolve(report, "existing", [1])      # not a collision
+    assert recovery.resolve(report, "existing") == 1 and database.chosen == [("ops.b", '["2"]', "existing")]
+

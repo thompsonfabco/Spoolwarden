@@ -176,7 +176,14 @@ def _handle_migrate(args, **_kw) -> int:
                                 "how it was.", "Abandoning the conversion", yes=args.yes)
         if stop is not None:
             return stop
+    if sum(map(bool, (args.resume, args.abandon, args.resolve))) > 1 or bool(args.resolve) != bool(args.keep):
+        _err_line("use one of --resume, --abandon or --resolve <report> --keep existing|source")
+        return 2
     try:
+        if args.resolve:
+            count = conversion_recovery.resolve(args.resolve, args.keep, args.row)
+            print(f"Recorded {count} choices. `sudo spoolwarden datastore migrate --resume` checks again.")
+            return 0
         if args.abandon:
             for line in conversion_recovery.abandon():
                 print(line)
@@ -194,8 +201,8 @@ def _handle_migrate(args, **_kw) -> int:
     except ImportStopped as e:
         _err_line(f"the import stopped: {e}. `sudo spoolwarden datastore migrate --resume` or `--abandon`")
         return 1
-    print(f"Imported into staging; {len(done.refused)} entries were refused. The Hub stays frozen: validation and "
-          "activation are not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
+    print(f"Imported and checked in staging; {len(done.refused)} entries were refused. The Hub stays frozen: "
+          "activation is not part of this release. `sudo spoolwarden datastore migrate --abandon` returns it.")
     return 0
 
 
@@ -223,6 +230,10 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",
                 args=(ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
                       ArgSpec(("--abandon",), {"action": "store_true", "help": "give it up and go back (asks)"}),
+                      ArgSpec(("--resolve",), {"metavar": "REPORT", "help": "choose for the collisions of a report"}),
+                      ArgSpec(("--keep",), {"choices": ("existing", "source"), "help": "what --resolve keeps"}),
+                      ArgSpec(("--row",), {"type": int, "action": "append",
+                                           "help": "only this numbered finding (repeatable)"}),
                       ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"})),
                 requires_root=True, handler=_handle_migrate),
 )
