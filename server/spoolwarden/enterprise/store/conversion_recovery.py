@@ -102,18 +102,19 @@ def _line_digest(line: str) -> str:
 
 def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]], bool] | None) -> None:
     """What must hold before anything is final: the import matches, and every record left out was shown to the owner
-    with its reason."""
+    with its reason; then the same answers through the program's own readers (T06-5b), where a record is missing only
+    when an accepted refusal names it."""
     _validate(owner, run)
-    import_look.check_frozen(owner, run)     # the same answers through the program's own readers (T06-5b)
-    lines = [f"{r.code} {r.place}: {r.reason}" for r in getattr(done, "refused", ())]
-    new = [line for line in lines if _line_digest(line) not in run.accepted]
-    if not new:
-        return
-    if confirm is None or not confirm(new):
-        raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
-                                    + "\n  ".join(new))
-    run.accepted += tuple(_line_digest(line) for line in new)
-    run.set_phase(run.phase)
+    refused = [(r, f"{r.code} {r.place}: {r.reason}") for r in getattr(done, "refused", ())]
+    new = [line for _r, line in refused if _line_digest(line) not in run.accepted]
+    if new:
+        if confirm is None or not confirm(new):
+            raise freezer.FreezeRefused("left_out", "these records would be left out and were not accepted:\n  "
+                                        + "\n  ".join(new))
+        run.accepted += tuple(_line_digest(line) for line in new)
+        run.set_phase(run.phase)
+    agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
+    import_look.check_frozen(owner, run, agreed)
 
 
 @dataclass(frozen=True)

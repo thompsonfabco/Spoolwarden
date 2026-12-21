@@ -50,7 +50,7 @@ def database(hub, monkeypatch) -> Database:
                         lambda owner, helper, run: db.imported.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "validate_frozen",
                         lambda owner, run: conversion_validate.Report(1, list(db.findings)))
-    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run: db.looked.append(run.run_id))
+    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run, left_out_by=(): db.looked.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
                         db.chosen.append((table, key, keep)))
     monkeypatch.setattr(dm, "probe_database", db.probe)

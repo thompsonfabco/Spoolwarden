@@ -156,7 +156,7 @@ def test_a_difference_keeps_the_run_frozen_and_is_saved_without_secrets(source, 
     report = import_look.Report(["secrets", "inventory"], [
         import_look.Difference("secrets", "anthropic key", "", import_look.SECRET, import_look.SECRET),
         import_look.Difference("inventory", "spool 5", "used_weight", "1.5", "2.5")])
-    monkeypatch.setattr(import_look, "look", lambda owner, src, run_id=None: report)
+    monkeypatch.setattr(import_look, "look", lambda owner, src, run_id=None, left_out_by=(): report)
     with pytest.raises(freezer.FreezeRefused, match="spool 5 used_weight: files 1.5, database 2.5"):
         import_look.check_frozen(None, run)
     saved = Path(source.state.parent / import_look.REPORT)
@@ -166,7 +166,7 @@ def test_a_difference_keeps_the_run_frozen_and_is_saved_without_secrets(source, 
 
 
 def test_a_failed_look_keeps_the_run_frozen(source, monkeypatch):
-    def failing(owner, src, run_id=None):
+    def failing(owner, src, run_id=None, left_out_by=()):
         raise import_look.LookFailed("events", "OSError")
 
     monkeypatch.setattr(import_look, "look", failing)
@@ -194,7 +194,57 @@ def test_the_readers_copy_has_no_second_names_and_root_reads_it(source, tmp_path
     side = import_look.Side(import_look.FILES, source=copied)
     assert import_look._ask(QUESTION["storage locations"], side, dm.LEGACY_SPLIT)["storage locations"]
     devices = import_look._ask(QUESTION["devices and pairings"], side, dm.LEGACY_SPLIT)
-    assert "devices 0123456789ab" in devices
+    assert "device 0123456789ab" in devices
+
+
+def test_a_refusal_names_one_record_exactly():
+    key = import_look.left_out.refusal_key
+    assert key("C13", "devices.xml device d1") == ("C13", "d1")
+    assert key("C15", "station-requests.json request number 2") == ("C15", "#2")
+    assert key("C15", "station-requests.xml entry number 3") == ("C15", "#3")
+    assert key("S04", "printers.xml printer P1") == ("S04", "P1")
+    assert key("C01", "lines.xml line L1") == ("C01", "L1")
+    assert key("C13", "devices.xml") is None and key("C14", "pending.xml entry number 1") is None
+    assert key("C13", "printers.xml device d1") is None        # another file
+
+
+def _requests(source, monkeypatch, tmp_path):
+    """Two devices and two station requests in the files; the database answer lacks one of each."""
+    from spoolwarden import pairing
+
+    for root, name in (("etc", "SPOOLWARDEN_ETC"), ("state", "SPOOLWARDEN_STATE")):
+        monkeypatch.setenv(name, str(getattr(source, root)))
+    pairing._write("devices.json", [{"id": f"d{n}", "name": f"bench {n}", "hash": f"{n}" * 64, "paired": 1000.0}
+                                    for n in (1, 2)])
+    pairing._write("station-requests.json", [{"id": f"r{n}", "request_id": f"{n}" * 64, "state": "approved",
+                                              "expires": 1000.0} for n in (1, 2)])
+    side = import_look.Side(import_look.FILES, source=import_look._copy(source, tmp_path / "look"))
+    question = QUESTION["devices and pairings"]
+    files = import_look._ask(question, side, dm.LEGACY_SPLIT)
+    assert set(files) == {"device d1", "device d2", "station request r1 approved", "station request r2 approved"}
+    database = {k: v for k, v in files.items() if k not in ("device d1", "station request r1 approved")}
+    return (question,), {question.name: (files, database)}, side.notes
+
+
+def test_a_record_left_out_with_the_owners_yes_is_no_difference(source, monkeypatch, tmp_path):
+    """Review 3: an accepted refusal that names the record (by id, or by position) makes it "left out"."""
+    questions, answers, notes = _requests(source, monkeypatch, tmp_path)
+    refusals = [SimpleNamespace(code="C13", place="devices.xml device d1"),
+                SimpleNamespace(code="C15", place="station-requests.xml request number 1")]
+    report = import_look.judge(questions, answers, notes, refusals)
+    assert report.ok
+    assert sorted(d.record for d in report.left_out) == ["device d1", "station request r1 approved"]
+    assert '"left_out"' in import_look.describe(report)
+
+
+def test_a_record_missing_without_a_refusal_naming_it_is_a_difference(source, monkeypatch, tmp_path):
+    questions, answers, notes = _requests(source, monkeypatch, tmp_path)
+    others = [SimpleNamespace(code="C13", place="devices.xml device d2"),        # names a record that is there
+              SimpleNamespace(code="C15", place="station-requests.xml request r9"),
+              SimpleNamespace(code="C13", place="devices.xml")]                   # a whole file names no record
+    report = import_look.judge(questions, answers, notes, others)
+    assert sorted(d.record for d in report.differences) == ["device d1", "station request r1 approved"]
+    assert not report.left_out
 
 
 def test_pairing_codes_are_not_asked_and_say_why(source, tmp_path, monkeypatch):
@@ -223,4 +273,5 @@ def test_the_conversion_asks_the_look_before_anything_is_final():
     from spoolwarden.enterprise.store import conversion_recovery
     text = Path(conversion_recovery.__file__).read_text(encoding="utf-8")
     verify = text[text.index("def _verify"):text.index("def resolve")]
-    assert verify.index("_validate(owner, run)") < verify.index("import_look.check_frozen(owner, run)")
+    assert verify.index("_validate(owner, run)") < verify.index("import_look.check_frozen(owner, run, agreed)")
+    assert verify.index("run.accepted +=") < verify.index("import_look.check_frozen(owner, run, agreed)")
