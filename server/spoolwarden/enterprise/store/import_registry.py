@@ -55,7 +55,8 @@ SEEDED: tuple[tuple[str, str, str], ...] = (
     ("C14", "the used code of that pairing: a spent.json entry made when the web unit claimed it",
      "web.slots.pair_token -> pairing.check -> pairing.authorize, which moves the code to spent.json"),
     ("O01", "the one `device.paired` event of that pairing (in the database too: conversion_preflight WEB_EVENT)",
-     "pairing.authorize -> event_sink.emit, the real event store under `modules apply` as root"),
+     "pairing.authorize -> event_sink.emit, the file event store under `modules apply` as root with Enterprise off; "
+     "with Enterprise on (a first install) it waits in root's audit spool, which the census does not read"),
     ("O04b", "the chain starts written with that event: each starts at its id",
      "event_sink.StoreSink.write -> record_chain_start, before the first security event"),
 )
