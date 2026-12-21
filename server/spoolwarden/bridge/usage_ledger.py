@@ -22,7 +22,8 @@ MOONRAKER = "moonraker"     # the source kind of Klipper job rows
 FIELDS = ("at", "job", "file", "started", "ended", "status", "outcome", "filament_mm", "grams", "spool_id", "slot",
           "observe", "material", "vendor", "name", "color_hex", "printer_name", "error", "inventory_authority",
           "spool_registered", "price_amount", "price_weight_g", "price_currency", "price_source", "print_id", "run",
-          "used_before", "event_material")    # what a row may carry to the service; the rest stays in the Hub
+          "used_before", "event_material", "why", "earlier")    # what a row may carry to the service; the rest stays in
+                                                                # the Hub (`why`, `earlier`: migration 0069)
 
 
 def active() -> bool:

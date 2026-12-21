@@ -16,12 +16,13 @@ RECORD_STATES = ("noted", "refused", "confirmed")     # the states a row may be 
 SAME_GRAMS = 0.005                  # two weights this close are one (the smallest deduction is 0.01 g)
 TEXT = ("job", "file", "status", "slot", "material", "vendor", "name", "color_hex", "printer_name", "error",
         "inventory_authority", "spool_registered", "price_currency", "price_source", "print_id", "run",
-        "event_material")           # the row's text columns a producer gives
+        "event_material", "why")    # the row's text columns a producer gives (`why`: why it is uncertain)
 NUMBERS = ("filament_mm", "grams", "price_amount", "price_weight_g", "used_before")   # its number columns
 TIMES = ("at", "started", "ended")  # its time columns: ISO text or unix seconds in, timestamptz in the table
 OUTCOMES = ("finished", "failed", "cancelled", "unknown")     # how a print may have ended
 COLUMNS = ("source_kind", "printer_id", "id", "month", *TIMES, *TEXT, *NUMBERS, "outcome", "spool_id", "observe",
-           "print_row", "state", "attempt", "undone_at", "credit_state", "event_published")   # what a read returns
+           "print_row", "state", "attempt", "undone_at", "credit_state", "event_published", "earlier")   # what a read returns
+EARLIER_MAX = 100                   # print ids an entry may stand for (`earlier`, the earlier reports of its print)
 ACTOR = ("hub", "", "")             # the audit actor: the Hub asked for it (the service is only its writer)
 
 
@@ -47,7 +48,8 @@ def clean(entry, *, state: str) -> dict:
     """The row a producer asked for, checked: unknown names and wrong kinds are refused (422), never stored."""
     if not isinstance(entry, dict):
         raise _bad("usage must be an object")
-    known = {"source_kind", "printer_id", "id", "outcome", "spool_id", "observe", "print_row", *TIMES, *TEXT, *NUMBERS}
+    known = {"source_kind", "printer_id", "id", "outcome", "spool_id", "observe", "print_row", "earlier", *TIMES, *TEXT,
+             *NUMBERS}
     if set(entry) - known:
         raise _bad("unknown usage fields: " + ", ".join(sorted(set(entry) - known)))
     row = {"state": state}
@@ -76,6 +78,11 @@ def clean(entry, *, state: str) -> dict:
         if value is not None and type(value) is not int:
             raise _bad(f"usage {name} must be a whole number")
         row[name] = value
+    earlier = entry.get("earlier")
+    if earlier is not None and not (isinstance(earlier, list) and len(earlier) <= EARLIER_MAX
+                                    and all(isinstance(x, str) and 0 < len(x) <= 100 for x in earlier)):
+        raise _bad("usage earlier must be a list of print ids")
+    row["earlier"] = earlier or None
     row["observe"] = entry.get("observe") is True
     row["outcome"] = entry.get("outcome") if entry.get("outcome") in OUTCOMES else None
     when = row["at"] or row["ended"]

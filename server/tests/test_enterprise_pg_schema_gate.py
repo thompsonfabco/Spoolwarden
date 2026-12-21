@@ -190,7 +190,7 @@ COLUMNS = {
     "inventory.usage_entry": "source_kind printer_id id month at job file started ended status outcome filament_mm grams "
                              "spool_id slot observe material vendor name color_hex printer_name error inventory_authority "
                              "spool_registered price_amount price_weight_g price_currency price_source print_id print_row "
-                             "run state attempt used_before event_published event_material undone_at credit_state",
+                             "run state attempt used_before event_published event_material undone_at credit_state why earlier",
     "inventory.receipt": "installation producer operation_id producer_binding operation_kind request_digest "
                          "dataset_generation outcome result_kind result_id response_status response ledger_printer_id "
                          "ledger_entry_id reversed_operation_id created_at completed_at compacted_at",
@@ -320,6 +320,9 @@ COLUMNS["delivery.push_subscription"] += " owner_user_id"
 # 0067: the named locks (seeded by the migration)
 COLUMNS["ops.hub_lock"] = "name"
 COLUMNS["inventory.named_lock"] = "name"
+
+# 0069: a usage entry's reason and the earlier reports it stands for
+SEEDS[69] = ("UPDATE inventory.usage_entry SET why = 'repeated', earlier = '{p0}'",)
 
 # tables whose rows record when and how the migrations ran, not what they made
 LEDGER = {"ops.schema_migration", "ops.schema_state", "ctx.key"}
