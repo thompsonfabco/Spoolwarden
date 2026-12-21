@@ -724,6 +724,7 @@ if [ "$PURGE" -eq 1 ]; then
     rm -rf /var/lib/spoolwarden-inventory
     # a conversion's copies of the sources, database dump and secrets: a stopped run's snapshot and what abandon kept
     rm -rf /var/lib/spoolwarden-conversion
+    rm -rf /var/lib/spoolwarden-authority-archive      # the sources a conversion moved away
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
         rm -rf /var/lib/spoolman
     fi
@@ -768,6 +769,9 @@ else
     fi
     if [ -d /var/lib/spoolwarden-conversion ]; then
         echo "Kept copies of a database conversion, which may hold secrets: /var/lib/spoolwarden-conversion"
+    fi
+    if [ -d /var/lib/spoolwarden-authority-archive ]; then
+        echo "Kept the files a database conversion replaced: /var/lib/spoolwarden-authority-archive"
     fi
     echo "Run again with --purge to delete them too."
 fi

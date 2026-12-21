@@ -348,3 +348,4 @@ test_w01_at05_1.py
 test_w01_at06_5.py
 test_w01_at06_7.py
 test_w01_t07_1.py
+test_w01_t07_2.py
