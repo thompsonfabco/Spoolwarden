@@ -321,7 +321,7 @@ def _database_facts() -> tuple[bool, Database | None, str]:
         cfg = conninfo.load_config()
         remote = cfg.mode == "remote"
         params = conninfo.build_conninfo_params(cfg, "owner")
-        with psycopg.connect(**params, connect_timeout=5) as connection:
+        with psycopg.connect(**params) as connection:
             connection.read_only = True
             return remote, read_database(connection, dict(cfg.roles)), ""
     except Exception as e:  # noqa: BLE001 - whatever stops the read is the refusal; the type names it, not the values
