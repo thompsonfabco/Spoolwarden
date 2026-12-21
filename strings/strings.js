@@ -5884,7 +5884,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_locks_fix_local": "Run sudo spoolwarden modules apply, then restart the database when it suits you (it needs {need}): sudo systemctl restart {unit}",
   "ent_db_locks_fix_remote": "Ask the database administrator to set max_locks_per_transaction = {need} (or higher) on the database server and to restart it.",
   "ent_db_check_locks_low": "A restore of the Enterprise database would be refused: max_locks_per_transaction is {value}",
-  "ent_db_restore_id_gap": "The ids the database had given out could not be read, so new ids start {gap} higher than the backup's.",
+  "ent_db_restore_id_gap": "The ids the database had given out could not all be read, so new ids start {gap} higher than the highest known.",
   "ent_db_check_break_glass": "The legacy break-glass file is ignored. Sign-in is unchanged.",
   "ent_db_check_break_glass_fix": "Remove the ignored file: sudo spoolwarden enterprise break-glass clear",
   "ent_db_check_restore_incomplete": "An Enterprise database restore did not finish (step: {step})",

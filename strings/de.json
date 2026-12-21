@@ -6318,7 +6318,7 @@
   "ent_db_locks_fix_local": "Führen Sie sudo {command} modules apply aus und starten Sie dann die Datenbank neu, wenn es passt (nötig ist {need}): sudo systemctl restart {unit}",
   "ent_db_locks_fix_remote": "Bitten Sie den Datenbankadministrator, auf dem Datenbankserver max_locks_per_transaction = {need} (oder höher) zu setzen und den Server neu zu starten.",
   "ent_db_check_locks_low": "Eine Wiederherstellung der Enterprise-Datenbank würde abgelehnt: max_locks_per_transaction ist {value}",
-  "ent_db_restore_id_gap": "Die von der Datenbank vergebenen IDs konnten nicht gelesen werden, daher beginnen neue IDs um {gap} höher als in der Sicherung.",
+  "ent_db_restore_id_gap": "Die von der Datenbank vergebenen IDs konnten nicht alle gelesen werden, daher beginnen neue IDs um {gap} höher als die höchste bekannte.",
   "ent_db_check_break_glass": "Die alte Notfalldatei wird ignoriert. Die Anmeldung bleibt unverändert.",
   "ent_db_check_break_glass_fix": "Ignorierte Datei entfernen: sudo {command} enterprise break-glass clear",
   "ent_db_check_restore_incomplete": "Eine Wiederherstellung der Enterprise-Datenbank wurde nicht abgeschlossen (Schritt: {step})",
