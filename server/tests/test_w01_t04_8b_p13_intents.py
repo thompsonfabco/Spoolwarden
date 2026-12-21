@@ -105,3 +105,21 @@ def test_an_unwritten_history_leaves_the_intent_for_the_keeper(client, monkeypat
     assert _save(client).finishing and _state(client) == "pending"
     _recorders(monkeypatch)
     assert save_replay.recover(client) is False and _state(client) == "linked"
+
+
+def test_giving_up_writes_history_and_event_first(client, monkeypatch):
+    def full(saved, **kw):
+        raise OSError("disk full")
+    _lose(client, "before", "PATCH", "spool/")
+    with pytest.raises(save_replay.SavePending):
+        _save(client)
+    monkeypatch.setattr(save_intent, "LEFT_OVER_S", 0)
+    number = save_records.key_of("station:one", SAVE_ID)[:save_records.SHOWN]
+    monkeypatch.setattr(intake_history, "record_save", full)
+    with pytest.raises(save_intent.Unwritten):
+        save_intent.give_up(number, client)
+    assert _state(client) == "pending"
+    histories, events = _recorders(monkeypatch)
+    assert save_intent.give_up(number, client) and not save_intent.give_up(number, client)
+    assert _state(client) == "conflict" and save_records.holder(client, UID) is None
+    assert [kw["tag"] for _, kw in histories] == [None] and [kind for kind, _ in events] == ["spool.added"]
