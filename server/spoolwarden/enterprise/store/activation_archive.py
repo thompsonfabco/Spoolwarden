@@ -305,3 +305,8 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
         told.append(drop_snapshot(snapshot, kept))
     freezer.run_file().unlink(missing_ok=True)
     return told
+
+
+if __name__ == "__main__":      # the daily retention run
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    expire()
