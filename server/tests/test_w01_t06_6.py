@@ -19,6 +19,7 @@ from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_preflight, conversion_validate
 from spoolwarden.import_adapters import core
+from spoolwarden.inventory import import_look
 
 
 class Database:
@@ -30,6 +31,7 @@ class Database:
         self.imported: list[str] = []  # run ids imported
         self.findings: list = []       # what validation finds
         self.chosen: list[tuple] = []  # (table, key, keep) recorded
+        self.looked: list[str] = []    # run ids the independent look was asked for
         self.run = None                # the database's run row
 
     def probe(self, _database_xml):
@@ -51,6 +53,7 @@ def database(hub, monkeypatch) -> Database:
                         lambda owner, helper, run: db.imported.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "validate_frozen",
                         lambda owner, run: conversion_validate.Report(1, list(db.findings)))
+    monkeypatch.setattr(import_look, "check_frozen", lambda owner, run: db.looked.append(run.run_id))
     monkeypatch.setattr(conversion_validate, "resolve", lambda owner, run_id, revision, table, key, keep:
                         db.chosen.append((table, key, keep)))
     monkeypatch.setattr(dm, "probe_database", db.probe)
@@ -220,7 +223,8 @@ def test_resume_leaves_recovery_and_imports_the_same_snapshot(hub, database, tmp
     dm.check_start()
     database.answer = dm.DB_NO_ROW
     recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
-    assert database.imported == [run.run_id] and dm.read_mode().mode == dm.MIGRATING and units.running == set()
+    assert database.imported == database.looked == [run.run_id]
+    assert dm.read_mode().mode == dm.MIGRATING and units.running == set()
 
 
 @posix_only
@@ -378,3 +382,16 @@ def test_a_snapshot_of_a_real_tree_is_taken(tmp_path):
     assert (folder / "state" / "events" / "log.xml").read_text() == "<events/>"
     assert (folder / "inventory" / "items.db").exists() and not list(folder.rglob("*" + conversion_files.PENDING_SUFFIX))
     assert conversion_freeze.changed(folder, source) == []
+
+
+def test_the_walk_lists_files_and_leaves_pending_names(tmp_path):
+    from spoolwarden.enterprise.store import conversion_files, conversion_freeze
+    from spoolwarden.import_adapters import core
+
+    roots = [tmp_path / name for name in ("etc", "state", "web", "inventory")]
+    for root in roots:
+        root.mkdir()
+    (roots[1] / "reads.xml").write_text("<reads/>")
+    (roots[1] / ("half" + conversion_files.PENDING_SUFFIX)).write_text("x")
+    found = [name for name, _path, _info in conversion_freeze._walk(core.Source(*roots, tmp_path / "backups"))]
+    assert found == ["state/reads.xml"]

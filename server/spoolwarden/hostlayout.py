@@ -43,6 +43,8 @@ LIBRARY_UNIT = "filament-kit-library.service"    # filament library update
 LIBRARY_TIMER = "filament-kit-library.timer"     # starts the library unit
 UPDATE_UNIT = "filament-kit-update.service"      # scheduled update
 UPDATE_TIMER = "filament-kit-update.timer"       # starts the update unit
+ARCHIVE_EXPIRE_UNIT = "spoolwarden-archive-expire.service"  # removes old conversion archives
+ARCHIVE_EXPIRE_TIMER = "spoolwarden-archive-expire.timer"   # starts it once a day
 SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
 DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # root oneshot before the writers
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
@@ -51,7 +53,7 @@ UNIT_FILES = (                                   # every unit file the install s
     HUB_UNIT, WEB_UNIT, STATION_UNIT, STATION_PAIR_UNIT, STATION_PAIR_PATH, STATION_OTA_UNIT, STATION_OTA_PATH, INVENTORY_UNIT, MOONRAKER_INVENTORY_UNIT,
     BACKUP_UNIT, BACKUP_TIMER, BUILD_UNIT, BUILD_PATH, DB_MAINT_UNIT, DB_MAINT_TIMER, EGRESS_UNIT, EGRESS_TIMER,
     LDAP_SYNC_UNIT, LDAP_SYNC_TIMER, LIBRARY_UNIT, LIBRARY_TIMER, UPDATE_UNIT, UPDATE_TIMER, SETUP_SOCKET_UNIT,
-    DATASTORE_CHECK_UNIT,
+    DATASTORE_CHECK_UNIT, ARCHIVE_EXPIRE_UNIT, ARCHIVE_EXPIRE_TIMER,
     SETUP_TEMPLATE_UNIT, SETUP_JOB_TEMPLATE_UNIT,
 )
 OLD_SETUP_APPLY_UNIT = "filament-kit-setup-apply.service"    # a retired unit that install.sh still removes

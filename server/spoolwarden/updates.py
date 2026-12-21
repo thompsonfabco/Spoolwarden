@@ -362,7 +362,7 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
         return
     removed = []
     for unit in sorted(u for u in before - after
-                       if u.startswith("filament-kit") or u == hostlayout.DATASTORE_CHECK_UNIT):
+                       if u.startswith(("filament-kit", "spoolwarden-"))):
         try:
             run(["systemctl", "disable", unit] if unit.endswith("@.service")
                 else ["systemctl", "disable", "--now", unit])

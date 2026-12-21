@@ -59,7 +59,7 @@ if [ -x "$FK_VENV/bin/filament-kit" ]; then
 fi
 if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-station-ota.path filament-kit-station-ota.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
-    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service"
+    UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service spoolwarden-archive-expire.timer spoolwarden-archive-expire.service"
 fi
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
@@ -724,6 +724,7 @@ if [ "$PURGE" -eq 1 ]; then
     rm -rf /var/lib/spoolwarden-inventory
     # a conversion's copies of the sources, database dump and secrets: a stopped run's snapshot and what abandon kept
     rm -rf /var/lib/spoolwarden-conversion
+    rm -rf /var/lib/spoolwarden-authority-archive      # the sources a conversion moved away
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
         rm -rf /var/lib/spoolman
     fi
@@ -768,6 +769,9 @@ else
     fi
     if [ -d /var/lib/spoolwarden-conversion ]; then
         echo "Kept copies of a database conversion, which may hold secrets: /var/lib/spoolwarden-conversion"
+    fi
+    if [ -d /var/lib/spoolwarden-authority-archive ]; then
+        echo "Kept the files a database conversion replaced: /var/lib/spoolwarden-authority-archive"
     fi
     echo "Run again with --purge to delete them too."
 fi

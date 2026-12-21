@@ -329,7 +329,7 @@ COUNT | N7 | docs/ | 91
 COUNT | N1 | get.sh | 6
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
-COUNT | N1 | install/ | 84
+COUNT | N1 | install/ | 85
 COUNT | N4 | install/ | 41
 COUNT | N6 | install/ | 36
 COUNT | N7 | install/ | 27

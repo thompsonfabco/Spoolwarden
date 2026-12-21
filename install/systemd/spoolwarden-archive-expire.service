@@ -1,0 +1,25 @@
+[Unit]
+Description=Spoolwarden: remove the files of a database conversion once their retention date has passed
+
+[Service]
+Type=oneshot
+ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.enterprise.store.activation_archive
+Nice=10
+IOSchedulingClass=idle
+# Root, and writes only the archive.
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/spoolwarden-authority-archive
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0
