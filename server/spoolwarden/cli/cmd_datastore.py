@@ -155,6 +155,7 @@ def _handle_clear(args, **_kw) -> int:
 
 
 def _handle_discard_rename(args, **_kw) -> int:
+    demo.stop()  # the stores and the backup are the host's, never the demo's
     from .. import rename_discard
     from . import context
 
@@ -188,6 +189,7 @@ def _handle_discard_rename(args, **_kw) -> int:
 def _handle_discard_damaged(args, **_kw) -> int:
     """D519: list every damaged record of the five compared stores, ask, then remove them file by file, each after a
     copy of the whole file. A file this command does not change is named with what to do instead."""
+    demo.stop()  # the stores and the backup are the host's, never the demo's
     from ..enterprise.store import damaged_discard as dd
     from . import context
 
@@ -236,6 +238,7 @@ def _handle_discard_damaged(args, **_kw) -> int:
 
 
 def _handle_prepare_backup(args, **_kw) -> int:
+    demo.stop()  # the stores and the backup are the host's, never the demo's
     from ..enterprise.store import conversion_preflight
 
     if not _require_root():
