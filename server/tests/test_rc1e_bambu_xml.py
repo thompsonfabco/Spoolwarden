@@ -15,7 +15,7 @@ SLOTS = {"A1": {"ams_id": 0, "tray_id": 0, "global_id": 0}, "HT-A": {"ams_id": 1
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "paths", lambda: type("P", (), {"state": tmp_path, "etc": tmp_path})())
+    monkeypatch.setattr(config, "paths", lambda: type("P", (), {"state": tmp_path, "etc": tmp_path, "web": tmp_path, "backups": tmp_path})())
     statexml._unreadable.clear()
     yield tmp_path
     statexml._unreadable.clear()

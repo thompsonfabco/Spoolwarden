@@ -16,6 +16,7 @@ def test_postgres_journal_without_local_delivery_file(tmp_path, monkeypatch, kin
     monkeypatch.setattr(webhooks.demo, "is_on", lambda: False)
     monkeypatch.setattr(dm, "windows", lambda: False)
     monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
+    monkeypatch.setattr(webhooks.moved_store, "in_database", lambda code: False)
     monkeypatch.setattr(event_sink, "_should_audit", lambda kind: True)
     monkeypatch.setattr(webhooks, "enqueue", lambda ev: pytest.fail("no local delivery queue"))
     writes = []

@@ -3,6 +3,7 @@ import pytest
 
 from spoolwarden import datastore_mode as dm
 from spoolwarden import event_sink, events, webhooks
+from spoolwarden.enterprise.store.errors import Unreachable
 
 
 @pytest.fixture
@@ -20,9 +21,14 @@ def test_missing_queue_does_not_hide_refusal(queue, monkeypatch, mode, reason):
     monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(mode))
     ev = {"kind": "hub.started", "id": 1, "at": "2026-12-15T00:00:00Z"}
     for code, call in (("O20", webhooks.view), ("O21", lambda: webhooks.enqueue(ev)), ("O21", webhooks.pump_one)):
-        with pytest.raises(dm.DatastoreRefused) as err:
-            call()
-        assert err.value.reason == reason and code in err.value.detail
+        if mode == dm.ENTERPRISE_PG:
+            # O20/O21 moved to PostgreSQL and fail closed with Unreachable when database.xml is absent.
+            with pytest.raises(Unreachable):
+                call()
+        else:
+            with pytest.raises(dm.DatastoreRefused) as err:
+                call()
+            assert err.value.reason == reason and code in err.value.detail
     assert not queue.exists()
 
 

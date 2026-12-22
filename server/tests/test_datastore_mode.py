@@ -648,7 +648,8 @@ def test_clear_removes_only_a_leftover(rec_dir, tmp_path):
 def _purge_line() -> str:
     """The authority line of uninstall.sh, checked to sit right after the purge's main `rm -rf` (inside the branch)."""
     lines = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8").splitlines()
-    (i,) = [n for n, ln in enumerate(lines) if "spoolwarden-authority" in ln]
+    (i,) = [n for n, ln in enumerate(lines)
+            if "spoolwarden-authority" in ln and "spoolwarden-authority-archive" not in ln]
     from spoolwarden import hostlayout
     assert lines[i - 1].strip().startswith(f"rm -rf {hostlayout.ETC_DIR} {hostlayout.STATION_ETC_DIR}")
     opener = max(n for n, ln in enumerate(lines[:i]) if ln.startswith("if "))
@@ -658,7 +659,9 @@ def _purge_line() -> str:
 
 def test_purge_removes_the_authority_folder_inside_the_purge_branch_only():
     text = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8")
-    assert text.count("spoolwarden-authority") == 1
+    non_archive = [ln for ln in text.splitlines()
+                   if "spoolwarden-authority" in ln and "spoolwarden-authority-archive" not in ln]
+    assert len(non_archive) == 1
     assert _purge_line().startswith('rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"')
 
 

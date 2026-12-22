@@ -332,19 +332,32 @@ def test_install_sh_reads_and_owns_both_forms():
 
 
 def _check_installer_readers(t):
-    """Only the pre-install datastore-mode check may parse XML outside the Hub."""
+    """Only the pre-install datastore-mode checks may parse XML outside the Hub."""
     import ast
 
     before, owner = t.split("<<'PY_OWNER' || :\n")
     owner, after = owner.split("\nPY_OWNER\n")
-    assert "allow = (config.load_raw().get('station') or {}).get('allow') or []" in before
+    before_head, min_rest = before.split("<<'SW_MINIMUM_PY'\n")
+    minimum, before_tail = min_rest.split("\nSW_MINIMUM_PY\n")
+    before_outer = before_head + before_tail
+    assert "allow = (config.load_raw().get('station') or {}).get('allow') or []" in before_outer
     assert "cfg = config.load_raw()" in after
-    assert "ElementTree" not in before + after
-    assert t.count("ElementTree") == t.count("xml.etree") == 1
+    assert "ElementTree" not in before_outer + after
+    assert "xml.etree" not in before_outer + after
+    assert t.count("ElementTree") == t.count("xml.etree") == 2
     assert "config.xml" not in owner and "config.json" not in owner
+    assert "config.xml" not in minimum and "config.json" not in minimum
+    assert 'local record="$AUTHORITY_DIR/datastore-mode.xml"' in before_head
+    assert 'python3 -I - "$record" "$VENV"' in before_head
+
+    min_tree = ast.parse(minimum)
+    assert sorted(ast.unparse(n) for n in ast.walk(min_tree) if isinstance(n, ast.Attribute)
+                  and isinstance(n.value, ast.Name) and n.value.id == "ET") == ["ET.ParseError", "ET.fromstring"]
+    assert sum(isinstance(n, ast.Name) and n.id == "ET" for n in ast.walk(min_tree)) == 2
+    assert 'b"<!DOCTYPE" in data' in minimum
 
     # Follow the actual owner argument into the sole mode reader, not the settings directory.
-    assert t.count("AUTHORITY_DIR=") == 1 and "\nAUTHORITY_DIR=/etc/spoolwarden-authority\n" in before
+    assert t.count("AUTHORITY_DIR=") == 1 and "\nAUTHORITY_DIR=/etc/spoolwarden-authority\n" in before_outer
     assert 'exec /usr/bin/python3 -I -S -c "$owner" "$0" "$snapshot" "$AUTHORITY_DIR" "$ETC" "$@"' in after
     assert "script, snapshot, authority, etc, *arguments = sys.argv[1:]" in owner
     tree = ast.parse(owner)
@@ -387,8 +400,8 @@ def _check_installer_readers(t):
     ('authority + "/datastore-mode.xml"', 'etc + "/config.xml"'),
     ('authority + "/datastore-mode.xml"', 'etc + "/datastore-mode.xml"'),
     ("os.open(path,", "os.open(etc + '/other.xml',"),
-    ("root = ET.fromstring(data)", "root = ET.parse(data)"),
-    ("root = ET.fromstring(data)", "root = ET.fromstring(data)\n        ET.fromstring(data)"),
+    ("        root = ET.fromstring(data)", "        root = ET.parse(data)"),
+    ("        root = ET.fromstring(data)", "        root = ET.fromstring(data)\n        ET.fromstring(data)"),
 ])
 def test_installer_reader_guard_rejects_scope_drift(old, new):
     script = _text("install/install.sh")

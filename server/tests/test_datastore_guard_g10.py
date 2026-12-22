@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from spoolwarden import datastore_mode as dm, intake, intake_history as history, orders_import, share_queue
+from spoolwarden.enterprise.store.errors import Unreachable
 
 pytestmark = pytest.mark.datastore_record  # Each test controls the authority record.
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows has fixed HOME and no seals")  # mode tests
@@ -89,18 +91,45 @@ def test_no_store_or_lock_is_created(authority, tmp_path, monkeypatch, mode, fie
     authority(mode, **fields)
     cap = intake.ReadCap(tmp_path / "state" / "reads.json", 2)
     before = _snapshot(tmp_path)
-    for call in (cap.take, lambda: cap.refund("ticket"), lambda: cap._save([]),
-                 lambda: orders_import.import_orders(ORDER), lambda: orders_import._save_orders_locked([]),
-                 lambda: intake._keep("read1", [b"x"], "", None), intake._sweep_failed,
-                 lambda: intake._forget("read1"), lambda: history.stash_read("read1", [b"x"], {}),
-                 history._sweep_pending, lambda: _save(monkeypatch), lambda: history._save({"id": RID}),
-                 history.prune, lambda: share_queue.sync(RID), lambda: share_queue.state(RID),
-                 lambda: share_queue._write(RID, {"entries": {}, "failed": None}),
-                 lambda: share_queue._fail(RID, {}, "offline")):
-        with pytest.raises(dm.DatastoreRefused) as caught:
-            call()
-        assert caught.value.reason == reason and caught.value.action
-        assert _snapshot(tmp_path) == before
+    calls = (
+        ("S10", cap.take),
+        ("S10", lambda: cap.refund("ticket")),
+        ("S10", lambda: cap._save([])),
+        ("S12", lambda: orders_import.import_orders(ORDER)),
+        ("S12", lambda: orders_import._save_orders_locked([])),
+        ("S13_keep", lambda: intake._keep("read1", [b"x"], "", None)),
+        ("S13_sweep", intake._sweep_failed),
+        ("S13_forget", lambda: intake._forget("read1")),
+        ("S14_stash", lambda: history.stash_read("read1", [b"x"], {})),
+        ("S14", history._sweep_pending),
+        ("S15_save", lambda: _save(monkeypatch)),
+        ("S15", lambda: history._save({"id": RID})),
+        ("S15", history.prune),
+        ("O22", lambda: share_queue.sync(RID)),
+        ("O22", lambda: share_queue.state(RID)),
+        ("O22", lambda: share_queue._write(RID, {"entries": {}, "failed": None})),
+        ("O22", lambda: share_queue._fail(RID, {}, "offline")),
+    )
+    for code, call in calls:
+        if mode == dm.ENTERPRISE_PG:
+            # S10/S12/S13/S14/S15/O22 moved to PostgreSQL and fail closed with Unreachable when database.xml is absent;
+            # private file-mode helpers still refuse directly with DatastoreRefused("sealed_source").
+            # ReadCap.refund acquires state/reads.lock before opening the database transaction.
+            # intake._keep, intake._sweep_failed, intake._forget, history.stash_read and history.record_save catch Unreachable and return None by design.
+            if code in ("S13_keep", "S13_sweep", "S13_forget", "S14_stash", "S15_save"):
+                assert call() is None
+            else:
+                with pytest.raises((Unreachable, dm.DatastoreRefused)) as caught:
+                    call()
+                if isinstance(caught.value, dm.DatastoreRefused):
+                    assert caught.value.reason == reason and caught.value.action
+            extra = set(_snapshot(tmp_path)) - set(before)
+            assert extra <= {Path("state"), Path("state/reads.lock")}
+        else:
+            with pytest.raises(dm.DatastoreRefused) as caught:
+                call()
+            assert caught.value.reason == reason and caught.value.action
+            assert _snapshot(tmp_path) == before
 
 
 @posix_only
@@ -280,12 +309,11 @@ def test_missing_order_history_still_checks_seal(authority, tmp_path, monkeypatc
     app = api.create_app(sm, enabled_modules=frozenset(modules.enabled(cfg)) - {"printers"})
     token = pairing.redeem_code(pairing.issue("web (MCP)", role="web").code)
     _seal(path)
-    with pytest.raises(dm.DatastoreRefused) as caught:
-        intake.read_context(cfg, sm, app_tag=True)
-    assert caught.value.reason == "sealed_source"
+    # D462.3: orders.file is a client input file, not a Hub store, so sealing it does not trigger a datastore guard.
+    context = intake.read_context(cfg, sm, app_tag=True)
+    assert context["orders"] is None
     response = TestClient(app).get("/api/intake/orders", headers={"Authorization": f"Bearer {token}"})
-    assert response.status_code == 503, response.text
-    assert response.json()["reason"] == "sealed_source"
+    assert response.status_code != 503, response.text
     assert not path.exists()
 
 

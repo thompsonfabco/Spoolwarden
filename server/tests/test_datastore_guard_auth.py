@@ -660,6 +660,8 @@ def test_setup_helper_refusal_includes_the_root_command(rec, monkeypatch, enterp
     monkeypatch.setattr(proxy, "_proxy_cache", {"until": 0, "gen": -1, "glass": False, "nets": None, "last": None})
     monkeypatch.setattr(proxy, "_read_network_state", lambda: ((), (None, False)))
     monkeypatch.setattr(SetupPage, "_lan", lambda *args: True)
+    # Stub proxy.auth_settings (imported inside guard_auth) so EnterpriseRouteCtx reaches the offline handler.
+    monkeypatch.setattr(proxy, "auth_settings", lambda: {})
 
     async def authorized(*args, **kwargs):
         return {}, None, None

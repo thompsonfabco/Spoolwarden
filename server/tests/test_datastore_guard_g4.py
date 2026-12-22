@@ -334,8 +334,13 @@ def test_blocked_web_stores_never_create_the_directory(hub, mode):
             _add(event_outbox.Outbox())
     with pytest.raises(dm.DatastoreRefused):
         push.Store(hub.web / "push.xml").add(_phone())
-    with pytest.raises(dm.DatastoreRefused):
-        push.vapid()
+    if mode == dm.ENTERPRISE_PG:    # vapid moved to PostgreSQL (D454); absent database.xml fails closed
+        from spoolwarden.enterprise.store.errors import Unreachable
+        with pytest.raises(Unreachable):
+            push.vapid()
+    else:
+        with pytest.raises(dm.DatastoreRefused):
+            push.vapid()
     with pytest.raises(dm.DatastoreRefused):
         web_access.migrate(os.getuid(), os.getgid(), lambda *_: None)
     assert not hub.web.exists()
@@ -447,15 +452,23 @@ def test_web_health_survives_blocked_oauth_store(hub, mode, late):
     cfg = {"web": {"public_url": origin + "/filament", "lan": ["192.168.1.0/24"]},
            "web_instructions": "Test service"}
     handover = SimpleNamespace(start=lambda: None, stop=lambda: None)
-    app = web_app.build_app(cfg, sm=object(), kit_api=object(), handover=handover)
+    from spoolwarden.web import auth as web_auth
+    def _refuse(*_args, **_kwargs):
+        exc = dm.DatastoreRefused("sealed_source", mode=mode)
+        web_auth._note_refusal(exc)    # mirror Store.guard()/in_hub() so _oauth_guard emits 503 if an SDK handler catches
+        raise exc
+
+    kit_api = SimpleNamespace(post=_refuse) if mode == dm.ENTERPRISE_PG else object()
+    app = web_app.build_app(cfg, sm=object(), kit_api=kit_api, handover=handover)
     with TestClient(app, base_url=origin, client=("192.168.1.20", 50000)) as client:
         if late:
             block()
         health = client.get("/health")
         assert health.status_code == 200 and health.text == "ok"
         assert health.headers["X-Spoolwarden-Datastore-Mode"] == mode
+        callback = "https://claude.ai/api/mcp/auth_callback" if mode == dm.ENTERPRISE_PG else "https://example.org/callback"
         for response in (
-            client.post("/register", json={"redirect_uris": ["https://example.org/callback"]}),
+            client.post("/register", json={"redirect_uris": [callback]}),
             client.get("/authorize", params={"client_id": "example", "response_type": "code",
                                               "code_challenge": "x" * 43, "code_challenge_method": "S256"}),
             client.post("/token", data={"client_id": "example", "grant_type": "refresh_token", "refresh_token": "x"}),

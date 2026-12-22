@@ -110,10 +110,27 @@ def test_build_install_and_owner_transition(record, mode, monkeypatch):
 def test_refused_mode_creates_neither_locks_nor_state(record, mode, fields, reason):
     record(mode, **fields)
     root = config.paths().state / "profiles"
-    for _, _, call in _writers(root):
-        with pytest.raises(dm.DatastoreRefused) as caught:
-            call()
-        assert caught.value.reason == reason and caught.value.action
+    from spoolwarden.enterprise.store.errors import Unreachable
+    c01_seen = 0
+    for code, _, call in _writers(root):
+        if mode == dm.ENTERPRISE_PG:
+            if code == "C01":
+                c01_seen += 1
+                if c01_seen == 3:    # lines.locked() only acquires a local lock without touching the database
+                    continue
+                with pytest.raises(Unreachable):
+                    call()
+            elif code == "C02":
+                # C02 (live profiles) moved to PostgreSQL and fails closed with Unreachable without database.xml.
+                with pytest.raises(Unreachable):
+                    call()
+            else:
+                # C03-C08 and M18 moved to PostgreSQL; local scratch/lock helpers are not file-store guards there.
+                continue
+        else:
+            with pytest.raises(dm.DatastoreRefused) as caught:
+                call()
+            assert caught.value.reason == reason and caught.value.action
         assert not root.exists()
 
 

@@ -120,17 +120,20 @@ def test_notes_become_chain_starts_and_siem_targets(source):
 
 
 def test_the_client_list(source):
-    listed = inventory_api_clients.add(inventory_api_clients.EMPTY, "192.0.2.40", "Home")
+    listed = inventory_api_clients.add(inventory_api_clients.EMPTY, "192.168.1.40", "Home")
     inventory_api_clients.save(listed, source.etc / inventory_api_clients.FILE_NAME)
     assert _rows(_run("I06", source), "ops.api_client_list")[0]["clients"] == [
-        {"address": "192.0.2.40", "name": "Home", "role": "read"}]
+        {"address": "192.168.1.40", "name": "Home", "role": "read"}]
     (source.etc / inventory_api_clients.FILE_NAME).write_bytes(b"<clients>")
     broken = _run("I06", source)
     assert not broken.rows and _reasons(broken) == ["not a valid client list"]
 
 
 def test_the_storage_list(source):
-    text = storage.to_xml(storage.Storage([storage.Location("Shelf", id="loc-1")], 2))
+    text = storage.to_xml(storage.Storage([
+        storage.Location("Shelf", id="loc-1", overflow=True, default_overflow=True),
+        storage.Location("Sealed", id="loc-2", sealed=True),
+    ], 3))
     (source.state / "storage.xml").write_text(text, encoding="utf-8", newline="")
     assert _rows(_run("I08", source), "ops.storage_layout")[0]["document"] == {"xml": text}
     (source.state / "storage.xml").write_bytes(b"<storage>")

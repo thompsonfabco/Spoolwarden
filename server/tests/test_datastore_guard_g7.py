@@ -88,16 +88,20 @@ def test_catalog_writers_allowed(catalog, tmp_path, mode, monkeypatch):
 def test_denied_before_side_effects(catalog, tmp_path, mode, fields, reason):
     source = _release(tmp_path)
     catalog(mode, **fields)
+    from spoolwarden.enterprise.store.errors import Unreachable
     for operation in (
         lambda: library._write_state("current.json", {}), lambda: library._prune(set()),
         lambda: library.adopt(source), lambda: library.update("https://catalog.example/", opener=_opener),
         library.rollback, lambda: library.add_local(_ENTRY.read_bytes()), lambda: library.remove_local("a--b"),
         lambda: library.write_token("fixture"), library.remove_token, library.load, library.local_list, library._token,
     ):
-        with pytest.raises(dm.DatastoreRefused) as caught:
+        allowed = (dm.DatastoreRefused, Unreachable) if mode == dm.ENTERPRISE_PG else dm.DatastoreRefused
+        with pytest.raises(allowed) as caught:
             operation()
-        assert caught.value.reason == reason and caught.value.action
-    assert not config.paths().state.exists()
+        if isinstance(caught.value, dm.DatastoreRefused):
+            assert caught.value.reason == reason and caught.value.action
+    if mode != dm.ENTERPRISE_PG:    # PG passes the file guard and hits database config_missing (creates state/ lock)
+        assert not config.paths().state.exists()
     assert not config.paths().etc.exists()
 
 

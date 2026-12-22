@@ -28,6 +28,7 @@ from spoolwarden import (
 )
 from spoolwarden.api import context as api_context
 from spoolwarden.apply.plan import _api_clients
+from spoolwarden.enterprise.store.errors import Unreachable
 from spoolwarden.inventory import advice, recalls
 from spoolwarden.setup_console import inventory_preferences_tab, overview_layout
 
@@ -160,12 +161,18 @@ def test_g15_stores_refuse_and_create_nothing_when_mode_blocks(env, monkeypatch,
     for code, target, reader, writer in _store_ops(paths, monkeypatch):
         if mode == dm.ENTERPRISE_PG and code == "C36":     # the layouts are in PostgreSQL there (test_t04_6_c.py)
             continue
-        for fn in (reader, writer):
-            with pytest.raises(dm.DatastoreRefused) as exc:
-                fn()
-            assert exc.value.reason == reason
-            assert exc.value.action
-            assert code in exc.value.detail
+        if mode == dm.ENTERPRISE_PG:
+            # All g15 stores moved to PostgreSQL and fail closed without database.xml.
+            for fn in (reader, writer):
+                with pytest.raises((Unreachable, storage.Unanswered, storage.StorageError)):
+                    fn()
+        else:
+            for fn in (reader, writer):
+                with pytest.raises(dm.DatastoreRefused) as exc:
+                    fn()
+                assert exc.value.reason == reason
+                assert exc.value.action
+                assert code in exc.value.detail
         assert not target.exists()
         assert not target.parent.exists()
 
@@ -201,6 +208,17 @@ def test_storage_migrate_at_start_logs_refusal_without_crashing_context_startup(
 
     assert ctx is not None
     assert not (paths.state / "storage.xml").exists()
+    if mode == dm.ENTERPRISE_PG:
+        # I08 moved to PostgreSQL: missing database.xml fails closed with Unreachable/Unanswered logging.
+        assert storage._save_failed is not None and "database.xml" in storage._save_failed
+        lines = [r.getMessage() for r in caplog.records if "database.xml" in r.getMessage()]
+        assert len(lines) == 1
+        assert "..)" not in lines[0]
+        with pytest.raises(storage.Unanswered):
+            storage.load()
+        with pytest.raises(storage.StorageError):
+            storage.save(storage.migrate(config.DEFAULTS))
+        return
     reason_text = dm.REASONS[reason].rstrip(".")
     assert storage._save_failed == reason_text
     lines = [r.getMessage() for r in caplog.records if reason_text in r.getMessage()]
@@ -238,11 +256,34 @@ def test_g15_public_entry_points_refuse_before_lock_or_state_dir(env, mode, reas
         ("I08", lambda: storage.set_rename_plan({"renames": [], "spools": []})),
     ]
     for code, fn in calls:
-        with pytest.raises(dm.DatastoreRefused) as exc:
-            fn()
-        assert exc.value.reason == reason
-        assert code in exc.value.detail
-    assert not paths.state.exists()
+        if mode == dm.ENTERPRISE_PG:
+            if code in ("M12", "M22"):
+                # firstrun and voice_state catch OSError (Unreachable) and return False without creating state.
+                assert fn() is False
+            else:
+                with pytest.raises((Unreachable, storage.StorageError)):
+                    fn()
+        else:
+            with pytest.raises(dm.DatastoreRefused) as exc:
+                fn()
+            assert exc.value.reason == reason
+            assert code in exc.value.detail
+    if mode == dm.ENTERPRISE_PG:
+        # conninfo._report_config_missing calls audit_spool.spool_event, which creates state/enterprise/audit-spool
+        # before datastore_mode rejects the spool write with E10; firstrun/languages/voice acquire their locks before
+        # database.xml is read (Unreachable). No store data file may exist.
+        if paths.state.exists():
+            allowed = {
+                Path("enterprise"),
+                Path("enterprise/audit-spool"),
+                Path("firstrun.lock"),
+                Path("languages.lock"),
+                Path("voice.lock"),
+            }
+            created = {p.relative_to(paths.state) for p in paths.state.rglob("*")}
+            assert created <= allowed
+    else:
+        assert not paths.state.exists()
     assert not paths.etc.exists()
 
 
@@ -254,10 +295,14 @@ def test_firstrun_install_first_refuses_even_when_file_exists(env, mode, reason)
     assert firstrun.install_first() is True
     assert (paths.state / "firstrun.xml").is_file()
     write(mode)
-    with pytest.raises(dm.DatastoreRefused) as exc:
-        firstrun.install_first()
-    assert exc.value.reason == reason
-    assert "M12" in exc.value.detail
+    if mode == dm.ENTERPRISE_PG:
+        # M12 moved to PostgreSQL: missing database.xml is caught as OSError and returns False.
+        assert firstrun.install_first() is False
+    else:
+        with pytest.raises(dm.DatastoreRefused) as exc:
+            firstrun.install_first()
+        assert exc.value.reason == reason
+        assert "M12" in exc.value.detail
 
 
 @posix_only
@@ -269,7 +314,10 @@ def test_languages_hub_code_returns_none_without_traceback_under_refusal(env, ca
         assert languages.hub_code() is None
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert warnings[0].exc_info is None
+    if mode == dm.ENTERPRISE_PG:
+        assert warnings[0].exc_info is not None and issubclass(warnings[0].exc_info[0], Unreachable)
+    else:
+        assert warnings[0].exc_info is None
 
 
 @posix_only
@@ -284,7 +332,11 @@ def test_languages_language_for_returns_en_without_traceback_under_refusal(env, 
         assert languages.language_for(req_bare) == "en"
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
-    assert all(w.exc_info is None for w in warnings)
+    if mode == dm.ENTERPRISE_PG:
+        # languages.language_for logs the Unreachable message without a traceback (exc_info=None).
+        assert all(w.exc_info is None and "database.xml" in w.getMessage() for w in warnings)
+    else:
+        assert all(w.exc_info is None for w in warnings)
 
 
 @posix_only
@@ -298,9 +350,16 @@ def test_firstrun_load_returns_hidden_without_traceback_under_refusal(env, caplo
 
     assert st == firstrun.FirstRun()
     assert not paths.state.exists()
-    assert len(caplog.records) == 1
-    assert caplog.records[0].exc_info is None
-    assert dm.REASONS[reason] in caplog.records[0].getMessage()
+    if mode == dm.ENTERPRISE_PG:
+        # M12 moved to PostgreSQL: conninfo logs alongside firstrun's Unreachable warning.
+        firstrun_warnings = [r for r in caplog.records if r.name == "spoolwarden.firstrun"]
+        assert len(firstrun_warnings) == 1
+        assert firstrun_warnings[0].exc_info is None
+        assert "database.xml" in firstrun_warnings[0].getMessage()
+    else:
+        assert len(caplog.records) == 1
+        assert caplog.records[0].exc_info is None
+        assert dm.REASONS[reason] in caplog.records[0].getMessage()
 
 
 @posix_only
@@ -333,6 +392,10 @@ def test_i06_read_refuses_sealed_home_and_listener_cache(env):
 def test_i06_read_refuses_blocked_modes(env, mode, reason):
     write, _paths = env
     write(mode)
+    if mode == dm.ENTERPRISE_PG:
+        # I06 moved to PostgreSQL: read() catches Unreachable and returns EMPTY.
+        assert inventory_api_clients.read() == inventory_api_clients.EMPTY
+        return
     with pytest.raises(dm.DatastoreRefused) as exc:
         inventory_api_clients.read()
     assert exc.value.reason == reason
@@ -394,6 +457,18 @@ def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, m
         dm.record_path().unlink()
     else:
         write(mode)
+    if mode == dm.ENTERPRISE_PG:
+        # I06 moved to PostgreSQL: warm reader refreshes after SWITCH_TTL and raises Unreachable.
+        clock[0] = 100.0 + native_inventory_service.SWITCH_TTL + 1
+        with pytest.raises(Unreachable):
+            reader()
+        with TestClient(app, client=(address, 4000)) as client:
+            for elapsed in (0, native_inventory_service.SWITCH_TTL + 1):
+                clock[0] = 100.0 + elapsed
+                response = client.get(inventory_api + "info")
+                assert response.status_code == 503
+                assert str(copy) not in response.text
+        return
     with pytest.raises(dm.DatastoreRefused) as exc:
         reader()
     assert exc.value.reason == reason
@@ -429,6 +504,10 @@ def test_i06_root_prestart_guards_original_before_listener_uses_credential(env, 
         dm.seal_path(original).write_text("c1", encoding="utf-8")
     else:
         write(mode)
+    if mode == dm.ENTERPRISE_PG:
+        # I06 moved to PostgreSQL: root pre-start check returns early in ENTERPRISE_PG.
+        native_inventory_service.takeover.check_listener_credential()
+        return
     with pytest.raises(SystemExit) as exc:
         native_inventory_service.takeover.check_listener_credential()
     assert reason in str(exc.value)

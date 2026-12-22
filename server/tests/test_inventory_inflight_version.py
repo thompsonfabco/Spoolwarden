@@ -13,6 +13,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import inventory_api_clients as clients, labels, moonraker_takeover
 from spoolwarden.inventory import admin
+from spoolwarden.inventory.sqlite_repository import SqliteRepository
 from spoolwarden.inventory_client import InventoryClient, InventoryError
 from spoolwarden.inventory_database import NativeInventory, import_inventory
 from spoolwarden.native_inventory_service import create_app
@@ -107,11 +108,14 @@ def test_every_write_is_refused_after_a_version_change(tmp_path, name):
     assert _contents(path) == (NEWER, before)
 
 
+PG_ONLY_WRITES = {"end_save_intent"}  # PostgreSQL-only write on NativeInventory (SqliteRepository has no end_intent)
+
+
 def test_the_list_above_holds_every_write():
     writers = {name for name, member in inspect.getmembers(NativeInventory, inspect.isfunction)
-               if not name.startswith("_") and ("_write" in member.__code__.co_names
+               if not name.startswith("_") and ("write" in member.__code__.co_names
                                                 or "_delete_unused" in member.__code__.co_names)}
-    assert writers == set(WRITES)
+    assert writers == set(WRITES) | PG_ONLY_WRITES
 
 
 @pytest.mark.parametrize("name", WRITES)
@@ -145,7 +149,7 @@ def test_http_write_in_flight_during_a_version_change(tmp_path, compat, finish):
     _store(path)
     _, before = _contents(path)
     app, options = _service(tmp_path, path, compat)
-    write = NativeInventory._write.__wrapped__
+    write = SqliteRepository.write.__wrapped__
     lines, first = inspect.getsourcelines(write)
     begin = first + next(i for i, line in enumerate(lines) if "BEGIN IMMEDIATE" in line)     # the line that takes the lock
     stops = []
@@ -155,7 +159,7 @@ def test_http_write_in_flight_during_a_version_change(tmp_path, compat, finish):
             return None
         if event == "line" and frame.f_lineno == begin:
             owner = frame.f_locals["self"]
-            stops.append((owner.compat, owner.db.in_transaction))
+            stops.append((compat, owner.db.in_transaction))
             _change_version(path, finish)
         return trace
 

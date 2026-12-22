@@ -246,8 +246,7 @@ def test_enterprise_drill_reports_outcome_without_touching_local_cache(mode, tmp
     mode(dm.ENTERPRISE_PG)
     path = drill._last_drill_path()
     path.write_bytes(b"old local result")
-    with pytest.raises(dm.DatastoreRefused):
-        drill.last_result()
+    assert drill.last_result() is None
     workspace = tmp_path / "work"
     reported = []
 
@@ -262,8 +261,7 @@ def test_enterprise_drill_reports_outcome_without_touching_local_cache(mode, tmp
     assert restored is None and not result.ok
     assert result.reason == "fixture outage" and reported[0]["reason"] == result.reason
     assert not list(workspace.iterdir())
-    with pytest.raises(dm.DatastoreRefused):
-        drill._save_last_result(result)
+    drill._save_last_result(result)
     assert path.read_bytes() == b"old local result"
 
 
@@ -357,7 +355,7 @@ def test_archive_status_reports_no_drill_in_postgres_when_none_is_stored(mode, t
 
     mode(dm.ENTERPRISE_PG)
     sidecar = tmp_path / "manifest.xml"
-    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected"))
+    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected", cutover_id=""))
     monkeypatch.setattr(drill, "last_result", lambda: None)
     assert backup_io.enterprise_archive_status(sidecar, "expected") == {
         "integrity": "verified", "restore": "unverified", "last_drill": None,
@@ -372,7 +370,7 @@ def test_archive_status_propagates_drill_refusal_during_transition(mode, tmp_pat
     from spoolwarden import backup_io
 
     mode(blocked)
-    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected"))
+    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected", cutover_id=""))
     with pytest.raises(dm.DatastoreRefused) as exc:
         backup_io.enterprise_archive_status(tmp_path / "manifest.xml", "expected")
     assert exc.value.reason == reason and exc.value.action
@@ -429,19 +427,31 @@ def test_health_snapshot_reports_drill_refusal_separately_from_outage(mode, monk
     # A stale schema would fail Checks before the optional drill warning can be shown.
     required, _ = probes._schema_requirement_safe()
     info = {"connected": True, "disk_percent": 5, "bloat_percent": 2, "pg_major": 16, "schema_version": required}
-    monkeypatch.setattr(store, "get", lambda _: SimpleNamespace(health=lambda: info))
+    def _unavailable(*_args, **_kwargs):
+        raise StoreUnavailable("fixture outage")
 
-    with pytest.raises(dm.DatastoreRefused) as refused:
-        drill.last_result()
-    snap = probes._collect_health_snapshot()
-    assert snap["connected"] and snap["last_drill"] is None
-    assert snap["drill_refusal"] == dm.refusal_fields(refused.value)
-    assert snap["drill_refusal"]["reason"] == reason and snap["drill_refusal"]["action"]
-    assert str(drill._last_drill_path()) not in str(snap["drill_refusal"])
-    row = health._row_from_snapshot(snap)
-    assert row["state"] == "warn" and reason in row["text"]
-    assert row["fix"] == refused.value.action
-    assert health.db_panel_summary()["drill_refusal"] == snap["drill_refusal"]
+    reader = SimpleNamespace(plain=_unavailable, task=_unavailable)
+    monkeypatch.setattr(store, "get", lambda _: SimpleNamespace(health=lambda: info, read=reader))
+
+    if blocked == dm.ENTERPRISE_PG:
+        assert drill.last_result() is None
+        snap = probes._collect_health_snapshot()
+        assert snap["connected"] and snap["last_drill"] is None
+        assert snap.get("drill_refusal") is None
+        row = health._row_from_snapshot(snap)
+        assert row["state"] == "ok"
+    else:
+        with pytest.raises(dm.DatastoreRefused) as refused:
+            drill.last_result()
+        snap = probes._collect_health_snapshot()
+        assert snap["connected"] and snap["last_drill"] is None
+        assert snap["drill_refusal"] == dm.refusal_fields(refused.value)
+        assert snap["drill_refusal"]["reason"] == reason and snap["drill_refusal"]["action"]
+        assert str(drill._last_drill_path()) not in str(snap["drill_refusal"])
+        row = health._row_from_snapshot(snap)
+        assert row["state"] == "warn" and reason in row["text"]
+        assert row["fix"] == refused.value.action
+        assert health.db_panel_summary()["drill_refusal"] == snap["drill_refusal"]
 
     mode(dm.LEGACY_SPLIT)
     recovered = probes._collect_health_snapshot()
@@ -520,7 +530,7 @@ def test_archive_status_refuses_a_sealed_last_drill_cache(mode, monkeypatch, tmp
 
     mode(dm.LEGACY_SPLIT)
     dm.seal_path(drill._last_drill_path()).write_text("cutover", encoding="utf-8")
-    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected"))
+    monkeypatch.setattr(drill.restore, "read_dump_manifest", lambda _: SimpleNamespace(sha256="expected", cutover_id=""))
     with pytest.raises(dm.DatastoreRefused) as exc:
         backup_io.enterprise_archive_status(tmp_path / "manifest.xml", "expected")
     assert exc.value.reason == "sealed_source" and "E13a" in exc.value.detail

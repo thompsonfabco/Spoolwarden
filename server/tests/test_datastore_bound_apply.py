@@ -254,14 +254,21 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
     assert ENTERPRISE_PG_SKIPS == {
         "native_init": "I01", "native_meta_init": "I02", "ensure_fields": "I01", "import_from_files": "O01",
     }
+    backup_units = apply._unit_files("filament-kit-backup.timer")
     expected = []
     for a in prepared:
         if a.kind in ("native_init", "native_meta_init", "ensure_fields"):
+            continue
+        if a.kind == "disable" and a.arg in backup_units:
             continue
         if a == Action("disable", takeover.UNIT):
             # no listener: planned from the empty database list, marked, and its drop-in removed
             expected += [LISTENER_SOURCE, a, Action("remove_file", takeover.DROPIN)]
             continue
+        if a == Action("install_unit", "filament-kit-egress.timer"):
+            expected += [Action("install_unit", u) for u in backup_units]
+        if a == Action("enable", "filament-kit-egress.timer"):
+            expected.append(Action("enable", "filament-kit-backup.timer"))
         expected.append(a)
     assert actions == expected
 
@@ -293,6 +300,10 @@ def test_local_plan_matches_original_actions(tmp_path, monkeypatch, mode):
         cfg = config._merge(config.DEFAULTS, {**NATIVE, "modules": hub_modules({"server", "enterprise"})})
         actions = [(a.kind, a.arg) for a in apply.plan(cfg)]
         data = json.dumps(actions, sort_keys=True, separators=(",", ":")).replace(str(tmp_path), "<root>")
-        assert hashlib.sha256(data.encode()).hexdigest() == "2428c8dc72f6e04f72f732f946cc7dbc8da1e1b5ff367223074e4ee9ae010b3f"
+        expected = {  # SHA-256 of the canonical action list for each local mode
+            dm.HOME: "4055adc81cb49c79604bb1a0549df96d65d71f8a82a46b4c84acafffb71ea787",
+            dm.LEGACY_SPLIT: "33718079145f290bf2d72a229b9d435f2d81a90072fc0c6a1a38844697277f90",
+        }
+        assert hashlib.sha256(data.encode()).hexdigest() == expected[mode]
     finally:
         dm.forget_cache()

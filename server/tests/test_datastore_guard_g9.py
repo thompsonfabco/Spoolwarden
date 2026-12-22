@@ -189,15 +189,22 @@ def test_reader_interfaces_refuse_after_transition(hub, mode, reason, monkeypatc
     reader_calls = (partial(store.check, token), partial(store.identify, token), partial(rt.readers, store),
                     partial(rt.record_seen, batch, store), partial(rc.effective, tid), partial(rc.listing, tid),
                     partial(rc.pending, tid))
-    # in ENTERPRISE_PG the reader stores (C17, C18, C19) are in PostgreSQL (test_t04_6_c.py); the keys still refuse
-    for call in (*(reader_calls if mode != dm.ENTERPRISE_PG else ()), context.check_key, local_reader._token):
-        with pytest.raises(dm.DatastoreRefused) as refusal:
-            call()
-        assert refusal.value.reason == reason
-    for probe in (local_reader.health, local_reader.test):
-        result = probe({"local_intake": {"url": "http://127.0.0.1:9090"}})
-        assert result["ok"] is False and result["code"] == dm.REFUSAL_CODE
-        assert result["reason"] == reason and result["action"] == dm.ACTIONS[reason]
+    # in ENTERPRISE_PG the reader stores (C17, C18, C19) and keys (S08, S09; D465/D471/D473, migration 0070) are in PostgreSQL
+    if mode == dm.ENTERPRISE_PG:
+        from spoolwarden.enterprise.store.errors import Unreachable
+        ok, text = context.check_key()
+        assert ok is False and "database does not answer" in text
+        with pytest.raises(Unreachable):
+            local_reader._token()
+    else:
+        for call in (*reader_calls, context.check_key, local_reader._token):
+            with pytest.raises(dm.DatastoreRefused) as refusal:
+                call()
+            assert refusal.value.reason == reason
+        for probe in (local_reader.health, local_reader.test):
+            result = probe({"local_intake": {"url": "http://127.0.0.1:9090"}})
+            assert result["ok"] is False and result["code"] == dm.REFUSAL_CODE
+            assert result["reason"] == reason and result["action"] == dm.ACTIONS[reason]
     assert before == {p: p.read_bytes() for p in hub.parent.rglob("*") if p.is_file()}
 
 

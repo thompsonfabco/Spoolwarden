@@ -64,7 +64,7 @@ SOURCES = [
     ("STATION_USER", "install/systemd/filament-kit-station.service", "Group=filament-kit-station\n"),
     ("INVENTORY_USER", "install/systemd/filament-kit-inventory.service", "User=spoolwarden-inventory\n"),
     ("INVENTORY_USER", "install/systemd/filament-kit-inventory.service", "Group=spoolwarden-inventory\n"),
-    ("UNIT_PREFIX", PKG + "updates.py", 'u.startswith("filament-kit")'),
+    ("UNIT_PREFIX", PKG + "updates.py", 'u.startswith(("filament-kit", "spoolwarden-"))'),
 ]
 
 
@@ -152,6 +152,7 @@ def test_dropin_paths_match_the_code():
 
 def test_the_module_has_only_v1_names():
     values = [v for k, v in vars(hl).items() if k.isupper() and isinstance(v, str)]
-    # The new datastore check has no previously installed unit name to preserve.
-    allowed = (hl.CLI_PATH, hl.INVENTORY_USER, hl.INVENTORY_STATE_DIR, hl.DATASTORE_CHECK_UNIT)
+    # The new datastore check and archive-expire units have no previously installed unit name to preserve.
+    allowed = (hl.CLI_PATH, hl.INVENTORY_USER, hl.INVENTORY_STATE_DIR, hl.DATASTORE_CHECK_UNIT,
+               hl.ARCHIVE_EXPIRE_UNIT, hl.ARCHIVE_EXPIRE_TIMER)
     assert values and all("spoolwarden" not in v or v in allowed for v in values)

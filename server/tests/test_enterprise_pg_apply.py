@@ -285,6 +285,7 @@ def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_
     for unit in units:
         core = (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")
         assert core == ("[Service]\nLimitCORE=0\n"
+                        "RuntimeDirectory=spoolwarden-inventory\nRuntimeDirectoryPreserve=yes\n"
                         f"LoadCredential=database.xml:{folder}/database.xml\n"
                         "SetCredential=database.xml:spoolwarden-missing\n")
         wide = (unit / "41-enterprise-db-remote.conf").read_text(encoding="utf-8")
