@@ -33,8 +33,7 @@ from ..types import DumpManifest
 from . import journal as restore_journal
 from . import key_check
 from . import load as restore_load
-from . import bound_run
-from . import swap, target
+from . import bound_live, bound_run, steps, swap, target
 from . import verifier as db_verifier
 from .journal import Journal, Refused
 
@@ -57,6 +56,9 @@ _DEFAULT = {
 _STATION_TOKEN = perms.Perm(hostlayout.STATION_USER, hostlayout.STATION_USER, 0o600)    # the station's own secret
 _KEEP_LIVE = {(_STATE, "events/db-high.xml")}    # a high-water mark: one this host has is never lowered
 HOST_CERT_FILES = ("cert.pem", "key.pem")        # host-bound certificate pair offered by --with-host-files (F48)
+# said before a new-machine restore is confirmed and again when it ends: nothing live is there to narrow by
+NEW_MACHINE_LINE = ("Accounts, devices, the inventory client list and phone notification subscriptions come back as the "
+                    "backup had them: check them and remove again any you removed since that backup.")
 
 
 def is_new_machine(journal: Journal) -> bool:
@@ -533,10 +535,11 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                     key_check.check_key_opens(scratch, manifest)
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
-                    lines = target.make_inert(scratch, work_dir / "artifacts").lines()
+                    lines = [NEW_MACHINE_LINE, *target.make_inert(scratch, work_dir / "artifacts").lines()]
                     with scratch.transaction(), scratch.cursor() as cur:
                         db_verifier.verify_audit_chain(cur)
                         restore_load._as_owner(cur)     # as the superuser every policy reads as different
+                        bound_live.raise_reader_counter(cur, 1, steps.ID_GAP)     # the source Hub's later numbers
                         rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
                 bound_run._notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)

@@ -4,25 +4,35 @@ device or role comes back that the Hub has taken away since the backup; only `di
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from .... import config
+from .... import config, inventory_api_clients, push_subscriptions
 from ....plugins.print_management import admission_anchor
 from ..errors import StoreError
 from ..types import DumpManifest
 from . import live_state, models, never_wider, steps
 from .journal import Refused
 from .load import _as_owner
-from .pg_dump_restore import _prepare_restore_load, find_pg_binary
+from .pg_dump_restore import _prepare_restore_load, _psycopg, find_pg_binary
 
 LIVE_XML = "live.xml"            # the live state as read, in the work folder
+# the next reader number a database may give: past its counter and every id it holds
+_COUNTER = ("SELECT greatest((SELECT max(next_id) FROM devices.reader_token_counter), "
+            "(SELECT max(substr(token_id, 2)::integer) + 1 FROM devices.reader_token), 1)")
 # what of the live Hub's paired devices and tokens decides what a restored database may keep
 _DEVICE_READS = {
     "paired": "SELECT device_id, token_hash FROM devices.paired_device ORDER BY 1",
     "readers": "SELECT token_id, token_sha256 FROM devices.reader_token ORDER BY 1",
-    "counter": "SELECT next_id FROM devices.reader_token_counter",
+    "counter": _COUNTER,
+    "pins": "SELECT device_id, token_hash, jsonb_strip_nulls(jsonb_build_object('fp', body->'fp', 'port', body->'port', "
+            "'version', body->'version', 'hello_at', body->'hello_at'))::text FROM devices.paired_device "
+            "WHERE body->>'fp' <> '' ORDER BY 1",
+    "api_clients": "SELECT bind, clients::text FROM ops.api_client_list",
+    "push": "SELECT endpoint_sha256, coalesce(owner_user_id, '') FROM delivery.push_subscription ORDER BY 1",
     "clients": "SELECT client_id FROM devices.connector_client ORDER BY 1",
     "tokens": "SELECT token_hash, kind, client_id, expires_at, body::text FROM devices.connector_token ORDER BY 1",
     "spent": "SELECT code_hmac, spent_at FROM devices.pairing_spent_code ORDER BY 1, 2",
@@ -52,6 +62,59 @@ def read_devices(connect, database: str) -> dict[str, list]:
         return out
 
 
+def read_counter(connect, database: str) -> int | None:
+    """The live Hub's next reader number for a `disaster` restore; None when its database cannot be read."""
+    psycopg = _psycopg()[0]
+    try:
+        with contextlib.closing(connect(database, True)) as conn, conn.cursor() as cur:
+            cur.execute(_COUNTER)
+            return int(cur.fetchone()[0])
+    except psycopg.Error:
+        return None
+
+
+def raise_reader_counter(cur, live_next: int, gap: int) -> None:
+    """A reader number is never given twice: the counter of the restored database goes to the higher of its own and
+    `live_next`, plus `gap`."""
+    cur.execute(_COUNTER)
+    top = max(cur.fetchone()[0], live_next) + gap
+    cur.execute("INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, %s) "
+                "ON CONFLICT (singleton) DO UPDATE SET next_id = EXCLUDED.next_id", (top,))
+
+
+def _narrow_clients(cur, live_rows: list) -> list[str]:
+    """The inventory API client list, which alone decides who is let in: no client the live list lacks, no higher
+    role, no bind the live list has not."""
+    live_bind, live_text = live_rows[0] if live_rows else (None, "[]")
+    allowed = {client["address"]: client["role"] for client in json.loads(live_text)}     # address to live role
+    cur.execute("SELECT bind, clients::text FROM ops.api_client_list")
+    row = cur.fetchone()
+    if row is None:
+        return []
+    bind, clients = row[0], json.loads(row[1])
+    kept = [{**client, "role": client["role"] if client["role"] == allowed[client["address"]]
+             else inventory_api_clients.ROLES[0]} for client in clients if client["address"] in allowed]
+    kept_bind = bind if bind == live_bind else None
+    if kept == clients and kept_bind == bind:
+        return []
+    cur.execute("UPDATE ops.api_client_list SET bind = %s, clients = %s::jsonb, revision = revision + 1",
+                (kept_bind, json.dumps(kept)))
+    return ["The inventory client list is no wider than this Hub now has it: check it."]
+
+
+def _narrow_push(cur, live_rows: list) -> list[str]:
+    """A phone notification subscription stays only when the live Hub still has it, for the same owner."""
+    have = {tuple(row) for row in live_rows}     # (endpoint digest, owner) as the live Hub has them
+    cur.execute("SELECT endpoint_sha256, coalesce(owner_user_id, '') FROM delivery.push_subscription")
+    gone = [row[0] for row in cur.fetchall() if tuple(row) not in have]
+    for key in gone:
+        cur.execute("DELETE FROM delivery.push_subscription WHERE endpoint_sha256 = %s", (key,))
+        push_subscriptions.SEALED.delete(SimpleNamespace(cur=cur), key)
+    if not gone:
+        return []
+    return [f"Phone notification subscriptions this Hub no longer has: {len(gone)} not restored."]
+
+
 def narrow_devices(cur, live: dict[str, list] | None) -> list[str]:
     """In the scratch database: a paired device, reader, client or token stays only when the live Hub still has it with
     the same digest, so nothing removed or re-made since the backup works again. Open invitations and requests go; used
@@ -59,7 +122,8 @@ def narrow_devices(cur, live: dict[str, list] | None) -> list[str]:
     cur.execute("DELETE FROM devices.pairing_invite")
     cur.execute("DELETE FROM devices.station_request")
     if live is None:
-        return ["Paired devices and tokens are as the backup had them: remove those you had removed since."]
+        return ["Accounts, paired devices, readers, tokens, the inventory client list and phone notification "
+                "subscriptions are as the backup had them: check them and remove those you had removed since."]
     removed = 0
     for table, columns, rows in (("paired_device", ("device_id", "token_hash"), live["paired"]),
                                  ("reader_token", ("token_id", "token_sha256"), live["readers"]),
@@ -78,11 +142,11 @@ def narrow_devices(cur, live: dict[str, list] | None) -> list[str]:
         if row[1] == "used":
             cur.execute("INSERT INTO devices.connector_token (token_hash, kind, client_id, expires_at, body) "
                         "VALUES (%s, %s, %s, %s, %s::jsonb) ON CONFLICT DO NOTHING", row)
-    for (next_id,) in live["counter"]:      # a reader id is never given again
-        cur.execute("INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, %s) "
-                    "ON CONFLICT (singleton) DO UPDATE SET "
-                    "next_id = greatest(devices.reader_token_counter.next_id, EXCLUDED.next_id)", (next_id,))
-    return [f"Paired devices, readers and tokens this Hub no longer has: {removed} not restored."] if removed else []
+    for device_id, token_hash, pin in live["pins"]:      # a pinned Weigh Station is never downgraded
+        cur.execute("UPDATE devices.paired_device SET body = (body - 'plain_reason') || %s::jsonb "
+                    "WHERE device_id = %s AND token_hash = %s", (pin, device_id, token_hash))
+    lines = [f"Paired devices, readers and tokens this Hub no longer has: {removed} not restored."] if removed else []
+    return lines + _narrow_clients(cur, live["api_clients"]) + _narrow_push(cur, live["push"])
 
 
 def unchanged(work_dir: Path, live: dict[str, Any], connect, database: str) -> None:
@@ -118,6 +182,8 @@ def apply(conn, live: dict[str, Any], manifest: DumpManifest, dump_file: Path, w
                 keep_admin=same_host, dump_accounts=dump_accounts, restore_id="bound", dump_sha256=manifest.sha256,
                 mode_label=live["mode"], removed_accounts=removed, role_changes=roles, kept_live_keys=kept)
             devices = narrow_devices(cur, live["devices"] if same_host else None)
+            live_next = live["devices"]["counter"][0][0] if same_host else live.get("reader_counter") or 1
+            raise_reader_counter(cur, live_next, steps._ids_gap(live))
     except StoreError as error:
         if str(error) != never_wider._NO_ADMIN_LEFT_STEP_4:
             raise

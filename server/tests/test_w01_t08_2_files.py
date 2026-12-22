@@ -282,11 +282,14 @@ def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     monkeypatch.setattr(restore_files.target, "make_inert", lambda *a: SimpleNamespace(lines=lambda: []))
     monkeypatch.setattr(restore_files.db_verifier, "verify_audit_chain", lambda cur: done.append("audit"))
     monkeypatch.setattr(restore_files.rls_policies, "check_rls_gate", lambda conn: done.append("gate"))
+    raised = []      # (live next number, gap) the reader counter was raised with
+    monkeypatch.setattr(restore_files.bound_live, "raise_reader_counter",
+                        lambda cur, live_next, gap: raised.append((live_next, gap)))
     connection = MagicMock()
     connection.execute.return_value.fetchone.return_value = None      # the install's database is not bound
     manifest = SimpleNamespace(sha256="s", cutover_id=CUTOVER, mode=dm.ENTERPRISE_PG)
     run = lambda: restore_files.restore_new(lambda *a: connection, host.tmp / "dump", manifest, host.work)
-    return SimpleNamespace(run=run, done=done)
+    return SimpleNamespace(run=run, done=done, raised=raised)
 
 
 def _stop(code: str):
@@ -323,6 +326,13 @@ def test_a_service_started_during_the_load_stops_a_new_machine_restore_before_th
         new.run()
     assert refused.value.code == "services" and "swap" not in new.done
     assert new.done[-2:] == ["abandon", "undo"] and restore_journal.load() is None
+
+
+def test_a_new_machine_restore_skips_the_source_hubs_reader_numbers_and_says_what_came_back(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files, "_forward_new",
+                        lambda *a: restore_files.bound_run._notes().read_text(encoding="utf-8").splitlines())
+    assert new.run() == [restore_files.NEW_MACHINE_LINE] and new.raised == [(1, 1000)]
 
 
 def test_a_new_machine_restore_checks_the_audit_chain_and_runs_the_gate_as_owner(host, monkeypatch):

@@ -61,9 +61,10 @@ def _no_unresolved_folders() -> None:
                       "and clear them first. Nothing was changed") from None
 
 
-def _admit(connect: Connect, record) -> None:
+def _admit(connect: Connect, record, *, disaster: bool = False) -> int:
     """Before the first write and again before the swap, under the transition lock: the services are stopped, the
-    Hub's database is still the one the record names, and no other restore is half done in it."""
+    Hub's database is still the one the record names, and no other restore is half done in it. The number of inventory
+    changes still waiting to be sent: none, unless `disaster`."""
     _services_stopped()
     _no_unresolved_folders()
     with contextlib.closing(connect(record.database_name, True)) as conn, conn.cursor() as cur:
@@ -81,6 +82,12 @@ def _admit(connect: Connect, record) -> None:
         if saves:
             raise Refused("saves", "Weigh Station saves have not finished for spool " + ", ".join(saves) + ": finish "
                           "them or run `sudo spoolwarden inventory end-save <number>` for each; nothing was changed")
+        cur.execute("SELECT count(*) FROM ops.inventory_outbox WHERE state = 'pending' AND not_sent_at IS NULL")
+        waiting = cur.fetchone()[0]
+        if waiting and not disaster:
+            raise Refused("outbox", f"{waiting} inventory change(s) are still waiting to be sent: let the Hub send them, "
+                          "then restore again; nothing was changed")
+        return waiting
 
 
 def _unfinished() -> Journal:
@@ -107,7 +114,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
             raise Refused("mode", "this restores the database of a Hub on PostgreSQL; nothing was changed")
         if str(manifest.cutover_id).replace("-", "") != record.cutover_id.replace("-", ""):
             raise Refused("binding", "the archive is of another installation; nothing was changed")
-        _admit(connect, record)
+        waiting = _admit(connect, record, disaster=disaster)     # inventory changes a disaster restore leaves unsent
         live = record.database_name
         journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
                           record.generation, live, f"{live}_restore", f"{live}_before_restore", start_epoch=record.epoch)
@@ -120,6 +127,8 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                               "restore again")
             live_now = bound_live.capture(work_dir, disaster=disaster)     # before anything is replaced
             live_now["devices"] = bound_live.read_devices(connect, live) if not disaster else None
+            if disaster:
+                live_now["reader_counter"] = bound_live.read_counter(connect, live)
             journal = restore_journal.completed(journal)
             try:
                 # nothing live changes; staged beside the journal
@@ -138,13 +147,16 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
                     lines = narrowed + target.make_inert(scratch, work_dir / "artifacts").lines()
+                    if waiting:
+                        lines.append(f"Inventory changes that were still waiting to be sent: {waiting}. They were not "
+                                     "sent and are not in the restored database's queue.")
                     with scratch.transaction(), scratch.cursor() as cur:
                         verifier.verify_audit_chain(cur)
                         restore_load._as_owner(cur)     # as the superuser every policy reads as different
                         rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
                 _notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
                 journal = restore_journal.completed(journal)
-                _admit(connect, record)             # again, before the swap
+                _admit(connect, record, disaster=disaster)     # again, before the swap
                 bound_live.unchanged(work_dir, live_now, connect, live)
             except BaseException:
                 files.undo(journal)                 # staged files hold secrets

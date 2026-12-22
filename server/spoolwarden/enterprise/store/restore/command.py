@@ -224,8 +224,9 @@ _DISASTER_LINES = (                                 # said before a --disaster r
     "DISASTER MODE. It skips the never-wider rules: accounts, credentials, service accounts, roles and policy come "
     "back as the backup has them.",
     "Every service-account key and the SCIM token are invalidated and must be issued again.",
-    "Paired devices, readers and connector tokens come back as the backup had them: remove again any you removed "
-    "since that backup.",
+    "Accounts, paired devices, readers, connector tokens, the inventory client list and phone notification "
+    "subscriptions come back as the backup had them: remove again any you removed since that backup.",
+    "Inventory changes still waiting to be sent are not sent.",
     "All active sessions will end.")
 _HOST_FILES_LINE = ("This replaces this Hub's host-bound files (including cert.pem and key.pem) "
                     "with the ones from the backup.")  # shown before confirming --with-host-files (F48)
@@ -319,7 +320,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                                   "machine has no live accounts to keep to. Nothing was changed.")
                 certificate = _certificate_lines() if new_machine and not with_host_files else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
-                                  sign_in=sign_in, certificate=certificate, disaster=disaster,
+                                  sign_in=sign_in, disaster=disaster,
+                                  certificate=[files.NEW_MACHINE_LINE, *certificate] if new_machine else certificate,
                                   with_host_files=with_host_files):
                     out("Nothing changed.")
                     return output.CANCELLED
