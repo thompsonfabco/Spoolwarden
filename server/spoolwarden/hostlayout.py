@@ -47,6 +47,7 @@ ARCHIVE_EXPIRE_UNIT = "spoolwarden-archive-expire.service"  # removes old conver
 ARCHIVE_EXPIRE_TIMER = "spoolwarden-archive-expire.timer"   # starts it once a day
 SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
 DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # root oneshot before the writers
+UNIT_START_TIMEOUT_S = 360   # wait for a unit ordered after the check: longer than the check unit's TimeoutStartSec
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
 SETUP_JOB_TEMPLATE_UNIT = "filament-kit-setup-job@.service"  # a setup job, one instance per job name
 UNIT_FILES = (                                   # every unit file the install ships, in install/systemd/
@@ -96,6 +97,11 @@ ROUTER_CONF = "/etc/nginx/conf.d/filament-kit-router.conf"   # the Remote nginx 
 NGINX_DROPIN = "/etc/systemd/system/nginx.service.d/filament-kit-pair.conf"  # checks certificate and key at nginx start
 DEPLOY_HOOK_FILE = "/etc/letsencrypt/renewal-hooks/deploy/filament-kit"      # certbot deploy hook
 MOONRAKER_POLICY_FILE = "/etc/filament-kit-moonraker-inventory.json"         # the Moonraker inventory legacy policy
+
+
+def still_starting(units: str) -> str:
+    """What to say when a wait of UNIT_START_TIMEOUT_S ran out: systemd goes on starting, nothing has failed."""
+    return f"{units} is still starting. Check with: systemctl status {units}"
 
 
 def setup_unit(instance: str) -> str:
