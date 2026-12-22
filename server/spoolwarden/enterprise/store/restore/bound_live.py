@@ -79,7 +79,9 @@ def narrow_devices(cur, live: dict[str, list] | None) -> list[str]:
             cur.execute("INSERT INTO devices.connector_token (token_hash, kind, client_id, expires_at, body) "
                         "VALUES (%s, %s, %s, %s, %s::jsonb) ON CONFLICT DO NOTHING", row)
     for (next_id,) in live["counter"]:      # a reader id is never given again
-        cur.execute("UPDATE devices.reader_token_counter SET next_id = greatest(next_id, %s)", (next_id,))
+        cur.execute("INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, %s) "
+                    "ON CONFLICT (singleton) DO UPDATE SET "
+                    "next_id = greatest(devices.reader_token_counter.next_id, EXCLUDED.next_id)", (next_id,))
     return [f"Paired devices, readers and tokens this Hub no longer has: {removed} not restored."] if removed else []
 
 

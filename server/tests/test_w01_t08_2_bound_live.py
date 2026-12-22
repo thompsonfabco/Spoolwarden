@@ -52,3 +52,31 @@ def test_a_revocation_while_loading_stops_before_the_swap(monkeypatch, tmp_path)
     with pytest.raises(Refused) as refused:
         bound_live.unchanged(tmp_path, before, None, "spool")
     assert refused.value.code == "changed"
+
+
+def test_narrow_devices_upserts_reader_token_counter():
+    calls: list[tuple[str, object]] = []      # SQL statements and parameters issued against scratch
+
+    class _Cur:
+        rowcount = 0      # fake deleted row count for narrow_devices
+
+        def execute(self, sql, params=None):
+            calls.append((sql, params))
+
+    live = {
+        "paired": [],
+        "readers": [],
+        "clients": [],
+        "tokens": [],
+        "bindings": [],
+        "spent": [],
+        "counter": [(5,)],
+    }
+    bound_live.narrow_devices(_Cur(), live)
+    counter_calls = [(sql, params) for sql, params in calls if "reader_token_counter" in sql]
+    assert len(counter_calls) == 1
+    sql, params = counter_calls[0]
+    assert "INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, %s)" in sql
+    assert "ON CONFLICT (singleton) DO UPDATE" in sql
+    assert "greatest(devices.reader_token_counter.next_id, EXCLUDED.next_id)" in sql
+    assert params == (5,)
