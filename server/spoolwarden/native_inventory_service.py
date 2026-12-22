@@ -180,7 +180,7 @@ def clients_from_file(path):
     """A reader of the client list file, reused for SWITCH_TTL seconds; EMPTY (nobody admitted) when there is no file.
     In ENTERPRISE_PG a failed read raises (OSError, ClientsError); for FAILED_READ_TTL the same failure is raised again,
     so a database that is away is not waited for by every request."""
-    seen = [-SWITCH_TTL, inventory_api_clients.EMPTY]     # [when it was read, what it said]
+    seen = [-SWITCH_TTL, inventory_api_clients.EMPTY, False]     # [when read, what it said, whether the database said it]
 
     failed = [0.0, None]     # [when a read failed, its error]
 
@@ -188,14 +188,15 @@ def clients_from_file(path):
         now = time.monotonic()
         if failed[1] is not None and now - failed[0] < min(FAILED_READ_TTL, SWITCH_TTL):
             raise failed[1].with_traceback(None)
-        if now - seen[0] >= SWITCH_TTL:
+        moved = moved_store.in_database("I06")
+        if moved != seen[2] or now - seen[0] >= SWITCH_TTL:     # a list read from the file does not outlive the move
             try:
-                seen[:] = [now, _listener_clients(path)]
+                seen[:] = [now, _listener_clients(path), moved]
             except (OSError, inventory_api_clients.ClientsError) as e:
                 failed[:] = [time.monotonic(), e]
                 raise
             failed[1] = None
-        elif path is not None and not moved_store.in_database("I06"):
+        elif path is not None and not moved:
             # Cache the parsed list but never the decision to serve it.
             datastore_mode.guard_store("I06", path, backend="file")
         return seen[1]

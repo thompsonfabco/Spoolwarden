@@ -111,27 +111,26 @@ def test_refused_mode_creates_neither_locks_nor_state(record, mode, fields, reas
     record(mode, **fields)
     root = config.paths().state / "profiles"
     from spoolwarden.enterprise.store.errors import Unreachable
-    c01_seen = 0
-    for code, _, call in _writers(root):
+    # By position in _writers, in ENTERPRISE_PG: the calls that do not ask the database. lines.locked() takes a local
+    # lock, sweep_uploads() empties a scratch folder, updates.record() writes a build folder's local copy, and
+    # updates._hold() passes its guards and then misses its source folder. Every other writer needs the database.
+    local_only = {2: None, 5: None, 7: None, 19: FileNotFoundError}
+    scratch = {"lines.lock", "build.lock", "state.lock",    # the only files those calls may leave under `root`
+               "builds/20261111-121314/SLICER.json", "builds/20261111-121314/SLICER.xml"}
+    for index, (_, _, call) in enumerate(_writers(root)):
         if mode == dm.ENTERPRISE_PG:
-            if code == "C01":
-                c01_seen += 1
-                if c01_seen == 3:    # lines.locked() only acquires a local lock without touching the database
-                    continue
-                with pytest.raises(Unreachable):
-                    call()
-            elif code == "C02":
-                # C02 (live profiles) moved to PostgreSQL and fails closed with Unreachable without database.xml.
-                with pytest.raises(Unreachable):
-                    call()
+            expected = local_only.get(index, Unreachable)     # what this call raises; None: it returns
+            if expected is None:
+                call()
             else:
-                # C03-C08 and M18 moved to PostgreSQL; local scratch/lock helpers are not file-store guards there.
-                continue
+                with pytest.raises(expected):
+                    call()
+            assert {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} <= scratch, index
         else:
             with pytest.raises(dm.DatastoreRefused) as caught:
                 call()
             assert caught.value.reason == reason and caught.value.action
-        assert not root.exists()
+            assert not root.exists()
 
 
 @posix

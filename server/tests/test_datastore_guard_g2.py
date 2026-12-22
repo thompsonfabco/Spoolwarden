@@ -245,7 +245,9 @@ def test_transition_refuses_drill_before_workspace_creation(mode, monkeypatch, b
 def test_enterprise_drill_reports_outcome_without_touching_local_cache(mode, tmp_path, monkeypatch):
     mode(dm.ENTERPRISE_PG)
     path = drill._last_drill_path()
-    path.write_bytes(b"old local result")
+    old = (b'<enterprise-drill version="1" ok="true" at="2026-01-01T00:00:00Z" duration_s="1.000"'
+           b' failures_in_a_row="0" reason=""/>')           # a result the file reader would accept
+    path.write_bytes(old)
     assert drill.last_result() is None
     workspace = tmp_path / "work"
     reported = []
@@ -262,7 +264,7 @@ def test_enterprise_drill_reports_outcome_without_touching_local_cache(mode, tmp
     assert result.reason == "fixture outage" and reported[0]["reason"] == result.reason
     assert not list(workspace.iterdir())
     drill._save_last_result(result)
-    assert path.read_bytes() == b"old local result"
+    assert path.read_bytes() == old
 
 
 

@@ -196,6 +196,13 @@ def test_reader_interfaces_refuse_after_transition(hub, mode, reason, monkeypatc
         assert ok is False and "database does not answer" in text
         with pytest.raises(Unreachable):
             local_reader._token()
+        # The reader answers that it wants a token (stubbed at the network call); the token is in the database.
+        monkeypatch.setattr(local_reader, "_request", lambda *a, **kw: {
+            "status": "ok", "api_version": local_reader.API_SENT, "auth_required": True})
+        for probe in (local_reader.health, local_reader.test):
+            result = probe({"local_intake": {"url": "http://127.0.0.1:9090"}})
+            assert result["ok"] is False
+            assert result["error"] == "the reader's token cannot be read: the database does not answer"
     else:
         for call in (*reader_calls, context.check_key, local_reader._token):
             with pytest.raises(dm.DatastoreRefused) as refusal:

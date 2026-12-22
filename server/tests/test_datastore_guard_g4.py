@@ -452,13 +452,14 @@ def test_web_health_survives_blocked_oauth_store(hub, mode, late):
     cfg = {"web": {"public_url": origin + "/filament", "lan": ["192.168.1.0/24"]},
            "web_instructions": "Test service"}
     handover = SimpleNamespace(start=lambda: None, stop=lambda: None)
-    from spoolwarden.web import auth as web_auth
-    def _refuse(*_args, **_kwargs):
-        exc = dm.DatastoreRefused("sealed_source", mode=mode)
-        web_auth._note_refusal(exc)    # mirror Store.guard()/in_hub() so _oauth_guard emits 503 if an SDK handler catches
-        raise exc
+    asked = []                                              # the calls that reached the Hub
 
-    kit_api = SimpleNamespace(post=_refuse) if mode == dm.ENTERPRISE_PG else object()
+    def _no_answer(*args, **_kwargs):
+        from spoolwarden.web import slots
+        asked.append(args)
+        raise slots.SlotError("no answer", code="unreachable")
+
+    kit_api = SimpleNamespace(post=_no_answer) if mode == dm.ENTERPRISE_PG else object()
     app = web_app.build_app(cfg, sm=object(), kit_api=kit_api, handover=handover)
     with TestClient(app, base_url=origin, client=("192.168.1.20", 50000)) as client:
         if late:
@@ -478,7 +479,11 @@ def test_web_health_survives_blocked_oauth_store(hub, mode, late):
             assert response.status_code == 503, response.request.url
             assert "no-store" in response.headers["Cache-Control"]
             fields = response.json()
-            assert fields["code"] == dm.REFUSAL_CODE and fields["reason"] and fields["action"]
+            if mode == dm.ENTERPRISE_PG:    # the store is the Hub's: a silent Hub is what the web process can see
+                assert fields["error"] == "hub_unreachable", response.request.url
+            else:
+                assert fields["code"] == dm.REFUSAL_CODE and fields["reason"] and fields["action"]
+        assert bool(asked) == (mode == dm.ENTERPRISE_PG)
         assert legacy.read_bytes() == b'{"clients":{}}'
         if not late:
             assert not (hub.web / "oauth.xml").exists()

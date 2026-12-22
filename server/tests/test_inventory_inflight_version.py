@@ -159,7 +159,11 @@ def test_http_write_in_flight_during_a_version_change(tmp_path, compat, finish):
             return None
         if event == "line" and frame.f_lineno == begin:
             owner = frame.f_locals["self"]
-            stops.append((compat, owner.db.in_transaction))
+            caller = frame.f_back       # up to the NativeInventory whose operation opened this transaction
+            while caller and not isinstance(caller.f_locals.get("self"), NativeInventory):
+                caller = caller.f_back
+            reached = caller.f_locals["self"].compat if caller else None    # which API's inventory wrote
+            stops.append((reached, owner.db.in_transaction))
             _change_version(path, finish)
         return trace
 

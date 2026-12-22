@@ -290,7 +290,7 @@ def test_correction_rechecks_before_inventory_mutation(authority, monkeypatch, u
 
 
 @posix_only
-def test_missing_order_history_still_checks_seal(authority, tmp_path, monkeypatch):
+def test_missing_order_history_needs_no_seal(authority, tmp_path, monkeypatch):
     from starlette.testclient import TestClient
     from spoolwarden import api, config, modules, pairing
     from spoolwarden.inventory_client import InventoryClient
@@ -313,7 +313,8 @@ def test_missing_order_history_still_checks_seal(authority, tmp_path, monkeypatc
     context = intake.read_context(cfg, sm, app_tag=True)
     assert context["orders"] is None
     response = TestClient(app).get("/api/intake/orders", headers={"Authorization": f"Bearer {token}"})
-    assert response.status_code != 503, response.text
+    assert response.status_code == 200, response.text
+    assert response.json() == {"orders": None}
     assert not path.exists()
 
 

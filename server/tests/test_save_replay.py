@@ -503,9 +503,19 @@ def test_the_enterprise_database_knows_no_records(rig, monkeypatch):
     path.write_text("damaged")
     _mode(dm.ENTERPRISE_PG)
     # In ENTERPRISE_PG, recover() and holder() delegate to the PG inventory (save_intent); rig.client is sealed SQLite.
-    monkeypatch.setattr(save_intent, "recover", lambda sm: False)
-    monkeypatch.setattr(records, "inventory_provider", lambda sm: type("P", (), {"save_intent": lambda self, uid=None: None})())
-    assert save_replay.recover(rig.client) is False and records.holder(rig.client, tags.normalize_uid(UID)) is None
+    asked = []                                              # what reached the delegates, in order
+    intent = {"producer": "web", "save_id": "a" * 32}       # the unfinished save the PG inventory answers with
+
+    class Provider:
+        def save_intent(self, uid=None):
+            asked.append(uid)
+            return intent
+
+    monkeypatch.setattr(save_intent, "recover", lambda sm: asked.append(sm) or True)
+    monkeypatch.setattr(records, "inventory_provider", lambda sm: Provider())
+    assert save_replay.recover(rig.client) is True
+    assert records.holder(rig.client, tags.normalize_uid(UID)) == records.key_of("web", "a" * 32)
+    assert asked == [rig.client, tags.normalize_uid(UID)]
     with pytest.raises(dm.DatastoreRefused):
         records.load(path.stem)
     assert path.read_text() == "damaged"

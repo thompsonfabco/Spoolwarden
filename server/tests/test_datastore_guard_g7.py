@@ -100,7 +100,10 @@ def test_denied_before_side_effects(catalog, tmp_path, mode, fields, reason):
             operation()
         if isinstance(caught.value, dm.DatastoreRefused):
             assert caught.value.reason == reason and caught.value.action
-    if mode != dm.ENTERPRISE_PG:    # PG passes the file guard and hits database config_missing (creates state/ lock)
+    if mode == dm.ENTERPRISE_PG:    # the database is away: only the local change lock may be left behind
+        assert {p.relative_to(config.paths().state).as_posix()
+                for p in config.paths().state.rglob("*")} <= {"library.lock"}
+    else:
         assert not config.paths().state.exists()
     assert not config.paths().etc.exists()
 

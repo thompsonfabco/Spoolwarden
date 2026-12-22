@@ -390,10 +390,16 @@ def test_i06_read_refuses_sealed_home_and_listener_cache(env):
 @posix_only
 @pytest.mark.parametrize("mode,reason", _REFUSED_MODES)
 def test_i06_read_refuses_blocked_modes(env, mode, reason):
-    write, _paths = env
+    write, paths = env
     write(mode)
     if mode == dm.ENTERPRISE_PG:
-        # I06 moved to PostgreSQL: read() catches Unreachable and returns EMPTY.
+        # I06 moved to PostgreSQL: the old file still names a client, and read() must not answer with it.
+        target = paths.etc / inventory_api_clients.FILE_NAME
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(inventory_api_clients.dump(inventory_api_clients.ClientList(
+            inventory_api_clients.BIND, (inventory_api_clients.Client("192.168.1.40", "HA", "read"),))))
+        with pytest.raises(Unreachable):
+            inventory_api_clients.load()
         assert inventory_api_clients.read() == inventory_api_clients.EMPTY
         return
     with pytest.raises(dm.DatastoreRefused) as exc:
@@ -458,16 +464,17 @@ def test_i06_warm_credential_cannot_authorize_after_mode_change(env, tmp_path, m
     else:
         write(mode)
     if mode == dm.ENTERPRISE_PG:
-        # I06 moved to PostgreSQL: warm reader refreshes after SWITCH_TTL and raises Unreachable.
-        clock[0] = 100.0 + native_inventory_service.SWITCH_TTL + 1
-        with pytest.raises(Unreachable):
-            reader()
+        # I06 moved to PostgreSQL: the warm reader drops the file's list at once, inside SWITCH_TTL too.
         with TestClient(app, client=(address, 4000)) as client:
             for elapsed in (0, native_inventory_service.SWITCH_TTL + 1):
                 clock[0] = 100.0 + elapsed
                 response = client.get(inventory_api + "info")
                 assert response.status_code == 503
+                # The client list's own refusal: an admitted client would get a later store's answer instead.
+                assert response.json() == {"message": "printer not allowed or inventory not ready"}
                 assert str(copy) not in response.text
+        with pytest.raises(Unreachable):
+            reader()
         return
     with pytest.raises(dm.DatastoreRefused) as exc:
         reader()
@@ -505,8 +512,16 @@ def test_i06_root_prestart_guards_original_before_listener_uses_credential(env, 
     else:
         write(mode)
     if mode == dm.ENTERPRISE_PG:
-        # I06 moved to PostgreSQL: root pre-start check returns early in ENTERPRISE_PG.
+        # I06 moved to PostgreSQL: the root check has no file to guard, so the unit loads none and serves none.
         native_inventory_service.takeover.check_listener_credential()
+        clients = inventory_api_clients.ClientList(
+            inventory_api_clients.BIND, (inventory_api_clients.Client("192.168.1.40", "HA", "read"),))
+        assert "LoadCredential" not in native_inventory_service.takeover.dropin_text(None, clients)
+        copy = inventory_api_clients.listener_path()
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(inventory_api_clients.dump(clients))
+        with pytest.raises(Unreachable):
+            native_inventory_service.clients_from_file(copy)()
         return
     with pytest.raises(SystemExit) as exc:
         native_inventory_service.takeover.check_listener_credential()
