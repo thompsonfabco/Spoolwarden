@@ -12,7 +12,7 @@ from test_w01_t03_4 import pg  # noqa: F401
 from test_w01_t03_6 import SERIAL, _entry, service  # noqa: F401
 
 
-pytestmark = pytest.mark.datastore_legacy_split
+pytestmark = pytest.mark.datastore_legacy_split  # these tests need the temporary LEGACY_SPLIT record
 
 
 def _inventory(cursor):

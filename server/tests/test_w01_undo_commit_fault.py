@@ -1,4 +1,4 @@
-"""AT03-8: a fault after booking Undo rolls back stock, row and receipt together."""
+"""AT03-8: a fault after booking Undo rolls back stock, row, receipt and audit row together."""
 from urllib.parse import urlencode
 
 import pytest
@@ -11,10 +11,10 @@ from test_w01_t03_4 import pg  # noqa: F401
 from test_w01_t03_6 import SERIAL, _entry, service  # noqa: F401
 
 
-pytestmark = pytest.mark.datastore_legacy_split
+pytestmark = pytest.mark.datastore_legacy_split  # these tests need the temporary LEGACY_SPLIT record
 
 
-def test_undo_fault_before_receipt_commit(service, pg, monkeypatch):  # noqa: F811
+def test_undo_fault_before_receipt_commit(service, pg, moved_pg, monkeypatch):  # noqa: F811
     entry = _entry(grams=3)
     eid = entry["id"]
     debit = usage_ledger.use_key(SERIAL, eid)
@@ -43,6 +43,11 @@ def test_undo_fault_before_receipt_commit(service, pg, monkeypatch):  # noqa: F8
         with pg.open() as repo, repo.connection.cursor() as cursor:
             return evidence(cursor)
 
+    def audited():
+        with moved_pg["helper"].read.helper() as tx:
+            tx.cur.execute("SELECT id, kind FROM audit.event WHERE kind LIKE 'usage.%' ORDER BY id")
+            return tx.cur.fetchall()
+
     opening = service.get("spool/1")
     peer = service.get("spool/2")
     assert opening["remaining_weight"] == peer["remaining_weight"] == 100
@@ -54,6 +59,8 @@ def test_undo_fault_before_receipt_commit(service, pg, monkeypatch):  # noqa: F8
     links = [(undo, "reversal", debit, SERIAL, eid), use_link]
     before = committed()
     assert before == (("confirmed", 3, None, None), [use_link])
+    recorded = audited()
+    assert [kind for _, kind in recorded] == ["usage.recorded"]
     real = usage.given_back
     attempts = []
 
@@ -72,6 +79,7 @@ def test_undo_fault_before_receipt_commit(service, pg, monkeypatch):  # noqa: F8
     assert caught.value.status == 409 and caught.value.body["code"] == "undo_commit_fault"
     assert len(attempts) == 1
     assert committed() == before
+    assert audited() == recorded
     assert usage_ledger.find(eid) == [original]
     assert service.get("spool/1") == spent and service.get("spool/2") == peer
 
@@ -82,10 +90,13 @@ def test_undo_fault_before_receipt_commit(service, pg, monkeypatch):  # noqa: F8
     assert restored == answer and service.get("spool/2") == peer
     after = committed()
     assert after == (("confirmed", 3, attempts[1], "confirmed"), links)
+    undone = audited()
+    assert undone[:1] == recorded and [kind for _, kind in undone] == ["usage.recorded", "usage.undone"]
     [credited] = usage_ledger.find(eid)
     assert credited["undone_at"] is not None and credited["credit_state"] == "confirmed"
 
     assert reverse() == answer
     assert len(attempts) == 2 and committed() == after
+    assert audited() == undone
     assert usage_ledger.find(eid) == [credited]
     assert service.get("spool/1") == restored and service.get("spool/2") == peer

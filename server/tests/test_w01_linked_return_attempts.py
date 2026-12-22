@@ -13,7 +13,7 @@ from test_w01_t03_4 import pg  # noqa: F401
 from test_w01_t03_6 import SERIAL, _entry, service  # noqa: F401
 
 
-pytestmark = pytest.mark.datastore_legacy_split
+pytestmark = pytest.mark.datastore_legacy_split  # these tests need the temporary LEGACY_SPLIT record
 
 
 def _snapshot(pg, stores):
@@ -97,7 +97,13 @@ def test_linked_return_replay_and_second_key(service, pg, moved_pg):  # noqa: F8
 
     assert send("U1", reverse, credit) == returned
     assert _snapshot(pg, moved_pg) == committed
+    # The return changed the spool since K1: a resend of K1 must answer as it did then, not with the spool as it is now.
+    assert send(key, path, body) == used
+    assert _snapshot(pg, moved_pg) == committed
     with pytest.raises(InventoryError) as refused:
         send("U2", reverse, credit)
     assert refused.value.status == 409 and not refused.value.unsure
+    # The receipt's one-reversal-per-use key refuses first and sends no code; the row's `undone_at` check behind it
+    # would answer `already_undone`.
+    assert "code" not in refused.value.body
     assert _snapshot(pg, moved_pg) == committed
