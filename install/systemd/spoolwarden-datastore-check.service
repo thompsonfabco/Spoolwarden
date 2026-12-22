@@ -12,9 +12,9 @@ Before=filament-kit.service filament-kit-web.service filament-kit-inventory.serv
 Type=oneshot
 # Once per boot: socket-started helper instances that want it do not run it again.
 RemainAfterExit=yes
-# A hang the probe's own limits do not cover (a stuck mount under a seal root) never holds the writers for long; they
-# only want this unit, so a timed-out check does not block the boot either.
-# Allow 300 s for hashing a large Hub on a slow disk before timing out.
+# Up to 300 s, for hashing a large Hub on a slow disk. A hang the probe's own limits do not cover (a stuck mount under a
+# seal root) therefore holds the writers for up to 5 minutes at boot; they only want this unit, so a timed-out check
+# does not block the boot.
 TimeoutStartSec=300
 # Always exits 0: on an error of its own it leaves the record as it is and logs.
 ExecStart=/opt/filament-kit/venv/bin/spoolwarden datastore check-start

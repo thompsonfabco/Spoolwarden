@@ -281,8 +281,12 @@ def _readable(path: Path, database: bool) -> bool:
     full disk, an I/O error) is neither: that raises."""
     try:
         if database:
-            # Keep immutable=1 only when no -wal sidecar exists so uncheckpointed WAL frames are read cleanly.
-            mode = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "mode=ro&immutable=1"
+            # immutable=1 ignores the sidecars, so only for a file without them. An unfinished journal is rolled back,
+            # which needs write access: only a private copy ever has one beside it.
+            if path.with_name(f"{path.name}-journal").exists():
+                mode = "mode=rw"
+            else:
+                mode = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "mode=ro&immutable=1"
             with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as db:
                 return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         data = path.read_bytes()
@@ -317,11 +321,14 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
         target = Path(own) / path.name
         _private_copy(live, path, target)
         if database:
-            for suffix in ("-wal", "-shm"):
+            for suffix in freezer._SIDECARS:
                 sidecar = path.with_name(f"{path.name}{suffix}")
                 info = files.stat_of(live, sidecar)
-                if info is not None and stat.S_ISREG(info.st_mode):
-                    _private_copy(live, sidecar, Path(own) / sidecar.name)
+                if info is None:
+                    continue
+                if not stat.S_ISREG(info.st_mode):      # judging the file without it could answer wrongly
+                    raise safe_fs.Refused(f"{sidecar} is not a regular file")
+                _private_copy(live, sidecar, Path(own) / sidecar.name)
         return _readable(target, database)
 
 

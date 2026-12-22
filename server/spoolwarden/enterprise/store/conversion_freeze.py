@@ -34,6 +34,7 @@ FOLLOW_QUEUES = ("klipper-follow-queue.work", "klipper-follow-queue")   # all th
 _ROOTS = ("etc", "state", "web", "inventory")   # core.Source folders copied whole
 _SQLITE = b"SQLite format 3\x00"                # the first bytes of a database file
 _SIDECARS = ("-wal", "-shm", "-journal")        # beside a database: emptied by the checkpoint, not copied
+START_TIMEOUT_S = 360   # wait for a unit start; longer than TimeoutStartSec of the boot check unit
 _BLOCK = 1 << 20                                # bytes read at a time
 _STOP_SIGNALS = ("SIGHUP", "SIGTERM", "SIGINT")  # a lost terminal or a kill: clean up before ending
 _JOBS = (hostlayout.BACKUP_UNIT, hostlayout.BUILD_UNIT, hostlayout.DB_MAINT_UNIT, hostlayout.EGRESS_UNIT,
@@ -76,7 +77,7 @@ def _interrupt(number: int, _frame) -> None:
 
 
 def _systemctl(command: list[str]) -> None:
-    subprocess.run(command, check=False, capture_output=True, timeout=120)
+    subprocess.run(command, check=False, capture_output=True, timeout=START_TIMEOUT_S)
 
 
 def _is_active(unit: str) -> bool:
