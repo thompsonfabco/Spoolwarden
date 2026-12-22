@@ -323,7 +323,7 @@ def test_quiet_shows_the_app_download_text_before_its_question(capsys, monkeypat
     finally:
         output.configure(quiet=False)
     out = capsys.readouterr().out
-    assert "scan this code" in out and "app.apk" in out and "Press Enter when the app is installed" in out
+    assert "scan this code" in out and "spoolwarden.apk" in out and "filament-kit.apk" not in out and "Press Enter when the app is installed" in out
 
 
 def test_quiet_modules_apply_shows_the_app_download_text_before_its_question(capsys, monkeypatch):
@@ -339,7 +339,7 @@ def test_quiet_modules_apply_shows_the_app_download_text_before_its_question(cap
         output.configure(quiet=False)
     assert rc == 0
     assert out.index("scan this code") < out.index("Press Enter when the app is installed")
-    assert "app.apk" in out
+    assert "spoolwarden.apk" in out and "filament-kit.apk" not in out
 
 
 def test_quiet_shows_the_storage_menu_with_its_question(capsys, monkeypatch):

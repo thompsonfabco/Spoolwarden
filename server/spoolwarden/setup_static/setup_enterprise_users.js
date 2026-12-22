@@ -8,20 +8,15 @@ const ENT_PERM_LEVELS = ["NA", "RO", "RW"];
 
 const entNormLevel = (v) => (v === 0 || v === "0" || v === "NA" ? "NA" : v === 1 || v === "1" || v === "RO" ? "RO" : v === 2 || v === "2" || v === "RW" ? "RW" : null);
 
-const ENT_DEFAULT_SECTIONS = [
-  { id: "overview", labelKey: "nav_overview", functions: ["view"] },
-  { id: "printers", labelKey: "nav_printers", functions: ["view", "manage", "test"] },
-  { id: "spools", labelKey: "nav_spools", functions: ["view", "edit", "load"] },
-  { id: "analytics", labelKey: "nav_analytics", functions: ["view", "export"] },
-  { id: "recent", labelKey: "nav_recently_added", functions: ["view", "edit"] },
-  { id: "devices", labelKey: "nav_devices", functions: ["view", "pair", "revoke"] },
-  { id: "pre" + "sets", labelKey: "nav_slicer_presets", functions: ["view", "build"] },
-  { id: "features", labelKey: "nav_features", functions: ["view", "toggle"] },
-  { id: "settings", labelKey: "nav_settings", functions: ["view", "edit"] },
-  { id: "flash", labelKey: "nav_flash_device", functions: ["flash"] },
-  { id: "updates", labelKey: "nav_updates", functions: ["view", "apply"] },
-  { id: "logs", labelKey: "nav_logs", functions: ["view", "export"] },
-  { id: "enterprise", labelKey: "nav_enterprise", functions: ["view", "manage"] },
+const ENT_DEFAULT_SECTIONS = [   // rows shown when the reply names no sections; matches rbac.SECTIONS without production
+  { id: "spools", labelKey: "nav_spools", functions: ["spools.inventory", "spools.storage", "spools.import_export", "spools.labels"] },
+  { id: "printers", labelKey: "nav_printers", functions: ["printers.manage", "printers.slots", "printers.control", "printers.camera"] },
+  { id: "pre" + "sets", labelKey: "nav_slicer_presets", functions: ["pre" + "sets.manage", "pre" + "sets.sync"] },
+  { id: "analytics", labelKey: "nav_analytics", functions: ["analytics.view", "analytics.undo"] },
+  { id: "recent", labelKey: "nav_recently_added", functions: ["recent.intake", "recent.corrections"] },
+  { id: "devices", labelKey: "nav_devices", functions: ["devices.paired", "devices.stations", "devices.readers", "devices.flash", "devices.alerts"] },
+  { id: "system", labelKey: "nav_system", functions: ["system.features", "system.settings", "system.backups", "system.updates", "system.logs"] },
+  { id: "enterprise", labelKey: "nav_enterprise", functions: ["enterprise.toggles", "enterprise.users", "enterprise.roles", "enterprise.sso", "enterprise.certs", "enterprise.audit"] },
 ];
 
 function entUserDialog(roles, existing, box) {
@@ -85,7 +80,7 @@ function entRoleCard(role, sections, box) {
   for (const [k, v] of Object.entries(role.functions || role.overrides || {})) { const norm = entNormLevel(v); if (norm) funcLevels[k] = norm; }
   const legacyPerms = role.permissions || {};
   const sectionRows = (sections || ENT_DEFAULT_SECTIONS).map((sec) => buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms));
-  const saveBtn = SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, baseline: role.baseline || null, name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
+  const saveBtn = SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, ...(!role.builtin && role.baseline ? { baseline: role.baseline } : {}), name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
   const delBtn = role.builtin ? null : SW.btn(SW.t("ent_role_delete"), { cls: "danger", run: () => asking(box, `enterprise/roles/${encodeURIComponent(roleId)}/delete`,
     destroy("ent_role_delete_title", "ent_role_delete_text", "ent_role_delete", { role: role.name }), () => ({}), () => say(box, SW.t("ent_role_deleted"), true)) });
   return h("div", { class: "ent__role-card" }, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), ...sectionRows);

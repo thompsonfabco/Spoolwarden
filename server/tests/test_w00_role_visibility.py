@@ -1,14 +1,36 @@
 """X0346. The role editor offers the approved profile without changing authorization."""
 from __future__ import annotations
 
+import asyncio
 import copy
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from spoolwarden import config, demo
 from spoolwarden.enterprise import rbac
 from spoolwarden.plugins.print_management import service
+from spoolwarden.setup_console.enterprise import routes_roles
 from spoolwarden.setup_console.enterprise.context import _rbac_schema
+
+SERVER = Path(__file__).resolve().parents[1]   # where the page script's relative path starts
+# Renders the roles page from the list reply, then presses every Save: prints the control names and the posts.
+PAGE = r"""
+const fs=require("fs");
+const data=JSON.parse(fs.readFileSync(0,"utf8"));
+const src=fs.readFileSync("spoolwarden/setup_static/setup_enterprise_users.js","utf8");
+const names=[], saves=[], posts=[];
+globalThis.SW={t:k=>k,empty:()=>({}),btn:(k,b)=>{if(k==="ent_role_save")saves.push(b.run);return b;},
+  segmented:({name})=>{names.push(name);return {addEventListener:()=>{}};}};
+const run=new Function("h","boxFor","secretSlot","change",src.replace(/^import .*;$/gm,"").replace("export function entUsersPanel","function entUsersPanel")+"\nreturn entUsersPanel;");
+run(()=>({}),()=>({}),()=>({}),(_,path,body)=>posts.push({path,body}))(data,{replaceChildren(){}});
+saves.forEach(save=>save());
+console.log(JSON.stringify({names,posts}));
+"""
 
 
 @pytest.fixture
@@ -89,3 +111,48 @@ def test_profile_changes_do_not_mutate_grants_or_route_checks(profile):
     assert "production.meters.view" in _rbac_schema()["sections"]["production"]
     assert rbac.SECTIONS == all_sections and rbac.BUILTIN_ROLES == original
     assert rbac.route_permission("GET", "/api/production/v1/fleet") == ("production.fleet.view", rbac.RO)
+
+
+def _page(data):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    out = subprocess.run([node, "-e", PAGE], input=json.dumps(data), text=True, cwd=SERVER,
+                         stdout=subprocess.PIPE, timeout=15, check=True)
+    return json.loads(out.stdout)
+
+
+def _functions(names, role_id):
+    """The function ids of one role card, from its control names (`fn-<role>-<section>-<function>`)."""
+    return {n.rsplit("-", 1)[1] for n in names if n.startswith(f"fn-{role_id}-")}
+
+
+def test_template_cards_show_the_route_choices_and_save_without_a_baseline(profile):
+    calls = []   # every request the routes sent to the helper
+
+    async def helper(payload):
+        calls.append(payload)
+        return {"roles": []} if payload["action"] == "list" else {"role": {}}
+
+    ctx = SimpleNamespace(page=SimpleNamespace(_helper=helper, audit=lambda *args: None), emit=lambda *args: None)
+    req = SimpleNamespace(state=SimpleNamespace(enterprise_user=None))
+    data = asyncio.run(routes_roles.roles_list(ctx, req, {}))
+    page = _page(data)
+    expected = {fn for fns in data["sections"].values() for fn in fns}
+    assert "production.fleet.view" in expected
+    for role_id in data["builtin_roles"]:
+        assert _functions(page["names"], role_id) == expected
+    assert [post["body"]["id"] for post in page["posts"]] == list(data["builtin_roles"])
+    for post in page["posts"]:
+        assert post["path"] == "enterprise/roles" and "baseline" not in post["body"]
+        # the route passes it on as a create: no 409 for a role that cannot have a baseline
+        assert asyncio.run(routes_roles.roles_upsert(ctx, req, post["body"]))["ok"]
+        assert calls[-1]["action"] == "create" and "baseline" not in calls[-1]
+
+
+def test_the_page_fallback_sections_match_the_role_schema():
+    role = {"id": "crew", "name": "Crew", "sections": {}, "functions": {}}   # one custom card to read the rows from
+    page = _page({"roles": [role], "sections": {}})
+    assert _functions(page["names"], "crew") == {
+        fn for sec, fns in rbac.SECTIONS.items() if sec != "production" for fn in fns}
+    assert {n.split("-", 2)[2] for n in page["names"] if n.startswith("master-crew-")} == set(rbac.SECTIONS) - {"production"}
