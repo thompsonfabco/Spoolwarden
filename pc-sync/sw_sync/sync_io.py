@@ -73,8 +73,8 @@ def move_marker(src: store.AppDirs, dst: store.AppDirs) -> None:
         (marker_path(src), marker_path(dst)),
         (statexml.xml_path(marker_path(src)), statexml.xml_path(marker_path(dst))),
     ):
-        if a.exists():
-            os.replace(a, b)
+        if store.win_long_path(a).exists():
+            os.replace(store.win_long_path(a), store.win_long_path(b))
 
 
 def load_state(dirs: store.AppDirs) -> dict:
@@ -90,7 +90,7 @@ def save_state(dirs: store.AppDirs, st: dict) -> None:
 def read_bytes(path: Path) -> bytes | None:
     """Read raw bytes from `path`, returning None if the file does not exist."""
     try:
-        return path.read_bytes()
+        return store.win_long_path(path).read_bytes()
     except FileNotFoundError:
         return None
 
@@ -189,15 +189,16 @@ def keep_partial(dirs: store.AppDirs, st: dict, stamp: str, build_dir: Path, now
                  trees: tuple[str, ...] = TREES) -> None:
     """Atomically store a half-installed build in `dirs.partial` and record it in state. `trees`: the ones its
     install wrote; an earlier half-installed build of the other one stays."""
-    earlier = {t: s for t, s in partial_stamps(st).items() if t not in trees and (dirs.partial / t).is_dir()}
-    tmp = Path(tempfile.mkdtemp(prefix=".partial.", suffix=".tmp", dir=dirs.base))
+    earlier = {t: s for t, s in partial_stamps(st).items() if t not in trees and store.win_long_path(dirs.partial / t).is_dir()}
+    tmp = Path(tempfile.mkdtemp(prefix=".partial.", suffix=".tmp", dir=store.win_long_path(dirs.base, tree=True)))
     try:
-        shutil.copytree(build_dir, tmp / "partial", ignore=lambda d, names: [
-            n for n in names if Path(d) == Path(build_dir) and n in TREES and n not in trees])
+        source = store.win_long_path(build_dir, tree=True)
+        shutil.copytree(source, tmp / "partial", ignore=lambda d, names: [
+            n for n in names if Path(d) == source and n in TREES and n not in trees])
         for tree in earlier:
-            shutil.copytree(dirs.partial / tree, tmp / "partial" / tree)
-        shutil.rmtree(dirs.partial, ignore_errors=True)
-        (tmp / "partial").rename(dirs.partial)
+            shutil.copytree(store.win_long_path(dirs.partial / tree, tree=True), tmp / "partial" / tree)
+        shutil.rmtree(store.win_long_path(dirs.partial, tree=True), ignore_errors=True)
+        (tmp / "partial").rename(store.win_long_path(dirs.partial))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     st["partial"] = {"stamp": stamp, "at": now, "trees": {**earlier, **{t: stamp for t in trees}}}
@@ -207,13 +208,13 @@ def keep_partial(dirs: store.AppDirs, st: dict, stamp: str, build_dir: Path, now
 def clear_partial(dirs: store.AppDirs, st: dict, trees: tuple[str, ...] | list[str] = TREES) -> None:
     """Forget the half-installed build of `trees` (those a finished install wrote); the other tree's stays in
     `dirs.partial` and in the state."""
-    left = {t: s for t, s in partial_stamps(st).items() if t not in trees and (dirs.partial / t).is_dir()}
+    left = {t: s for t, s in partial_stamps(st).items() if t not in trees and store.win_long_path(dirs.partial / t).is_dir()}
     if not left:
-        shutil.rmtree(dirs.partial, ignore_errors=True)
+        shutil.rmtree(store.win_long_path(dirs.partial, tree=True), ignore_errors=True)
         st.pop("partial", None)
         return
     for tree in trees:
-        shutil.rmtree(dirs.partial / tree, ignore_errors=True)
+        shutil.rmtree(store.win_long_path(dirs.partial / tree, tree=True), ignore_errors=True)
     st["partial"] = {"stamp": next(iter(left.values())), "at": st["partial"].get("at"), "trees": left}
 
 
@@ -225,20 +226,20 @@ def held_dir(sd: store.AppDirs) -> Path:
 def keep_build_copies(sd: store.AppDirs, build_dir: Path, names: list[str]) -> None:
     """Save the build's copy of each differing preset for `apply-updates --folder`."""
     held = held_dir(sd)
-    shutil.rmtree(held, ignore_errors=True)
+    shutil.rmtree(store.win_long_path(held, tree=True), ignore_errors=True)
     if not names:
         return
-    held.mkdir(parents=True)
+    store.win_long_path(held).mkdir(parents=True)
     for name in names:
         for suffix in (".json", ".info"):
             src = Path(build_dir) / "base" / f"{name}{suffix}"
-            if src.is_file():
-                shutil.copyfile(src, held / src.name)
+            if store.win_long_path(src).is_file():
+                shutil.copyfile(store.win_long_path(src), store.win_long_path(held / src.name))
 
 
 def folder_keys(dirs: store.AppDirs) -> list[str]:
     """Return the secondary folder keys kept under `dirs.base / 'folders'`."""
-    base = dirs.base / "folders"
+    base = store.win_long_path(dirs.base / 'folders', tree=True)
     if not base.is_dir():
         return []
     return sorted(d.name for d in base.iterdir() if d.is_dir() and not d.name.startswith("unknown-"))
@@ -275,7 +276,7 @@ def apply_folder_updates(
             return 1
         chosen = [by[installer.fold(n)] for n in names]
     held = held_dir(sd)
-    chosen = [n for n in chosen if (held / f"{n}.json").is_file()]
+    chosen = [n for n in chosen if store.win_long_path(held / f"{n}.json").is_file()]
     if not chosen:
         echo(f"Nothing to write in {key}.")
         return 0
@@ -291,7 +292,7 @@ def apply_folder_updates(
         return 1
     user_filament = Path(root) / "user" / user / "filament"
     base = user_filament / "base"
-    if not base.is_dir():
+    if not store.win_long_path(base).is_dir():
         echo(f"{base} does not exist.")
         return 1
     try:
@@ -309,11 +310,11 @@ def apply_folder_updates(
             continue
         installer.write_preset(base, fname, held / f"{name}.json", held / f"{name}.info", user)
         if fname == f"{name}.json":
-            (sd.installed / "base").mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(base / fname, sd.installed / "base" / fname)
+            store.win_long_path(sd.installed / 'base').mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(store.win_long_path(base / fname), store.win_long_path(sd.installed / 'base' / fname))
         written.append(name)
         for suffix in (".json", ".info"):
-            (held / f"{name}{suffix}").unlink(missing_ok=True)
+            store.win_long_path(held / f"{name}{suffix}").unlink(missing_ok=True)
     if kept is not None:
         statexml.write(sd.installed / installer.KEPT, {"base": sorted(kept - set(written))}, 0o644, old_format={})
     rec["differing"] = [n for n in listed if n not in written]
@@ -332,12 +333,13 @@ def apply_folder_updates(
 def _move_snapshot(dirs: store.AppDirs, dest: store.AppDirs) -> None:
     """Give the old Bambu Studio folder's record its snapshot. The Orca Slicer part stays: it is the proof of what was
     written there, and Orca Slicer did not change."""
-    if not (dirs.installed / "orca").is_dir():
-        if dirs.installed.exists():
-            os.replace(dirs.installed, dest.installed)
+    if not store.win_long_path(dirs.installed / 'orca').is_dir():
+        if store.win_long_path(dirs.installed).exists():
+            os.replace(store.win_long_path(dirs.installed), store.win_long_path(dest.installed))
         return
-    shutil.copytree(dirs.installed, dest.installed, dirs_exist_ok=True,
-                    ignore=lambda d, names: ["orca"] if Path(d) == dirs.installed else [])
+    source = store.win_long_path(dirs.installed, tree=True)
+    shutil.copytree(source, store.win_long_path(dest.installed, tree=True), dirs_exist_ok=True,
+                    ignore=lambda d, names: ["orca"] if Path(d) == source else [])
     installer.drop_snapshot_tree(dirs, "base")
 
 
@@ -357,11 +359,11 @@ def migrate_primary_records(
     marker = read_marker(dirs)                  # an interrupted install: it may have written to Orca Slicer too
     if old_key:
         dest = store.AppDirs(folders / old_key)
-        shutil.rmtree(dest.base, ignore_errors=True)
+        shutil.rmtree(store.win_long_path(dest.base, tree=True), ignore_errors=True)
         dest.ensure()
         _move_snapshot(dirs, dest)
-        if dirs.backups.exists():
-            os.replace(dirs.backups, dest.backups)
+        if store.win_long_path(dirs.backups).exists():
+            os.replace(store.win_long_path(dirs.backups), store.win_long_path(dest.backups))
         move_marker(dirs, dest)
         rec = {
             "variant": old_folder.variant if old_folder else None,
@@ -382,13 +384,13 @@ def migrate_primary_records(
         save_state(dest, {"installed": inst} if isinstance(inst, dict) else {})
 
     new_dir = store.AppDirs(folders / new_folder_rec["key"])
-    if new_dir.base.is_dir():
-        if new_dir.backups.is_dir():
-            dirs.backups.mkdir(parents=True, exist_ok=True)
-            for b in sorted(new_dir.backups.iterdir()):
-                if not (dirs.backups / b.name).exists():
-                    os.replace(b, dirs.backups / b.name)
-        shutil.rmtree(new_dir.base, ignore_errors=True)
+    if store.win_long_path(new_dir.base).is_dir():
+        if store.win_long_path(new_dir.backups).is_dir():
+            store.win_long_path(dirs.backups).mkdir(parents=True, exist_ok=True)
+            for b in sorted(store.win_long_path(new_dir.backups, tree=True).iterdir()):
+                if not store.win_long_path(dirs.backups / b.name).exists():
+                    os.replace(b, store.win_long_path(dirs.backups / b.name))
+        shutil.rmtree(store.win_long_path(new_dir.base, tree=True), ignore_errors=True)
 
     if marker is not None and marker.get("orca", True) is not False:
         statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})

@@ -35,6 +35,51 @@ _STALE_RESTORE_S = 24 * 3600  # a copy-back folder older than this was left by a
 # files never mirrored: the run lock belongs to the folder it is held in; ROLLED_BACK exists only in the new-named
 # folder, and refreshing the copy must not delete it (only an install or install-timer clears it)
 _MIRROR_SKIP = ("sync.lock", ROLLED_BACK)
+_WIN_LONG_PATH_THRESHOLD = 240  # apply \\?\ prefix before Windows MAX_PATH (260)
+_LP_PREFIX = "\\\\?\\"  # Windows extended-length prefix of a drive path
+_LP_UNC_PREFIX = "\\\\?\\UNC\\"  # the same for a UNC (\\server\share) path
+
+
+def win_long_path(path: Path | str, tree: bool = False) -> Path:
+    """Return a Windows extended-length Path (\\\\?\\ or \\\\?\\UNC\\) on win32 when length >= 240.
+
+    `tree`: prefix at any length, for a folder that is walked, copied, removed or given a temp file: its entries can
+    be over the limit while the folder itself is not. No-op off win32 or when the path already has the prefix.
+    For I/O only: messages and state files keep the plain path (plain_path, plain_text).
+    """
+    p = path if isinstance(path, Path) else Path(path)
+    if sys.platform != "win32":
+        return p
+    raw = str(p)
+    if raw.startswith(_LP_PREFIX):
+        return p
+    if os.name == "nt":
+        resolved = os.path.abspath(os.path.normpath(raw))
+    else:
+        resolved = raw.replace("/", "\\")
+    if not tree and len(resolved) < _WIN_LONG_PATH_THRESHOLD:
+        return p
+    if resolved.startswith("\\\\"):
+        return Path(_LP_UNC_PREFIX + resolved[2:])
+    return Path(_LP_PREFIX + resolved)
+
+
+def plain_text(value: object) -> str:
+    """str(value) without the extended-length prefix, also where an OSError shows it with doubled backslashes."""
+    s = str(value)
+    for prefix, plain in ((_LP_UNC_PREFIX, "\\\\"), (_LP_PREFIX, "")):
+        s = s.replace(prefix.replace("\\", "\\\\"), plain.replace("\\", "\\\\")).replace(prefix, plain)
+    return s
+
+
+def plain_path(path: Path | str) -> Path:
+    """The path without the extended-length prefix."""
+    return Path(plain_text(path))
+
+
+def resolved_plain(path: Path) -> Path:
+    """Path.resolve() that also follows links past the limit; the result is plain, for comparing."""
+    return plain_path(win_long_path(path).resolve())
 
 
 class AlreadyRunning(Exception):
@@ -61,9 +106,10 @@ class AppDirs:
         # installing.json and state.json; see sync)
 
     def ensure(self) -> None:
-        self.base.mkdir(parents=True, exist_ok=True)
-        if sys.platform != "win32" and (self.base.stat().st_mode & 0o777) != 0o700:
-            os.chmod(self.base, 0o700)
+        base_lp = win_long_path(self.base)
+        base_lp.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32" and (base_lp.stat().st_mode & 0o777) != 0o700:
+            os.chmod(base_lp, 0o700)
 
 
 def linux_data_dir(env: Mapping[str, str]) -> Path:
@@ -87,30 +133,32 @@ def data_dirs(parent: Path) -> AppDirs:
     to (its uninstall deleted the data), and the copy goes too instead of bringing the deleted data back."""
     old, new = Path(parent) / OLD_DATA_NAME, Path(parent) / DATA_NAME
     _remove_stale_restores(Path(parent))
-    if not old.exists() and (new / ROLLED_BACK).exists():
-        shutil.rmtree(new, ignore_errors=True)
-    if not old.exists() and new.is_dir():
-        tmp = Path(tempfile.mkdtemp(prefix=f"{OLD_DATA_NAME}.restore-", dir=parent))
+    if not win_long_path(old).exists() and win_long_path(new / ROLLED_BACK).exists():
+        shutil.rmtree(win_long_path(new, tree=True), ignore_errors=True)
+    if not win_long_path(old).exists() and win_long_path(new).is_dir():
+        tmp = Path(tempfile.mkdtemp(prefix=f"{OLD_DATA_NAME}.restore-", dir=win_long_path(parent, tree=True)))
         try:
-            shutil.copytree(new, tmp, symlinks=True, ignore=shutil.ignore_patterns(*_MIRROR_SKIP), dirs_exist_ok=True)
-            shutil.copystat(new, tmp)
+            shutil.copytree(win_long_path(new, tree=True), win_long_path(tmp, tree=True), symlinks=True,
+                            ignore=shutil.ignore_patterns(*_MIRROR_SKIP), dirs_exist_ok=True)
+            shutil.copystat(win_long_path(new), win_long_path(tmp))
             try:
-                os.replace(tmp, old)
+                os.replace(win_long_path(tmp), win_long_path(old))
             except OSError:
-                if not old.is_dir():            # else another run restored it first
+                if not win_long_path(old).is_dir():            # else another run restored it first
                     raise
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(win_long_path(tmp, tree=True), ignore_errors=True)
     return AppDirs(old, mirror=new)
 
 
 def _remove_stale_restores(parent: Path) -> None:
     """Remove copy-backs (data_dirs) left by a run that was killed part-way; one that young may still be in use."""
     cutoff = time.time() - _STALE_RESTORE_S
-    for p in parent.glob(f"{OLD_DATA_NAME}.restore-*"):
+    for p in win_long_path(parent, tree=True).glob(f"{OLD_DATA_NAME}.restore-*"):
         with contextlib.suppress(OSError):
-            if p.is_dir() and p.stat().st_mtime < cutoff:
-                shutil.rmtree(p, ignore_errors=True)
+            plp = win_long_path(p, tree=True)
+            if plp.is_dir() and plp.stat().st_mtime < cutoff:
+                shutil.rmtree(plp, ignore_errors=True)
 
 
 def mirror(dirs: AppDirs) -> None:
@@ -118,7 +166,7 @@ def mirror(dirs: AppDirs) -> None:
 
     Runs under the run lock; when another run holds it, that run mirrors at its end. Never raises: the mirror is a
     second copy, and failing to refresh it must not fail the command that just worked."""
-    if dirs.mirror is None or not dirs.base.is_dir():
+    if dirs.mirror is None or not win_long_path(dirs.base).is_dir():
         return
     try:
         with single_instance(dirs):
@@ -130,50 +178,55 @@ def mirror(dirs: AppDirs) -> None:
 
 def _mirror_tree(src: Path, dst: Path) -> None:
     """Copy src over dst (files whose size or time differ), then delete what dst has and src does not."""
-    dst.mkdir(parents=True, exist_ok=True)
+    src_lp, dst_lp = win_long_path(src), win_long_path(dst)
+    dst_lp.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
-        os.chmod(dst, src.stat().st_mode & 0o777)
-    names = {p.name for p in src.iterdir() if p.name not in _MIRROR_SKIP}
+        os.chmod(dst_lp, src_lp.stat().st_mode & 0o777)
+    names = {p.name for p in src_lp.iterdir() if p.name not in _MIRROR_SKIP}
     for name in names:
         s, d = src / name, dst / name
-        if s.is_dir() and not s.is_symlink():
-            if d.exists() and not d.is_dir():
-                d.unlink()
+        s_lp, d_lp = win_long_path(s), win_long_path(d)
+        if s_lp.is_dir() and not s_lp.is_symlink():
+            if d_lp.exists() and not d_lp.is_dir():
+                d_lp.unlink()
             _mirror_tree(s, d)
             continue
-        if d.is_dir() and not d.is_symlink():
-            shutil.rmtree(d)
-        st = s.lstat()
+        if d_lp.is_dir() and not d_lp.is_symlink():
+            shutil.rmtree(win_long_path(d, tree=True))
+        st = s_lp.lstat()
         try:
-            dt = d.lstat()
+            dt = d_lp.lstat()
             if dt.st_size == st.st_size and int(dt.st_mtime) == int(st.st_mtime):
                 continue
         except FileNotFoundError:
             pass
-        shutil.copy2(s, d, follow_symlinks=False)
-    for p in dst.iterdir():
+        shutil.copy2(s_lp, d_lp, follow_symlinks=False)
+    for p in win_long_path(dst, tree=True).iterdir():
         if p.name not in names and p.name not in _MIRROR_SKIP:
-            if p.is_dir() and not p.is_symlink():
-                shutil.rmtree(p)
+            p_lp = win_long_path(p, tree=True)
+            if p_lp.is_dir() and not p_lp.is_symlink():
+                shutil.rmtree(p_lp)
             else:
-                p.unlink()
+                p_lp.unlink()
 
 
 def _write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
     """Write data to a temp file next to path, then replace path with it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    parent_lp = win_long_path(path.parent, tree=True)  # the temp name is longer than the folder
+    parent_lp.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=parent_lp)
+    tmp_lp = win_long_path(tmp)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         if sys.platform != "win32":
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
+            os.chmod(tmp_lp, mode)
+        os.replace(tmp_lp, win_long_path(path))
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(tmp)
+            os.unlink(tmp_lp)
         raise
 
 
@@ -236,7 +289,7 @@ def save_token(dirs: AppDirs, token: str) -> None:
 def load_token(dirs: AppDirs) -> str | None:
     """The stored token, or None when there is none or it cannot be decrypted (re-pair then)."""
     try:
-        raw = dirs.token.read_bytes()
+        raw = win_long_path(dirs.token).read_bytes()
     except FileNotFoundError:
         return None
     if sys.platform == "win32":
@@ -266,7 +319,7 @@ def save_user_session(dirs: AppDirs, session: dict) -> None:
 def load_user_session(dirs: AppDirs) -> dict | None:
     """Load the stored user-scoped Enterprise session, or None when absent/unreadable."""
     try:
-        raw = dirs.user_session.read_bytes()
+        raw = win_long_path(dirs.user_session).read_bytes()
     except FileNotFoundError:
         return None
     if sys.platform == "win32":
@@ -285,7 +338,7 @@ def load_user_session(dirs: AppDirs) -> dict | None:
 
 def clear_user_session(dirs: AppDirs) -> None:
     """Remove the stored user-scoped Enterprise session."""
-    dirs.user_session.unlink(missing_ok=True)
+    win_long_path(dirs.user_session).unlink(missing_ok=True)
 
 
 def active_token(dirs: AppDirs) -> str | None:
@@ -301,17 +354,18 @@ def active_token(dirs: AppDirs) -> str | None:
 def load_config(dirs: AppDirs) -> dict:
     """config.xml; an older Sync's config.json is read when there is no XML form, and moved to it."""
     xp = statexml.xml_path(dirs.config)
-    if xp.exists():
+    xp_lp = win_long_path(xp)
+    if xp_lp.exists():
         newer = statexml.read(dirs.config)      # a config.json that an older Sync changed after our last write wins once
         try:
-            cfg = statexml.loads(xp.read_bytes(), statexml.tag_of(dirs.config))
+            cfg = statexml.loads(xp_lp.read_bytes(), statexml.tag_of(dirs.config))
         except FileNotFoundError:
             return {}               # an older Sync deleted config.json (unpair): read() set the XML aside, no pairing
         except (OSError, statexml.StateXmlError) as e:
-            raise ValueError(f"sync config {xp} is not valid XML: {e}") from None
+            raise ValueError(f"sync config {xp} is not valid XML: {plain_text(e)}") from None
         return cfg if newer is None else newer      # the newer JSON also when the store could not be rewritten
     try:
-        text = dirs.config.read_text(encoding="utf-8")
+        text = win_long_path(dirs.config).read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     try:
@@ -343,7 +397,7 @@ def role_of(cfg: Mapping) -> str:
 
 def _read_or_none(path: Path) -> bytes | None:
     try:
-        return path.read_bytes()
+        return win_long_path(path).read_bytes()
     except FileNotFoundError:
         return None
 
@@ -393,7 +447,7 @@ def restore_pair_aside(dirs: AppDirs) -> bool:
         return False
     for path, data in saved.items():
         if data is None:
-            path.unlink(missing_ok=True)
+            win_long_path(path).unlink(missing_ok=True)
         else:
             _write_atomic(path, data)
     statexml.unlink(dirs.pair_aside)
@@ -416,11 +470,12 @@ def recover_interrupted_pair(dirs: AppDirs) -> None:
 def log(dirs: AppDirs, msg: str) -> None:
     """Append a timestamped line; rotate to sync.log.1 once the log reaches 1 MiB."""
     dirs.ensure()
+    log_lp = win_long_path(dirs.log_file)
     with contextlib.suppress(FileNotFoundError):
-        if dirs.log_file.stat().st_size >= LOG_MAX:
-            os.replace(dirs.log_file, dirs.log_file.with_name(dirs.log_file.name + ".1"))
+        if log_lp.stat().st_size >= LOG_MAX:
+            os.replace(log_lp, win_long_path(dirs.log_file.with_name(dirs.log_file.name + ".1")))
     line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n"
-    with open(dirs.log_file, "a", encoding="utf-8", newline="\n") as f:
+    with open(log_lp, "a", encoding="utf-8", newline="\n") as f:
         f.write(line)
 
 
@@ -430,7 +485,7 @@ def log(dirs: AppDirs, msg: str) -> None:
 def single_instance(dirs: AppDirs):
     """Hold an exclusive lock on dirs.lock for the duration; AlreadyRunning if another run holds it."""
     dirs.ensure()
-    f = open(dirs.lock, "a+b")
+    f = open(win_long_path(dirs.lock), "a+b")
     try:
         if sys.platform == "win32":
             import msvcrt

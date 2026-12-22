@@ -7,12 +7,14 @@ sha256(content).digest()); result h.hexdigest(). A missing root gives sha256(b""
 import hashlib
 from pathlib import Path
 
+from .store import win_long_path
+
 SUFFIXES = (".json", ".info")
 
 
 def preset_files(root: Path) -> list[tuple[str, Path]]:
     """(relative POSIX path, file) for every .json/.info file under root, sorted by path."""
-    root = Path(root)
+    root = win_long_path(root, tree=True)   # the files come back in the same form
     if not root.is_dir():
         return []
     out = [(p.relative_to(root).as_posix(), p) for p in root.rglob("*")
