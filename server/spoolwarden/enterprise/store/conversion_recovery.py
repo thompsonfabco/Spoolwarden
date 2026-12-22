@@ -281,7 +281,9 @@ def _readable(path: Path, database: bool) -> bool:
     full disk, an I/O error) is neither: that raises."""
     try:
         if database:
-            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+            # Keep immutable=1 only when no -wal sidecar exists so uncheckpointed WAL frames are read cleanly.
+            mode = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "mode=ro&immutable=1"
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as db:
                 return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         data = path.read_bytes()
         if path.suffix == ".xml":
@@ -312,8 +314,15 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
     """_readable of a source, on a private copy in the run's folder. A copy that cannot be made (a full disk) says
     nothing about the source and raises: a sound, newer file must not be taken for damaged."""
     with tempfile.TemporaryDirectory(dir=folder) as own:
-        _private_copy(live, path, Path(own) / path.name)
-        return _readable(Path(own) / path.name, database)
+        target = Path(own) / path.name
+        _private_copy(live, path, target)
+        if database:
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(f"{path.name}{suffix}")
+                info = files.stat_of(live, sidecar)
+                if info is not None and stat.S_ISREG(info.st_mode):
+                    _private_copy(live, sidecar, Path(own) / sidecar.name)
+        return _readable(target, database)
 
 
 def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str]) -> list[str]:
