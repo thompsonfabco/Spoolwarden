@@ -8,7 +8,6 @@ import os
 import shutil
 import sqlite3
 import stat
-import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -23,7 +22,7 @@ from ...import_adapters import core
 from ...inventory import import_look, import_rows
 from . import conversion_files as files
 from . import conversion_freeze as freezer
-from . import conversion_import, conversion_preflight, conversion_seals, conversion_validate
+from . import conversion_import, conversion_preflight, conversion_replay, conversion_seals, conversion_validate
 
 _START_DATABASE = "start the database, then run this again"  # what to do when the database is down
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
@@ -275,10 +274,10 @@ def _private_copy(live: core.Source, path: Path, target: Path) -> None:
         shutil.copyfileobj(handle, copy)
 
 
-def _readable(path: Path, database: bool) -> bool:
+def _readable(path: Path, database: bool, stage: conversion_replay.Stage | None = None) -> bool:
     """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
     for any other file not the run of zero bytes a lost write leaves. A file that could not be looked at (no right, a
-    full disk, an I/O error) is neither: that raises."""
+    full disk, an I/O error) is neither: that raises. With `stage`, its child opens the database (D562)."""
     try:
         if database:
             # immutable=1 ignores the sidecars, so only for a file without them. An unfinished journal is rolled back,
@@ -287,6 +286,8 @@ def _readable(path: Path, database: bool) -> bool:
                 mode = "mode=rw"
             else:
                 mode = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "mode=ro&immutable=1"
+            if stage is not None:
+                return stage.check(path, mode)
             with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as db:
                 return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         data = path.read_bytes()
@@ -315,21 +316,26 @@ def _why(exc: Exception) -> str:
 
 
 def _source_readable(folder: Path, live: core.Source, path: Path, database: bool) -> bool:
-    """_readable of a source, on a private copy in the run's folder. A copy that cannot be made (a full disk) says
-    nothing about the source and raises: a sound, newer file must not be taken for damaged."""
-    with tempfile.TemporaryDirectory(dir=folder) as own:
-        target = Path(own) / path.name
+    """_readable of a source, on a private copy. A copy that cannot be made (a full disk) says nothing about the source
+    and raises: a sound, newer file must not be taken for damaged. With sidecars the copy is opened by the rights of the
+    source folder's owner only (conversion_replay), else it lies in the run's folder."""
+    sidecars = []       # (path, name) of what SQLite would replay
+    if database:
+        for suffix in freezer._SIDECARS:
+            sidecar = path.with_name(f"{path.name}{suffix}")
+            info = files.stat_of(live, sidecar)
+            if info is None:
+                continue
+            if not stat.S_ISREG(info.st_mode):      # judging the file without it could answer wrongly
+                raise safe_fs.Refused(1, f"{sidecar} is not a regular file. Remove it, then run the command again",
+                                      str(sidecar))
+            sidecars.append(sidecar)
+    with conversion_replay.stage(live, path, [s.name for s in sidecars], folder) as own:
+        target = own.path / path.name
         _private_copy(live, path, target)
-        if database:
-            for suffix in freezer._SIDECARS:
-                sidecar = path.with_name(f"{path.name}{suffix}")
-                info = files.stat_of(live, sidecar)
-                if info is None:
-                    continue
-                if not stat.S_ISREG(info.st_mode):      # judging the file without it could answer wrongly
-                    raise safe_fs.Refused(f"{sidecar} is not a regular file")
-                _private_copy(live, sidecar, Path(own) / sidecar.name)
-        return _readable(target, database)
+        for sidecar in sidecars:
+            _private_copy(live, sidecar, own.path / sidecar.name)
+        return _readable(target, database) if own.who is None else _readable(target, database, own)
 
 
 def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str]) -> list[str]:
