@@ -274,6 +274,7 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
 
 
 def _handle_migrate(args, **_kw) -> int:
+    demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from ..enterprise.store import activation_archive, conversion_recovery
     from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
