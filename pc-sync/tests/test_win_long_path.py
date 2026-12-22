@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from sw_sync import export_install, installer, store, sync_io, treehash, zips
+from sw_sync import export_install, installer, store, sync_diff, sync_io, treehash, zips
 
 WIN_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows path limit")  # marker of the file tests
 NAME = "P" * 90  # preset file stem that pushes a file in a long folder over the limit
@@ -149,3 +149,15 @@ def test_export_stage_install_status_and_restore(deep):
     assert {state for _, state, _ in export_install.local_status(adapter, dirs)} == {"staged", "installed"}
     assert export_install.restore_previous(adapter, state_dir, name, apply=True) == "restored"
     assert got(native / name) == DATA
+
+
+@WIN_ONLY
+def test_long_live_preset_is_same_changed_or_absent(deep, tmp_path):
+    snap, live = tmp_path / "snap", deep / "live"
+    put(snap / f"{NAME}.json")
+    put(live / f"{NAME}.json")
+    assert sync_diff.tree_changed(snap, live) is False
+    put(live / f"{NAME}.json", b'{"name": "y"}')
+    assert sync_diff.tree_changed(snap, live) is True
+    os.remove(DRIVE + str(live / f"{NAME}.json"))
+    assert sync_diff.tree_changed(snap, live) is True

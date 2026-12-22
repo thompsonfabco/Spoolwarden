@@ -501,7 +501,7 @@ class Run:
         try:
             return build_dir, zips.unpack_build(data, build_dir)
         except ValueError as e:
-            return None, f"build {stamp}: {e}"
+            return None, f"build {stamp}: {store.plain_text(e)}"
 
     def _install(self, stamp: str, build_dir: Path, resuming: bool, with_orca: bool = True, accept: dict | None = None) -> str:
         with_orca = with_orca and self.o is not None
@@ -544,7 +544,7 @@ class Run:
         if self.o is not None:
             self._tree_cache.pop(self.o.user_filament, None)
         sync_io.clear_marker(self.d)
-        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and (build_dir / "orca").is_dir() else [])
+        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and store.win_long_path(build_dir / "orca").is_dir() else [])
         sync_io.clear_partial(self.d, self.st, trees)
 
         self.st["stale"] = list(res.stale)
@@ -628,7 +628,7 @@ class Run:
         return self.finish("installed", f"installed build {stamp} ({len(res.installed)} presets{orca_msg} written, {len(kept)} kept, backup {backup_name})")
 
     def install(self, stamp: str, accepted: set[str], accept: dict | None = None, orca_extra: set | None = None, updates_only: bool = False) -> str:
-        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             build_dir, meta = self._download(stamp, work)
             if build_dir is None:
@@ -639,7 +639,7 @@ class Run:
             if orca_ok is not None and orca_extra:
                 orca_ok |= orca_extra
             with_orca = orca_ok is not None and meta.get("orca_live_hash") in orca_ok
-            if not with_orca and self.o is not None and (build_dir / "orca").is_dir():
+            if not with_orca and self.o is not None and store.win_long_path(build_dir / "orca").is_dir():
                 why = "Orca Slicer is not synced this run" if orca_ok is None else "the build was not made from your current Orca Slicer presets"
                 if self.f is None:
                     return self.finish("refused", f"build {stamp}: {why}")
@@ -655,7 +655,7 @@ class Run:
 
     def resume(self, marker: dict) -> str | None:
         stamp = marker["stamp"]
-        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             try:
                 build_dir, meta = self._download(stamp, work)
@@ -670,7 +670,7 @@ class Run:
                 self.log(f"interrupted install not resumed: {meta}")
                 return None
             if marker.get("trees") == ["orca"]:     # Bambu Studio's folder changed since: only a proof for Orca Slicer
-                if (build_dir / "orca").is_dir():
+                if store.win_long_path(build_dir / "orca").is_dir():
                     sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now, ("orca",))
                 sync_io.clear_marker(self.d)
                 self.log(f"interrupted install of build {stamp} not resumed: the Bambu Studio folder changed")
@@ -683,13 +683,13 @@ class Run:
             )
             edited_orca = (
                 sync_diff.find_edited_presets(build_dir / "orca", self.o.user_filament, self.d.orca_backups / backup_name)
-                if self.o is not None and (build_dir / "orca").is_dir() and marker.get("orca", True) is not False
+                if self.o is not None and store.win_long_path(build_dir / "orca").is_dir() and marker.get("orca", True) is not False
                 else []
             )
             if edited or edited_orca:
                 went = [("base", self.f is not None), ("orca", self.o is not None and marker.get("orca", True) is not False)]
                 sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now,
-                                     tuple(t for t, on in went if on and (build_dir / t).is_dir()))
+                                     tuple(t for t, on in went if on and store.win_long_path(build_dir / t).is_dir()))
                 sync_io.clear_marker(self.d)
                 where = ([f"edited in Bambu Studio since: {', '.join(edited[:20])}"] if edited else []) + (
                     [f"edited in Orca Slicer since: {', '.join(edited_orca[:20])}"] if edited_orca else []
@@ -820,15 +820,15 @@ class Run:
         return self._install_secondary(stamp, server)
 
     def _install_secondary(self, stamp: str, server: dict, accept: dict | None = None) -> str:
-        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             build_dir, meta = self._download(stamp, work)
             if build_dir is None:
                 return self.finish("refused", meta)
             if meta.get("stamp") not in (None, stamp):
                 return self.finish("refused", f"build {stamp}: its BUILD.json does not match the server's state")
-            with_orca = self.orca_on and self.o is not None and (build_dir / "orca").is_dir()
-            if not with_orca and self.o is not None and (build_dir / "orca").is_dir() and self.f is None:
+            with_orca = self.orca_on and self.o is not None and store.win_long_path(build_dir / "orca").is_dir()
+            if not with_orca and self.o is not None and store.win_long_path(build_dir / "orca").is_dir() and self.f is None:
                 return self.finish("refused", f"build {stamp}: {(self.st.get('orca') or {}).get('note') or 'Orca Slicer is not synced this run'}")
             if accept is None:
                 accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
@@ -865,11 +865,11 @@ class Run:
                 if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
                     continue
                 if build_dir is None:
-                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
                     try:
                         build_dir, meta = self._download(stamp, work)
                     except Exception as e:  # noqa: BLE001
-                        build_dir, meta = None, f"build {stamp} could not be downloaded: {e}"
+                        build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
                     if build_dir is None:
                         rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
                         sync_io.save_state(sd, rec)
@@ -894,7 +894,7 @@ class Run:
                 accept=accept, secondary=True, trusted_extra=(self.f.system_filament,),
             )
         except Exception as e:  # noqa: BLE001
-            err = e.reason if isinstance(e, installer.Refused) else f"{type(e).__name__}: {e}"
+            err = e.reason if isinstance(e, installer.Refused) else f"{type(e).__name__}: {store.plain_text(e)}"
             if isinstance(e, installer.Refused):
                 sync_io.clear_marker(sd)
             if isinstance(e, installer.Refused) and e.code == "studio_running":

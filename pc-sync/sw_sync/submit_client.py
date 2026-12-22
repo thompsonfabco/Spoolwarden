@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import __version__, client
+from .store import win_long_path
 
 DEFAULT_CHUNK_BYTES = 1024 * 1024  # 1 MiB chunk size for resumable artifact uploads
 SUBMIT_CLIENT_HEADER = f"spoolwarden-submit/{__version__}"  # client identifier header for Hub audit logs
@@ -250,10 +251,10 @@ class SubmitClient:
     ) -> dict:
         """Create, stream chunks for, and finalize an artifact upload."""
         file_path = Path(path)
-        size = file_path.stat().st_size
+        size = win_long_path(file_path).stat().st_size
         if sha256 is None:
             digest = hashlib.sha256()
-            with open(file_path, "rb") as fh:
+            with open(win_long_path(file_path), "rb") as fh:
                 while block := fh.read(chunk_size):
                     digest.update(block)
             sha256 = digest.hexdigest()
@@ -264,7 +265,7 @@ class SubmitClient:
             raise client.ApiError(200, "bad_response", "missing upload_id in upload response")
 
         offset = int(created.get("offset") or 0)
-        with open(file_path, "rb") as fh:
+        with open(win_long_path(file_path), "rb") as fh:
             if offset:
                 fh.seek(offset)
             while chunk := fh.read(chunk_size):

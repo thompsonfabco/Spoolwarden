@@ -7,6 +7,8 @@ profiles.generate `_fit_variants`: the installer's
 import json
 from pathlib import Path
 
+from .store import win_long_path
+
 # bookkeeping the apps or the generator own; never treated as an edit
 IGNORE = {"name", "inherits", "from", "version", "filament_settings_id", "filament_id", "updated_time", "setting_id",
           "user_id", "base_id", "is_custom_defined", "instantiation", "filament_notes", "compatible_printers"}
@@ -14,7 +16,7 @@ IGNORE = {"name", "inherits", "from", "version", "filament_settings_id", "filame
 
 def load(path: Path) -> dict:
     """A preset JSON object; ValueError when the file is not a JSON object."""
-    with open(path, encoding="utf-8") as f:
+    with open(win_long_path(path), encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a JSON object")

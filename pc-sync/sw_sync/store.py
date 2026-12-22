@@ -474,7 +474,7 @@ def log(dirs: AppDirs, msg: str) -> None:
     with contextlib.suppress(FileNotFoundError):
         if log_lp.stat().st_size >= LOG_MAX:
             os.replace(log_lp, win_long_path(dirs.log_file.with_name(dirs.log_file.name + ".1")))
-    line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n"
+    line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {plain_text(msg)}\n"
     with open(log_lp, "a", encoding="utf-8", newline="\n") as f:
         f.write(line)
 
