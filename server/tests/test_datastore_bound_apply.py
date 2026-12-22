@@ -17,7 +17,7 @@ from starlette.testclient import TestClient
 
 from fakes.hub_settings import NATIVE, hub_modules
 from spoolwarden import api, apply, cli, config, datastore_mode as dm, output
-from spoolwarden import inventory_api_clients, inventory_migration, library, moonraker_takeover as takeover, updates
+from spoolwarden import hostlayout, inventory_api_clients, inventory_migration, library, moonraker_takeover as takeover, updates
 from spoolwarden.apply import executor, systemd_units
 from spoolwarden.apply.plan import ENTERPRISE_PG_SKIPS, LISTENER_SOURCE, Action
 from spoolwarden.cli import context
@@ -254,7 +254,7 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
     assert ENTERPRISE_PG_SKIPS == {
         "native_init": "I01", "native_meta_init": "I02", "ensure_fields": "I01", "import_from_files": "O01",
     }
-    backup_units = apply._unit_files("filament-kit-backup.timer")
+    backup_units = apply._unit_files(hostlayout.BACKUP_TIMER)
     expected = []
     for a in prepared:
         if a.kind in ("native_init", "native_meta_init", "ensure_fields"):
@@ -265,10 +265,10 @@ def test_bound_server_can_plan_after_refused_disable(installation, installed_dat
             # no listener: planned from the empty database list, marked, and its drop-in removed
             expected += [LISTENER_SOURCE, a, Action("remove_file", takeover.DROPIN)]
             continue
-        if a == Action("install_unit", "filament-kit-egress.timer"):
+        if a == Action("install_unit", hostlayout.EGRESS_TIMER):
             expected += [Action("install_unit", u) for u in backup_units]
-        if a == Action("enable", "filament-kit-egress.timer"):
-            expected.append(Action("enable", "filament-kit-backup.timer"))
+        if a == Action("enable", hostlayout.EGRESS_TIMER):
+            expected.append(Action("enable", hostlayout.BACKUP_TIMER))
         expected.append(a)
     assert actions == expected
 
