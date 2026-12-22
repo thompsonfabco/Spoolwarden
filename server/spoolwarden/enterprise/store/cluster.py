@@ -472,7 +472,11 @@ def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[st
     for pkg in PG_APT_PACKAGES:
         try:
             res = _call_run(run, ["dpkg", "-s", pkg], check=False, capture=True)
-            if getattr(res, "returncode", 1) == 0:
+            if getattr(res, "returncode", 1) == 0 and any(
+                line.split(":", 1)[1].strip() == "install ok installed"
+                for line in (getattr(res, "stdout", "") or "").splitlines()
+                if line.startswith("Status:")
+            ):
                 pre_pkgs.append(pkg)
         except (FileNotFoundError, subprocess.CalledProcessError, OSError):
             pass
