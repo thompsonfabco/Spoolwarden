@@ -56,6 +56,7 @@ _DEFAULT = {
 }
 _STATION_TOKEN = perms.Perm(hostlayout.STATION_USER, hostlayout.STATION_USER, 0o600)    # the station's own secret
 _KEEP_LIVE = {(_STATE, "events/db-high.xml")}    # a high-water mark: one this host has is never lowered
+HOST_CERT_FILES = ("cert.pem", "key.pem")        # host-bound certificate pair offered by --with-host-files (F48)
 
 
 def is_new_machine(journal: Journal) -> bool:
@@ -175,7 +176,28 @@ def _clear() -> None:
         shutil.rmtree(folder)
 
 
-def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path) -> None:
+def require_host_files(archive: Path, found: verifier.Manifest) -> None:
+    """Refuse --with-host-files unless cert.pem and key.pem are both among the files and both in the bootstrap or kept
+    list, so both are put back. Asked before the services are stopped, and again when the files are staged."""
+    with bio.open_zip(archive) as zf:
+        listed = _listed(zf) or set()
+    present = {(item.root, item.path) for item in found.files}
+    missing = [name for name in HOST_CERT_FILES if (_ETC, name) not in present or (_ETC, name) not in listed]
+    if missing:
+        raise Refused("host_files", f"--with-host-files: the backup is missing {', '.join(missing)}. "
+                      "Nothing was changed.")
+
+
+def restores_certificate() -> bool:
+    """Whether the staged files of the current restore include cert.pem or key.pem."""
+    entries = _load()
+    if not entries:
+        return False
+    return any(e.get("root") == _ETC and e.get("path") in HOST_CERT_FILES and e.get("prior") != "kept"
+               for e in entries)      # "kept": under a seal, so never written
+
+
+def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_host_files: bool = False) -> None:
     """Verify the archive, check every place a file goes to and stage the files. Nothing live changes."""
     if not safe_fs.supported():
         raise Refused("files", "the files of a database restore are put back on a Linux Hub only")
@@ -183,7 +205,7 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path) -> None:
         raise Refused("files", "files were changed by an unfinished restore: resume or abandon it")
     archive = work_dir / ARCHIVE
     try:
-        found = verifier.verify(archive)
+        found = verifier.verify(archive, with_host_files=with_host_files)
         if found.enterprise_db is None or found.enterprise_db.sha256 != manifest.sha256:
             raise Refused("archive", "the archive is not the one the database is restored from")
         _clear()
@@ -195,6 +217,8 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path) -> None:
             listed = _listed(zf)
             if listed is None:
                 raise Refused("archive", "the archive does not list its bootstrap and kept files")
+            if with_host_files:
+                require_host_files(archive, found)
             for item in found.files:
                 if (item.root, item.path) not in listed or _never(item.root, item.path):
                     continue
@@ -468,7 +492,8 @@ def _admit_new(manifest: DumpManifest, state: dm.ModeState) -> None:
                       "nothing was changed")
 
 
-def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path) -> list[str]:
+def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
+                with_host_files: bool = False) -> list[str]:
     """`bound_run.start` for a new machine: the same steps to a proven scratch database, then the swap, the seals, the files
     and the first record of this installation. `bound_run.abandon` takes it back."""
     with dm.transition_lock():
@@ -491,7 +516,10 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
             if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
                 raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
                               "restore again")
-            prepare(journal, manifest, work_dir)
+            if with_host_files:
+                prepare(journal, manifest, work_dir, with_host_files=True)
+            else:
+                prepare(journal, manifest, work_dir)
             journal = restore_journal.completed(journal)
             try:
                 journal = restore_journal.intend(journal, "scratch-created")

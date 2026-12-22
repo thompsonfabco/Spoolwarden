@@ -96,7 +96,7 @@ def _forget() -> None:
 
 
 def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
-          disaster: bool = False) -> list[str]:
+          disaster: bool = False, with_host_files: bool = False) -> list[str]:
     """Restore `dump_file` (already opened) over this installation's database; the lines are for the owner. A failure
     before the first rename drops the scratch database and leaves the Hub's own untouched."""
     with dm.transition_lock(), _drains_excluded():
@@ -122,7 +122,8 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
             live_now["devices"] = bound_live.read_devices(connect, live) if not disaster else None
             journal = restore_journal.completed(journal)
             try:
-                files.prepare(journal, manifest, work_dir)      # nothing live changes; staged beside the journal
+                # nothing live changes; staged beside the journal
+                files.prepare(journal, manifest, work_dir, with_host_files=with_host_files)
                 journal = restore_journal.intend(journal, "scratch-created")
                 swap.create_scratch(admin, journal.scratch_db)
                 with contextlib.closing(connect(journal.scratch_db, False)) as scratch:
