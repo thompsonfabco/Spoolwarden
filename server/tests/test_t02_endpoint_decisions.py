@@ -218,7 +218,7 @@ def _track_edits(inventory, fault, monkeypatch):
         try:
             return original(self, sid, body)
         except sqlite3.IntegrityError as exc:
-            errors.append((str(exc), self.db.in_transaction))
+            errors.append((str(exc), self.repo.db.in_transaction))
             raise
 
     monkeypatch.setattr(inventory_database.NativeInventory, "update_spool", update)

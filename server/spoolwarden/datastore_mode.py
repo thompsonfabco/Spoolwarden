@@ -1331,6 +1331,7 @@ def freeze_units() -> tuple[str, ...]:
     from . import hostlayout as h
     return (h.HUB_UNIT, h.WEB_UNIT, h.INVENTORY_UNIT, h.MOONRAKER_INVENTORY_UNIT, h.STATION_UNIT,
             h.BACKUP_TIMER, h.DB_MAINT_TIMER, h.EGRESS_TIMER, h.LDAP_SYNC_TIMER, h.LIBRARY_TIMER, h.UPDATE_TIMER,
+            h.ARCHIVE_EXPIRE_TIMER,
             h.BUILD_PATH, h.STATION_PAIR_PATH, h.STATION_OTA_PATH, h.SETUP_SOCKET_UNIT)
 
 

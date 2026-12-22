@@ -23,7 +23,7 @@ def _request():
 
 @pytest.fixture
 def stored(tmp_path, monkeypatch):
-    monkeypatch.setattr(overview_layout.config, "paths", lambda: SimpleNamespace(state=tmp_path))
+    monkeypatch.setattr(overview_layout.config, "paths", lambda: SimpleNamespace(state=tmp_path, etc=tmp_path, web=tmp_path, backups=tmp_path))
     monkeypatch.setattr(overview_layout.demo, "is_on", lambda: False)
     profile = overview_layout._profile(_request())
 

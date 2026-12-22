@@ -110,11 +110,82 @@ def test_build_install_and_owner_transition(record, mode, monkeypatch):
 def test_refused_mode_creates_neither_locks_nor_state(record, mode, fields, reason):
     record(mode, **fields)
     root = config.paths().state / "profiles"
-    for _, _, call in _writers(root):
-        with pytest.raises(dm.DatastoreRefused) as caught:
-            call()
-        assert caught.value.reason == reason and caught.value.action
-        assert not root.exists()
+    from spoolwarden.enterprise.store.errors import Unreachable
+    # By position in _writers, in ENTERPRISE_PG: the calls that do not ask the database. lines.locked() takes a local
+    # lock and sweep_uploads() empties a scratch folder; updates.record(), _prune_accepted() and updates._hold() are
+    # given the old file build folder, which is closed. Every other writer needs the database.
+    local_only = {2: None, 5: None}
+    old_folder = {7, 15, 19}                                # calls refused as sealed_source
+    scratch = {"lines.lock", "build.lock", "state.lock"}    # the only files those calls may leave under `root`
+    for index, (_, _, call) in enumerate(_writers(root)):
+        if mode == dm.ENTERPRISE_PG:
+            expected = local_only.get(index, Unreachable)     # what this call raises; None: it returns
+            if index in old_folder:
+                _refused_sealed(call)
+            elif expected is None:
+                call()
+            else:
+                with pytest.raises(expected):
+                    call()
+            assert {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} <= scratch, index
+        else:
+            with pytest.raises(dm.DatastoreRefused) as caught:
+                call()
+            assert caught.value.reason == reason and caught.value.action
+            assert not root.exists()
+
+
+PG = {"cutover_id": "c1", "system_identifier": "1", "database_name": "d"}  # fields of an ENTERPRISE_PG record
+
+
+def _refused_sealed(call):
+    with pytest.raises(dm.DatastoreRefused) as caught:
+        call()
+    assert caught.value.reason == "sealed_source"
+
+
+@posix
+def test_pg_leaves_existing_old_build_files_unchanged(record):
+    root = tb.profiles_dir()
+    folder = root / "builds" / "20261111-121314"
+    held = folder / "held" / "base" / "p.json"
+    held.parent.mkdir(parents=True)
+    held.write_text("old", encoding="utf-8")
+    (folder / updates.SLICER).write_text("{}", encoding="utf-8")
+    source = root / "source.json"
+    source.write_text("new", encoding="utf-8")
+    record(dm.ENTERPRISE_PG, **PG)
+    before = tb.tree_files(root)
+    _refused_sealed(lambda: updates.record(folder, None, None, False))
+    _refused_sealed(lambda: updates._hold(source, held, {}, {}))
+    assert tb.tree_files(root) == before
+
+
+@posix
+def test_pg_refuses_old_build_folder_through_a_symlink(record, tmp_path):
+    old = tb.profiles_dir() / "builds"
+    old.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(old, target_is_directory=True)
+    record(dm.ENTERPRISE_PG, **PG)
+    folder = link / "20261111-121314"
+    _refused_sealed(lambda: updates.record(folder, None, None, False))
+    _refused_sealed(lambda: updates._hold(tmp_path / "source", folder / "held" / "base" / "p.json", {}, {}))
+    assert not list(old.iterdir())
+
+
+@posix
+def test_pg_scratch_workspace_stays_usable(record):
+    record(dm.ENTERPRISE_PG, **PG)
+    folder = builds._builds() / "20261111-121314"
+    (folder / "base").mkdir(parents=True)
+    (folder / "base" / "p.json").write_text("{}", encoding="utf-8")
+    assert updates.record(folder, None, None, False)["base"]["p"]["status"] == "new"
+    assert (folder / updates.SLICER).is_file()
+    held = folder / "held" / "base" / "p.json"
+    held.parent.mkdir(parents=True, exist_ok=True)
+    updates._hold(folder / "base" / "p.json", held, {}, {})
+    assert held.read_bytes() == b"{}"
 
 
 @posix

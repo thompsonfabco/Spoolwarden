@@ -103,6 +103,8 @@ def test_stores_open_in_home_and_legacy_split(rec, mode):
 ])
 def test_refused_modes_create_nothing_and_keep_reason(rec, mode, reason):
     rec(mode)
+    if mode == dm.ENTERPRISE_PG:    # C13 is in PostgreSQL: issue() checks cert.pem before reaching moved_store.write()
+        _ensure_cert(config.paths().etc)
     calls = [
         ("C12", pairing.hub_id),
         ("C13", pairing._load_devices),
@@ -128,11 +130,14 @@ def test_refused_modes_create_nothing_and_keep_reason(rec, mode, reason):
         ("C21", lambda: station_client.pin_set("tag", "k", "a" * 64)),
         ("C21", lambda: station_client.pin_get("tag", "k")),
     ]
+    from spoolwarden.enterprise.store.errors import Unreachable
     expected_action = dm.RECORD_ACTIONS["cutover_row"] if mode == dm.RECOVERY_REQUIRED else dm.ACTIONS[reason]
+    allowed = (dm.DatastoreRefused, Unreachable) if mode == dm.ENTERPRISE_PG else dm.DatastoreRefused
     for code, call in calls:
-        with pytest.raises(dm.DatastoreRefused) as e:
+        with pytest.raises(allowed) as e:
             call()
-        assert e.value.reason == reason and e.value.action == expected_action and code in e.value.detail
+        if isinstance(e.value, dm.DatastoreRefused):
+            assert e.value.reason == reason and e.value.action == expected_action and code in e.value.detail
         assert not (config.paths().state / "pairing.lock").exists()
     assert not config.paths().state.exists()
 

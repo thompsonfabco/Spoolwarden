@@ -133,7 +133,7 @@ def _adopt(tmp_path: Path) -> None:
     assert library.adopt(tmp_path / "download") == 3
 
 
-def test_library_versions_and_records(source, tmp_path):
+def test_library_versions_and_records(source, tmp_path, no_library):
     _adopt(tmp_path)
     result = _run(LIBRARY, source)
     version, = _rows(result, "profiles.library_version")

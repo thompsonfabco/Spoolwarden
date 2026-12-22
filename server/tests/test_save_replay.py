@@ -496,12 +496,26 @@ def test_a_database_that_is_moved_or_repaired_gets_nothing_until_it_is_back(rig,
 @posix_only
 @pytest.mark.datastore_record
 def test_the_enterprise_database_knows_no_records(rig, monkeypatch):
+    from spoolwarden.inventory import save_intent
     monkeypatch.setattr(dm, "record_path", lambda: rig.root / dm.RECORD_NAME)
     _mode(dm.HOME)
     path = _unfinished(rig, monkeypatch, ONE, UID)
     path.write_text("damaged")
     _mode(dm.ENTERPRISE_PG)
-    assert save_replay.recover(rig.client) is False and records.holder(rig.client, tags.normalize_uid(UID)) is None
+    # In ENTERPRISE_PG, recover() and holder() delegate to the PG inventory (save_intent); rig.client is sealed SQLite.
+    asked = []                                              # what reached the delegates, in order
+    intent = {"producer": "web", "save_id": "a" * 32}       # the unfinished save the PG inventory answers with
+
+    class Provider:
+        def save_intent(self, uid=None):
+            asked.append(uid)
+            return intent
+
+    monkeypatch.setattr(save_intent, "recover", lambda sm: asked.append(sm) or True)
+    monkeypatch.setattr(records, "inventory_provider", lambda sm: Provider())
+    assert save_replay.recover(rig.client) is True
+    assert records.holder(rig.client, tags.normalize_uid(UID)) == records.key_of("web", "a" * 32)
+    assert asked == [rig.client, tags.normalize_uid(UID)]
     with pytest.raises(dm.DatastoreRefused):
         records.load(path.stem)
     assert path.read_text() == "damaged"

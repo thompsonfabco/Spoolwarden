@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]  # the repository
 UNITS = ROOT / "install" / "systemd"        # the shipped unit files
 INSTALL_SH = ROOT / "install" / "install.sh"    # the installer
 SERVER = ROOT / "server"                    # the folder that holds the spoolwarden package, for child processes
+# Services behind timers/paths that do not write to a datastore (not ordered after datastore-check).
+NON_WRITER_TIMERS = frozenset({hostlayout.ARCHIVE_EXPIRE_TIMER})
 # Services that write to a store, including the templates that run on demand.
 WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.INVENTORY_UNIT,
            hostlayout.MOONRAKER_INVENTORY_UNIT, hostlayout.STATION_UNIT, hostlayout.SETUP_TEMPLATE_UNIT,
@@ -96,6 +98,8 @@ def test_every_writer_wants_the_check_and_none_is_before_it():
 
 def test_the_services_behind_every_timer_and_path_unit_are_writers():
     for f in sorted(UNITS.glob("*.timer")) + sorted(UNITS.glob("*.path")):
+        if f.name in NON_WRITER_TIMERS:
+            continue
         target = _values(_unit(f.name), f.suffix.strip(".").capitalize(), "Unit") or [f.stem + ".service"]
         assert target[0] in WRITERS, f.name
     for f in UNITS.glob("*.socket"):
@@ -216,6 +220,19 @@ except dm.TransitionBusy:
 """    # a root child that takes the transition lock the way `modules apply` does
 
 
+def _make_release_tarball(path: Path, version: str = "9.9.9") -> Path:
+    """Write a minimal readable release tarball declaring ENTERPRISE_PG support for updates._mode_unfit_text."""
+    import io
+    import tarfile
+    payload = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+               b'<schema version="75" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>')
+    with tarfile.open(path, "w:gz") as tf:
+        info = tarfile.TarInfo(name=f"spoolwarden-{version}/schema.xml")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    return path
+
+
 @posix_only
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_an_update_hands_the_lock_to_install_sh_and_its_apply(rec_dir, tmp_path, monkeypatch):
@@ -234,7 +251,8 @@ def test_an_update_hands_the_lock_to_install_sh_and_its_apply(rec_dir, tmp_path,
         {sys.executable} -c '{CHECK_CHILD}' {SERVER} {rec_dir} >> {out}
         env -u {dm.TRANSITION_FD_ENV} {sys.executable} -c '{CHECK_CHILD}' {SERVER} {rec_dir} {{fd}}>&- >> {out}
         """), encoding="utf-8")
-    monkeypatch.setattr(updates.release, "verify_dir", lambda d, v: tmp_path / "tarball")
+    tarball = _make_release_tarball(tmp_path / "tarball")
+    monkeypatch.setattr(updates.release, "verify_dir", lambda d, v: tarball)
     monkeypatch.setattr(updates.release, "extract", lambda t, v, w: script.parent)
     monkeypatch.setattr(updates, "store", lambda: tmp_path / "store")
     monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
@@ -280,7 +298,9 @@ def test_install_sh_writes_the_record_before_any_guarded_write():
     record = at('"$VENV/bin/spoolwarden" datastore establish')
     assert at('install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden') < record   # `clear` exists
     assert lock < at("install_program", exact=True) < record < at("library adopt") < at("spoolwarden.firstrun new")
-    assert record < at('request_phase restore "$RESTORE"', exact=True)
+    restores = [n for n, ln in enumerate(lines) if not ln.lstrip().startswith("#")
+                and ln.strip() == 'request_phase restore "$RESTORE"']
+    assert len(restores) == 2 and all(record < n for n in restores)
     assert "|| die" in lines[record]
 
 
@@ -300,9 +320,10 @@ def test_install_sh_hands_the_lock_only_to_the_named_root_children():
     assert "SPOOLWARDEN_TRANSITION_LOCK_FD" not in before + after
     assert "runuser -u" in after and "9>&-" not in before + after
     assert owner.count("pass_fds=(fd,)") == 1
-    assert owner.count("if named(fd,") == 2
+    assert owner.count("if named(fd,") == 3
     assert 'named(fd, ["update-migrate", "run", *migration_flags(fields[1:])])' in owner
-    assert 'named(fd, ["modules", "apply"])' in owner
+    assert 'named(fd, ["modules", "apply", *(["--no-pair"] if setup else [])])' in owner
+    assert 'named(fd, ["enterprise", "key-import", fields[1]])' in owner
     assert owner.index("os.close(fd)", owner.index('if terminal[0] == "restore":')) < owner.index('argv = [cli, "restore"')
     assert owner.index("os.environ[declaration] = str(fd)") < owner.index('argv = [cli, "modules", "apply"]')
     assert owner.index("bootstrap(fd, parent, source)") < owner.index("os.execv(\"/bin/bash\"")
@@ -634,7 +655,8 @@ def test_installer_handoff_is_for_one_invocation(rec_dir, tmp_path, monkeypatch,
     done = tmp_path / "done"
     report = tmp_path / "report"
     script = tmp_path / "install.sh"
-    monkeypatch.setattr(updates.release, "verify_dir", lambda *args: tmp_path / "archive")
+    archive = _make_release_tarball(tmp_path / "archive")
+    monkeypatch.setattr(updates.release, "verify_dir", lambda *args: archive)
     monkeypatch.setattr(updates.release, "extract", lambda *args: tmp_path)
     monkeypatch.setattr(updates, "store", lambda: tmp_path / "store")
     monkeypatch.setattr(updates, "_units", lambda cfg: ([], []))

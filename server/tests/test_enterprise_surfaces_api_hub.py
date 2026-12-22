@@ -205,12 +205,18 @@ def test_no_legacy_helper_ops_or_direct_repo_calls_in_surfaces():
         "enterprise_mfa_set",
         "session_seal",
     }
+    allowed_repo_imports = {  # C29 connector OAuth and S08/S09/S26 secret existence checks using moved_store tx
+        ("routes_oauth.py", "enterprise.store.repos", "connector"),
+        ("shell_html.py", "enterprise.store.repos", "intake_state_c"),
+    }
     for path in owned_py:
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module and "store.repos" in node.module:
-                pytest.fail(f"{path.name} imports enterprise.store.repos directly: {node.module}")
+                mod = node.module.lstrip(".")
+                if not all((path.name, mod, alias.name) in allowed_repo_imports for alias in node.names):
+                    pytest.fail(f"{path.name} imports enterprise.store.repos directly: {node.module}")
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if "store.repos" in alias.name:
