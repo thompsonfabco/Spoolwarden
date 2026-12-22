@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import os
 import zipfile
+from dataclasses import replace
 from types import SimpleNamespace
 from xml.sax.saxutils import quoteattr
 
@@ -12,7 +13,7 @@ import pytest
 
 from spoolwarden import __version__, datastore_mode as dm, safe_fs
 from spoolwarden.backup import policy
-from spoolwarden.enterprise.store.restore import command
+from spoolwarden.enterprise.store.restore import bound_run, command
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -81,7 +82,6 @@ def test_default_leaves_host_files_untouched(host):
         bootstrap={(ETC, "config.xml"), (ETC, "cert.pem"), (ETC, "key.pem")},
     )
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
-    assert not restore_files.restores_certificate()
     restore_files.apply(_journal())
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"new-cfg"
     assert (host.roots[ETC] / "cert.pem").read_bytes() == b"old-cert"
@@ -102,7 +102,6 @@ def test_with_host_files_restores_cert_and_key_with_undo(host):
         bootstrap={(ETC, "config.xml"), (ETC, "cert.pem"), (ETC, "key.pem")},
     )
     restore_files.prepare(_journal("verified"), _manifest(), host.work, with_host_files=True)
-    assert restore_files.restores_certificate()
     restore_files.apply(_journal())
     assert cert.read_bytes() == b"new-cert" and key.read_bytes() == b"new-key"
     assert cert.stat().st_mode & 0o7777 == 0o644  # table mode, not archive 0777
@@ -187,12 +186,11 @@ def test_confirmed_shows_host_files_line_when_enabled():
 
 
 @pytest.mark.parametrize("restores_cert", [True, False])
-def test_resume_skips_own_certificate_notice_when_restoring_cert(monkeypatch, restores_cert):
+def test_resume_skips_own_certificate_notice_when_restoring_cert(monkeypatch, host, restores_cert):
     said: list[str] = []  # captured resume lines
     monkeypatch.setattr(command, "_unfinished_restore", lambda: None)
-    monkeypatch.setattr(command.restore_journal, "load", lambda *_a, **_k: object())
-    monkeypatch.setattr(command.files, "is_new_machine", lambda _journal: True)
-    monkeypatch.setattr(command.files, "restores_certificate", lambda: restores_cert)
+    # a new machine stopped between `finish` and `_forget`: the journal is there, the staged state is gone
+    restore_journal.save(replace(_journal("rebound", start=""), host_files=restores_cert))
     monkeypatch.setattr(command.bound_run, "resume", lambda _connect: ["finished"])
     monkeypatch.setattr(command, "_certificate_lines", lambda: ["own certificate"])
     monkeypatch.setattr(command, "_with_services_stopped", lambda step, _run, out: [out(x) for x in step()] and 0)
@@ -236,11 +234,14 @@ def test_restore_new_stages_with_host_files(monkeypatch, tmp_path):
     current = SimpleNamespace(execute=lambda _q: SimpleNamespace(fetchone=lambda: None),
                               close=lambda: None)  # a database not bound yet
     passed: list[dict] = []  # keyword arguments `prepare` was given
+    journals: list = []  # the journal `prepare` was given
 
-    def prepare(*_a, **kw):
+    def prepare(journal, *_a, **kw):
+        journals.append(journal)
         passed.append(kw)
         raise Staged
 
+    monkeypatch.setattr(restore_files, "prepare", prepare)
     monkeypatch.setattr(restore_files.dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(restore_files.dm, "read_mode", lambda: SimpleNamespace(
         record=SimpleNamespace(mode=dm.ENTERPRISE_PG, generation=1)))
@@ -255,6 +256,7 @@ def test_restore_new_stages_with_host_files(monkeypatch, tmp_path):
         restore_files.restore_new(lambda _db, _auto: current, tmp_path / "dump", manifest, tmp_path,
                                   with_host_files=True)
     assert passed == [{"with_host_files": True}]
+    assert journals[0].host_files
 
 
 def test_confirmed_says_nothing_of_host_files_without_the_flag():
@@ -265,7 +267,110 @@ def test_confirmed_says_nothing_of_host_files_without_the_flag():
     assert command._HOST_FILES_LINE not in said
 
 
-def test_a_host_file_kept_under_a_seal_is_not_counted_as_restored(monkeypatch):
-    entries = [{"root": ETC, "path": "cert.pem", "prior": "kept"}]  # never written by `apply`
-    monkeypatch.setattr(restore_files, "_load", lambda: entries)
-    assert not restore_files.restores_certificate()
+@pytest.mark.parametrize("flag", [True, False])
+def test_command_new_machine_names_own_certificate_only_without_the_flag(monkeypatch, tmp_path, flag):
+    zip_path = tmp_path / "backup.zip"
+    members = {(ETC, "cert.pem"): b"cert", (ETC, "key.pem"): b"key"}
+    _write_archive(zip_path, members, bootstrap=set(members))
+    _open_command(monkeypatch, tmp_path)
+    monkeypatch.setattr(command.dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT))
+    monkeypatch.setattr(command, "_certificate_lines", lambda: ["own certificate"])
+    monkeypatch.setattr(command.files, "restore_new", lambda *_a, **_kw: ["restored"])
+    ended: list[str] = []  # the closing lines of the restore
+    monkeypatch.setattr(command, "_with_services_stopped", lambda step, _run, _out: ended.extend(step()) or 0)
+    said: list[str] = []  # captured command output
+    rc, _ = command.restore(zip_path, yes=True, ask=lambda _p: "", out=said.append, with_host_files=flag)
+    assert rc == 0
+    assert ("own certificate" in said) is not flag
+    assert ("own certificate" in ended) is not flag
+
+
+def test_command_confirmation_says_host_files_are_replaced(monkeypatch, tmp_path):
+    zip_path = tmp_path / "backup.zip"
+    members = {(ETC, "cert.pem"): b"cert", (ETC, "key.pem"): b"key"}
+    _write_archive(zip_path, members, bootstrap=set(members))
+    _open_command(monkeypatch, tmp_path)
+    monkeypatch.setattr(command, "_with_services_stopped", lambda *_a: 0)
+    said: list[str] = []  # captured command output
+    rc, _ = command.restore(zip_path, yes=True, ask=lambda _p: "", out=said.append, with_host_files=True)
+    assert rc == 0
+    assert command._HOST_FILES_LINE in said
+
+
+def test_bound_start_stages_and_records_host_files(monkeypatch, host):
+    class Staged(Exception):
+        """Raised by the replaced `prepare`: the test ends there."""
+
+    passed: list[dict] = []  # keyword arguments `prepare` was given
+    journals: list = []  # the journal `prepare` was given
+
+    def prepare(journal, *_a, **kw):
+        journals.append(restore_journal.load())  # as written to disk
+        passed.append(kw)
+        raise Staged
+
+    admin = SimpleNamespace(close=lambda: None)  # admin connection stand-in
+    record = SimpleNamespace(mode=dm.ENTERPRISE_PG, cutover_id=CUTOVER, generation=2, database_name="spool",
+                             epoch=1)  # the bound installation
+    monkeypatch.setattr(bound_run.dm, "transition_lock", contextlib.nullcontext)
+    monkeypatch.setattr(bound_run.dm, "read_mode", lambda: SimpleNamespace(record=record))
+    monkeypatch.setattr(bound_run, "_drains_excluded", contextlib.nullcontext)
+    monkeypatch.setattr(bound_run, "_admit", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(bound_run.swap, "database_names", lambda _admin: set())
+    monkeypatch.setattr(bound_run.swap, "abandon", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bound_run.bound_live, "capture", lambda *_a, **_kw: {})
+    monkeypatch.setattr(bound_run.bound_live, "read_devices", lambda *_a: None)
+    monkeypatch.setattr(bound_run.files, "prepare", prepare)
+    manifest = SimpleNamespace(sha256=_manifest().sha256, cutover_id=CUTOVER)
+    with pytest.raises(Staged):
+        bound_run.start(lambda _db, _auto: admin, host.work / "dump", manifest, host.work, with_host_files=True)
+    assert passed == [{"with_host_files": True}]
+    assert journals[0].host_files
+
+
+def test_require_host_files_refuses_a_pair_listed_but_not_held(tmp_path):
+    pair = {(ETC, "cert.pem"): b"cert", (ETC, "key.pem"): b"key"}
+    archive = tmp_path / "backup.zip"
+    _write_archive(archive, pair, bootstrap=set(pair))
+    with pytest.raises(restore_journal.Refused) as refused:
+        restore_files.require_host_files(archive, SimpleNamespace(files=[]))
+    assert refused.value.code == "host_files"
+
+
+def _bound_stand_ins(monkeypatch) -> None:
+    """`bound_run.resume` and `abandon` with the database, the locks and the journal recheck replaced."""
+    record = SimpleNamespace(epoch=1)  # the installation record
+    monkeypatch.setattr(bound_run.dm, "transition_lock", contextlib.nullcontext)
+    monkeypatch.setattr(bound_run.dm, "read_mode", lambda: SimpleNamespace(record=record))
+    monkeypatch.setattr(bound_run, "_drains_excluded", contextlib.nullcontext)
+    monkeypatch.setattr(bound_run, "_services_stopped", lambda: None)
+    monkeypatch.setattr(bound_run.restore_journal, "recheck", lambda *_a: None)
+    monkeypatch.setattr(bound_run.restore_journal, "abandon_steps", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bound_run.swap, "database_names", lambda _admin: set())
+    monkeypatch.setattr(bound_run.swap, "open_database", lambda *_a: None)
+    monkeypatch.setattr(bound_run.swap, "abandon", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bound_run.bound_live, "fence", lambda *_a: None)
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")
+@pytest.mark.parametrize("backup_db", [b'<database host="127.0.0.1" port="5544"/>',
+                                       b'<database host="db.example.test" port="5432"/>'], ids=["port", "remote"])
+@pytest.mark.parametrize("end", ["resume", "abandon"])
+def test_the_live_database_settings_are_never_written(monkeypatch, host, backup_db, end):
+    live = b'<database host="127.0.0.1" port="5433"/>'  # this Hub's own settings
+    settings = host.roots[ETC] / "enterprise" / "database.xml"
+    settings.parent.mkdir()
+    settings.write_bytes(live)
+    members = {(ETC, "cert.pem"): b"new-cert", (ETC, "key.pem"): b"new-key",
+               (ETC, "enterprise/database.xml"): backup_db}
+    _write_archive(host.work / restore_files.ARCHIVE, members, bootstrap=set(members))
+    restore_files.prepare(_journal("verified"), _manifest(), host.work, with_host_files=True)
+    restore_files.apply(_journal())
+    assert settings.read_bytes() == live
+    assert (host.roots[ETC] / "cert.pem").read_bytes() == b"new-cert"
+    restore_journal.save(replace(_journal(), done=True, host_files=True))
+    _bound_stand_ins(monkeypatch)
+    admin = SimpleNamespace(close=lambda: None)  # admin connection stand-in
+    getattr(bound_run, end)(lambda _db, _auto: admin)
+    assert settings.read_bytes() == live

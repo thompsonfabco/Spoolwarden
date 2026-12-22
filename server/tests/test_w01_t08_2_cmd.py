@@ -100,7 +100,7 @@ def test_a_database_backup_is_refused_while_closed(closed, monkeypatch, tmp_path
     monkeypatch.setattr(command, "database_hub", lambda: True)
     monkeypatch.setattr(command.policy, "_scratch_parent", lambda: tmp_path)
     monkeypatch.setattr(command.restore_flow, "_take_job_password", lambda _path: None)
-    monkeypatch.setattr(command.verifier, "verify", lambda _path: SimpleNamespace())
+    monkeypatch.setattr(command.verifier, "verify", lambda _path, **_kw: SimpleNamespace())
     monkeypatch.setattr(command, "_manifest", lambda _found: _manifest())
     rc = command.restore(archive, yes=True, ask=lambda _p: "", out=closed.append)
     assert rc == (1, None) and "not finished" in closed[0]

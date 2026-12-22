@@ -135,12 +135,12 @@ def _current(dir_fd: int | None, path: Path) -> str | None:
 
 
 def _never(root: str, rel: str) -> bool:
-    """Files no restore writes: seals (a database restore leaves them as they are), locks, half-written files and what
-    arms the test fault."""
+    """Files no restore writes: seals (a database restore leaves them as they are), locks, half-written files, what
+    arms the test fault and database.xml: the live one says where the database is, for resume and abandon too."""
     parts = rel.split("/")
     return (any(part.endswith(dm.SEAL_SUFFIX) for part in parts)
             or parts[-1].endswith((".lock", conversion_files.PENDING_SUFFIX))
-            or (root == _ETC and rel in ("job_run", restore_flow.FAULT_FILE)))
+            or (root == _ETC and rel in ("job_run", "enterprise/database.xml", restore_flow.FAULT_FILE)))
 
 
 def _listed(zf) -> set[tuple[str, str]] | None:
@@ -188,15 +188,6 @@ def require_host_files(archive: Path, found: verifier.Manifest) -> None:
     if missing:
         raise Refused("host_files", f"--with-host-files: the backup is missing {', '.join(missing)}. "
                       "Nothing was changed.")
-
-
-def restores_certificate() -> bool:
-    """Whether the staged files of the current restore include cert.pem or key.pem."""
-    entries = _load()
-    if not entries:
-        return False
-    return any(e.get("root") == _ETC and e.get("path") in HOST_CERT_FILES and e.get("prior") != "kept"
-               for e in entries)      # "kept": under a seal, so never written
 
 
 def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_host_files: bool = False) -> None:
@@ -506,7 +497,7 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
         bound_run._services_stopped()
         live = conninfo.load_config().dbname
         journal = Journal(manifest.sha256, str(manifest.cutover_id), state.record.mode, "", state.record.generation,
-                          live, f"{live}_restore", f"{live}_before_restore")
+                          live, f"{live}_restore", f"{live}_before_restore", host_files=with_host_files)
         _cutover(journal)
         with contextlib.closing(connect(live, False)) as current:
             if current.execute("SELECT 1 FROM sw_meta.datastore_singleton LIMIT 1").fetchone() is not None:

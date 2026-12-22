@@ -228,8 +228,10 @@ _DISASTER_LINES = (                                 # said before a --disaster r
     "subscriptions come back as the backup had them: remove again any you removed since that backup.",
     "Inventory changes still waiting to be sent are not sent.",
     "All active sessions will end.")
-_HOST_FILES_LINE = ("This replaces this Hub's host-bound files (including cert.pem and key.pem) "
-                    "with the ones from the backup.")  # shown before confirming --with-host-files (F48)
+_HOST_FILES_LINE = (                               # shown before confirming --with-host-files (F48)
+    "This replaces this Hub's host-bound files with those the backup holds: the certificate and its key (cert.pem, "
+    "key.pem), the setup code, the setup lockout, the trusted computers, the certificate request keys and the mTLS "
+    "files. The database settings (database.xml) stay as they are.")
 
 
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
@@ -347,9 +349,8 @@ def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
         _unfinished_restore()
-        certificate = (_certificate_lines()
-                       if files.is_new_machine(restore_journal.load()) and not files.restores_certificate()
-                       else [])
+        journal = restore_journal.load()
+        certificate = _certificate_lines() if files.is_new_machine(journal) and not journal.host_files else []
         rc = _with_services_stopped(lambda: [*bound_run.resume(connect), *certificate], run, out)
         leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it
         return rc

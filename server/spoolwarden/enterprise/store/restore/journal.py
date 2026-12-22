@@ -39,6 +39,7 @@ class Journal:
     phase: str = "verified"     # the newest step begun
     done: bool = False          # whether that step was seen to hold
     start_epoch: int = 0        # the record's epoch then; the re-bind writes a higher one
+    host_files: bool = False    # the owner asked for --with-host-files: kept after the staged files are gone
 
 
 def path() -> Path:
@@ -71,6 +72,7 @@ def load(target: Path | None = None) -> Journal | None:
         for name in _NUMBERS:
             found[name] = int(found[name])
         found["done"] = {"True": True, "False": False}[found["done"]]
+        found["host_files"] = {"True": True, "False": False}[found.get("host_files", "False")]
         journal = Journal(**found)
         if journal.phase not in PHASES:
             raise ValueError("unknown phase")

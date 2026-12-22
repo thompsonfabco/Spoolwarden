@@ -117,7 +117,8 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
         waiting = _admit(connect, record, disaster=disaster)     # inventory changes a disaster restore leaves unsent
         live = record.database_name
         journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
-                          record.generation, live, f"{live}_restore", f"{live}_before_restore", start_epoch=record.epoch)
+                          record.generation, live, f"{live}_restore", f"{live}_before_restore", start_epoch=record.epoch,
+                          host_files=with_host_files)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             if journal.kept_db in swap.database_names(admin):
                 raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
