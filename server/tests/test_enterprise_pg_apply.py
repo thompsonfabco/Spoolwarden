@@ -50,11 +50,13 @@ class FakeRunner:
         self.calls.append(list(cmd))
         if cmd[:2] == ["pg_lsclusters", "--no-header"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(self.lsclusters) + ("\n" if self.lsclusters else ""), stderr="")
-        if cmd[:2] == ["dpkg", "-s"]:
-            rc = 0 if cmd[2] in self.installed_pkgs else 1
+        if "dpkg" in cmd and "-s" in cmd:
+            rc = 0 if cmd[-1] in self.installed_pkgs else 1
             if check and rc != 0:
                 raise subprocess.CalledProcessError(rc, cmd)
-            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+            out = "Status: install ok installed\n" if rc == 0 else ""  # dpkg -s answer for a present package
+            err = "" if rc == 0 else f"package '{cmd[-1]}' is not installed"  # and for an absent one
+            return subprocess.CompletedProcess(cmd, rc, stdout=out, stderr=err)
         if cmd[:2] == ["getent", "group"]:
             rc = 0 if self.has_group else 2
             if check and rc != 0:
@@ -490,11 +492,15 @@ def test_the_listing_tells_a_failed_command_from_no_clusters():
         raise FileNotFoundError(cmd[0])
     assert cluster.list_clusters_checked(run=missing) == []                         # no PostgreSQL yet: none
     assert cluster.list_clusters_checked(run=missing, missing_is_empty=False) is None   # the snapshot says nothing
-    assert cluster.snapshot_preexisting_pg(run=missing)["preexisting_main_clusters"] is None
+    def no_listing(cmd, **kw):
+        if "dpkg" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "package is not installed")
+        return missing(cmd)
+    assert cluster.snapshot_preexisting_pg(run=no_listing)["preexisting_main_clusters"] is None
     assert cluster.list_clusters_checked(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "")) is None
     assert cluster.list_clusters_checked(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")) == []
-    assert cluster.snapshot_preexisting_pg(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""))[
-        "preexisting_main_clusters"] is None
+    assert cluster.snapshot_preexisting_pg(run=lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "package is not installed"))["preexisting_main_clusters"] is None
 
 
 # The only lines that may name pg_dropcluster, by file and exact content: two owner-run commands on the Hub's own

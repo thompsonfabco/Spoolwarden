@@ -464,22 +464,39 @@ def list_clusters(*, run: Callable[..., Any] | None = None) -> list[dict[str, An
     return list_clusters_checked(run=run) or []
 
 
+def _pg_package_present(pkg: str, *, run: Callable[..., Any] | None = None) -> bool:
+    """Whether `pkg` is on the host before the apt step, by uninstall.sh's rule: only not-installed and config-files
+    are "not there"; held, unfinished or half-removed packages are the owner's. ClusterError when dpkg cannot say,
+    so that such a package is never recorded as installed by us."""
+    try:
+        # LC_ALL=C: "is not installed" is translated in other locales
+        res = _call_run(run, ["env", "LC_ALL=C", "dpkg", "-s", pkg], check=False, capture=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        why = str(exc)  # what kept dpkg from answering
+    else:
+        code = getattr(res, "returncode", None)  # dpkg's exit code
+        err = (getattr(res, "stderr", "") or "").strip()  # dpkg's error text
+        states = [  # last word of each Status line (one per architecture)
+            words[-1]
+            for line in (getattr(res, "stdout", "") or "").splitlines()
+            if line.startswith("Status:") and (words := line.split()[1:])
+        ]
+        if code == 0 and states:
+            return any(state not in ("not-installed", "config-files") for state in states)
+        if code == 1 and "is not installed" in err:
+            return False
+        why = err or f"exit {code}, no package status"
+    raise ClusterError(
+        f"cannot tell whether the package {pkg} is already installed (`dpkg -s {pkg}`: {why}); PostgreSQL was not "
+        "installed. Repair dpkg, then run `sudo spoolwarden modules apply` again"
+    )
+
+
 def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Record pre-existing PostgreSQL packages and `main` clusters (every major) before apt installs PostgreSQL.
     `preexisting_main_clusters` is None when the listing failed or the command was missing: nothing can then be
-    said about what is new."""
-    pre_pkgs: list[str] = []
-    for pkg in PG_APT_PACKAGES:
-        try:
-            res = _call_run(run, ["dpkg", "-s", pkg], check=False, capture=True)
-            if getattr(res, "returncode", 1) == 0 and any(
-                line.split(":", 1)[1].strip() == "install ok installed"
-                for line in (getattr(res, "stdout", "") or "").splitlines()
-                if line.startswith("Status:")
-            ):
-                pre_pkgs.append(pkg)
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError):
-            pass
+    said about what is new. ClusterError when dpkg cannot tell whether a package is there."""
+    pre_pkgs = [pkg for pkg in PG_APT_PACKAGES if _pg_package_present(pkg, run=run)]  # the owner's, never ours
     listed = list_clusters_checked(run=run, missing_is_empty=False)
     pre_mains = None if listed is None else sorted({(c["major"], c["name"]) for c in listed if c["name"] == "main"})
     return {
