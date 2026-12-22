@@ -1,12 +1,18 @@
 """Consistency checks for operator documentation and datastore mode contracts."""
+import argparse
+import os
 from pathlib import Path
+import re
 
-from spoolwarden import datastore_mode
-from spoolwarden.api import middleware
-from spoolwarden.cli import cmd_datastore
+import pytest
+
+from spoolwarden import config, datastore_mode, modules, output, status
+from spoolwarden.cli import cmd_datastore, cmd_enterprise, context, enterprise_ops
+from spoolwarden.enterprise import policy as enterprise_policy
 from spoolwarden.enterprise.policy import break_glass as policy_break_glass
 from spoolwarden.enterprise.store import break_glass
 from spoolwarden.setup_page import proxy
+from test_settings_loss_gates import _fault, _hub, _unavailable, install, policy  # noqa: F401 - fixtures
 
 ROOT = Path(__file__).resolve().parents[2]  # repository root directory
 ENTERPRISE_DOC = ROOT / "docs" / "enterprise.md"  # Enterprise operator guide
@@ -64,8 +70,53 @@ def test_datastore_command_rows_name_every_option_and_who_needs_root():
         row = next(line for line in rows if line.startswith(f"| `{name}`") or line.startswith(f"| `{name} "))
         for arg in spec.args:
             assert arg.flags[0] in row, f"`{name}` row is missing {arg.flags[0]}"
-        assert spec.requires_root or name == "datastore show", f"`{name}` needs no root but the docs say sudo"
-    assert "except `datastore show`, which needs none" in enterprise
+        assert spec.requires_root == (name != "datastore show"), f"`{name}` root need differs from the docs"
+    assert ("except `datastore show`, `enterprise status` and `enterprise devices` without options, which need none"
+            in enterprise)
+
+
+def test_datastore_show_runs_without_root(monkeypatch, capsys):
+    monkeypatch.setattr(context, "_require_root", lambda: False)
+    assert cmd_datastore._handle_show(argparse.Namespace()) != output.NEEDS_SUDO
+    assert capsys.readouterr().out
+
+
+def test_enterprise_commands_need_root_as_the_docs_say(monkeypatch):
+    enterprise = _read(ENTERPRISE_DOC)
+    table = enterprise[enterprise.index("## Break-glass and database command reference"):].split("\n## ")[0]
+    named = set(re.findall(r"`(?:enterprise )?([a-z]+(?:-[a-z]+)*)[^`]*`",
+                           "".join(re.split(r"(?<!\\)\|", line)[1] for line in table.splitlines()
+                                   if line.startswith("| `enterprise "))))  # sub-commands in the first column
+    assert {"status", "devices", "db", "audit", "policy", "key-import", "passkey"} <= named
+    refused = object()  # what a command returns when it asks for sudo
+    monkeypatch.setattr(context, "_is_root", lambda: False)
+    monkeypatch.setattr(output, "need_sudo", lambda _command: refused)
+    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(modules, "enabled", lambda _cfg: set())
+    monkeypatch.setattr(enterprise_policy, "load_policy", lambda **_kw: {"toggles": {}, "devices": {}})
+    for sub in sorted(named):
+        args = argparse.Namespace(enterprise_cmd=sub, legacy=None, role=None)
+        answer = cmd_enterprise._cmd_enterprise(args)
+        assert (answer is refused) == (sub not in ("status", "devices")), f"`enterprise {sub}` root need"
+    change = argparse.Namespace(enterprise_cmd="devices", legacy="block", role=None)
+    assert enterprise_ops._enterprise_devices(change) is refused
+    assert ("`enterprise status`, `enterprise devices` without options and `enterprise db dba-script` only print, "
+            "and record no audit event") in enterprise
+
+
+def test_migrate_row_warns_that_activation_is_final():
+    row = next(line for line in _read(ENTERPRISE_DOC).splitlines() if line.startswith("| `datastore migrate"))
+    assert "activation cannot be undone" in row and "stops the Hub" in row
+
+
+def test_ignored_emergency_files_have_the_documented_severity(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path))
+    glass = tmp_path / "enterprise" / "break-glass.xml"  # a retired override file left behind
+    glass.parent.mkdir()
+    glass.write_text("x", encoding="ascii")
+    rows = list(status._ignored_emergency_files())
+    assert [row.status for row in rows] == [status.FAIL]
+    assert "| Ignored recovery files (`fail`) |" in _read(ENTERPRISE_DOC)
 
 
 def test_docs_name_the_record_file_the_code_uses():
@@ -88,20 +139,31 @@ def test_legacy_override_files_change_nothing_and_are_documented(tmp_path, monke
     assert policy_break_glass.setup_code_fallback_effective(toggles, []) is True  # the "off" file is not read
     for doc in (ENTERPRISE_DOC, DATASTORE_DOC):
         text = _read(doc)
-        assert glass.name in text and fallback.name in text and "ignored" in text
+        assert glass.name in text and fallback.name in text
+        assert re.search(r"`setup_code_fallback`\) are ignored\s+in every mode", text), doc.name
 
 
 def test_no_proxy_is_trusted_while_sign_in_is_off_and_the_docs_say_so(monkeypatch):
     monkeypatch.setattr(proxy, "sign_in_gate", lambda: (False, None))
     assert proxy._read_network_state()[0] == ()
-    assert "While Enterprise sign-in is off" in _read(ENTERPRISE_DOC)
-    assert "While Enterprise sign-in is off" in _read(DATASTORE_DOC)
+    for doc, sentence in (
+            (ENTERPRISE_DOC, "the Hub trusts no proxy (the login policy `multiuser_login` does not change this): "
+                             "it ignores the listed ones and `X-Forwarded-For` and uses the address that connected."),
+            (DATASTORE_DOC, "no proxy is trusted: the Hub does not read `X-Forwarded-For` and uses the direct peer "
+                            "address.")):
+        text = _read(doc)
+        assert "While the Enterprise module is off and the database mode does not force sign-in" in text
+        assert sentence in text, doc.name
 
 
-def test_unreadable_policy_answer_is_the_documented_503(monkeypatch):
-    monkeypatch.setattr(datastore_mode, "db_unavailable_fields", lambda: {})
-    answer = middleware._db_unavailable_response()  # what a sign-in gate returns without its policy
-    assert answer.status_code == 503 and b"ent_db_unavailable" in answer.body
+@pytest.mark.datastore_record  # writes its own mode record
+@pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")
+def test_unreadable_policy_answer_is_the_documented_503(install, policy):  # noqa: F811 - the imported fixtures
+    etc = install(datastore_mode.LEGACY_SPLIT)
+    policy.signin = None  # PostgreSQL is down
+    hub = _hub()
+    _fault(etc, "missing")
+    _unavailable(hub.get("/setup/api/devices"), datastore_mode.LEGACY_SPLIT)  # through the real sign-in gate
     for doc in (ENTERPRISE_DOC, DATASTORE_DOC):
         text = _read(doc)
         assert "ent_db_unavailable" in text and "LEGACY_SPLIT" in text
