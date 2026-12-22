@@ -494,12 +494,11 @@ def _layout_rows(path: Path) -> list[tuple]:
     """(account, widgets) of the database, read without a lock or a journal."""
     if core.read_bytes(path) is None:
         return []
-    for suffix in ("-wal", "-journal"):
-        side = path.with_name(path.name + suffix)
-        if side.exists() and side.stat().st_size:
-            raise core.Unreadable(UNFINISHED)
+    if core.journal_beside(path, ("-wal", "-journal")):
+        raise core.Unreadable(UNFINISHED)
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        with core.database_file(path) as file, closing(
+                sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='layouts'").fetchone():
                 return []
             return db.execute("SELECT account, widgets FROM layouts ORDER BY account").fetchall()
@@ -663,7 +662,7 @@ def _read_flags(folder: Path) -> Iterator[core.Row | core.Refused]:
             raw = core.read_bytes(path, MAX_STATE)
             if raw is None:
                 continue
-            at = path.lstat().st_mtime
+            at = core.mtime(path)
             body = {"at": at}
             if name == "rebuild_request" and raw.strip():     # an empty file is a bare touch: still a request
                 data = _object(raw)
@@ -688,10 +687,10 @@ def _read_library(source: core.Source) -> Iterator[core.Row | core.Refused]:
         return
     for number, vendor in enumerate(vendors, 1):
         place = f"{root.name} folder number {number}"
-        if vendor.is_symlink():
+        if core.is_link(vendor):
             yield core.Refused("C11", place, "a link instead of a folder")
             continue
-        if not vendor.is_dir():
+        if not core.is_dir(vendor):
             continue                        # the program reads `<vendor>/<product>` only
         try:
             files = core.entries(vendor)

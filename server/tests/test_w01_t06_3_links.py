@@ -146,13 +146,13 @@ def test_a_copy_that_fails_does_not_call_the_newer_source_damaged(source, tmp_pa
 
 
 def test_a_file_that_goes_after_the_listing_is_skipped(source, monkeypatch):
-    listed = os.walk
+    listed = os.listdir
 
-    def then_remove(*args, **kwargs):
-        for found in listed(*args, **kwargs):
-            if "a.xml" in found[2]:
-                os.unlink(os.path.join(found[0], "a.xml"))
-            yield found
+    def then_remove(folder):        # the preflight lists an opened folder
+        names = listed(folder)
+        if isinstance(folder, int) and "a.xml" in names:
+            os.unlink("a.xml", dir_fd=folder)
+        return names
 
-    monkeypatch.setattr(conversion_preflight.os, "walk", then_remove)
+    monkeypatch.setattr(os, "listdir", then_remove)
     assert conversion_preflight.second_names(source) == ()

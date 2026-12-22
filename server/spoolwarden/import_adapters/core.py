@@ -1,27 +1,37 @@
 """The shapes every import adapter uses (T03-9, T06-1).
 
 An adapter only reads its source and yields `Row` and `Refused`. It never writes, creates a folder, takes a lock or
-reads the clock, and two runs over the same source yield the same rows in the same order. The conversion gives it the
+reads the clock, and two runs over the same source yield the same rows in the same order. The preflight and the half-done
+check read the live folders, inside `anchored` (F47): no link is followed there. The conversion gives it the
 copies taken with every writer stopped (T06 5.1, phases 2 to 4), never a live folder; the loader also compares the folders
 before and after the whole import (`unchanged`). A source that is not there yields nothing. A record that cannot be imported is a `Refused` with its
 place and a fixed reason: never dropped silently, never repaired, and neither holds a stored value or a secret."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import shutil
 import stat
+import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import BinaryIO
 
-from .. import config
+from .. import config, safe_fs
 
 SECRET_COLUMN = "secret"            # plaintext in a row of ops.sealed_secret; the loader seals it
 MAX_FILE = 512 * 1024 * 1024        # no source file read here is larger
+LINK_FOLDER = "a link instead of a folder"     # why a live folder's name is refused (F47): a link to a folder
+LINK_FILE = "a link is not read"                # a link to a file, or to nothing
+SECOND_NAME = "a file with a second name is not read"     # a hard link
+_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar("source_roots", default=())    # set by `anchored`, deepest first
 
 
 @dataclass(frozen=True)
@@ -70,6 +80,7 @@ class Adapter:
     control: tuple[str, ...] = ()   # tables of these whose seeded rows --abandon must keep
 
 
+# the refusal of a damaged XML form beside a sound JSON form
 TORN = "the XML form is damaged: the JSON form beside it was imported, as the program reads it"
 
 
@@ -122,8 +133,205 @@ class Unreadable(Exception):
     """A source file that is there and cannot be used; the text is a fixed reason."""
 
 
+class Linked(Unreadable):
+    """A link, or a file with a second name, met in a live folder; `path` is its name."""
+
+    def __init__(self, reason: str, path: str) -> None:
+        super().__init__(reason)
+        self.path = path            # the name that was refused
+
+
+# ---- reading live folders (F47): inside `anchored` every name below a source folder is reached from that folder with
+# safe_fs, one part at a time; outside it (the copies of a conversion, Windows) the plain path operations are used
+
+@contextmanager
+def anchored(source: Source) -> Iterator[None]:
+    """Follow no link below the folders of `source` while the block runs."""
+    roots = (source.etc, source.state, source.web, source.inventory, source.inventory.parent,
+             source.backups or config.paths().backups)
+    token = _ROOTS.set(tuple(sorted({Path(os.path.abspath(r)) for r in roots}, key=lambda r: -len(r.parts))))
+    try:
+        yield
+    finally:
+        _ROOTS.reset(token)
+
+
+def _root_of(path: Path) -> Path | None:
+    """The source folder `path` is reached from; None when it is read by its path."""
+    if not safe_fs.supported():
+        return None
+    return next((root for root in _ROOTS.get() if safe_fs.below(path, root)), None)
+
+
+def _unreadable(error: OSError, otherwise: str) -> Unreadable:
+    """What a failed anchored step says: a link and a second name by name, anything else in the caller's words."""
+    if isinstance(error, safe_fs.Refused):
+        where = str(error.filename)
+        if os.path.islink(where):
+            return Linked(LINK_FOLDER if os.path.isdir(where) else LINK_FILE, where)
+        if error.errno == errno.EMLINK:
+            return Linked(SECOND_NAME, where)
+        if error.errno == errno.EINVAL:
+            return Unreadable("not a regular file")
+    return Unreadable(otherwise)
+
+
+@contextmanager
+def _held(root: Path, folder: Path) -> Iterator[int]:
+    """A descriptor of `folder`, walked from `root`."""
+    fd = safe_fs.open_dir(root, *Path(os.path.abspath(folder)).relative_to(root).parts)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def open_binary(path: Path) -> BinaryIO:
+    """The file open for reading, a link not followed. Anchored: Unreadable for anything but a plain file."""
+    root = _root_of(path)
+    if root is None:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        return os.fdopen(os.open(path, flags), "rb")
+    try:
+        with _held(root, path.parent) as folder:
+            return os.fdopen(safe_fs.open_file(folder, path.name, os.O_RDONLY, where=os.path.abspath(path)), "rb")
+    except FileNotFoundError:
+        raise
+    except OSError as e:
+        raise _unreadable(e, "cannot be opened") from None
+
+
+def lstat(path: Path) -> os.stat_result | None:
+    """lstat of `path`; None when it is not there. Anchored: Linked when a folder on the way is a link."""
+    root = _root_of(path)
+    try:
+        if root is None or Path(os.path.abspath(path)) == root:
+            return os.lstat(path)
+        with _held(root, path.parent) as folder:
+            return os.stat(path.name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except safe_fs.Refused as e:
+        raise _unreadable(e, "cannot be opened") from None
+
+
+def exists(path: Path) -> bool:
+    return lstat(path) is not None
+
+
+def is_link(path: Path) -> bool:
+    info = lstat(path)
+    return info is not None and stat.S_ISLNK(info.st_mode)
+
+
+def is_dir(path: Path) -> bool:
+    """A folder itself, not a link to one."""
+    info = lstat(path)
+    return info is not None and stat.S_ISDIR(info.st_mode)
+
+
+def is_file(path: Path) -> bool:
+    """A regular file itself, not a link to one."""
+    info = lstat(path)
+    return info is not None and stat.S_ISREG(info.st_mode)
+
+
+def mtime(path: Path) -> float:
+    info = lstat(path)
+    if info is None:
+        raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
+    return info.st_mtime
+
+
+def journal_beside(path: Path, suffixes: tuple[str, ...]) -> bool:
+    """Whether a journal with content stands beside the database `path`. Anchored: Linked for a link in its place."""
+    for suffix in suffixes:
+        side = path.with_name(path.name + suffix)
+        info = lstat(side)
+        if info is None:
+            continue
+        if stat.S_ISLNK(info.st_mode) and _root_of(side) is not None:
+            raise Linked(LINK_FILE, str(side))
+        if info.st_size:
+            return True
+    return False
+
+
+@contextmanager
+def database_file(path: Path) -> Iterator[Path]:
+    """The path to give SQLite, which opens by name. Anchored: a private copy of the bytes read without following a
+    link, removed afterwards."""
+    if _root_of(path) is None:
+        yield path.resolve()
+        return
+    with tempfile.TemporaryDirectory(prefix="spoolwarden-read-") as scratch:
+        copy = Path(scratch) / path.name
+        with open_binary(path) as source, open(copy, "xb") as out:
+            shutil.copyfileobj(source, out)
+        yield copy
+
+
+def tree(top: Path, skip: str | None = None) -> Iterator[tuple[Path, os.stat_result]]:
+    """(path, lstat) of `top` when it is a file, else of every name below it that is not a folder; no link below it is
+    entered, the folder `skip` neither, and a name gone meanwhile is left out. OSError when a folder cannot be listed;
+    anchored, Linked when a link stands in place of a folder."""
+    first = lstat(top)
+    if first is None:
+        return
+    if stat.S_ISREG(first.st_mode):
+        yield top, first
+        return
+    pending = [top]
+    while pending:
+        folder = pending.pop()
+        root = _root_of(folder)
+        found: list[tuple[Path, os.stat_result]] = []
+        try:
+            if root is None:
+                for name in os.listdir(folder):
+                    try:
+                        found.append((folder / name, os.lstat(folder / name)))
+                    except FileNotFoundError:
+                        continue
+            else:
+                with _held(root, folder) as held:
+                    fd = safe_fs.reopen_dir(held, folder)
+                    try:
+                        for name in os.listdir(fd):
+                            try:
+                                found.append((folder / name, os.stat(name, dir_fd=fd, follow_symlinks=False)))
+                            except FileNotFoundError:
+                                continue
+                    finally:
+                        os.close(fd)
+        except FileNotFoundError:
+            continue
+        except safe_fs.Refused as e:
+            refused = _unreadable(e, "cannot be listed")
+            if isinstance(refused, Linked):
+                raise refused from None
+            raise
+        except NotADirectoryError:
+            continue
+        for path, info in found:
+            if not stat.S_ISDIR(info.st_mode):
+                yield path, info
+            elif skip is None or os.path.abspath(path) != skip:
+                pending.append(path)
+
+
 def read_bytes(path: Path, cap: int = MAX_FILE) -> bytes | None:
     """The bytes of a regular file, links not followed; None when it is not there."""
+    if _root_of(path) is not None:
+        try:
+            handle = open_binary(path)
+        except FileNotFoundError:
+            return None
+        with handle:
+            data = handle.read(cap + 1)
+        if len(data) > cap:
+            raise Unreadable("too large")
+        return data
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
                      | getattr(os, "O_BINARY", 0))
@@ -153,8 +361,21 @@ def read_json(path: Path, cap: int = MAX_FILE):
 
 def entries(folder: Path) -> list[Path]:
     """The names in `folder`, sorted; empty when it is not there. A link in its place is refused."""
+    root = _root_of(folder)
+    if root is not None:
+        try:
+            with _held(root, folder) as held:
+                fd = safe_fs.reopen_dir(held, folder)
+                try:
+                    return [folder / name for name in sorted(os.listdir(fd))]
+                finally:
+                    os.close(fd)
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            raise _unreadable(e, "cannot be listed") from None
     if folder.is_symlink():
-        raise Unreadable("a link instead of a folder")
+        raise Unreadable(LINK_FOLDER)
     try:
         return sorted(folder.iterdir(), key=lambda p: p.name)
     except FileNotFoundError:
