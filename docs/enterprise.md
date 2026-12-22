@@ -101,7 +101,9 @@ force a different mode.
 If the policy cannot be read, protected requests fail with 503 (`ent_db_unavailable`, whose message names
 `sudo spoolwarden enterprise policy repair`). This also affects a Hub where Enterprise was
 tried and later disabled. A readable setting that explicitly turns Enterprise off keeps its existing behaviour
-in `LEGACY_SPLIT`. After migration, emergency access is limited to the local root CLI or console on the Hub.
+in `LEGACY_SPLIT`. Legacy sign-in override files (`break-glass.xml` and `setup_code_fallback`) are ignored
+in every mode (`HOME`, `LEGACY_SPLIT`, `MIGRATING`, `ENTERPRISE_PG` and `RECOVERY_REQUIRED`). After migration,
+emergency access is limited to the local root CLI or console on the Hub.
 Neither emergency login nor network recovery grants unauthenticated remote access in `ENTERPRISE_PG`.
 
 **Before restoring after migration**, check the database destination, especially when restoring host files.
@@ -418,7 +420,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden enterprise db migrate` |
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
 | Role check failed (`fail`) | Start-up self-check failed a role, ownership, encoding or TLS rule | `sudo spoolwarden modules apply` |
-| Ignored recovery files (warn) | Legacy files cannot disable sign-in or network policy | See the break-glass runbook below |
+| Ignored recovery files (`fail`) | Legacy files cannot disable sign-in or network policy | See the break-glass runbook below |
 | Restore incomplete (`fail`) | A restore stopped mid-way; store stays closed | `sudo spoolwarden enterprise db restore --resume` (or `--abandon`) |
 | Audit spool backlog (`warn`) | Spooled events are waiting to drain into PostgreSQL | `sudo spoolwarden enterprise db maintain` |
 | Restore drill passed / failed (`ok` / `warn` / `fail`) | Latest monthly drill result; two failures in a row escalate | `sudo spoolwarden enterprise db drill` |
@@ -533,7 +535,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 
 ### Network, egress firewall and packages
 
-- **Trusted proxies and same-host reverse proxies:** only connections from listed proxy CIDRs have `X-Forwarded-For` parsed (rightmost non-proxy address wins; missing header counts as non-LAN). **If a reverse proxy runs on the Hub host itself, add `127.0.0.1/32` (and `::1/128`) to trusted proxies** under Enterprise > Network Posture; otherwise loopback traffic is treated as local. The Hub raises status check `hub.proxy-untrusted` for 7 days whenever an unlisted loopback request carries `X-Forwarded-For`. Do **not** put `127.0.0.1` in the admin IP allow-list. **The phone page behind another proxy:** the installation's own router replaces `X-Forwarded-For` with the address that connected to it, so on the public address the phone page sees only that proxy. While the admin allow-list is on, administrators who come through a trusted proxy are refused there (`admin_ip_denied`), also when the proxy's own address is listed. They use the Hub's own port (8710) instead, where the trusted proxies above apply.
+- **Trusted proxies and same-host reverse proxies:** only connections from listed proxy CIDRs have `X-Forwarded-For` parsed (rightmost non-proxy address wins; missing header counts as non-LAN). While Enterprise sign-in is off, which includes a Hub in `HOME` without Enterprise, the Hub trusts no proxy: it ignores the listed ones and `X-Forwarded-For` and uses the address that connected. **If a reverse proxy runs on the Hub host itself, add `127.0.0.1/32` (and `::1/128`) to trusted proxies** under Enterprise > Network Posture; otherwise loopback traffic is treated as local. The Hub raises status check `hub.proxy-untrusted` for 7 days whenever an unlisted loopback request carries `X-Forwarded-For`. Do **not** put `127.0.0.1` in the admin IP allow-list. **The phone page behind another proxy:** the installation's own router replaces `X-Forwarded-For` with the address that connected to it, so on the public address the phone page sees only that proxy. While the admin allow-list is on, administrators who come through a trusted proxy are refused there (`admin_ip_denied`), also when the proxy's own address is listed. They use the Hub's own port (8710) instead, where the trusted proxies above apply.
 - **Admin allow-list:** restricts administrator actions and unauthenticated setup-code requests to listed CIDRs. Clear with `sudo spoolwarden enterprise clear-allowlist`.
 - **Inventory on port 7912:** served only while a registered Klipper printer or a listed API client needs it. Whenever it is served, it binds all interfaces (`0.0.0.0`), for printers and for API clients alike. Access is the printer registry plus the API client list, nothing else. While Enterprise is on, the status row "Klipper compatibility port open to N printers and clients" fails. To close the port, remove the printers (Hub console, `#inventory/klipper`, then `sudo spoolwarden klipper-compat --pending`) and the API clients (Settings > Inventory > API clients or `sudo spoolwarden inventory api-clients`).
 - **Outbound firewall:** `20-enterprise-egress.conf` restricts `filament-kit.service` to private ranges plus resolved IPs of enabled LDAP, OIDC, ACME and SIEM endpoints (never "any"). DNS changes are not detected automatically; refresh with `sudo spoolwarden enterprise egress`. Use `--proxy host:port` (`--no-proxy` to clear) to route OIDC, ACME and SIEM through an HTTP CONNECT proxy (LDAP still connects directly; literal private/loopback/link-local addresses remain refused).
@@ -708,7 +710,7 @@ Spoolwarden Enterprise supports FIDO2/WebAuthn passkeys (`webauthn` provider) fo
 
 ## Break-glass and database command reference
 
-All commands run on the Hub with `sudo` and record an audit event (spooled if PostgreSQL is down):
+All commands run on the Hub with `sudo`, except `datastore show`, which needs none. The `enterprise` commands record an audit event (spooled if PostgreSQL is down):
 
 | Command | What it does |
 |---|---|
@@ -745,6 +747,17 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise clear-allowlist` | Empties the admin IP allow-list |
 | `enterprise devices [--legacy allow\|block] [--role KIND=ROLE]` | Shows or sets paired-device role mappings |
 | `enterprise egress [--proxy host:port \| --no-proxy]` | Rewrites the outbound allow-list or configures the HTTP CONNECT proxy |
+| `datastore show` | Displays the database mode recorded in `/etc/spoolwarden-authority/datastore-mode.xml` |
+| `datastore verify` | Checks the record and whether the root rules agree with it (read-only) |
+| `datastore check-start` | Boot check: writes a missing record, updates a `HOME` or `LEGACY_SPLIT` record that no longer fits, or ends a dead migration; never fails the boot |
+| `datastore establish` | Writes the database mode record when it is missing (used by `install.sh` and root entry points) |
+| `datastore revalidate` | Re-reads current facts and leaves `RECOVERY_REQUIRED` only when they yield `HOME` or `LEGACY_SPLIT` |
+| `datastore rebind [--database NAME] [-y]` | Shows the server, port, database and epoch found, asks, then binds the record to that database again (`ENTERPRISE_PG`) |
+| `datastore clear [-y]` | Removes an `ENTERPRISE_PG`, `MIGRATING` or `RECOVERY_REQUIRED` record left by an earlier installation, when `database.xml` is absent (never a `sealed_source` record) |
+| `datastore discard-rename [-y]` | Discards an unfinished location or printer rename |
+| `datastore discard-damaged [-y]` | Removes damaged records that block a conversion, after saving a copy of each file |
+| `datastore prepare-backup` | Creates an encrypted backup with the database before a conversion |
+| `datastore migrate [--resume \| --abandon \| --resolve REPORT --keep existing\|source [--row N]] [-y]` | Converts to PostgreSQL, resolves collision report rows, or resumes/abandons an unfinished conversion |
 
 ## Uninstall behaviour
 
