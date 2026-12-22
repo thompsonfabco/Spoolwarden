@@ -10,7 +10,7 @@ from . import context
 from .common import _err_line, _iso
 from .registry import ArgSpec, CommandSpec
 
-_BACKUP_KIND = {"made": "made here", "pre-restore": "before a restore", "daily": "nightly"}
+_BACKUP_KIND = {"made": "made here", "pre-restore": "before a restore", "daily": "nightly"}    # backup kind to the word the list shows
 
 
 def _backup_keep(days: int | None) -> int:
@@ -340,8 +340,9 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
             ArgSpec(("--without-sealed-secrets",), {"action": "store_true",
                     "help": "the enterprise master key is lost: restore without the secrets it sealed"}),
             ArgSpec(("--disaster",), {"action": "store_true",
-                    "help": "Hub on PostgreSQL: take the backup's accounts and policy as they are, without the "
-                            "never-wider rules (typed confirmation)"}),
+                    "help": "Hub on PostgreSQL: take the backup's accounts, policy, devices, inventory client list and "
+                            "phone notification subscriptions as they are, without the never-wider rules (typed "
+                            "confirmation)"}),
         ),
         requires_root=True,
         handler=_handle_restore,
