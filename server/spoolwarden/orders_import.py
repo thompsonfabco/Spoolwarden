@@ -480,6 +480,7 @@ def _replace_damaged(orders: list[dict[str, Any]]) -> str:
                 continue
             kept = name
             break
+        datastore_mode.guard_store("S12", path)     # a seal that appeared while the new file was written
         os.replace(fresh, path)
     except BaseException:
         for left in (fresh, kept):
@@ -499,6 +500,7 @@ def _remove_old_parts() -> None:
 
 def _save_orders_locked(orders: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or orders_path()
+    datastore_mode.guard_store("S12", path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(orders, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     datastore_mode.guard_store("S12", path)
