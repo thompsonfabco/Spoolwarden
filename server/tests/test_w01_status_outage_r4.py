@@ -78,6 +78,7 @@ def test_the_real_sink_says_whether_the_event_is_kept(monkeypatch, room):
 
     def full(**_kwargs):
         raise OSError(errno.ENOSPC, "no space left")
+    (config.paths().state / "enterprise").mkdir()      # an installed Hub has it
     monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
     if not room:
@@ -93,6 +94,7 @@ def test_the_real_sink_says_whether_the_event_is_kept(monkeypatch, room):
 def test_the_same_event_waits_in_the_spool_once(monkeypatch):
     def away():
         raise StoreUnavailable("no", reason="connect_failed")
+    (config.paths().state / "enterprise").mkdir()      # an installed Hub has it
     monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
     loop = watch.Loop(event_sink.StoreSink(events.PgEventStore()))
