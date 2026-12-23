@@ -265,6 +265,17 @@ def keyed_response(e: Exception) -> JSONResponse | None:
     return save_request.with_fields(_to_response(e), save_state=state)
 
 
+def maintenance_text(e: Exception) -> str | None:
+    """The plain sentence when `e` (or what it was raised from) is the inventory service's maintenance refusal."""
+    from ..inventory_client import MAINTENANCE_CODE, InventoryError
+    for err in (e, e.__cause__):
+        if isinstance(err, InventoryError) and err.status == 503 and err.body.get("code") == MAINTENANCE_CODE:
+            from ..station.page import catalogue_text
+            return catalogue_text("inventory_maintenance",
+                                  "The inventory is being maintained. Try again in a minute.")
+    return None
+
+
 def _to_response(e: Exception) -> JSONResponse:
     from ..inventory.save_replay import SaveError
     refused = _datastore_refusal_response(e)
@@ -301,6 +312,10 @@ def _to_response(e: Exception) -> JSONResponse:
         return _err(409, "tag_conflict", str(e), reason=e.reason, other_spool=e.other)
     if isinstance(e, NotCheckedOut):
         return _err(409, "not_checked_out", str(e))
+    busy = maintenance_text(e)
+    if busy is not None:
+        extra = {"partial_spool_ids": e.partial.spool_ids} if isinstance(e, AddFailed) else {}
+        return _err(503, "inventory_maintenance", busy, **extra)
     if isinstance(e, AddFailed):
         return _err(502, "spoolman_error", e.shown, partial_spool_ids=e.partial.spool_ids)
     if isinstance(e, SpoolmanError):

@@ -38,6 +38,11 @@ def name_process(name: str | None) -> None:
     _NAMED = name
 
 
+def web_unit() -> bool:
+    """Whether this process named itself the web unit."""
+    return _NAMED == "web"
+
+
 def _process(process: str | None) -> str:
     if process or _NAMED:
         return process or _NAMED

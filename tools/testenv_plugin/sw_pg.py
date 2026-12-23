@@ -85,7 +85,8 @@ IDENT_MAP = "spoolwarden"
 # the production pg_ident system users that the test process plays (cluster.py _PG_IDENT_TEXT)
 _KIT_OS_USERS = ("filament-kit", "filament-kit-web")
 # databases for one service account alone: {database prefix: (pg_ident map, the production system user played)}
-_ONE_ACCOUNT_DBS = {"iw_": ("spoolwarden_web", _KIT_OS_USERS[1]), "ih_": ("spoolwarden_hub", _KIT_OS_USERS[0])}
+_ONE_ACCOUNT_DBS = {"iw_": ("spoolwarden_web", _KIT_OS_USERS[1]), "ih_": ("spoolwarden_hub", _KIT_OS_USERS[0]),
+                    "ir_": ("spoolwarden_root", "root")}
 
 CLONE_STRATEGIES = ("FILE_COPY", "WAL_LOG")
 
@@ -698,7 +699,7 @@ def render_test_pg_ident(os_user: str) -> str:
 
 
 def _ident_hba_lines() -> str:
-    """pg_hba lines for ``i_<n>``, ``iw_<n>`` and ``ih_<n>`` databases: peer with their map for every login role,
+    """pg_hba lines for ``i_<n>``, ``iw_<n>``, ``ih_<n>`` and ``ir_<n>`` databases: peer with their map for every login role,
     nothing else."""
     maps = {IDENT_DB_PREFIX: IDENT_MAP, **{prefix: name for prefix, (name, _) in _ONE_ACCOUNT_DBS.items()}}
     lines: list[str] = []
@@ -908,6 +909,18 @@ def pg_template_db(pg_cluster: PgCluster) -> str:
             conn.commit()
 
     return TEMPLATE_DB
+
+
+@pytest.fixture(scope="function")
+def pg_root_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """Per-test database ``ir_<n>`` behind a peer login that plays root: the helper's, the owner's and the backup's
+    roles, never the service's or the web unit's."""
+    yield from _peer_login_db(pg_cluster, pg_template_db, tmp_path, monkeypatch, "ir_")
 
 
 @pytest.fixture(scope="function")
