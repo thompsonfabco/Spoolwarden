@@ -143,6 +143,10 @@ class _Sink:
             raise dm.DatastoreRefused("identity_mismatch")
         self.states.append(data["state"])
 
+    def keep(self, kind, subject, actor, data, **_kwargs):
+        self.write(kind, subject, actor, data)
+        return True
+
 
 def _asked(failed=False, answered=False, uses=True, mode=dm.ENTERPRISE_PG):
     held = database_ask.Ask()

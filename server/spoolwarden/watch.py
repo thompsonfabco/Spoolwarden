@@ -22,10 +22,14 @@ from spoolwarden.inventory_port import inventory_provider
 
 import logging
 import math
+import stat
 import threading
 import time
+from datetime import datetime, timezone
+from uuid import UUID, uuid4, uuid5
 
-from . import alerts, config, database_ask, datastore_mode, event_sink
+from . import alerts, config, database_ask, datastore_mode, event_sink, iso_time, safe_fs
+from .profiles import statexml
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
 
@@ -502,8 +506,9 @@ class _Away(Exception):
 
 
 def _conditions(sink) -> list:
+    """The raised conditions; _Away when they, or anything read for this step before them, could not be read."""
     out = sink.conditions()
-    if database_ask.unread():
+    if database_ask.step_missed():
         raise _Away
     return out
 
@@ -680,12 +685,18 @@ def row_key(row) -> str:
     return f"{(getattr(row, 'group', '') or 'hub').lower()}.{'-'.join(words)}"
 
 
-def check_rows(sink, rows) -> None:
+def check_rows(sink, rows) -> set[str]:
     """check.failed when a Checks row needs a look and none is raised for it; check.ok when a raised one is fine
     again; condition.cleared (feature_off) for a raised one whose row no longer exists. Rows that are notes or
-    detail lines are not checks."""
+    detail lines are not checks. A row that could not be read is left alone, and while anything was not read none is
+    cleared as gone; returns the keys left alone."""
+    missed = database_ask.step_missed()     # whether a read failed while the rows were made
+    database_ask.step()                     # each row says for itself whether it was read
     seen = {}
+    left = set()                            # the keys that are not compared
     for r in rows:
+        if getattr(r, "unread", False):
+            left.add(row_key(r))
         if r.state in ("ok", "fail"):
             k = row_key(r)
             if not (k in seen and seen[k].state == "fail"):      # one key, one row: a row that needs a look is not hidden
@@ -693,13 +704,19 @@ def check_rows(sink, rows) -> None:
     raised = _raised(sink, "check")
     hub = {"type": "hub"}
     for key, r in seen.items():
+        if key in left:
+            continue
         if r.state == "fail" and key not in raised:
             sink.write("check.failed", hub, HUB, {"text": r.text}, key=key)
         elif r.state == "ok" and key in raised:
             sink.write("check.ok", hub, HUB, {"text": r.text}, key=key)
     for key, ev in raised.items():
         if key not in seen:
-            sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
+            if missed:                      # it may be missing because what names it was not read
+                left.add(key)
+            else:
+                sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
+    return left
 
 
 # the file in the state folder that says an outage is open: it outlives a restart of the Hub. Not beside the event
@@ -711,6 +728,41 @@ COMPARING = frozenset({"printers", "disk", "spools", "devices", "humidity", "che
 
 def _outage_mark():
     return config.paths().state / OUTAGE_MARK
+
+
+def _read_mark() -> dict | None:
+    """The open outage the mark holds: the id and time of its start event, whether that event is kept, and the time of
+    its end once one was tried. None when there is no mark. A link, an empty or a damaged file is removed: with no
+    start event, no end is written."""
+    path = _outage_mark()
+    try:
+        st = safe_fs.lstat(path)
+        if st is None:
+            return None
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            held = statexml.loads(safe_fs.read_bytes(path, 4096), OUTAGE_MARK)
+            UUID(held["id"])
+            if iso_time.parse_utc(held["at"]) and isinstance(held["kept"], bool):
+                return {"id": held["id"], "at": held["at"], "kept": held["kept"], "closing": held.get("closing") or ""}
+    except Exception:  # noqa: BLE001 - whatever it holds, it is not a mark
+        log.warning("%s is not a note of an open outage", path, exc_info=True)
+    try:
+        safe_fs.unlink(path, missing_ok=True)
+    except OSError as e:
+        log.warning("%s cannot be removed: %s", path, e)
+    return None
+
+
+def _write_mark(held: dict | None) -> None:
+    from . import backup_io
+    if held is None:
+        safe_fs.unlink(_outage_mark(), missing_ok=True)
+    else:
+        backup_io.write_atomic(_outage_mark(), statexml.dumps(OUTAGE_MARK, held), 0o600)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Loop:
@@ -729,8 +781,10 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
-        self._database_away: bool | None = None  # an outage is recorded and its end is not; None: mark not read yet
-        self._noted = False  # what the outage mark on disk says
+        self._outage: dict | None = None  # the open outage (see _read_mark): its end event is not yet kept
+        self._marked: dict | None = None  # what the outage mark on disk says
+        self._mark_read = False  # whether the mark of an earlier run has been looked at
+        self._waiting: set[str] = set()  # what the alerts wait for, as last logged
         self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -758,12 +812,13 @@ class Loop:
             self._thread = None
 
     def tick(self) -> None:
+        left: set[str] = set()      # the keys and steps this round could not compare
         steps = [("printers", lambda: self.watcher.reconcile() if self.watcher else None),
                  ("disk", lambda: check_disk(self.sink)),
                  ("spools", lambda: check_low(self.sm, self.sink) if self.sm is not None else None),
                  ("devices", self._check_devices),
                  ("humidity", self._check_humidity),
-                 ("checks", lambda: check_rows(self.sink, self._rows()) if self._rows else None),
+                 ("checks", lambda: left.update(check_rows(self.sink, self._rows())) if self._rows else None),
                  ("prune", self._prune),
                  ("hardware", self._check_hardware),
                  ("production health", lambda: self.production_health() if self.production_health else None),
@@ -773,15 +828,30 @@ class Loop:
             database_ask.ask()
             self._note_database(asked)
             for name, step in steps:
-                if name in COMPARING and database_ask.unread():
+                if name in COMPARING and database_ask.whole():
                     continue        # nothing to compare with: nothing is raised or cleared
+                database_ask.step()
                 try:
                     _attempt(self._paused, name, step)
                 except _Away:
                     pass
                 except Exception:  # noqa: BLE001 - one step must not stop the rest
                     log.exception("the 5-minute round: %s failed", name)
+                if name in COMPARING and database_ask.step_missed():
+                    left.add(f"the {name} check")
+            self._say_waiting(left)
             self._note_database(asked)
+
+    def _say_waiting(self, left: set[str]) -> None:
+        """One log line when alerts begin to wait for something that could not be read, one when they no longer do."""
+        if database_ask.whole():    # it hides what else waits: that is said, or taken back, once it is read again
+            left = self._waiting | {"the database"}
+        why = database_ask.say_unread()[0] if left - self._waiting else ""
+        for name in sorted(left - self._waiting):
+            log.warning("alerts wait: %s could not be read (%s)", name, why)
+        for name in sorted(self._waiting - left):
+            log.warning("alerts no longer wait for %s", name)
+        self._waiting = left
 
     def _note_database(self, asked) -> None:
         """One event when an outage begins and one when it ends, none for the rounds between. Nothing here ends the
@@ -792,34 +862,61 @@ class Loop:
             log.warning("the database outage event is not written; tried again in the next round", exc_info=True)
 
     def _record_outage(self, asked) -> None:
-        if self._database_away is None:
-            self._database_away = self._noted = _outage_mark().exists()
+        if not self._mark_read:
+            self._outage = _read_mark()
+            self._marked = dict(self._outage) if self._outage else None
+            self._mark_read = True
         if asked.failed:
-            if not self._database_away:
-                self._write_db_state({"state": "unreachable"}, "bad")
-                self._database_away = True
-        elif self._database_away:
+            if self._outage is None:
+                self._outage = {"id": str(uuid4()), "at": _now(), "kept": False, "closing": ""}
+            self._outage["closing"] = ""        # an end that was not kept did not happen
+            self._keep_start()
+        elif self._outage is not None:
             if asked.uses is False:     # the mode reads nothing from it: closed for that reason, not as reachable
-                self._write_db_state({"state": "not used", "reason": f"database mode {asked.mode}"}, "warn")
-                self._database_away = False
+                self._keep_end({"state": "not used", "reason": f"database mode {asked.mode}"}, "warn")
             elif asked.answered:
                 try:    # what waited in the spool goes in first, so the rows of this round find it empty
                     from .enterprise.store import audit_spool
                     audit_spool.drain_service_spool()
                 except Exception:  # noqa: BLE001 - it stays due, and the rows of this round say that events wait
                     log.warning("the events spooled during the outage are not written yet", exc_info=True)
-                self._write_db_state({"state": "reachable"}, "ok")
-                self._database_away = False
-        if self._noted != self._database_away:
-            if self._database_away:
-                _outage_mark().touch()
-            else:
-                _outage_mark().unlink(missing_ok=True)
-            self._noted = self._database_away
+                self._keep_end({"state": "reachable"}, "ok")
+        self._mark()
 
-    def _write_db_state(self, data: dict, severity: str) -> None:
-        self.sink.write("enterprise.db_state", {"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
-                        HUB, data, severity=severity)
+    def _keep_start(self) -> bool:
+        """Whether the start of the open outage is kept, after trying once more when it is not."""
+        if not self._outage["kept"]:
+            self._mark()        # its id is on disk before the event, so a restart asks for the same one
+            self._outage["kept"] = self._keep_db_state({"state": "unreachable"}, "bad", UUID(self._outage["id"]),
+                                                       self._outage["at"])
+        return self._outage["kept"]
+
+    def _keep_end(self, data: dict, severity: str) -> None:
+        """Close the open outage. No end is written while its start is not kept."""
+        if not self._keep_start():
+            return
+        self._outage["closing"] = self._outage["closing"] or _now()
+        self._mark()
+        if self._keep_db_state(data, severity, uuid5(UUID(self._outage["id"]), "end"), self._outage["closing"]):
+            self._outage = None
+
+    def _keep_db_state(self, data: dict, severity: str, event_id: UUID, at: str) -> bool:
+        kept = self.sink.keep("enterprise.db_state", {"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
+                              HUB, data, severity=severity, event_id=event_id, at=iso_time.parse_utc(at))
+        if not kept:
+            log.warning("the database outage event is not kept; tried again in the next round")
+        return kept
+
+    def _mark(self) -> None:
+        """Bring the mark on disk up to the outage in memory; a failure is tried again at the next call."""
+        if self._outage == self._marked:
+            return
+        try:
+            _write_mark(self._outage)
+        except OSError as e:
+            log.warning("the note of the open database outage is not written: %s", e)
+            return
+        self._marked = dict(self._outage) if self._outage else None
 
     def _check_hardware(self) -> None:
         if self.hardware_readers is not None:

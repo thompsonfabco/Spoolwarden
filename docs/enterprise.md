@@ -650,6 +650,7 @@ If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
 - Every Enterprise sign-in (local, LDAP, SAML, OIDC, PKCE, service accounts, SCIM) and session check returns HTTP `503` (`ent_db_unavailable`), never `401`, so clients keep their tokens across transient outages.
 - `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
 - Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
+- Alerts from the Checks wait for whatever cannot be read (all of them while the database does not answer, a restore is unfinished, the schema does not fit or no connection is free; one row or step when only that read fails): none is raised or cleared, `status` has a row that says so, and the Hub's log has one line when the wait begins and one when it ends.
 
 ### Recover access at the root terminal
 

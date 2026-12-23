@@ -42,6 +42,12 @@ class NullSink:
     def next_id(self) -> int:
         return 0
 
+    def keep(self, kind, subject, actor, data, *, severity: str, event_id, at) -> bool:
+        """`write` for a caller that must know: False when the event is neither stored nor waiting to be. `event_id`
+        and `at` name it, so that asking again stores nothing twice. A sink with no store has nothing to lose."""
+        self.write(kind, subject, actor, data, severity=severity)
+        return True
+
     def is_raised(self, key: str) -> bool:
         return False
 
@@ -111,6 +117,27 @@ class StoreSink(NullSink):
             # any other refusal of a security event (a missing partition, a value too long): recorded, never dropped
             log.error("security event %s refused by the Enterprise database: %s", kind, e)
             return self._record_refusal(st, kind, e)
+
+    def keep(self, kind, subject, actor, data, *, severity: str, event_id, at) -> bool:
+        try:
+            st = self.store
+        except events.EventError as e:
+            log.error("event %s goes to the audit spool: %s", kind, e)
+            return events.spool_unplaced(kind, subject, actor, data, severity=severity, now=at, spool_id=event_id)
+        try:
+            if isinstance(st, events.PgEventStore):
+                return st.keep(kind, subject, actor, data, severity=severity, event_id=event_id, at=at)
+            if event_kinds.is_security(kind):
+                record_chain_start(st, kind)
+            # the file store knows a resent event by its time and values (write_many)
+            st.write_many([{"kind": kind, "subject": subject, "actor": actor, "data": data, "severity": severity,
+                            "now": at}])
+            return True
+        except Exception as e:  # noqa: BLE001 - not kept: the caller asks again
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
+            log.warning("event %s not written: %s", kind, e)
+            return False
 
     def _record_refusal(self, st, kind, err):
         """`enterprise.audit_rejected` for a security event the database refused; when that is refused too, it goes

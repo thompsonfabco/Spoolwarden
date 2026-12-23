@@ -15,6 +15,8 @@ from . import datastore_mode, demo
 _ANSWERED = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled", "rollback_failed", "no_write_role",
                        "pool_closed", "pool_exhausted", "restore_incomplete", "schema_incompatible", "schema_unknown",
                        "policy_missing"})
+# the answers that concern one read only: a lock or statement timeout. Every other answer concerns the whole database
+_ONE_READ = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled", "rollback_failed"})
 
 
 class Ask:
@@ -24,6 +26,9 @@ class Ask:
         self.asked = False  # the up-front question has been put
         self.failed = False  # the database did not answer: nothing asks it again
         self.why = ""  # the reason of the first thing that could not be read, "" when all was read
+        self.whole = ""  # the first reason that concerns the whole database, "" when only single reads failed
+        self.misses = 0  # how many reads have failed
+        self.since = 0  # `misses` when the watcher's present step began
         self.answered = False  # the up-front question was answered
         self.uses: bool | None = None  # whether this mode reads rows from the database; None: not known
         self.mode = ""  # the database mode at the up-front question
@@ -61,6 +66,34 @@ def unread() -> str:
     return "away" if held.failed else held.why
 
 
+def whole() -> str:
+    """Why nothing at all can be read in this scope ("away" or the database's reason), "" when at most single reads
+    failed."""
+    held = _ASK.get()
+    if held is None:
+        return ""
+    return "away" if held.failed else held.whole
+
+
+def misses() -> int:
+    """How many reads have failed in this scope."""
+    held = _ASK.get()
+    return 0 if held is None else held.misses
+
+
+def step() -> None:
+    """A step of the watcher's round begins: `step_missed` counts from here."""
+    held = _ASK.get()
+    if held is not None:
+        held.since = held.misses
+
+
+def step_missed() -> bool:
+    """A read has failed since `step`, or nothing can be read at all."""
+    held = _ASK.get()
+    return held is not None and (bool(whole()) or held.misses > held.since)
+
+
 # why rows could not be read -> (what to say of the database, what to do)
 _UNREAD = {
     "away": ("the database does not answer", "Check the database service: sudo spoolwarden enterprise db status"),
@@ -71,13 +104,19 @@ _UNREAD = {
                             "sudo spoolwarden enterprise db migrate"),
     "pool_exhausted": ("the database is busy: no connection is free",
                        "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
+    **dict.fromkeys(("55P03", "LockNotAvailable"), ("another database session holds what was to be read",
+                                                    "Try again shortly; if it stays, restart the database service")),
+    **dict.fromkeys(("57014", "QueryCanceled"), ("the database took too long over one read",
+                                                 "Try again shortly; if it stays, restart the database service")),
 }
 
 
-def say_unread() -> tuple[str, str]:
-    """What to say of rows that could not be read: (what is wrong with the database, the fix). With nothing
-    remembered (outside a scope) it is a database that does not answer."""
-    reason = unread() or "away"
+def say_unread(reason: str = "") -> tuple[str, str]:
+    """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
+    failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""
+    reason = reason or unread() or "away"
+    if reason in ("connect_failed", "no_answer"):
+        reason = "away"
     return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
                                    "Check the database: sudo spoolwarden enterprise db status")
 
@@ -99,6 +138,9 @@ def missed(exc: BaseException) -> None:
         return
     reason = getattr(exc, "reason", "")
     held.why = held.why or reason or "refused"
+    held.misses += 1
+    if reason not in _ONE_READ:
+        held.whole = held.whole or reason or "refused"
     if not isinstance(exc, RoleCheckError) and reason not in _ANSWERED and reason not in datastore_mode.REASONS:
         held.failed = True
 

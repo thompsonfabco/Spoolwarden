@@ -430,7 +430,11 @@ def test_the_advice_names_what_is_wrong(hub, state):
         text = report.build(journal_fn=lambda *_a: [])
     said = [f"{row.text} {row.fix}" for row in found if row.state == status.FAIL]
     assert any(_UNREAD[state] in one.lower() for one in said), said
-    assert not [one for one in said if "does not answer" in one or "alerts.xml" in one], said
+    assert not [one for one in said
+                if "does not answer" in one or "did not answer" in one or "alerts.xml" in one], said
+    assert any(row.key == "hub.alerts-waiting" and "alerts" in row.text.lower() for row in found), found
+    text_web = _cli("web", "status")[0].lower()
+    assert "start postgresql" not in text_web, text_web
     if state == "restore":
         assert any("enterprise db restore --resume" in one for one in said)
         assert "## Settings\n(unavailable)" in text
@@ -456,3 +460,164 @@ def test_a_restarted_hub_keeps_one_event_at_each_end(hub, back):
     new = hub.events() - before
     assert new["enterprise.db_state"] == 2 and not new["check.failed"], new
     assert _raised(loop) == raised
+
+
+# a Hub's watcher in its own user and mount namespace, its state folder on a disk of 512 KiB; one command a line
+_ON_A_SMALL_DISK = r"""
+import os, shutil, subprocess, sys
+from spoolwarden import config, event_sink, watch
+from spoolwarden.enterprise.store import audit_spool
+state = config.paths().state
+aside = state.with_name("state-aside")
+shutil.copytree(state, aside)
+subprocess.run(["mount", "-t", "tmpfs", "-o", f"size=512k,mode={state.stat().st_mode & 0o7777:o}", "disk",
+                str(state)], check=True)
+shutil.copytree(aside, state, dirs_exist_ok=True)
+loop = watch.Loop(event_sink.StoreSink(), rows=lambda: [], devices=lambda: [])
+filler = state / "filler"
+for line in sys.stdin:
+    command = line.strip()
+    if command == "fill":
+        with open(filler, "wb", buffering=0) as out:
+            for size in (4096, 1):
+                try:
+                    while True:
+                        out.write(b"x" * size)
+                except OSError:
+                    pass
+        assert os.statvfs(state).f_bfree == 0
+    elif command == "free":
+        filler.unlink()
+    elif command == "drain":
+        list(audit_spool.drain(source="service"))
+    else:
+        loop.tick()
+    print("done", flush=True)
+"""
+
+_FULL_DISK = {  # when the disk is full -> what happens, in order
+    "start": ("tick", "fill", "stop", "tick", "tick", "free", "tick", "up", "tick", "tick"),
+    "end": ("tick", "stop", "tick", "fill", "up", "tick", "tick", "free", "tick", "tick"),
+    "both": ("tick", "fill", "stop", "tick", "tick", "up", "tick", "tick", "free", "tick")}
+
+
+def _db_states(hub) -> list:
+    """The state each stored outage event says, oldest first."""
+    hub.events()  # what waits in the spool goes in
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+        found = conn.execute("SELECT to_jsonb(e)::text FROM audit.event e WHERE kind = 'enterprise.db_state' "
+                             "ORDER BY id").fetchall()
+    return sorted("unreachable" if "unreachable" in row[0] else "reachable" for row in found)
+
+
+@pytest.mark.parametrize("when", list(_FULL_DISK))
+def test_a_full_disk_loses_no_end_of_the_outage(hub, when, tmp_path):
+    store.reset_for_tests()
+    with open(tmp_path / "child.log", "w", encoding="utf-8") as errors:
+        child = subprocess.Popen(["unshare", "--user", "--mount", "--map-current-user", "--keep-caps", sys.executable,
+                                  "-c", _ON_A_SMALL_DISK], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=errors, env=_root_env(), text=True)
+        try:
+            for command in (*_FULL_DISK[when], "drain"):
+                if command in ("stop", "up"):
+                    hub.stop() if command == "stop" else hub.start()
+                    continue
+                child.stdin.write(command + "\n")
+                child.stdin.flush()
+                assert child.stdout.readline() == "done\n", (tmp_path / "child.log").read_text()[-4000:]
+        finally:
+            child.kill()
+            child.wait()
+    assert _db_states(hub) == ["reachable", "unreachable"], (tmp_path / "child.log").read_text()[-4000:]
+
+
+def test_a_locked_table_holds_only_what_it_hides(hub, caplog):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    cert = config.paths().etc / "cert.pem"
+    kept = cert.read_bytes()
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as holder:
+        holder.execute("LOCK TABLE devices.reader_token IN ACCESS EXCLUSIVE MODE")
+        cert.unlink()
+        loop.tick()
+        failed = _raised(loop) - raised
+        assert len(failed) == 1, failed
+        loop.tick()
+        found = status.collect()
+        assert any(row.key == "hub.alerts-waiting" for row in found), found
+        cert.write_bytes(kept)
+        loop.tick()
+        assert _raised(loop) == raised
+        holder.rollback()
+    loop.tick()
+    new = hub.events() - before
+    assert new == Counter({"check.failed": 1, "check.ok": 1}), new
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("alerts ")]
+    begun = [one for one in said if one.startswith("alerts wait:")]
+    ended = [one for one in said if one.startswith("alerts no longer wait")]
+    assert begun and len(begun) == len(set(begun)) == len(ended), said
+
+
+class _Killed(BaseException):
+    """The Hub process ends here: nothing in the watcher catches it."""
+
+
+def _kill_at(monkeypatch, number, side) -> list:
+    """End the process before or after the `number`th write of the mark or of an event; returns the writes made."""
+    made: list = []  # one entry per write reached
+
+    def wrap(real):
+        def run(*args, **kwargs):
+            made.append(1)
+            if len(made) == number and side == "before":
+                raise _Killed()
+            out = real(*args, **kwargs)
+            if len(made) == number and side == "after":
+                raise _Killed()
+            return out
+        return run
+    monkeypatch.setattr(watch, "_write_mark", wrap(watch._write_mark))
+    monkeypatch.setattr(event_sink.StoreSink, "keep", wrap(event_sink.StoreSink.keep))
+    return made
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("number", range(1, 7))
+def test_a_hub_killed_between_an_event_and_its_mark_stores_each_once(hub, number, side, monkeypatch):
+    # the writes of one outage: mark, start, mark, then closing mark, end, mark removed
+    loop = _loop()
+    loop.tick()
+    before = hub.events()
+    with monkeypatch.context() as patch:
+        made = _kill_at(patch, number, side)
+        with contextlib.suppress(_Killed):
+            hub.stop()
+            loop.tick()
+            hub.start()
+            loop.tick()
+        assert len(made) >= number
+    with contextlib.suppress(Exception):
+        hub.start()
+    store.reset_for_tests()
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    stored = (hub.events() - before)["enterprise.db_state"]
+    # ended before anything was on disk: that outage left nothing behind
+    assert stored == (0 if (number, side) == (1, "before") else 2), stored
+    assert not watch._outage_mark().exists()
+
+
+def test_back_and_forth_ten_times_is_ten_starts_and_ten_ends(hub):
+    loop = _loop()
+    loop.tick()
+    before = hub.events()
+    for _ in range(10):
+        hub.stop()
+        loop.tick()
+        hub.start()
+        loop.tick()
+    assert (hub.events() - before)["enterprise.db_state"] == 20
+    assert _db_states(hub).count("unreachable") == 10

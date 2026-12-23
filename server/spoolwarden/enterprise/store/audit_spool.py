@@ -602,6 +602,9 @@ def spool_event(
 
     directory = spool_dir(source)
     with _buffer_lock(directory):
+        filename = f"{_filename_utc(at_dt)}-{sid_str}.xml"
+        if spool_id is not None and filename in _list_spool_files(directory):
+            return sid      # asked again for an event that waits here: a second file would break the chain
         last_drained, last_spooled = _read_chain_head(directory)
         # A nested diagnostic may precede the drain's first opportunity to repair a stale head.
         if last_spooled is None or getattr(_drain_context, "directory", None) == directory:
@@ -646,7 +649,6 @@ def spool_event(
             ET.SubElement(el, "v", {"name": name}).text = value
 
         raw_xml = ET.tostring(el, encoding="utf-8", short_empty_elements=False) + b"\n"
-        filename = f"{_filename_utc(at_dt)}-{sid_str}.xml"
         _write_chain_head(directory, last_drained_hash=last_drained, last_spooled_hash=prev_hash,
                           target=None, pending_file=filename, pending_hash=entry_hash)
         _write_file_atomic(directory / filename, raw_xml, target=None)
