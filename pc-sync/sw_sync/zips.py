@@ -43,11 +43,12 @@ class TooLarge(ValueError):
     """A folder is over the server's upload limits; nothing was sent."""
 
 
-def pack(root: Path, max_bytes: int | None = None) -> bytes:
+def pack(root: Path, max_bytes: int | None = None, generated=frozenset()) -> bytes:
     """Zip every .json/.info file under root. TooLarge when the folder breaks an upload limit
-    (MAX_ENTRIES files, MAX_FILE per file, MAX_TOTAL uncompressed, max_bytes for the zip)."""
+    (MAX_ENTRIES files, MAX_FILE per file, MAX_TOTAL uncompressed, max_bytes for the zip). `generated`: as
+    preset_files."""
     root = Path(root)
-    return _pack(str(root), preset_files(root), {}, max_bytes)
+    return _pack(str(root), preset_files(root, generated=generated), {}, max_bytes)
 
 
 LIBRARY_INDEX = "OrcaFilamentLibrary/index.json"
