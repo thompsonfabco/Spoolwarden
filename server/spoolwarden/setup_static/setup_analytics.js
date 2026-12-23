@@ -53,6 +53,7 @@ const AN_TEXT = {
   analytics_orders_kept: "The damaged file is kept as {file}.",
   analytics_orders_folder: "{file} is a folder, not the order history file. Imports are refused until the folder is moved away or removed.",
   analytics_orders_readable: "The order history is readable again, so nothing was replaced. Your pasted orders are still here: choose Import orders to add them.",
+  analytics_orders_missing: "The order history file is missing, so there was nothing to replace. Your pasted orders are still here: choose Import orders to add them.",
   analytics_orders_refused: "Nothing was imported and the file was left as it is. Replace the damaged file, or repair it.",
   analytics_orders_nothing: "Nothing was imported.",
   analytics_orders_format: "Format",
@@ -292,7 +293,7 @@ export function analyticsTab() {
       } catch (e) {
         if (e.locked) { SW.result(orderResult, null); throw e; }
         const reason = e.data && e.data.reason;
-        if (reason !== "orders_readable" && reason !== "orders_unreadable") {
+        if (reason !== "orders_readable" && reason !== "orders_missing" && reason !== "orders_unreadable") {
           SW.result(orderResult, "bad", hubText(e.message));
           return;
         }
@@ -302,6 +303,7 @@ export function analyticsTab() {
         if (data) data.orders = now;
         drawOrders(now);
         SW.result(orderResult, "bad", anT(reason === "orders_readable" ? "analytics_orders_readable"
+          : reason === "orders_missing" ? "analytics_orders_missing"
           : now.damaged_folder ? "analytics_orders_nothing" : "analytics_orders_refused"));
       } finally {
         importing = false;

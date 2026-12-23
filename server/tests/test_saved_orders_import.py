@@ -112,7 +112,7 @@ def test_a_full_disk_at_any_step_of_a_replace_leaves_the_file_as_it_was(state_en
         return real_replace(src, dst, *args, **kwargs)
 
     def failing_open(name, flags, *args, **kwargs):
-        if step == "name" and ".damaged-" in str(name):
+        if step == "name" and ".copy-" in str(name):
             raise full
         return real_open(name, flags, *args, **kwargs)
 
@@ -152,7 +152,8 @@ def test_a_replace_of_the_damaged_only_refuses_a_history_that_is_not_damaged(sta
         path.write_text(content, encoding="utf-8")
     with pytest.raises(orders_import.OrderImportError) as err:
         orders_import.import_orders(NEW, fmt="json", replace=True, only_damaged=True)
-    assert err.value.code == "orders_readable" and err.value.status == 409
+    assert err.value.code == ("orders_missing" if content is None else "orders_readable") and err.value.status == 409
+    assert ("is missing" if content is None else "is readable again") in str(err.value)
     assert (path.read_text(encoding="utf-8") if path.exists() else None) == content
 
 
@@ -193,6 +194,9 @@ from spoolwarden import orders_import
 stop = int(sys.argv[1])
 seen = [0]
 
+def refused(*args, **kwargs):  # a file system without hard links
+    raise OSError(1, "Operation not permitted")
+
 def step():
     seen[0] += 1
     if seen[0] == stop:
@@ -213,12 +217,15 @@ for name in ("open", "write", "fsync", "close", "link", "replace", "rename", "un
         if real in group:
             group.add(wrapped)
     setattr(os, name, wrapped)
+if sys.argv[3] == "copy":
+    os.link = refused
 orders_import.import_orders(sys.argv[2], fmt="json", replace=True, only_damaged=True)
 """
 
 
 @pytest.mark.skipif(os.name == "nt", reason="os._exit between POSIX file steps")
-def test_a_kill_at_any_step_of_a_replace_leaves_a_whole_history_file(state_env):
+@pytest.mark.parametrize("how", ["link", "copy"])
+def test_a_kill_at_any_step_of_a_replace_leaves_a_whole_history_file(state_env, how):
     path = orders_import.orders_path()
     env = dict(os.environ)  # carries the Hub folders to the children
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + env.get("PYTHONPATH", "")
@@ -227,8 +234,10 @@ def test_a_kill_at_any_step_of_a_replace_leaves_a_whole_history_file(state_env):
         for left in path.parent.glob("orders.json*"):
             left.unlink()
         path.write_bytes(b"damaged")
-        code = subprocess.run([sys.executable, "-c", KILLED, str(stop), NEW], env=env, timeout=60).returncode
+        code = subprocess.run([sys.executable, "-c", KILLED, str(stop), NEW, how], env=env, timeout=60).returncode
         assert path.exists(), f"no orders.json after a kill at step {stop}"
+        for kept in path.parent.glob("orders.json.damaged-*"):  # a kept name only ever holds the whole file
+            assert kept.read_bytes() == b"damaged", stop
         content = path.read_bytes()
         if content == b"damaged":
             seen.add("old")
@@ -239,3 +248,79 @@ def test_a_kill_at_any_step_of_a_replace_leaves_a_whole_history_file(state_env):
             break
         assert code == 9
     assert code == 0 and seen == {"old", "new"}
+
+
+def _refuse_links(monkeypatch):
+    def refused(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", refused)
+
+
+def test_a_copy_never_takes_the_place_of_an_older_kept_file(state_env, monkeypatch):
+    path = orders_import.orders_path()
+    path.write_bytes(b"damaged")
+    older = path.with_name("orders.json.damaged-older")  # a name already taken
+    older.write_bytes(b"older")
+    _refuse_links(monkeypatch)
+    with pytest.raises(FileExistsError):
+        orders_import._second_name(path, older)
+    assert older.read_bytes() == b"older"
+    assert sorted(p.name for p in path.parent.glob("orders.json*")) == ["orders.json", older.name]
+
+
+def test_a_copy_is_synced_before_it_gets_its_name_and_only_the_owner_reads_it(state_env, monkeypatch):
+    path = orders_import.orders_path()
+    path.write_bytes(b"damaged")
+    path.chmod(0o644)
+    name = path.with_name("orders.json.damaged-x")  # the kept name
+    synced = []  # whether the kept name existed at each sync
+    real = os.fsync
+    _refuse_links(monkeypatch)
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(name.exists()), real(fd)))
+    orders_import._second_name(path, name)
+    assert synced == [False] and name.read_bytes() == b"damaged"
+    if os.name != "nt":
+        assert name.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_copy_that_fails_leaves_nothing_behind(state_env, monkeypatch):
+    path = orders_import.orders_path()
+    path.write_bytes(b"damaged")
+
+    def full(fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    _refuse_links(monkeypatch)
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError):
+        orders_import._second_name(path, path.with_name("orders.json.damaged-x"))
+    assert [p.name for p in path.parent.glob("orders.json*")] == ["orders.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links")
+def test_a_link_in_the_files_place_is_kept_as_a_link(state_env):
+    path = orders_import.orders_path()
+    target = path.with_name("elsewhere.json")  # what the link names
+    target.write_bytes(b"damaged")
+    path.symlink_to(target)
+    kept = Path(orders_import.import_orders(NEW, fmt="json", replace=True)["kept_as"])
+    assert kept.is_symlink() and os.readlink(kept) == str(target) and target.read_bytes() == b"damaged"
+
+
+def test_an_endless_quantity_counts_as_unreadable(state_env):
+    orders_import.orders_path().write_text('[{"id": "i", "qty": Infinity}, {"id": "a"}]', encoding="utf-8")
+    assert [o["id"] for o in orders_import.load_orders()] == ["a"] and orders_import.orders_damaged() is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links")
+def test_a_link_is_not_turned_into_a_copy_where_hard_links_are_refused(state_env, monkeypatch):
+    path = orders_import.orders_path()
+    target = path.with_name("elsewhere.json")  # what the link names
+    target.write_bytes(b"damaged")
+    path.symlink_to(target)
+    _refuse_links(monkeypatch)
+    with pytest.raises(orders_import.OrderImportError) as err:
+        orders_import.import_orders(NEW, fmt="json", replace=True)
+    assert err.value.code == "orders_not_saved" and path.is_symlink() and target.read_bytes() == b"damaged"
+    assert [p.name for p in path.parent.glob("orders.json*")] == ["orders.json"]

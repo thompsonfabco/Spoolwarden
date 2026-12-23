@@ -230,6 +230,32 @@ def test_a_page_that_is_out_of_date_replaces_nothing(url, hub, stub, tmp_path, m
     assert [p.read_bytes() for p in path.parent.glob("orders.json.damaged-*")] == [b"damaged"]
 
 
+def test_a_file_moved_away_is_called_missing(url, hub, stub, tmp_path, monkeypatch):
+    path = _history(monkeypatch, b"damaged")
+    real = orders_import.import_orders  # the replace the file is moved away in front of
+
+    def moved_first(*args, **kwargs):
+        path.unlink()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(orders_import, "import_orders", moved_first)
+    out = _drive(url, tmp_path, r"""
+await settled();
+await until(() => !$(".an__orders-damaged").hidden, "the damaged line");
+SW.setLock("unlocked", { code: "__CODE__" });
+const box = $('.an__orders textarea[name="order_data"]');
+box.value = "seller,material,price\nA,PLA,20\n";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+$('[data-action="replace-orders"]').click();
+await until(() => $("dialog[open]"), "the question");
+$$("dialog[open] button").find((b) => text(b) === "Replace the damaged file").click();
+await until(() => text($(".an__orders-result")).includes("is missing"), "the refusal");
+return { result: text($(".an__orders-result")), box: box.value, button: shown($('[data-action="replace-orders"]')) };
+""".replace("__CODE__", CODE))
+    assert "nothing to replace" in out["result"] and "readable" not in out["result"]
+    assert out["box"] and out["button"] is False and not path.exists()
+
+
 def test_focus_goes_to_the_import_button_after_a_replace(url, hub, stub, tmp_path, monkeypatch):
     _history(monkeypatch, b"damaged")
     assert _drive(url, tmp_path, FOCUS_SCRIPT.replace("__CODE__", CODE))["focus"] == "import-orders"

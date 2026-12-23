@@ -26,10 +26,11 @@ from .texts import say
 EMPTY = {"months": [], "insights": [], "notes": []}
 
 
-def _orders_summary(items: list[dict] | None = None) -> dict:
-    """The orders summary; a damaged history is flagged and its file named."""
+def _orders_summary(read: tuple[list[dict], bool] | None = None) -> dict:
+    """The orders summary; a damaged history is flagged and its file named. `read` is one `read_orders` answer."""
+    items, damaged = read or orders_import.read_orders()
     summary = orders_import.summarize_orders(items)
-    if orders_import.orders_damaged():
+    if damaged:
         summary.update(damaged=True, damaged_file=str(orders_import.orders_path()),
                        damaged_folder=orders_import.orders_is_folder())
     return summary
@@ -171,8 +172,8 @@ def routes(page) -> list[tuple]:
 
     async def get_orders(request, body):
         def _load():
-            items = orders_import.load_orders()
-            summary = _orders_summary(items)
+            items, damaged = orders_import.read_orders()
+            summary = _orders_summary((items, damaged))
             return {"orders": items, "summary": summary}
         return await anyio.to_thread.run_sync(_load)
 

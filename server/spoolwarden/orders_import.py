@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import errno
 import itertools
 import hashlib
 import io
@@ -14,6 +15,7 @@ import json
 import math
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -378,6 +380,11 @@ def _read_orders() -> tuple[list[dict[str, Any]], bool]:
     return good, len(good) != len(data)
 
 
+def read_orders() -> tuple[list[dict[str, Any]], bool]:
+    """The readable orders and the damaged flag, both from one read of the file."""
+    return _read_orders()
+
+
 def load_orders() -> list[dict[str, Any]]:
     """Load saved orders from `<state>/orders.json`: those that can be read, `[]` if none are saved yet."""
     return _read_orders()[0]
@@ -396,7 +403,7 @@ def orders_is_folder() -> bool:
 
 def _second_name(path: Path, name: Path) -> None:
     """Give the file at `path` the further name `name`, never over an existing one; `path` stays. A link is kept as a
-    link. Where a hard link is refused, a readable file is copied instead."""
+    link. Where a hard link is refused, a readable file is copied instead; the copy gets `name` only when it is whole."""
     try:
         if os.link in os.supports_follow_symlinks:
             os.link(path, name, follow_symlinks=False)
@@ -409,14 +416,19 @@ def _second_name(path: Path, name: Path) -> None:
         if path.is_symlink() or not path.is_file():
             raise
     content = path.read_bytes()  # what the copy holds
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    part = path.with_name(f"{path.name}.copy-{uuid.uuid4().hex[:8]}.part")  # the copy's name until it is whole
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(content)
             out.flush()
             os.fsync(out.fileno())
+        # no other writer of this folder's history runs meanwhile: the caller holds the lock
+        if os.path.lexists(name):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(name))
+        os.rename(part, name)
     except BaseException:
-        name.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
         raise
 
 
@@ -476,6 +488,9 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False,
         if damaged and not replace:
             raise _unreadable()
         if replace and only_damaged and not damaged:
+            if not orders_path().exists():
+                raise OrderImportError(f"The saved order history {orders_path()} is missing, so there was nothing to "
+                                       "replace. Nothing was imported.", code="orders_missing", status=409)
             raise OrderImportError(f"The saved order history {orders_path()} is readable again, so nothing was "
                                    "replaced.", code="orders_readable", status=409)
         if replace:
