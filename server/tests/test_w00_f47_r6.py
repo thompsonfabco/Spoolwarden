@@ -1,13 +1,11 @@
-"""F47, sixth round (D633): what keeps a store from being read or written is what root's own look sees, the right owner
-is the program's, a command is given by root for a wrong owner alone, a run without root gives none, and no store stops
-the listing of the others."""
+"""F47, sixth round (D633, D654): what keeps a store from being read or written is what root's own look sees, the right
+owner is the program's, it is said in words with no command to change it, and no store stops the listing of the
+others."""
 from __future__ import annotations
 
 import io
 import json
 import os
-import re
-import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -34,7 +32,6 @@ CODES = ("M20", "M14", "M19", "M03", "I02")     # the five stores
 FILES = pytest.mark.parametrize("code", CODES)        # one run for each store
 PRINTER = "EXAMPLE0001"                 # a made-up printer serial
 GOOD = {"unit": "spools", "target": 2, "revision": 1}       # a sound shopping policy
-COMMAND = re.compile(r"`(sudo chown [^`]*)`")               # the command of an advice
 
 
 def _account() -> str:
@@ -114,7 +111,8 @@ def _files(paths: dict[str, Path], code: str) -> list[Path]:
 def _list(source, paths) -> dict[str, dd.Plan]:
     """code -> its plan; every one of the five stores is listed, whatever one of them is."""
     plans = dd.survey(source)
-    found = {code: p for p in plans for code in CODES if p.code == code}
+    found = {code: p for p in sorted(plans, key=lambda p: bool(p.records or p.blocked))   # its records' plan last
+             for code in CODES if p.code == code}
     assert set(found) == set(CODES), [p.shown for p in plans]
     return found
 
@@ -134,9 +132,9 @@ def _blocked(source, plan: dd.Plan, *said: str) -> None:
     assert not dd.KEEP.exists()
 
 
-def _run(command: str) -> None:
-    """A printed command as printed, without the word this run does not need."""
-    subprocess.run(["sh", "-c", command.replace("sudo ", "")], check=True, capture_output=True)
+def _wordy(text: str) -> None:
+    """No command to change an owner or a mode (D654)."""
+    assert "chown" not in text and "chmod" not in text, text
 
 
 def _snapshot(top: Path, *inside: Path) -> list:
@@ -151,7 +149,7 @@ def _snapshot(top: Path, *inside: Path) -> list:
 @pytest.mark.parametrize("owner", [0, 1], ids=["root", "other"])
 @pytest.mark.parametrize("mode", [0o600, 0o644, 0o444], ids=oct)
 @FILES
-def test_a_file_of_the_wrong_owner_is_blocked_and_the_command_leads_on(source, tmp_path, code, mode, owner):
+def test_a_file_of_the_wrong_owner_is_blocked_in_words(source, tmp_path, code, mode, owner):
     paths = _five(source)
     for path in _files(paths, code):
         os.chown(path, owner, owner)
@@ -159,22 +157,12 @@ def test_a_file_of_the_wrong_owner_is_blocked_and_the_command_leads_on(source, t
     outside = _snapshot(tmp_path, source.state, source.inventory, source.backups)
     plan = _list(source, paths)[code]
     _sound(_list(source, paths), code)
-    _blocked(source, plan, f"belongs to uid {owner}, it should belong to nobody")
-    commands = COMMAND.findall(plan.fix)
-    if code == "M03":               # the folder above is the Hub's: words only
-        assert not commands and "correct that" in plan.fix
-        return
-    command, = commands
-    assert command == f"sudo chown -h nobody: -- {shlex.quote(str(paths[code]))}"
-    _run(command)
-    assert paths[code].stat().st_uid == _SERVICE
-    after = _list(source, paths)[code]
-    if mode == 0o444:
-        _blocked(source, after, "has mode 0444, its owner needs at least 0600")
-        assert not COMMAND.findall(after.fix)
-        paths[code].chmod(0o600)
-        after = _list(source, paths)[code]
-    dd.discard(after, source)
+    _blocked(source, plan, f"belongs to uid {owner}, it should belong to nobody", "lists it again afterwards")
+    _wordy(plan.fix)
+    for path in _files(paths, code):        # what the words say, done
+        os.chown(path, _SERVICE, _SERVICE)
+        path.chmod(0o600)
+    dd.discard(_list(source, paths)[code], source)
     assert _snapshot(tmp_path, source.state, source.inventory, source.backups, dd.KEEP) == outside
 
 
@@ -190,7 +178,8 @@ def test_a_files_mode_is_said_in_words(source, code, mode):
         _sound(plans)
         return
     _blocked(source, plans[code], f"has mode {mode:04o}, its owner needs at least 0600")
-    assert "`" not in plans[code].fix and ("correct that" if AS_ROOT else "look again as root") in plans[code].fix
+    _wordy(plans[code].fix)
+    assert ("correct that" if AS_ROOT else "look again as root") in plans[code].fix
     for path in _files(paths, code):
         path.chmod(0o600)
     dd.discard(_list(source, paths)[code], source)
@@ -209,8 +198,9 @@ def test_a_folders_mode_is_said_in_words(source, part, mode):
             _sound(plans)
             return
         for code in ("M20", "M19") if part == "state" else mine:
-            assert not plans[code].records and plans[code].blocked and "`" not in plans[code].fix
-            assert str(folder) in plans[code].fix or str(folder) in plans[code].blocked[0]
+            assert not plans[code].records and plans[code].fix
+            _wordy(plans[code].fix)
+            assert str(folder) in plans[code].fix
         _sound(plans, *mine)
     finally:
         folder.chmod(0o700)
@@ -220,30 +210,16 @@ def test_a_folders_mode_is_said_in_words(source, part, mode):
 @pytest.mark.parametrize("mode", [0o700, 0o750, 0o755], ids=oct)
 @pytest.mark.parametrize("owner", [0, 1], ids=["root", "other"])
 @pytest.mark.parametrize("part", ["state", "inventory"])
-def test_a_folder_of_the_wrong_owner_gets_one_command_for_it(source, part, owner, mode):
+def test_a_folder_of_the_wrong_owner_is_said_in_words(source, part, owner, mode):
     paths = _five(source)
     folder, code = (source.state, "M19") if part == "state" else (source.inventory, "I02")
     os.chown(folder, owner, owner)
     folder.chmod(mode)
     plan = _list(source, paths)[code]
     _blocked(source, plan, f"{folder} belongs to uid {owner}, it should belong to nobody")
-    command, = COMMAND.findall(plan.fix)
-    assert command == f"sudo chown -h nobody: -- {shlex.quote(str(folder))}"
-    _run(command)
-    assert folder.stat().st_uid == _SERVICE
+    _wordy(plan.fix)
+    os.chown(folder, _SERVICE, _SERVICE)
     folder.chmod(0o700)
-    _sound(_list(source, paths))
-
-
-@needs_root
-def test_the_folder_and_the_file_are_in_one_command_the_folder_first(source):
-    paths = _five(source)
-    for path in (source.inventory, paths["I02"]):
-        os.chown(path, 0, 0)
-    command, = COMMAND.findall(_list(source, paths)["I02"].fix)
-    first, second = (f"sudo chown -h nobody: -- {shlex.quote(str(p))}" for p in (source.inventory, paths["I02"]))
-    assert command == f"{first} && {second}"
-    _run(command)
     _sound(_list(source, paths))
 
 
@@ -253,41 +229,7 @@ def test_the_inventory_belongs_to_its_own_account_not_the_hubs(source, monkeypat
     monkeypatch.setattr(hostlayout, "INVENTORY_USER", "daemon")
     plans = _list(source, paths)
     _sound(plans, "I02")
-    command, = COMMAND.findall(plans["I02"].fix)
-    assert command.count("chown -h daemon: ") == 2
-
-
-@needs_root
-@pytest.mark.parametrize("mode", [0o775, 0o757, 0o1777], ids=oct)
-def test_no_command_below_a_folder_others_can_change(source, mode):
-    paths = _five(source)
-    os.chown(paths["M20"], 0, 0)
-    source.state.parent.chmod(mode)
-    plan = _list(source, paths)["M20"]
-    _blocked(source, plan, "correct that")
-    assert "`" not in plan.fix
-
-
-@needs_root
-def test_no_command_below_a_folder_of_the_account(source):
-    paths = _five(source)
-    os.chown(paths["M20"], 0, 0)
-    os.chown(source.state.parent, _SERVICE, _SERVICE)
-    assert "`" not in _list(source, paths)["M20"].fix
-
-
-@needs_root
-def test_a_link_put_there_before_the_command_runs_is_not_followed(source, tmp_path):
-    paths = _five(source)
-    os.chown(paths["M20"], 0, 0)
-    command, = COMMAND.findall(_list(source, paths)["M20"].fix)
-    victim = tmp_path / "victim"
-    victim.write_text("root's")
-    paths["M20"].unlink()
-    os.symlink(victim, paths["M20"])
-    _run(command)
-    assert victim.stat().st_uid == 0 and paths["M20"].lstat().st_uid == _SERVICE
-    assert "a link stands" in _list(source, paths)["M20"].fix
+    assert plans["I02"].fix.count("it should belong to daemon") == 2
 
 
 # ---- what stands in the store's place
@@ -311,30 +253,31 @@ def test_a_link_or_a_folder_in_the_stores_place_is_blocked_in_words(source, tmp_
     plans = _list(source, paths)
     _sound(plans, code)
     _blocked(source, plans[code], "is not a plain" if what == "folder" else "a link stands")
-    assert "`" not in plans[code].fix and victim.read_text() == "{}"
+    _wordy(plans[code].fix)
+    assert victim.read_text() == "{}"
 
 
 @FILES
 def test_a_file_system_mounted_read_only_is_said_in_words(source, monkeypatch, code):
     paths = _five(source)
-    real = os.statvfs
+    real = os.fstatvfs
     mine = source.inventory if code == "I02" else source.state
 
-    def statvfs(path):
-        found = real(path)
-        if not Path(path).is_relative_to(mine):
+    def fstatvfs(fd):
+        found = real(fd)
+        if not Path(os.readlink(f"/proc/self/fd/{fd}")).is_relative_to(mine):
             return found
         values = list(found)
         values[8] |= os.ST_RDONLY
         return os.statvfs_result(values)
 
-    monkeypatch.setattr(os, "statvfs", statvfs)
+    monkeypatch.setattr(os, "fstatvfs", fstatvfs)
     plans = _list(source, paths)
     _blocked(source, plans[code], "mounted read-only")
-    assert "`" not in plans[code].fix and "chmod" not in plans[code].fix
+    _wordy(plans[code].fix)
     if AS_ROOT and code != "I02":
         os.chown(_files(paths, code)[0], 0, 0)
-        assert "`" not in _list(source, paths)[code].fix
+        _wordy(_list(source, paths)[code].fix)
 
 
 @pytest.mark.parametrize("mode", [0o700, 0o755], ids=oct)
@@ -403,7 +346,7 @@ def test_a_run_without_root_gives_no_command(source, monkeypatch, uid):
     plans = {code: (fix, records, advice) for code, fix, records, advice in found}
     assert set(plans) == set(CODES)
     for fix, records, advice in plans.values():     # only a blocked store's advice is ever shown
-        assert records or not ("`" in advice or "chmod" in advice or "chown" in advice)
+        _wordy(advice)
     assert "look again as root" in plans["M20"][0] and not plans["M20"][1]
     for code in ("M14", "M19", "M03", "I02"):       # another user changes nothing anyway: the Hub's records show
         assert not plans[code][0] and plans[code][1] == 1, (code, plans[code])

@@ -210,7 +210,7 @@ def _handle_discard_damaged(args, **_kw) -> int:
         print(f"{plan.shown_path}:")
         for line in (*(r.line for r in plan.records), *plan.blocked):
             print(f"  {line}")
-        if plan.blocked:
+        if plan.blocked or plan.fix:
             print(f"  Not changed: {plan.advice}.")
     todo = [p for p in plans if p.records and not p.blocked]
     if not todo:

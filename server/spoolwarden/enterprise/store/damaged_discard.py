@@ -17,15 +17,14 @@ commit, goes on only when SQLite reads that file's bytes, and reports success on
 it holds what was committed. What that process answers is not root's own: an answer of another form is refused, and its
 texts are escaped before they are shown.
 
-What keeps a store from being read or written, and what to do about it, is what this process sees itself by lstat (D633,
-`_look`), never a text of that process. A command is given by root alone, for a wrong owner alone."""
+What keeps a store from being read or written, and what to do about it, is what this process sees itself (`_look`),
+never a text of that process. It is said in words; no command to change an owner or a mode is printed (D654)."""
 from __future__ import annotations
 
 import errno
 import json
 import os
 import re
-import shlex
 import sqlite3
 import stat
 import subprocess
@@ -44,7 +43,7 @@ from ... import datastore_mode as dm
 from ...import_adapters import core
 from . import conversion_files as files
 from . import conversion_freeze, conversion_replay, import_registry
-from .damaged_records import DAMAGED, SETTLES, SLOT_MAP, damaged, linked, unfinished, whole_file
+from .damaged_records import COMMAND, DAMAGED, SETTLES, SLOT_MAP, damaged, linked, unfinished, whole_file
 
 KEEP = conversion_freeze.WORK       # the copies' folder: root's alone; purge removes it, a plain uninstall names it
 LOCK_WAIT = 10.0                    # seconds to wait for a writer's lock before refusing
@@ -57,7 +56,6 @@ CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); "
          "from spoolwarden.enterprise.store.damaged_discard import _child; _child()")  # the removal's own process
 MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
 MAP_WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)  # hold no shared lock
-LINK_NOTE = "a link stands here, not a printer folder"     # the words for a link among the printer folders
 TABLES = {          # SQLite stores: code -> (table, its rows in the reader's order, the place's words, key columns)
     "M19": (("preferences", "SELECT rowid, scope, authority FROM preferences ORDER BY scope, authority", "row",
              ("scope", "authority")),),
@@ -90,8 +88,9 @@ class Plan:
     records: list[Record] = field(default_factory=list)     # what would be removed
     blocked: list[str] = field(default_factory=list)        # damaged records this command does not remove, and why
     unfinished: bool = False        # a journal a power cut left stands beside the SQLite file: SQLite settles it
-    fix: str = ""                   # `_look`'s line: what keeps the store from being used, and what to do
+    fix: str = ""                   # what keeps the store from being used, and what it should be (`_wrong`)
     unread: bool = False            # the store was not looked into: nothing is known of its records
+    link: bool = False              # a link stands among the printer folders, as root's own look at them found
 
     @property
     def shown_path(self) -> str:
@@ -108,8 +107,9 @@ class Plan:
     @property
     def advice(self) -> str:
         """What to do about a file this command does not touch."""
-        if any(LINK_NOTE in b for b in self.blocked):
-            return f"remove the link itself (never what it points to) in {self.shown_path}"
+        if self.link:
+            also = f"; {self.fix}" if self.fix else ""
+            return f"remove the link itself (never what it points to) in {self.shown_path}{also}"
         if self.fix:
             return f"this file is not changed: {self.fix}"
         if self.unread:
@@ -241,8 +241,9 @@ def _map_plans(source: core.Source, found: list[core.Refused]) -> list[Plan]:
     plans: dict[Path, Plan] = {}
     for item in found:
         if linked(item):
-            plans.setdefault(folder, Plan(SLOT_MAP, folder)).blocked.append(
-                f"slot map: {item.place}: {LINK_NOTE}")
+            plan = plans.setdefault(folder, Plan(SLOT_MAP, folder))
+            plan.blocked.append(f"slot map: {item.place}: a link stands here, not a printer folder")
+            plan.link = True
             continue
         number = re.fullmatch(r"printers printer number (\d+) slotmap\.xml", item.place)
         named = re.fullmatch(r"printers printer ([A-Za-z0-9._-]{1,64}) slotmap\.xml", item.place)
@@ -454,80 +455,100 @@ def _unwritable(path: Path) -> bool:
     return safe_fs.supported() and any(os.path.lexists(p) and not os.access(p, os.W_OK) for p in (path.parent, path))
 
 
-def _account(code: str) -> tuple[str, int] | None:
-    """(name, uid) of the account the store of `code` belongs to; None on a host that does not have it."""
+@dataclass
+class Look:
+    """What this process itself sees of one store (for a slot map: of the printers folder or one printer's folder)."""
+    wrong: list[str] = field(default_factory=list)     # what keeps it from being used, and what it should be
+    stands: bool = False        # something else than a plain file or folder stands there: it is not read
+    store: bool = False         # a store's file is in the folder, or it cannot be seen whether
+    blind: bool = False         # this run has no right to look
+
+
+def _look(source: core.Source, code: str, path: Path) -> Look:
+    """The store's folder, walked without following a link and held open, and the store's files in it by lstat: no file
+    is opened or followed (D633, D654)."""
+    look = Look()
+    if not safe_fs.supported():
+        return look
+    folder = path if code == SLOT_MAP else path.parent
+    root = safe_fs.really_root()
     name = hostlayout.HUB_USER if DAMAGED[code][1] == "state" else hostlayout.INVENTORY_USER
     uid = config.uid_of(name)
-    return None if uid is None else (name, uid)
-
-
-def _look(source: core.Source, code: str, path: Path) -> tuple[bool, str]:
-    """This process's own look at the store `path` (for a slot map: the printer's folder) and its folder, by lstat
-    through the checked folders: nothing is opened or followed. (whether something else than a plain file stands there,
-    so that the store is not read; one line of what is wrong and what to do, "" when nothing is) (D633)."""
-    if not safe_fs.supported():
-        return False, ""
-    root, account = safe_fs.really_root(), _account(code)
-    folder = path if code == SLOT_MAP else path.parent
-    targets = [folder, *([folder / name for name in MAP_FORMS] if code == SLOT_MAP else [path])]
     seen: list[tuple[Path, os.stat_result]] = []        # what is there, the folder first
-    wrong: list[str] = []                               # what is wrong, in words
-    owned: list[Path] = []                              # what belongs to another than `account`
-    stands = False
-    target = folder
+    read_only, target = False, folder
+
+    def stop(text: str) -> None:            # something stands there that is not read
+        look.wrong.append(text)
+        look.stands = True
+
+    def link(where) -> None:
+        stop(f"a link stands at {where}: remove the link or extra name itself, never what it points to")
+
     try:
-        with core.anchored(source):
-            for target in targets:
-                info = core.lstat(target)
-                if info is None:
+        with core.anchored(source), core.held(folder) as fd:
+            seen.append((folder, os.fstat(fd)))
+            read_only = bool(os.fstatvfs(fd).f_flag & os.ST_RDONLY)
+            for file_name in (MAP_FORMS if code == SLOT_MAP else (path.name,)):
+                target = folder / file_name
+                try:
+                    info = os.stat(file_name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
                     continue
+                look.store = True
                 if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
-                    wrong.append(f"a link stands at {target}: remove the link or extra name itself, never what it "
-                                 "points to")
-                    stands = True
-                    break
-                if not (stat.S_ISDIR if target == folder else stat.S_ISREG)(info.st_mode):
-                    wrong.append(f"{target} is not a plain {'folder' if target == folder else 'file'}: move it away")
-                    stands = True
-                    break
-                seen.append((target, info))
-    except core.Linked as e:
-        wrong.append(f"a link stands at {e.path}: remove the link itself, never what it points to")
-        stands = True
-    except (core.Unreadable, OSError) as e:
-        wrong.append(f"{target} cannot be looked at ({getattr(e, 'strerror', None) or e})")
-    command = ""
-    if not stands and seen:
-        read_only = False
-        with suppress(OSError):
-            read_only = bool(os.statvfs(seen[-1][0]).f_flag & os.ST_RDONLY)
-        if read_only:
-            wrong.append(f"{folder} is on a file system mounted read-only: it has to be writable")
-        for target, info in seen:
-            need = 0o700 if stat.S_ISDIR(info.st_mode) else 0o600      # what its owner has to be able to do
-            if account and info.st_uid != account[1]:
-                wrong.append(f"{target} belongs to uid {info.st_uid}, it should belong to {account[0]}")
-                owned.append(target)
-            elif info.st_mode & need != need:
-                wrong.append(f"{target} has mode {stat.S_IMODE(info.st_mode):04o}, its owner needs at least {need:04o}")
-            elif not root and not os.access(target, os.R_OK if need == 0o600 else os.X_OK):
-                wrong.append(f"{target} may not be read by this run")
-        if root and owned and not read_only and _fixed(folder.parent) and all(str(p).isprintable() for p in owned):
-            command = " && ".join(f"sudo chown -h {account[0]}: -- {shlex.quote(str(p))}" for p in owned)
+                    link(target)
+                elif not stat.S_ISREG(info.st_mode):
+                    stop(f"{target} is not a plain file, which it should be: move it away")
+                else:
+                    seen.append((target, info))
+    except FileNotFoundError:
+        return look
+    except (core.Unreadable, core.Linked, OSError) as e:
+        there = None
+        try:
+            with core.anchored(source):
+                there = core.lstat(folder) if not seen else None
+        except core.Linked as above:        # a folder on the way
+            link(above.path)
+            return look
+        except (core.Unreadable, OSError):
+            pass
+        if there is not None and stat.S_ISLNK(there.st_mode):
+            link(folder)
+        elif there is not None and not stat.S_ISDIR(there.st_mode):
+            stop(f"{folder} is not a plain folder, which it should be: move it away")
+        else:
+            look.wrong.append(f"{target} cannot be looked at ({getattr(e, 'strerror', None) or e})")
+            look.store = look.blind = True
+    if look.stands:
+        return look
+    if read_only:
+        look.wrong.append(f"{folder} is on a file system mounted read-only: it should be writable")
+    for target, info in seen:
+        need = 0o700 if stat.S_ISDIR(info.st_mode) else 0o600      # what its owner has to be able to do
+        blind = not root and not os.access(target, os.R_OK if need == 0o600 else os.X_OK)
+        look.blind = look.blind or blind
+        short = info.st_mode & need != need
+        if uid is None and (info.st_uid == 0 or short):
+            look.wrong.append(f"{target} belongs to uid {info.st_uid}, it should belong to the account {name}, which "
+                              "does not exist on this host")
+        elif uid is not None and info.st_uid != uid:
+            look.wrong.append(f"{target} belongs to uid {info.st_uid}, it should belong to {name}")
+        if short:
+            look.wrong.append(f"{target} has mode {stat.S_IMODE(info.st_mode):04o}, its owner needs at least {need:04o}")
+        elif blind:
+            look.wrong.append(f"{target} may not be read by this run")
+    return look
+
+
+def _words(*looks: Look) -> str:
+    """One line of what is wrong and what it should be; "" when nothing is."""
+    wrong = list(dict.fromkeys(text for look in looks for text in look.wrong))
     if not wrong:
-        return False, ""
-    then = (f"run `{command}`, then this command again" if command
-            else "correct that, then run this command again" if root else "look again as root")
-    return stands, f"{_clean('; '.join(wrong))}; {then}"
-
-
-def _fixed(above: Path) -> bool:
-    """Whether only root can change the folder `above`, so that no name in it is swapped for a link under a command."""
-    try:
-        info = os.lstat(above)
-    except OSError:
-        return False
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+        return ""
+    then = (f"correct that; `{COMMAND}` lists it again afterwards" if safe_fs.really_root()
+            else f"look again as root: `{COMMAND}`")
+    return f"{_clean('; '.join(wrong))}; {then}"
 
 
 def _absent(source: core.Source, path: Path) -> bool:
@@ -540,37 +561,41 @@ def _absent(source: core.Source, path: Path) -> bool:
 
 
 def _plans(source: core.Source, code: str) -> list[Plan]:
-    """The plans of one store. A store that cannot be read or written is one blocked plan, never a refusal: the other
-    stores are listed all the same (D633)."""
+    """The plans of one store. A store that cannot be read or written is one blocked plan, sound or not, and never a
+    refusal: the other stores are listed all the same (D633, D654)."""
     path = source.state / "printers" if code == SLOT_MAP else _file(source, code)
-    if code != SLOT_MAP:
-        if _absent(source, path):
-            return []
-        stands, fix = _look(source, code, path)
-        if stands:
-            return [_unread(code, path, "it is not read", fix)]
+    if _absent(source, path):
+        return []
+    top = _look(source, code, path)
+    if top.stands:
+        return [_unread(code, path, "it is not read", _words(top))]
+    failed = False              # the listing itself: its one plan then says all that is wrong below
     try:
-        plans = _listed(source, code)
+        plans = {plan.path: plan for plan in _listed(source, code)}
     except (Refused, OSError) as e:
-        return [_unread(code, path, str(e), _found(source, code, path))]
-    for plan in plans:
-        if plan.path == source.state / "printers":      # the link among the printer folders: its own words
-            continue
-        plan.fix = _look(source, code, plan.path)[1]
+        plans, failed = {path: _unread(code, path, str(e), "")}, True
+    looks = {path: top}             # each folder is looked at once
+    if code == SLOT_MAP:
+        folders = []
+        with suppress(core.Unreadable, OSError), core.anchored(source):
+            folders = core.entries(path)
+        for folder in folders:
+            look = looks[folder] = _look(source, code, folder)
+            if look.wrong and look.store and not failed:
+                plans.setdefault(folder, Plan(code, folder))
+    if top.wrong:
+        plans.setdefault(path, Plan(code, path))
+    for plan in plans.values():
+        if plan.path == path:
+            mine = list(looks.values()) if failed else [top]
+        else:
+            mine = [top, looks.get(plan.path) or _look(source, code, plan.path)]
+        plan.fix = _words(*mine)
+        plan.unread = plan.unread or (not safe_fs.really_root() and any(look.blind for look in mine))
         if plan.fix:
-            plan.unread = not plan.records and not safe_fs.really_root()
             plan.blocked += [r.line for r in plan.records]
             plan.records = []
-    return plans
-
-
-def _found(source: core.Source, code: str, path: Path) -> str:
-    """`_look`'s line for a store that could not be read; for the slot maps, of the first printer's folder it names."""
-    folders = [path]
-    if code == SLOT_MAP:
-        with suppress(core.Unreadable), core.anchored(source):
-            folders += core.entries(path)
-    return next((fix for folder in folders if (fix := _look(source, code, folder)[1])), "")
+    return list(plans.values())
 
 
 def _unread(code: str, path: Path, why: str, fix: str) -> Plan:
@@ -657,7 +682,8 @@ def check_plans(source: core.Source | None = None) -> list[Plan] | None:
     codes = [c for c in DAMAGED if c != "I02" or mine]
     for code in codes:
         allowed(code, _file(source, code) if code != SLOT_MAP else source.state / "printers" / "slotmap.xml")
-    return [plan for code in codes for plan in _plans(source, code)]
+    with core.folders_kept():
+        return [plan for code in codes for plan in _plans(source, code)]
 
 
 @contextmanager
@@ -741,7 +767,10 @@ def discard(plan: Plan, source: core.Source | None = None) -> Path:
     source = source or core.Source.installed()
     with dm.transition_lock():          # no conversion or mode change starts meanwhile
         allowed(plan.code, _guarded(plan))
-        fix = _look(source, plan.code, plan.path)[1]        # as it stands now
+        looked = [plan.path]                                # as it stands now
+        if plan.code == SLOT_MAP:
+            looked.insert(0, plan.path.parent)
+        fix = _words(*(_look(source, plan.code, path) for path in looked))
         if fix:
             raise Refused(f"{plan.shown_path} is not changed by this command: {fix}; nothing was removed")
         with _held(plan, source):

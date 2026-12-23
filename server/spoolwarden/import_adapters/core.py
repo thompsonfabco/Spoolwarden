@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO
 
@@ -37,6 +38,8 @@ DISK_TMP = Path("/var/tmp")     # on disk, unlike /tmp: takes the copy when the 
 _TRIES = 3                      # opens of a file the Hub replaces between check and open; scratch folders made
 _ROOTS: ContextVar[tuple[Path, ...]] = ContextVar("source_roots", default=())    # set by `anchored`, deepest first
 _BACKUPS: ContextVar[Path | None] = ContextVar("source_backups", default=None)     # set by `anchored`: for the copies
+_FOLDERS: ContextVar[dict[str, int] | None] = ContextVar("folders", default=None)     # `folders_kept`: name -> descriptor
+_KEPT = 16                          # how many of them at most
 
 
 @dataclass(frozen=True)
@@ -160,6 +163,12 @@ class CopyFailed(Exception):
 # ---- reading live folders (F47): inside `anchored` every name below a source folder is reached from that folder with
 # safe_fs, one part at a time; outside it (the copies of a conversion, Windows) the plain path operations are used
 
+@lru_cache(maxsize=8)
+def _deepest_first(roots: tuple[Path, ...]) -> tuple[Path, ...]:
+    """The source folders, the deepest first. Kept: every look at a file asks again (D654)."""
+    return tuple(sorted({Path(os.path.abspath(r)) for r in roots}, key=lambda r: -len(r.parts)))
+
+
 @contextmanager
 def anchored(source: Source) -> Iterator[None]:
     """Follow no link below the folders of `source` while the block runs. Anything but a Source (a test's stand-in
@@ -169,7 +178,7 @@ def anchored(source: Source) -> Iterator[None]:
         return
     backups = source.backups or config.paths().backups
     roots = (source.etc, source.state, source.web, source.inventory, source.inventory.parent, backups)
-    token = _ROOTS.set(tuple(sorted({Path(os.path.abspath(r)) for r in roots}, key=lambda r: -len(r.parts))))
+    token = _ROOTS.set(_deepest_first(roots))
     kept = _BACKUPS.set(Path(backups))
     try:
         yield
@@ -184,8 +193,10 @@ def _root_of(path: Path) -> Path | None:
     roots = _ROOTS.get()
     if not roots or not safe_fs.supported():
         return None
+    text = os.path.abspath(path)        # compared as text: a Path's `parents` cost more than the read (D654)
     for root in roots:
-        if safe_fs.below(path, root):
+        top = str(root)
+        if text == top or text.startswith(top.rstrip(os.sep) + os.sep):
             return root
     raise Unreadable(f"{path}: {OUTSIDE}")
 
@@ -206,11 +217,40 @@ def _unreadable(error: OSError, otherwise: str) -> Unreadable:
 @contextmanager
 def _held(root: Path, folder: Path) -> Iterator[int]:
     """A descriptor of `folder`, walked from `root`."""
-    fd = safe_fs.open_dir(root, *Path(os.path.abspath(folder)).relative_to(root).parts)
+    kept, name = _FOLDERS.get(), os.path.abspath(folder)
+    fd = None if kept is None else kept.get(name)
+    if fd is None:
+        fd = safe_fs.open_dir(root, *filter(None, name[len(str(root)):].split(os.sep)))
+        if kept is not None:
+            if len(kept) >= _KEPT:                  # the oldest one: its folder has been read
+                os.close(kept.pop(next(iter(kept))))
+            kept[name] = fd
     try:
         yield fd
     finally:
-        os.close(fd)
+        if kept is None:
+            os.close(fd)
+
+
+@contextmanager
+def folders_kept() -> Iterator[None]:
+    """For a look that changes nothing (the Hub's Checks, D654): a folder walked and checked once is read again through
+    the same descriptor, not walked from its source folder for every file."""
+    kept: dict[str, int] = {}
+    token = _FOLDERS.set(kept)
+    try:
+        yield
+    finally:
+        _FOLDERS.reset(token)
+        for fd in kept.values():
+            os.close(fd)
+
+
+@contextmanager
+def held(folder: Path) -> Iterator[int]:
+    """A search descriptor of the anchored folder `folder`, walked from its source folder. OSError when it is not one."""
+    with _held(_root_of(folder), folder) as fd:
+        yield fd
 
 
 def open_binary(path: Path) -> BinaryIO:
@@ -434,8 +474,11 @@ def read_bytes(path: Path, cap: int = MAX_FILE) -> bytes | None:
             handle = open_binary(path)
         except FileNotFoundError:
             return None
-        with handle:
-            data = handle.read(cap + 1)
+        with handle:        # no buffer of `cap` bytes is made for a small file
+            size = min(cap, os.fstat(handle.fileno()).st_size)
+            data = handle.read(size + 1)
+            if len(data) > size:                # it grew since
+                data += handle.read(cap + 1 - len(data))
         if len(data) > cap:
             raise Unreadable("too large")
         return data

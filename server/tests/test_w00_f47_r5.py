@@ -245,7 +245,7 @@ def _blocked(source, path: Path, *said: str) -> str:
 def test_a_store_that_may_not_be_written_is_blocked_in_words(source, code):
     path = _store(source, code)
     path.chmod(0o400)
-    assert "`" not in _blocked(source, path, f"{path} has mode 0400, its owner needs at least 0600")
+    assert "chmod" not in _blocked(source, path, f"{path} has mode 0400, its owner needs at least 0600")
     path.chmod(0o600)
     plan, = dd.survey(source)
     dd.discard(plan, source)
@@ -257,33 +257,33 @@ def test_a_store_in_a_folder_that_may_not_be_written_is_blocked_in_words(source,
     path = _store(source, code)
     path.parent.chmod(0o500)
     try:
-        assert "`" not in _blocked(source, path, f"{path.parent} has mode 0500, its owner needs at least 0700")
+        assert "chmod" not in _blocked(source, path, f"{path.parent} has mode 0500, its owner needs at least 0700")
     finally:
         path.parent.chmod(0o700)
 
 
 @needs_root
 @pytest.mark.parametrize("owner", [0, 1], ids=["root", "other"])
-def test_a_store_of_the_wrong_owner_is_blocked_with_the_command(source, owner):
+def test_a_store_of_the_wrong_owner_is_blocked_in_words(source, owner):
     path = _store(source, "M19")
     os.chown(path, owner, owner)
     path.chmod(0o644)
-    _blocked(source, path, f"`sudo chown -h nobody: -- {path}`")
+    assert "chown" not in _blocked(source, path, f"{path} belongs to uid {owner}, it should belong to nobody")
 
 
 @needs_root
-def test_a_store_in_a_folder_of_roots_is_blocked_with_the_command(source):
+def test_a_store_in_a_folder_of_roots_is_blocked_in_words(source):
     path = _store(source, "M19")
     os.chown(path.parent, 0, 0)
     path.parent.chmod(0o755)
-    _blocked(source, path, f"`sudo chown -h nobody: -- {path.parent}`")
+    assert "chown" not in _blocked(source, path, f"{path.parent} belongs to uid 0, it should belong to nobody")
 
 
 @pytest.mark.parametrize("part", ["file", "folder"])
 def test_the_removals_process_keeps_no_copy_of_what_it_may_not_write(source, monkeypatch, part):
     path = _store(source, "M19")
     plan, = dd.survey(source)
-    monkeypatch.setattr(dd, "_look", lambda source, code, path: (False, ""))    # it changed after root's look
+    monkeypatch.setattr(dd, "_look", lambda source, code, path: dd.Look())    # it changed after root's look
     target = path if part == "file" else path.parent
     target.chmod(0o400 if part == "file" else 0o500)
     try:
