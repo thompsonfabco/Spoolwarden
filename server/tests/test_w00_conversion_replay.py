@@ -3,21 +3,24 @@ every wait for a unit ordered after the datastore check is longer than that unit
 starting"."""
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import cli, hostlayout, inventory_migration as mig, safe_fs
+from spoolwarden import cli, hostlayout, inventory_migration as mig, output, safe_fs
 from spoolwarden.cli import cmd_enterprise, reader_usb
 from spoolwarden.enterprise.store import admin_ops
 from spoolwarden.enterprise.store import conversion_freeze as freezer
@@ -317,6 +320,132 @@ def test_the_folder_of_a_killed_run_is_removed_and_one_in_use_stays(tmp_path: Pa
     assert not list(tmp_path.iterdir())
 
 
+@needs_root
+def test_a_traced_child_is_given_up_on_at_the_limit(tmp_path: Path, monkeypatch, child_python) -> None:
+    """A tracer that never collects the killed child holds back the parent's wait; here it gives up after 40 s."""
+    live = _source(tmp_path / "live")
+    _wal(live)
+    (tmp_path / "run").mkdir(mode=0o700)
+    monkeypatch.setattr(replay, "CHILD_TIMEOUT_S", 5)
+    monkeypatch.setattr(replay, "_CHILD", "import time; time.sleep(120)")
+    libc = ctypes.CDLL(None, use_errno=True)    # for ptrace
+    ran: list[subprocess.Popen] = []            # the child
+    tracers: list[int] = []                     # the process that traces it
+    real = subprocess.Popen                     # the unpatched start
+
+    def popen(*args, **kwargs):
+        ran.append(real(*args, **kwargs))
+        ready, told = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.write(told, b"y" if libc.ptrace(16, ran[0].pid, 0, 0) == 0 else b"n")    # PTRACE_ATTACH
+            time.sleep(40)
+            os._exit(0)
+        tracers.append(pid)
+        os.close(told)
+        attached = os.read(ready, 1)
+        os.close(ready)
+        assert attached == b"y"
+        return ran[0]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    began = time.monotonic()
+    try:
+        with pytest.raises(safe_fs.Refused, match="j.db.*did not finish within 5 seconds"):
+            recovery._source_readable(tmp_path / "run", live, live.state / "j.db", True)
+        assert time.monotonic() - began < 25
+    finally:
+        for pid in tracers:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        for child in ran:
+            child.wait(timeout=10)
+
+
+@posix_only
+def test_a_deeply_nested_working_folder_and_an_old_empty_one_are_removed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(replay, "_WORK", str(tmp_path))
+    deep = tmp_path / f"{replay._PREFIX}deep"
+    (deep / "copy").mkdir(parents=True)
+    (tmp_path / "kept.txt").write_text("stays")
+    fd = os.open(deep / "copy", os.O_RDONLY)
+    for _ in range(3000):               # deeper than the interpreter's recursion limit and the open files limit
+        os.mkdir("d", dir_fd=fd)
+        inner = os.open("d", os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = inner
+    os.symlink(tmp_path / "kept.txt", "link", dir_fd=fd)
+    os.close(fd)
+    empty = tmp_path / f"{replay._PREFIX}empty"
+    empty.mkdir()
+    os.utime(empty, (0, 0))
+    new = tmp_path / f"{replay._PREFIX}new"     # may be a run's that has not locked it yet
+    new.mkdir()
+    replay._sweep()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kept.txt", new.name]
+
+
+@posix_only
+def test_a_run_leaves_no_folder_however_deep_its_child_nested(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(replay, "_WORK", str(tmp_path))
+    made = replay.Stage(tmp_path / "j.db", tmp_path, (os.getuid(), os.getgid()))
+    path = made.path
+    for _ in range(1500):
+        path = path / "d"
+        os.mkdir(path)
+    made.close()
+    assert not list(tmp_path.iterdir())
+
+
+@posix_only
+@pytest.mark.parametrize("frozen", [True, False])
+def test_a_replay_refusal_in_an_abandon_names_the_next_command(tmp_path: Path, monkeypatch, capsys, frozen: bool) -> None:
+    live = _source(tmp_path / "live")
+    run = tmp_path / "run"
+    run.mkdir(mode=0o700)
+    _snapshot(run, live)
+    conversion = SimpleNamespace(source=SimpleNamespace(state=run / "state"), earlier="legacy_split",
+                                 run_id="r", cutover_id="c", hashes_complete=True)
+    monkeypatch.setattr(recovery, "_unfinished_run", lambda: conversion)
+    monkeypatch.setattr(recovery, "_require_before_cutover", lambda probe: None)
+    monkeypatch.setattr(recovery, "_connections", lambda: nullcontext((None, None)))
+    monkeypatch.setattr(recovery.conversion_import, "drop", lambda *a: None)
+    monkeypatch.setattr(recovery.dm, "transition_lock", lambda: nullcontext(None))
+    monkeypatch.setattr(recovery.dm, "read_mode", lambda: SimpleNamespace(
+        mode=recovery.dm.MIGRATING if frozen else "legacy_split", reason=""))
+    monkeypatch.setattr(recovery.dm, "stop_units", lambda *a: [])
+
+    def refuse(*args):
+        raise safe_fs.Refused(1, "j.db: replaying its journal did not finish", "j.db")
+
+    monkeypatch.setattr(recovery, "_drop_pending", lambda *a: None)
+    monkeypatch.setattr(recovery, "_unlike", refuse)
+    monkeypatch.setattr(recovery, "_lost", refuse)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(live)
+    message = refused.value.message
+    assert "`sudo spoolwarden datastore migrate --abandon` again" in message and refused.value.says_next
+    if frozen:
+        assert "still stopped" in message and all(u in message for u in recovery.dm.freeze_units())
+    else:
+        assert "stopped no service" in message
+
+
+def test_a_key_rotation_whose_web_restart_is_late_ends_with_a_failure(monkeypatch) -> None:
+    from spoolwarden.enterprise import secrets_store
+    from spoolwarden.enterprise import store
+
+    monkeypatch.setattr(cli.context, "_confirm", lambda *a, **kw: None)
+    monkeypatch.setattr(store, "get", lambda role: SimpleNamespace(
+        write=SimpleNamespace(helper=lambda: nullcontext(None))))
+    monkeypatch.setattr(secrets_store, "finish_key_rotation", lambda committed: None)
+    monkeypatch.setattr(cmd_enterprise, "_queue_enterprise_event", lambda *a: None)
+    users = SimpleNamespace(rotate_secrets_master_key=lambda tx: 1)
+    for late, code in ((True, output.FAILED), (False, 0)):
+        monkeypatch.setattr(cmd_enterprise, "_restart_web_for_its_key", lambda: late)
+        assert cmd_enterprise._rotate_master_key(SimpleNamespace(yes=True), users) == code
+
+
 def test_a_stop_that_times_out_does_not_say_starting(monkeypatch, capsys) -> None:
     monkeypatch.setattr(freezer.subprocess, "run", _timing_out([]))
     freezer._systemctl(["systemctl", "stop", "a.service"])
@@ -359,8 +488,8 @@ def test_as_root_sqlite_runs_only_in_the_owners_child(tmp_path: Path, monkeypatc
     (tmp_path / "run").mkdir()
     seen: list[dict] = []       # the arguments of each child
     monkeypatch.setattr(safe_fs, "really_root", lambda: True)
-    monkeypatch.setattr(replay.subprocess, "run", lambda cmd, **kw: seen.append(kw)
-                        or SimpleNamespace(returncode=1, stdout=""))
+    monkeypatch.setattr(replay.subprocess, "Popen", lambda cmd, **kw: seen.append(kw) or SimpleNamespace(
+        returncode=1, communicate=lambda timeout: ("", None), stdout=SimpleNamespace(close=lambda: None)))
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("this process opened the database"))
     with pytest.raises(safe_fs.Refused, match="j.db"):
         if call == "check":
@@ -395,7 +524,7 @@ def test_the_freeze_outwaits_the_check_and_says_still_starting(monkeypatch, caps
 def test_the_upgrade_outwaits_the_check_and_starts_every_unit() -> None:
     waits: list[float] = []     # the timeout of each call
     said: list[str] = []        # the lines to the owner
-    admin_ops._start_hub_units(["filament-kit.service", "filament-kit-web.service"], _timing_out(waits), said.append)
+    admin_ops._start_hub_units([hostlayout.HUB_UNIT, hostlayout.WEB_UNIT], _timing_out(waits), said.append)
     assert len(waits) == 2 and min(waits) > _limit()
     assert sum("is still starting" in line for line in said) == 2
 
@@ -433,7 +562,7 @@ def test_a_slow_native_start_is_not_reverted(monkeypatch, capsys) -> None:
     monkeypatch.setattr(mig, "_systemctl", systemctl)
     monkeypatch.setattr(mig, "_wait_native", not_yet)
     monkeypatch.setattr(mig, "_revert", lambda *a, **kw: pytest.fail("reverted"))
-    mig.finish({}, ["filament-kit.service"], None, lambda text: None)
+    mig.finish({}, [hostlayout.HUB_UNIT], None, lambda text: None)
     assert [c[0] for c in calls] == ["enable", "start"]
     assert "still starting" in capsys.readouterr().out
 
@@ -446,7 +575,7 @@ def test_a_slow_start_of_the_hub_units_is_not_a_failure(monkeypatch, capsys) -> 
 
     monkeypatch.setattr(mig, "_systemctl", systemctl)
     monkeypatch.setattr(mig, "_wait_native", lambda: None)
-    mig.finish({}, ["filament-kit.service"], None, lambda text: None)
-    mig._revert({}, ["filament-kit.service"], saved=False, moved=[], stopped=True, source_stopped=False,
+    mig.finish({}, [hostlayout.HUB_UNIT], None, lambda text: None)
+    mig._revert({}, [hostlayout.HUB_UNIT], saved=False, moved=[], stopped=True, source_stopped=False,
                 reenable_source=False)
     assert capsys.readouterr().out.count("still starting") == 2

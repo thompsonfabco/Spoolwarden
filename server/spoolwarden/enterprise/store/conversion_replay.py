@@ -4,6 +4,7 @@ rights of the source folder's owner, or of the Hub's service account when that o
 cannot be done it is refused by name."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,6 +26,9 @@ from . import conversion_files as files
 _WORK = "/var/tmp"      # where a child's working folder is made: the run's folder is closed to the child
 _PREFIX = "spoolwarden-replay-"     # names those folders, so that one a killed run left is found and removed
 CHILD_TIMEOUT_S = 240   # the child is killed after this: under the datastore check unit's TimeoutStartSec
+_END_TRIES = 5          # kills of a child that does not end, a second apart, before it is given up on
+_EMPTY_AGE_S = 60       # an empty working folder this old is a killed run's, not one about to be locked
+_REMOVE_S = 60          # the longest that removing one working folder goes on
 _ERRORS = ("DatabaseError", "OperationalError", "IntegrityError", "DataError", "InternalError", "ProgrammingError",
            "NotSupportedError", "InterfaceError", "Error")     # the sqlite3 errors a child may report by name
 # What the child runs (-I -c): the standard library only. argv: check|checkpoint, the database, the URI's query.
@@ -87,12 +92,64 @@ def _sweep() -> None:
         try:
             if os.fstat(fd).st_uid == os.geteuid():
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if os.listdir(fd):      # an empty one may be a run's that has not locked it yet
-                    shutil.rmtree(old, ignore_errors=True)
+                # A new empty one may be a run's that has not locked it yet.
+                if os.listdir(fd) or time.time() - os.fstat(fd).st_mtime > _EMPTY_AGE_S:
+                    _remove(old)
         except OSError:
             pass                # in use
         finally:
             os.close(fd)
+
+
+def _remove(top: Path) -> None:
+    """Remove a working folder however deep the child nested folders in it: what a folder below holds is moved up to
+    the top, so there is no recursion and no path grows. No link is followed. What cannot be removed stays."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(top, flags)
+    except OSError:
+        return
+    moved = 0               # names the entries that were moved up
+    until = time.monotonic() + _REMOVE_S
+    try:
+        progress = True
+        while progress and time.monotonic() < until:
+            progress = False
+            for name in os.listdir(fd):
+                try:
+                    if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                        os.unlink(name, dir_fd=fd)
+                    else:
+                        sub = os.open(name, flags, dir_fd=fd)
+                        try:
+                            os.fchown(sub, os.geteuid(), -1)    # its maker can put nothing more in
+                            os.fchmod(sub, 0o700)
+                            for inner in os.listdir(sub):
+                                moved += 1
+                                os.rename(inner, f".up{moved}", src_dir_fd=sub, dst_dir_fd=fd)
+                        finally:
+                            os.close(sub)
+                        os.rmdir(name, dir_fd=fd)
+                    progress = True
+                except OSError:
+                    moved += 1      # a taken name: the next round tries another
+        os.rmdir(top)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _end(child: subprocess.Popen) -> None:
+    """Kill a child that has not ended and wait for it, a bounded time: a process that traces it can hold its exit
+    back, and then it stays a dead entry that this process does not wait for."""
+    for _ in range(_END_TRIES):     # again: a tracer may have stopped it on its way out
+        if child.returncode is not None:
+            break
+        child.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=1)
+    child.stdout.close()
 
 
 class Stage:
@@ -136,13 +193,17 @@ class Stage:
                                   f"(uid {self.who[0]})", str(self.source))
         try:
             self._hand_over()
-            done = subprocess.run(
+            child = subprocess.Popen(      # not run(): that waits without a limit after its kill
                 [sys.executable, "-I", "-c", _CHILD, action, str(target), query],
                 user=self.who[0], group=self.who[1], extra_groups=[], cwd="/", stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, check=False, start_new_session=True,    # not root's terminal
-                timeout=CHILD_TIMEOUT_S,        # run() kills it, a stopped one too
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                start_new_session=True,     # not root's terminal
                 env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})    # as port_handoff starts its child
-            out = json.loads(done.stdout) if done.returncode == 0 else None
+            try:
+                said, _ = child.communicate(timeout=CHILD_TIMEOUT_S)
+            finally:
+                _end(child)
+            out = json.loads(said) if child.returncode == 0 else None
         except subprocess.TimeoutExpired as exc:
             raise safe_fs.Refused(1, f"{self.source}: replaying its journal did not finish within {CHILD_TIMEOUT_S} "
                                   "seconds and was stopped", str(self.source)) from exc
@@ -178,7 +239,10 @@ class Stage:
         if self._fd >= 0:
             os.close(self._fd)
             self._fd = -1
-        shutil.rmtree(self._top or self.path, ignore_errors=True)    # follows no link
+        if self._top:
+            _remove(self._top)      # the child's user made what is in it
+        else:
+            shutil.rmtree(self.path, ignore_errors=True)    # follows no link
         if self._lock >= 0:
             os.close(self._lock)
             self._lock = -1

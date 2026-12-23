@@ -505,7 +505,15 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         told.append(("Left as they are" if frozen else "The Hub has run since, so no source was touched")
                                     + f"; these differ from the snapshot, which is kept: {', '.join(unlike)}.")
                 except safe_fs.Refused as exc:
-                    raise freezer.FreezeRefused("link", " ".join(filter(None, (str(exc), _restored_line(folder))))) from exc
+                    units = ("These services are still stopped, and stay so until the abandon or a resume ends: "
+                             f"{', '.join(dm.freeze_units())}." if frozen else "This abandon stopped no service.")
+                    refusal = freezer.FreezeRefused("link", " ".join(filter(None, (
+                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units,
+                        f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, then "
+                        "`sudo spoolwarden datastore migrate --abandon` again. If the cause cannot be corrected, move "
+                        "the named file away first: --abandon then puts the snapshot's copy in its place."))))
+                    refusal.says_next = True    # its own next command: a resume is not offered beside it
+                    raise refusal from exc
                 except freezer.FreezeRefused:
                     raise
                 except Exception as exc:  # noqa: BLE001 - whatever it was, no source is replaced for it

@@ -49,7 +49,10 @@ def _station_stopped(run=subprocess.run):
         yield late
         return
     try:
-        was_active = run(["systemctl", "is-active", _STATION_SERVICE], check=False, timeout=Timeouts.HTTP_MEDIUM).returncode == 0
+        asked = run(["systemctl", "is-active", _STATION_SERVICE], check=False, capture_output=True, text=True,
+                    timeout=Timeouts.HTTP_MEDIUM)
+        # A station still starting (by an earlier step of this command too) is stopped below, so it is started again.
+        was_active = asked.returncode == 0 or (asked.stdout or "").strip() in ("activating", "reloading")
     except FileNotFoundError:
         yield late
         return

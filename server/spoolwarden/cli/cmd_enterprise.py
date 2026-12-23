@@ -140,7 +140,7 @@ def _restart_web_for_its_key() -> bool:
         subprocess.run(["systemctl", "try-restart", "filament-kit-web.service"], check=True,
                        timeout=hostlayout.UNIT_START_TIMEOUT_S)
     except subprocess.TimeoutExpired:       # systemd goes on with it
-        output.error(hostlayout.still_starting("filament-kit-web.service"))
+        output.error(hostlayout.still_starting(hostlayout.WEB_UNIT))
         return True
     except (OSError, subprocess.SubprocessError):
         _err_line("Restart filament-kit-web.service so that it gets its new key.")

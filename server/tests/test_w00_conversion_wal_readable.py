@@ -39,6 +39,14 @@ def _create_uncheckpointed_wal_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+@pytest.fixture
+def ordinary_user(monkeypatch) -> None:
+    """These tests are of what a process that is not root does, so run as root they stand in for one. The root side
+    is test_w00_conversion_replay's."""
+    monkeypatch.setattr(safe_fs, "really_root", lambda: False)
+
+
+@pytest.mark.usefixtures("ordinary_user")
 def test_readable_reads_uncheckpointed_wal_frames(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "inventory.db"
     wal_path = db_path.with_name(f"{db_path.name}-wal")
@@ -63,6 +71,7 @@ def test_readable_reads_uncheckpointed_wal_frames(tmp_path: Path, monkeypatch) -
     assert seen_rows == [(1, "uncheckpointed")]
 
 
+@pytest.mark.usefixtures("ordinary_user")
 def test_source_readable_copies_wal_and_shm_sidecars(tmp_path: Path, monkeypatch) -> None:
     live = _make_source(tmp_path / "live")
     run_folder = tmp_path / "run"
@@ -146,6 +155,7 @@ def _state(folder: Path) -> dict[str, tuple[bytes, int]]:
     return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
 
 
+@pytest.mark.usefixtures("ordinary_user")
 def test_source_readable_rolls_back_an_unfinished_journal_on_the_copy(tmp_path: Path) -> None:
     live = _make_source(tmp_path / "live")
     run_folder = tmp_path / "run"
