@@ -350,3 +350,12 @@ def test_an_ordinary_user_copies_in_this_process_with_the_logs_content(tmp_path,
         backup.archive._take_copy(path, _look(path),
                                   "spoolwarden-inventory", copy)
     assert _values(copy) == ["kept", "in the log"]
+
+
+@as_root
+def test_the_child_has_the_service_accounts_rights_and_no_others(box, monkeypatch):
+    say = "raise SystemExit(f'ran as {os.getuid()} {os.geteuid()} {os.getgid()} {os.getgroups()}')\n"  # in the child
+    line = "changed = "
+    monkeypatch.setattr(backup_source, "_COPY", backup_source._COPY.replace(line, "import os\n" + say + line, 1))
+    with pytest.raises(backup.BackupError, match=rf"ran as {OWNER} {OWNER} {OWNER} \[\]"):
+        _take(box, _source(box))
