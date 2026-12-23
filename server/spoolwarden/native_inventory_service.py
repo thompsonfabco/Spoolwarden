@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import signal
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -319,9 +321,40 @@ def _backend():
 FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
 MOVED_CHECK = 5.0       # seconds between looks at whether the database mode now names the other store
 # Seconds a stopping service waits for its requests. Above what a write may take (lock 2 s, statement 5 s, a database
-# transaction left idle 15 s, 2 s for each event sent) and below systemd's own stop limit (90 s).
+# transaction left idle 15 s, 2 s for each event sent) and below systemd's own stop limit (90 s). A write that is past it
+# at a requested stop is not promised: it is stored whole or not at all, and its caller got no success.
 STOP_LIMIT = 30
+# Seconds more, after a mode change only, for a write thread that still hangs (a database or disk that does not answer):
+# then the process is ended hard, or it would stay and systemd would not start it again.
+END_LIMIT = 15
 STOPPING = "the inventory service is restarting; send the request again"    # to a request whose body was not all sent
+
+
+def _still_running() -> str:
+    """The product calls other threads are in now, the innermost of each, for the log line of a hard end."""
+    product = str(Path(__file__).parent)    # the product's folder
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    found = []    # one entry for each thread that is inside the product
+    for ident, frame in sys._current_frames().items():
+        while ident != threading.get_ident() and frame is not None:
+            code = frame.f_code
+            if code.co_filename.startswith(product):
+                found.append(f"{names.get(ident, ident)} in {Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
+                break
+            frame = frame.f_back
+    return "; ".join(found) or "no call of the inventory service"
+
+
+def _end_hard(seconds: float) -> None:
+    """End the process with exit 1 although threads still run: the database rolls an unfinished write back."""
+    try:
+        said = threading.Thread(daemon=True, target=logging.getLogger("uvicorn.error").error, args=(
+            "The inventory service did not end within %s s of the mode change: it is ended now. Still running: %s",
+            seconds, _still_running()))
+        said.start()
+        said.join(1)    # a log that does not take the line does not hold the end
+    finally:
+        os._exit(1)
 
 
 def _store_moved(in_database: bool) -> bool:
@@ -1236,6 +1269,13 @@ def main():
     backend = _backend()
     moved = []    # filled when the service ends for that
 
+    def end_in_time():
+        """A thread of its own: it ends the process however the clean stop, or Python's wait for its threads, hangs."""
+        seconds = STOP_LIMIT + END_LIMIT    # from the start of the stop
+        timer = threading.Timer(seconds, _end_hard, (seconds,))    # dies with a process that ends by itself
+        timer.daemon = True
+        timer.start()
+
     def leave() -> bool:
         """Begin uvicorn's clean stop, which waits for the requests in flight; False when one is already under way."""
         # uvicorn's own handler is on SIGINT while it serves. The stop is asked for on its server, not with a signal:
@@ -1243,11 +1283,13 @@ def main():
         server = getattr(signal.getsignal(signal.SIGINT), "__self__", None)
         if not isinstance(server, uvicorn.Server):
             moved.append(True)
+            end_in_time()
             signal.raise_signal(signal.SIGINT)
         elif server.should_exit:
             return False
         else:
             moved.append(True)
+            end_in_time()
             server.should_exit = True
         return True
 

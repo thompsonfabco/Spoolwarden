@@ -1,7 +1,6 @@
 """Shared bounded HTTP request-body readers so no JSON/body route buffers an unbounded payload."""
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -54,9 +53,9 @@ def too_large_text() -> str:
     return _TOO_LARGE_CACHE
 
 
-async def read_bytes(request: Request, cap: int, *, stop: asyncio.Event | None = None) -> bytes:
+async def read_bytes(request: Request, cap: int, *, stop=None) -> bytes:
     """Stream `request` up to `cap` bytes; raise `BodyTooLarge` as soon as `cap` is exceeded, `BodyStopped` when `stop`
-    is set before the whole body came."""
+    (an event with `wait()`) is set before the whole body came."""
     cl = request.headers.get("content-length")
     if cl is not None:
         try:
@@ -76,15 +75,27 @@ async def read_bytes(request: Request, cap: int, *, stop: asyncio.Event | None =
 
     if stop is None:
         return await whole()
-    reading, stopping = asyncio.ensure_future(whole()), asyncio.ensure_future(stop.wait())
-    try:
-        await asyncio.wait((reading, stopping), return_when=asyncio.FIRST_COMPLETED)
-        if reading.done():
-            return reading.result()
-        raise BodyStopped()
-    finally:
-        reading.cancel()
-        stopping.cancel()
+    came: list[bytes] = []    # the whole body, once it is here
+    failed: list[Exception] = []    # what reading it raised: carried out of the group, which would wrap it
+    async with anyio.create_task_group() as group:
+        async def read():
+            try:
+                came.append(await whole())
+            except Exception as exc:
+                failed.append(exc)
+            group.cancel_scope.cancel()
+
+        async def stopping():
+            await stop.wait()
+            group.cancel_scope.cancel()
+
+        group.start_soon(read)    # first: a body that is already complete is read before a stop that is already set
+        group.start_soon(stopping)
+    if failed:
+        raise failed[0]
+    if came:
+        return came[0]
+    raise BodyStopped()
 
 
 async def iter_bytes(request: Request, cap: int, *, idle_seconds: float | None = None) -> AsyncIterator[bytes]:
@@ -110,7 +121,7 @@ async def iter_bytes(request: Request, cap: int, *, idle_seconds: float | None =
 
 
 async def read_json_object(request: Request, cap: int = DEFAULT_JSON_CAP, *, allow_empty: bool = False,
-                           stop: asyncio.Event | None = None) -> dict:
+                           stop=None) -> dict:
     """Stream a JSON object up to `cap` bytes; raise `BodyTooLarge`, `BadBody` or, with `stop`, `BodyStopped`."""
     raw = await read_bytes(request, cap, stop=stop)
     if not raw and allow_empty:
