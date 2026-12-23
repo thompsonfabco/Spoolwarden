@@ -329,7 +329,7 @@ def _events(side: Side) -> dict:
         if type(staged) is not int:
             raise LookFailed("events", "a waiting event has no id")
         held.add(staged)
-    kept = [i for i in ids if i in held or i < below]
+    kept = [i for i in ids if i in held or i <= below]
     return {"events": {"count": len(kept), "last id": kept[-1] if kept else 0}}
 
 

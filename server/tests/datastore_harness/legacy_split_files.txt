@@ -347,6 +347,7 @@ test_w01_t06_5.py
 test_w01_t06_5b.py
 test_w01_t06_6.py
 test_w01_t06_7.py
+test_w01_t06_8_usage.py
 test_w01_t07_2.py
 test_w01_t08_1_pg.py
 test_w01_t07_8.py
@@ -364,3 +365,6 @@ test_w01_t08_2_sql.py
 test_w01_inventory_access.py
 test_w01_t05_7.py
 test_w01_backup_edges.py
+test_w01_t06_8_chain.py
+test_w01_t06_8_abandon.py
+test_w01_pool_busy.py
