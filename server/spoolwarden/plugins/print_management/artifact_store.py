@@ -460,6 +460,8 @@ def _finalize_database(proof, upload_id):
             if os.fstat(stream.fileno()).st_size == row["byte_length"] and _checksum(stream) == row["digest"]:
                 try:
                     manifest = artifact_parser.inspect_file(stream, row["filename"])
+                except artifact_parser.InspectionTooLarge as exc:
+                    raise UploadError(422, "inspection_too_large") from exc
                 except artifact_parser.ParserUnavailable as exc:
                     raise UploadError(503, "inspection_unavailable") from exc
                 except ValueError:
@@ -515,6 +517,8 @@ def finalize(proof, upload_id):
             if info.st_size == row["byte_length"] and _checksum(stream) == row["digest"]:
                 try:
                     manifest = artifact_parser.inspect_file(stream, row["filename"])
+                except artifact_parser.InspectionTooLarge as exc:
+                    raise UploadError(422, "inspection_too_large") from exc
                 except artifact_parser.ParserUnavailable as exc:
                     raise UploadError(503, "inspection_unavailable") from exc
                 except ValueError:

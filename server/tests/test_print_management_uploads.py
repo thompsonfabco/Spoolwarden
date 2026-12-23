@@ -228,3 +228,20 @@ def test_quarantine_io_failure_returns_private_service_error(uploads, monkeypatc
     response = call(alice, "POST", "uploads", json=declaration(b"; sample\n"))
     assert response.status_code == 503 and response.json() == {"error": "unavailable"}
     assert db.execute("SELECT count(*) FROM production.artifact").fetchone() == (0,)
+
+
+@_LINUX_INTAKE
+def test_a_file_too_large_to_check_in_time_says_so(uploads, monkeypatch):
+    call, db, alice, _, _ = uploads
+
+    def out_of_time(*_args):
+        raise artifact_store.artifact_parser.InspectionTooLarge("artifact inspection time limit")
+
+    monkeypatch.setattr(artifact_store.artifact_parser, "inspect_file", out_of_time)
+    data = b"; sample\n"
+    upload = "uploads/" + call(alice, "POST", "uploads", json=declaration(data)).json()["upload_id"]
+    assert call(alice, "PUT", upload + "/chunks", content=data, headers={"Upload-Offset": "0"}).status_code == 200
+    response = call(alice, "POST", upload + "/finalize")
+    assert response.status_code == 422 and response.json()["error"] == "inspection_too_large"
+    assert "too large for this Hub to check in time" in response.json()["message"]
+    assert db.execute("SELECT count(*) FROM production.artifact").fetchone() == (0,)
