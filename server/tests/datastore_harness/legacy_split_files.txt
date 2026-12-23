@@ -347,6 +347,7 @@ test_w01_t06_5.py
 test_w01_t06_5b.py
 test_w01_t06_6.py
 test_w01_t06_7.py
+test_w01_t06_8_usage.py
 test_w01_t07_2.py
 test_w01_t08_1_pg.py
 test_w01_t07_8.py
