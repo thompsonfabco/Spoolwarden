@@ -390,6 +390,12 @@ def create_excl(path: Path, mode: int = 0o600):
     return os.fdopen(fd, "wb")
 
 
+def sync_handle(fh) -> None:
+    """Flush and fsync the open file object `fh`, without opening its name again."""
+    fh.flush()
+    os.fsync(fh.fileno())
+
+
 def open_trunc(path: Path):
     """The existing regular file `path` emptied and opened for writing (the nightly's mktemp file)."""
     with _folder(path) as dfd:
@@ -895,14 +901,27 @@ def _clearing(path: Path) -> Iterator[None]:
         log.warning("what a dead backup run left was not removed: %s (%s)", path, type(exc).__name__)
 
 
+def _own_alone(folder: Path) -> bool:
+    """`folder` is this account's own and no other account may write in it."""
+    seen = folder_owner_mode(folder)
+    return seen is not None and seen[0] == os.geteuid() and not seen[2] & 0o022
+
+
 def _left(parent: Path, made: re.Pattern) -> list[str]:
-    """The files of `parent` whose whole name `made` matches; none where nothing can be locked."""
+    """The files of `parent` whose whole name `made` matches, by which what dead runs left is cleared. None where
+    nothing can be locked, and none, with one log line, where `parent` is not this account's alone: another account
+    could rename anything of this account's there to a name that is cleared."""
     try:
         import fcntl  # noqa: F401
     except ImportError:
         return []
     with _clearing(parent):
-        return [name for name, _st in list_regular(Path(parent)) if made.fullmatch(name)]
+        names = sorted(name for name, _st in list_regular(Path(parent)) if made.fullmatch(name))
+        if names and not _own_alone(Path(parent)):
+            log.warning("nothing is cleared in %s, which is not this account's alone; left there: %d, first %r",
+                        parent, len(names), names[:5])
+            return []
+        return names
     return []
 
 
@@ -948,7 +967,10 @@ def remove_dead_scratch(parent: Path, prefix: str) -> None:
             st = lstat(folder)
             if st is not None and (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()):
                 continue
-            _remove_reserved(Path(parent), os.read(fd, 1024).decode("utf-8", "replace"))
+            reserved = os.read(fd, 1024).decode("utf-8", "replace")
+            with open_trunc(lock):      # emptied first: killed from here on, no lock is left that names the `.part`
+                pass
+            _remove_reserved(Path(parent), reserved)
             _remove_scratch(folder, lock)
 
 
@@ -995,9 +1017,11 @@ def finish_dump(dump: Path, *, keep: bool = False) -> None:
     if held is None:
         return
     mark = Path(dump).with_name(f".{Path(dump).name}{_DUMP_MARK}")
-    with held, _clearing(mark):
+    with _clearing(mark), held:      # a close that fails too (full disk) never replaces the caller's error
         if not keep:
             unlink(mark)
+            if safe_fs.supported():      # a mark back after a power cut would take a kept dump with it
+                safe_fs.fsync_dir(mark.parent)
 
 
 def remove_dead_dumps(parent: Path) -> None:
@@ -1017,16 +1041,16 @@ def remove_dead_dumps(parent: Path) -> None:
 
 
 def _remove_dead_dump(parent: Path, dump: str, *, seal: bool) -> None:
-    """A dead run's dump: its temporary files go; a plain dump goes when it was to be sealed or its sealed copy is
-    whole (that one stays); a manifest without its dump goes."""
+    """A dead run's dump: its temporary files go; a manifest without its dump goes; a plain dump goes when it was to
+    be sealed: with a whole sealed copy that one stays, else both go. Without that mark an `.enc` is not the run's."""
     sealed = f"{dump}.enc"
     names = {name for name, _st in list_regular(parent)}
     temporary = re.compile(rf"\.{re.escape(dump)}(\.enc)?(\.manifest\.xml)?\..+")
     gone = [name for name in names if temporary.fullmatch(name) and not name.endswith(_DUMP_MARK)]
-    if sealed in names:
+    if seal:
         gone += [dump, f"{dump}.manifest.xml"]
-    elif seal:
-        gone += [dump, f"{dump}.manifest.xml", f"{sealed}.manifest.xml"]
+        if sealed not in names:
+            gone.append(f"{sealed}.manifest.xml")
     elif dump not in names:
         gone.append(f"{dump}.manifest.xml")
     for name in gone:

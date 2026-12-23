@@ -8,7 +8,7 @@ import time
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import BinaryIO, Callable, Iterable
 
 from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, moved_store, nofollow, safe_fs
 from ..inventory_database import verify_snapshot
@@ -663,19 +663,21 @@ def zip_name(prefix: str = PREFIX, now: float | None = None, *, encrypted: bool 
     return f"{prefix}-{host()}-{stamp}-v{__version__}{ext}"
 
 
-def _reserve(dest: Path, name: str, suffix: str) -> tuple[Path, Path]:
+def _reserve(dest: Path, name: str, suffix: str) -> tuple[Path, Path, BinaryIO]:
     """The first free final name in `dest` and its `.part` file, made empty here so that no other run takes the
-    name."""
+    name. The third
+    value is the descriptor that made it: what goes into it is written through that, never by opening the name again."""
     out, n = dest / name, 1
     while True:
         part = out.with_name(out.name + ".part")
         try:
-            bio.create_excl(part).close()
+            held = bio.create_excl(part)
         except FileExistsError:
             pass
         else:
             if not bio.exists(out):      # looked at with the name held: a run that just ended has written it
-                return out, part
+                return out, part, held
+            held.close()
             bio.unlink(part)
         n += 1
         out = dest / (name[:-len(suffix)] + f"-{n}{suffix}")
@@ -713,29 +715,32 @@ def create(
     bio.remove_dead_dumps(dest)
     try:
         with bio.owned_scratch_dir(dest, _SCRATCH) as scratch_dir:
-            out, part = _reserve(dest, name, suffix)
+            out, part, held = _reserve(dest, name, suffix)
             try:
-                bio.note_reserved(scratch_dir, part.name)
-                zip_target = scratch_dir / "plain.zip" if encrypted else part
-                fh = bio.create_excl(zip_target) if encrypted else bio.open_trunc(part)
-                with fh, ExitStack() as stack:
-                    w = _Writer(fh)
-                    w.with_database = database
-                    stack.callback(w.zf.close)
-                    _capture_inventory_and_state(w, scratch_dir, step, out)
-                    step("Writing the zip")
-                    w.finish(
-                        kit=__version__,
-                        created=time.time() if now is None else now,
-                        mods=mods,
-                        units=_units(mods),
-                        source="made",
-                    )
-                if encrypted:
-                    assert pwd is not None
-                    bio.encrypt_file(zip_target, part, pwd)
-                else:
-                    bio.sync_file(part)      # the zip is on the disk before its name says it is a finished backup
+                with held:      # closed before the `except` below takes the name away
+                    bio.note_reserved(scratch_dir, part.name)
+                    zip_target = scratch_dir / "plain.zip" if encrypted else part
+                    if encrypted:
+                        held.close()      # encrypt_file puts its own file under this name
+                    with bio.create_excl(zip_target) if encrypted else held as fh:
+                        with ExitStack() as stack:
+                            w = _Writer(fh)
+                            w.with_database = database
+                            stack.callback(w.zf.close)
+                            _capture_inventory_and_state(w, scratch_dir, step, out)
+                            step("Writing the zip")
+                            w.finish(
+                                kit=__version__,
+                                created=time.time() if now is None else now,
+                                mods=mods,
+                                units=_units(mods),
+                                source="made",
+                            )
+                        if not encrypted:
+                            bio.sync_handle(fh)      # on the disk before its name says it is a finished backup
+                    if encrypted:
+                        assert pwd is not None
+                        bio.encrypt_file(zip_target, part, pwd)
                 bio.replace(part, out)
             except BaseException:
                 bio.unlink(part)
