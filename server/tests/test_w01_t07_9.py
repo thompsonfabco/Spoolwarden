@@ -1503,6 +1503,7 @@ def _turn_on(env, monkeypatch) -> None:
 def _damage_settings(monkeypatch) -> None:
     monkeypatch.setattr(config, "load", _raiser(ValueError("damaged")))
     monkeypatch.setattr(config, "load_bootstrap", _raiser(ValueError("damaged")))
+    monkeypatch.setattr("spoolwarden.events.sink._USE_PG_LAST", [])    # as in a new process
 
 
 @pytest.mark.parametrize("enterprise_on", [False, True])
