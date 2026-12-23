@@ -856,7 +856,7 @@ While the web app is open, a new alert also shows as a short message. The page a
 while it is hidden, so an alert that came meanwhile shows when you open it again.
 
 With the app closed, the phone gets a notification only through **Web Push**. It is off by default and works only at the `web`
-Feature's address, not at the Hub's own address. It needs `"web": {"push": true}`, `pip install 'spoolwarden[push]'` and a
+Feature's address, not at the Hub's own address. It needs `sudo spoolwarden config set web.push on`, `pip install 'spoolwarden[push]'` and a
 way out to the browsers' push services for the web service (the steps are under
 [Claude connector and web app](#claude-connector-and-phone-web-app)). Then, in the web app's **Settings**, **Alerts on this
 phone**, switch on **Notify this phone** and allow notifications. On an iPhone this works only from the Home Screen:
@@ -1658,10 +1658,10 @@ What this does not cover:
 ### More tag readers
 
 Besides the Weigh Station, the Hub can read tags from other tag readers that report the last tag they saw, for
-example a Tag Reader on a printer. List them in `/etc/filament-kit/config.json`:
+example a Tag Reader on a printer. List them with:
 
 ```
-"tag_sources": [{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]
+sudo spoolwarden config set tag_sources '[{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]'
 ```
 
 Use `https://`: the readers serve HTTPS, and `sudo spoolwarden status` shows a failure for an `http://` address that is
