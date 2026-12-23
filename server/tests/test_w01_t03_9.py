@@ -219,13 +219,16 @@ def test_bambu_usage(source):
                   "used_before": 4.0, "entry": planned}]}), encoding="utf-8")
 
     result = _run("I22", source)
-    rows = {row.key[1]: row.values for row in result.rows}
-    assert sorted(rows) == [BOOKED, TAKEN_IN, PLANNED, PENDING]
+    rows = {row.key[1]: row.values for row in result.rows if row.table == "inventory.usage_entry"}
+    assert sorted(rows) == [BOOKED, TAKEN_IN, PENDING]      # PLANNED is open: no ledger row until it ends
     assert (rows[BOOKED]["state"], rows[BOOKED]["month"], rows[BOOKED]["event_published"]) == (
         "confirmed", "2026-03", True)
     assert rows[BOOKED]["undone_at"] == datetime(2026, 3, 5, 10, tzinfo=timezone.utc)
     assert rows[TAKEN_IN]["state"] == "uncertain"
-    assert (rows[PLANNED]["state"], rows[PLANNED]["attempt"], rows[PLANNED]["used_before"]) == ("sending", 1, 4.0)
+    (plan,) = [json.loads(row.values["body"]) for row in result.rows if row.table == "ops.hub_usage_state"]
+    (open_row,) = plan["rows"]      # on its way at the conversion: it waits for the owner under the same id and attempt
+    assert (open_row["id"], open_row["state"], open_row["attempt"], open_row["used_before"]) == (
+        PLANNED, "uncertain", 1, 4.0)
     assert rows[PENDING]["state"] == "noted"
     assert [(r.code, r.place) for r in result.refused] == [("I23", f"printers/{SERIAL}/usage.jsonl line 4")]
 

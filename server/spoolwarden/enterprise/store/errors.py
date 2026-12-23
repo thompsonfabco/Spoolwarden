@@ -1,6 +1,11 @@
 """Storage layer exceptions and PostgreSQL error translation."""
 from __future__ import annotations
 
+from contextvars import ContextVar
+
+# The commits without an answer of the request under way (api/commit_unknown.py sets the list), else None.
+unconfirmed_commits: ContextVar[list | None] = ContextVar("sw_unconfirmed_commits", default=None)
+
 
 class StoreError(RuntimeError):
     """Base exception for all Enterprise PostgreSQL storage errors."""
@@ -16,6 +21,13 @@ class StoreUnavailable(StoreError):
 
 class Unreachable(StoreUnavailable, OSError):
     """A moved store's database does not answer. Also an OSError, so a caller treats it as a file it cannot read."""
+
+
+class CommitUnknown(StoreUnavailable):
+    """A commit got no answer: the change may have been stored. It is never run again."""
+
+    def __init__(self, message: str = "no answer to a commit: the change may have been stored") -> None:
+        super().__init__(message, reason="commit_unknown")
 
 
 class StoreBusy(StoreUnavailable):
@@ -197,6 +209,7 @@ def translate_db_error(exc: BaseException) -> StoreError | None:
 __all__ = [
     "StoreError",
     "StoreUnavailable",
+    "CommitUnknown",
     "StoreBusy",
     "RestorePendingError",
     "SchemaIncompatibleError",
