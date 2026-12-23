@@ -247,8 +247,7 @@ def test_checks_names_a_window_the_timer_refuses(monkeypatch):
 
 def test_draining_is_left_to_its_command(capsys):
     err = _refused(capsys, "print_management.draining", "on")
-    assert "sudo spoolwarden print-management drain\n" in err
-    assert "sudo spoolwarden print-management end-drain" in err
+    assert "sudo spoolwarden print-management drain sudo spoolwarden print-management end-drain" in err   # each on its own line, unwrapped here
     capsys.readouterr()
     assert cmd_config.cmd_config_get("print_management.draining") == 0
 
