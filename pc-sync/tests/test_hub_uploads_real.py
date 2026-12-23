@@ -709,6 +709,13 @@ def socket_world(world, tmp_path):
         thread.join(30)
 
 
+def _nbsp_file(world) -> str:
+    """A file with a no-break space in its name (the Hub refuses the name), its content one the Hub accepts."""
+    digest = world.file("part.gcode")
+    (world.folder / "part.gcode").rename(world.folder / "cube\u00a0v2.gcode")
+    return digest
+
+
 def _declared(world) -> list[str]:
     """The file name of every upload PC Sync asked the Hub to begin."""
     return [json.loads(body)["filename"] for method, path, body in world.front.seen if (method, path) == CREATE]
@@ -754,7 +761,7 @@ def test_the_asking_file_refused_for_itself_is_named(socket_world, answer):
 
 def test_a_renamed_file_is_sent_after_its_name_was_refused(socket_world):
     world = socket_world
-    world.file("cube\u00a0v2.gcode")
+    _nbsp_file(world)
     world.then.append((3600.0 * 4, lambda: (world.folder / "cube\u00a0v2.gcode").rename(world.folder / "cube v2.gcode")))
     world.watch(40)
     assert world.queued() == ["cube v2.gcode"] and len(world.said) == 1, world.said
@@ -763,7 +770,7 @@ def test_a_renamed_file_is_sent_after_its_name_was_refused(socket_world):
 
 def test_a_plainly_named_twin_is_sent_beside_a_refused_name(socket_world):
     world = socket_world
-    digest = world.file("cube\u00a0v2.gcode")
+    digest = _nbsp_file(world)
     shutil.copy(world.folder / "cube\u00a0v2.gcode", world.folder / "zz-plain.gcode")
     world.watch(40)
     assert world.queued() == ["zz-plain.gcode"] and world.copies(digest) == 1
