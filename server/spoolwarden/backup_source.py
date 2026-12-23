@@ -43,11 +43,11 @@ def sweep():
             continue
         for name in names:
             try:
-                fd = os.open(os.path.join(place, name), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                fd = os.open(os.path.join(place, name), os.O_RDONLY + os.O_DIRECTORY + os.O_NOFOLLOW)
             except OSError:
                 continue
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held by the child that made it, while it lives
+                fcntl.flock(fd, fcntl.LOCK_EX + fcntl.LOCK_NB)  # held by the child that made it, while it lives
                 shutil.rmtree(os.path.join(place, name), ignore_errors=True)
             except BlockingIOError:
                 pass
@@ -71,7 +71,7 @@ def folder(need):  # this copy and root's exist at the same time, on one disk or
     while True:
         own = tempfile.mkdtemp(prefix=mark, dir=place)
         try:
-            fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY)
+            fd = os.open(own, os.O_RDONLY + os.O_DIRECTORY)
         except FileNotFoundError:
             continue  # another child's sweep took it before it was locked
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -120,7 +120,7 @@ try:
         own = folder(sum(found[end].st_size for end in ends) + (found["-wal"].st_size if "-wal" in ends else 0))
         copy = os.path.join(own, "copy.db")
         for end in ends:
-            fd = os.open(path + end, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(path + end, os.O_RDONLY + os.O_NOFOLLOW)
             with open(fd, "rb") as source, open(copy + end, "xb") as dest:
                 if not end and (os.fstat(fd).st_dev, os.fstat(fd).st_ino) != seen:
                     raise SystemExit(changed)

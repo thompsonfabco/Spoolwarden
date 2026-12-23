@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import tracemalloc
 from types import SimpleNamespace
 import zipfile
@@ -688,6 +689,9 @@ def test_ctrl_c_while_the_child_really_copies_leaves_nothing(box):
     cut = 0  # tries in which Ctrl-C came before the copy was made
     for moment in range(1, 25):
         cut += _interrupted(box, path, moment * 0.04)
+        end = time.monotonic() + 10     # a child stopped at its first step clears its folder just after
+        while _leftovers(box) and time.monotonic() < end:
+            time.sleep(0.05)
         assert not _leftovers(box), moment
         (box / "scratch" / "copy.db").unlink(missing_ok=True)
     assert cut > 3
