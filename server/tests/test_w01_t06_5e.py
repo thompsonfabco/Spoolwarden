@@ -13,7 +13,7 @@ from contextlib import closing
 
 import pytest
 
-from spoolwarden import datastore_mode as dm, inventory_meta
+from spoolwarden import datastore_mode as dm, hostlayout, inventory_meta
 from spoolwarden.enterprise.store import conversion_freeze, damaged_discard as dd, import_registry
 from spoolwarden.enterprise.store import conversion_preflight as cp, damaged_records
 from spoolwarden.import_adapters import core
@@ -26,6 +26,20 @@ GOOD = {"unit": "spools", "target": 2, "revision": 1}                   # a soun
 RECALLS = {"version": 1, "revision": 1, "rules": []}                     # a sound recall document
 PRINTER = "EXAMPLE0001"                                                  # a made-up printer serial
 OTHER = "EXAMPLE0002"                                                    # a second made-up printer serial
+AS_ROOT = os.name != "nt" and os.geteuid() == 0                          # then the stores are the service account's
+SERVICE = 65534                                                          # that account's uid: nobody
+
+
+def _give(*paths) -> None:
+    """As root: `paths` and all below them belong to the service account, which can also pass through to them."""
+    if not AS_ROOT:
+        return
+    for top in paths:
+        for path in (top, *top.rglob("*")):
+            os.chown(path, SERVICE, SERVICE)
+        for folder in top.parents:
+            if folder.stat().st_uid == 0 and not folder.stat().st_mode & 0o001:
+                folder.chmod(folder.stat().st_mode | 0o011)
 WRITE_NOW = ("import sqlite3, sys\n"
              "sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None).execute('BEGIN IMMEDIATE')\n")  # a writer
 CUT = ("import os, sqlite3, sys\n"
@@ -48,18 +62,24 @@ def source(tmp_path, monkeypatch) -> core.Source:
     (tmp_path / "inventory").mkdir()
     monkeypatch.setattr(dd, "KEEP", tmp_path / "kept")
     monkeypatch.setattr(conversion_freeze, "_is_active", lambda unit: False)     # the Hub is stopped
+    if AS_ROOT:
+        monkeypatch.setattr(hostlayout, "HUB_USER", "nobody")
+        monkeypatch.setattr(hostlayout, "INVENTORY_USER", "nobody")
+        _give(tmp_path / "state", tmp_path / "inventory")
     return core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory")
 
 
 def _json(path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data), encoding="utf-8")
+    _give(path.parent)
 
 
 def _preferences(source, *rows: tuple) -> None:
     with closing(sqlite3.connect(source.state / "inventory-preferences.sqlite3")) as db, db:
         db.execute("CREATE TABLE preferences (scope TEXT, authority TEXT, data TEXT, PRIMARY KEY(scope,authority))")
         db.executemany("INSERT INTO preferences VALUES (?, ?, ?)", rows)
+    _give(source.state)
 
 
 def _meta(source, *rows: tuple[str, tuple]) -> None:
@@ -72,11 +92,13 @@ def _meta(source, *rows: tuple[str, tuple]) -> None:
         for statement, values in rows:
             db.execute(statement, values)
         db.execute(f"PRAGMA user_version={inventory_meta.USER_VERSION}")
+    _give(source.inventory)
 
 
 def _slot_map(source, folder: str, data: dict) -> None:
     (source.state / "printers" / folder).mkdir(parents=True, exist_ok=True)
     statexml.write(source.state / "printers" / folder / "slotmap.json", data, mode=0o600)
+    _give(source.state)
 
 
 def _rows(source, code: str) -> list[core.Row]:
@@ -230,6 +252,7 @@ def test_a_stop_between_the_copy_and_the_removal_changes_nothing_and_a_second_ru
 def test_a_file_that_cannot_be_read_as_a_whole_is_not_touched(source):
     path = source.state / "shopping-list.json"
     path.write_text("not json", encoding="utf-8")
+    _give(source.state)
     plan, = dd.survey(source)
     assert not plan.records and plan.blocked and "restore" in plan.advice
     with pytest.raises(dd.Refused):
@@ -261,6 +284,7 @@ def test_a_link_among_the_printer_folders_is_named_as_a_link(source, tmp_path):
     """Review point 11: the link is what has to go, not a slotmap.xml."""
     (tmp_path / "elsewhere").mkdir()
     (source.state / "printers").mkdir()
+    _give(source.state)
     (source.state / "printers" / PRINTER).symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     found, = cp.read_sources(source, ADAPTERS)[1]
     assert "link" in found.message and "slotmap.xml" not in found.message + found.action

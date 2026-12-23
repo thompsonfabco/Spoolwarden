@@ -568,12 +568,11 @@ def _sqlite_rows(path: Path, table: str, query: str) -> list[tuple]:
     since such a read would not see it."""
     if core.read_bytes(path) is None:
         return []
-    for suffix in ("-journal", "-wal"):
-        side = path.with_name(path.name + suffix)
-        if side.exists() and side.stat().st_size:
-            raise core.Unreadable("an unfinished write beside the database")
+    if core.journal_beside(path, ("-journal", "-wal")):
+        raise core.Unreadable("an unfinished write beside the database")
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        with core.database_file(path) as file, closing(
+                sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                 return []
             return db.execute(query).fetchall()
