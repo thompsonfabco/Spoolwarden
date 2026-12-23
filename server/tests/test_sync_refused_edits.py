@@ -274,6 +274,19 @@ def test_older_hub(start):
             hub.build()
     assert pc.asked == asked + 2 and pc.read(other)[KEY] == VALUE
 
+    hub = start.hub(False)                              # the Hub is updated: it takes the report, then knows the edits
+    pc.connect(hub)
+    pc.run()
+    assert not pc.held()
+    hub("printers", 15, LABEL)
+    stamp = hub.build()
+    assert hub("preset", stamp, EDITED)[KEY] == VALUE and hub("preset", stamp, other)[KEY] == VALUE
+    assert hub("preset", stamp, DELETED) is None
+    assert pc.run() == "installed"
+    state = sync_io.load_state(pc.dirs)
+    assert not installer.read_record(pc.dirs)["edits"] and "unknown_installs" not in state and not pc.held()
+    assert pc.read(EDITED)[KEY] == VALUE and pc.read(other)[KEY] == VALUE and pc.read(DELETED) is None
+
 
 def test_a_build_that_never_comes_is_asked_for_once(start):
     hub, pc = start(True, False, 1)
@@ -290,7 +303,7 @@ def _bambu_parent(hub, pc) -> None:
 
 
 @LONG_NAMES
-@pytest.mark.parametrize("both", [True], ids=["both"])   # an Orca-only report needs a Hub with records per slicer
+@pytest.mark.parametrize("both", [False, True], ids=["orca", "both"])
 def test_large_library(start, both):
     hub, pc = start(False, both, FULL, LONG)
     if both:
