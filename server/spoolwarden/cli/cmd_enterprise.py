@@ -543,8 +543,7 @@ def _stop_started_cluster(started: bool, info) -> None:
             _clear_remove_journal()
 
 
-def _remove_enterprise_prepare_cluster(db_xml: Path, state: datastore_mode.ModeState,
-                                       raw_xml: bytes) -> tuple[object | None, bool] | int:
+def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, bool] | int:
     """Ensure a stopped local Enterprise cluster is running and check for a cutover row."""
     from ..enterprise.store import cluster
 
@@ -559,7 +558,7 @@ def _remove_enterprise_prepare_cluster(db_xml: Path, state: datastore_mode.ModeS
                 info = cluster.cluster_info()
                 if info is not None and not info.running:
                     try:    # before the start: a stop from here on is seen, and the cluster stopped, at the next start
-                        _write_remove_journal(_cluster_start_journal(state, db_xml, raw_xml, info.major))
+                        _write_remove_journal(_cluster_start_journal(db_xml, info.major))
                     except OSError as exc:
                         return _remove_enterprise_refusal(
                             "journal_write_failed",
@@ -593,11 +592,12 @@ def _remove_enterprise_prepare_cluster(db_xml: Path, state: datastore_mode.ModeS
     )
 
 
-def _cluster_start_journal(state: datastore_mode.ModeState, db_xml: Path, raw_xml: bytes,
-                           major: int) -> dict[str, str]:
+def _cluster_start_journal(db_xml: Path, major: int) -> dict[str, str]:
     """The journal as it is before this command starts a stopped cluster."""
     import hashlib
 
+    state = datastore_mode.read_mode()
+    raw_xml = bio.read_bytes(db_xml, _REMOVE_MAX_CONFIG_BYTES + 1)
     return {"stage": enterprise_removal.CLUSTER_STAGE, "prior_mode": state.mode,
             "prior_generation": str(state.record.generation if state.record is not None else 0),
             "source_db_xml": str(db_xml), "db_xml_sha256": hashlib.sha256(raw_xml).hexdigest(),
@@ -667,7 +667,7 @@ def _remove_enterprise_locked(args) -> int:
     password = _remove_password()
     if isinstance(password, int):
         return password
-    cluster_state = _remove_enterprise_prepare_cluster(db_xml, state, raw_xml)
+    cluster_state = _remove_enterprise_prepare_cluster(db_xml)
     if isinstance(cluster_state, int):
         return cluster_state
     info, started_cluster = cluster_state

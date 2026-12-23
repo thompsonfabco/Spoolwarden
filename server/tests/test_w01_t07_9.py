@@ -14,7 +14,7 @@ import pytest
 
 pytestmark = pytest.mark.datastore_record  # tests patch datastore_mode.record_path
 
-from spoolwarden import backup, backup_crypt, cli, config, datastore_mode, enterprise_removal, events, modules, output
+from spoolwarden import audit_read, backup, backup_crypt, cli, config, datastore_mode, enterprise_removal, events, modules, output
 from spoolwarden.cli import cmd_enterprise, enterprise_ops, help_text
 from spoolwarden.enterprise.store import cluster, conversion_recovery
 
@@ -831,6 +831,7 @@ def _apply_reaching(env, monkeypatch) -> list[tuple[str, bool, bool]]:
         raise modules.ModuleError("stop here")
 
     monkeypatch.setattr(cli.context, "_plan_after_migration", plan)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
     return seen
 
 
@@ -839,7 +840,7 @@ def _service_events(env) -> list[tuple]:
 
 
 def _removed_events() -> list[dict]:
-    return events.store().read(0, 1000, ["enterprise.removed"])["events"]
+    return events.store().read(0, 1000, ["enterprise.removed"], audit=audit_read.token("cli"))["events"]
 
 
 @pytest.mark.parametrize("journal_left", [True, False])
@@ -1086,7 +1087,9 @@ def test_a_journal_for_another_record_or_path_is_only_reported(tmp_path, monkeyp
         env.rec_path.write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT,
                                                                              generation=7)))
     elif changed == "source_path":
-        data["source_db_xml"] = str(tmp_path / "other.xml")
+        other = tmp_path / "other.xml"
+        other.write_bytes(env.db_xml.read_bytes())
+        data["source_db_xml"] = str(other)
         enterprise_removal.write(journal, data)
     else:
         data["dest_db_xml"] = str(tmp_path / Path(data["dest_db_xml"]).name)
@@ -1133,3 +1136,35 @@ def test_the_start_leaves_a_running_removal_alone(tmp_path, monkeypatch, capsys)
 
     assert "holds the transition lock" in line
     assert cmd_enterprise._remove_journal_path().exists() and not env.db_xml.exists()
+
+
+def test_enterprise_on_again_before_home_was_written_gets_its_file_back(tmp_path, monkeypatch, capsys):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    original = env.db_xml.read_bytes()
+    audits = _ready(env, monkeypatch)
+    _stop_at("moved", env, monkeypatch)
+    env.cfg["modules"]["enterprise"] = True
+    env.events.clear()
+
+    datastore_mode.check_start()
+
+    assert env.db_xml.read_bytes() == original and audits == [] and _service_events(env) == []
+    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.LEGACY_SPLIT
+
+
+def test_a_stored_event_means_complete_even_when_the_backup_is_gone(tmp_path, monkeypatch, capsys):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    monkeypatch.setattr(cmd_enterprise, "_enterprise_audit", REAL_CMD_AUDIT)
+    with monkeypatch.context() as m:
+        m.setattr(cli.context, "_is_root", lambda: True)
+        m.setattr(enterprise_removal, "clear", _raiser(_PowerCut()))
+        m.setattr(cmd_enterprise, "_remove_abort", lambda _found: None)
+        with pytest.raises(_PowerCut):
+            cli.main(_ARGV)
+    Path(enterprise_removal.read(cmd_enterprise._remove_journal_path())["backup_path"]).unlink()
+
+    datastore_mode.check_start()
+
+    assert not env.db_xml.exists() and not cmd_enterprise._remove_journal_path().exists()
+    assert len(_removed_events()) == 1

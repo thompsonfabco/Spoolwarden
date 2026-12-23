@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from typing import Callable, Iterable
 
-from . import backup, backup_io as bio, config, datastore_mode, event_sink, modules, output, safe_fs
+from . import audit_read, backup, backup_io as bio, config, datastore_mode, events, modules, output, safe_fs
 
 BACKUP_NAME_PREFIX = "database-removed-"    # prefix of the moved database.xml inside backups_dir
 MAX_CONFIG_BYTES = 64 * 1024                # upper bound when reading database.xml
@@ -356,20 +356,27 @@ def _backup_matches(path: Path, sha256: str) -> bool:
 def _audited(moved_name: str) -> bool:
     """Whether the event of the removal that moved database.xml to `moved_name` is stored already."""
     try:
-        return event_sink._is_stored(event_sink.StoreSink().store, EVENT_KIND, "moved_database_xml", moved_name, None)
+        store, cursor = events.store(), 0
+        while True:     # a security event: read as the command line (root) reads it
+            page = store.read(cursor, 1000, [EVENT_KIND], audit=audit_read.token("cli"))
+            if any((e.get("data") or {}).get("moved_database_xml") == moved_name for e in page["events"]):
+                return True
+            if page["next"] <= cursor:
+                return False
+            cursor = page["next"]
     except Exception as exc:  # noqa: BLE001 - unknown; the event is then written rather than left out
         datastore_mode.log.warning("datastore check-start: the removal's event was not looked up: %s", exc)
         return False
 
 
 def _audit_removed(backup_name: str, moved_name: str) -> str:
-    """Write the removal's event unless it is stored; returns why it could not be written ("" when it could)."""
+    """Write the removal's event; returns why it could not be written ("" when it could). The caller has seen that it
+    is not stored yet."""
     from .cli.enterprise_ops import _enterprise_audit
 
     try:
-        if not _audited(moved_name):
-            _enterprise_audit(EVENT_KIND,
-                              {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME})
+        _enterprise_audit(EVENT_KIND,
+                          {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME})
     except Exception as exc:  # noqa: BLE001 - reported; the journal stays and the next look writes it
         datastore_mode.log.error("datastore check-start: the removal was not audited: %s", exc)
         return f"{type(exc).__name__}: {exc}"
