@@ -1076,22 +1076,24 @@ def cmd_submit(
             rec = submit_queue.process_item(sdirs, sc, rec.queue_id)
             _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
             return 0 if rec.status in ("submitted", "pending", "uploaded") else 1
-        fin = sc.upload_file(path, project=project)
-        artifact_id = str(fin.get("artifact_id") or "")
-        ctx = sc.create_admission_context(artifact_id, project_id=project, pool_id=pool, printer_id=printer)
-        res = sc.submit_job(
-            artifact_id=artifact_id,
-            admission_context_id=str(ctx.get("admission_context_id") or ctx.get("context_id") or ""),
-            admission_epoch=str(ctx.get("admission_epoch") or ctx.get("epoch") or ""),
-            idempotency_key=str(ctx.get("idempotency_key") or ""),
-            project_id=project,
-            pool_id=pool,
-            printer_id=printer,
-        )
+        sha256, _size = submit_store.sha256_file(path)
+        with submit_store.content_lock(sdirs, sc.account_key(), sha256, project):
+            fin = sc.upload_file(path, sha256=sha256, project=project)
+            artifact_id = str(fin.get("artifact_id") or "")
+            ctx = sc.create_admission_context(artifact_id, project_id=project, pool_id=pool, printer_id=printer)
+            res = sc.submit_job(
+                artifact_id=artifact_id,
+                admission_context_id=str(ctx.get("admission_context_id") or ctx.get("context_id") or ""),
+                admission_epoch=str(ctx.get("admission_epoch") or ctx.get("epoch") or ""),
+                idempotency_key=str(ctx.get("idempotency_key") or ""),
+                project_id=project,
+                pool_id=pool,
+                printer_id=printer,
+            )
         _out(f"Submitted job {client.hub_text(res.get('job_id', ''))} ({client.hub_text(res.get('outcome', 'ok'))}).")
         return 0
     except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
-            client.Offline, client.CertChanged, submit_store.QueueTrouble) as exc:
+            client.Offline, client.CertChanged, submit_store.QueueTrouble, submit_store.AlreadySending) as exc:
         _out(f"Submit failed: {exc}")
         return 1
 
@@ -1149,11 +1151,34 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
                 max_ticks=1 if args.once else None,
                 say=_out,
             )
+        except submit_queue.WatchNotStarted as exc:
+            _out(str(exc))
+            return 1
+        except KeyboardInterrupt:  # how a watch is ended
+            _out("Watch stopped.")
+            return 0
         except (client.ApiError, client.CertChanged) as exc:  # stops every file
             _out(f"Watch stopped: {exc}")
             return 1
         return 0
     return 1
+
+
+def _plainly(command: str, run) -> int:
+    """Run a submit command so that it ends in a line, never a traceback or a class name."""
+    from sw_sync import submit_store
+
+    try:
+        return run()
+    except KeyboardInterrupt:
+        _out("Stopped.")
+        return 130
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the owner gets one line
+        said = (OSError, ValueError, client.ApiError, client.Offline, client.CertChanged, submit_store.AlreadySending,
+                submit_store.QuotaExceeded)
+        why = client.hub_text(store.plain_text(exc)) if isinstance(exc, said) else "something unexpected went wrong"
+        _out(f"{command} failed: {why}")
+        return 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1391,13 +1416,15 @@ def _dispatch(args: argparse.Namespace, dirs: store.AppDirs, appdata: Path | Non
     if args.cmd == "apply-updates":
         return cmd_apply_updates(dirs, args.folder, None if args.all else args.name, args.dry_run)
     if args.cmd == "submit-enroll":
-        return cmd_submit_enroll(dirs, address=args.address, ca_cert=args.ca_cert, fp=args.fp,
-                                 tls_mode=args.tls_mode, token_stdin=args.token_stdin)
+        return _plainly(args.cmd, lambda: cmd_submit_enroll(
+            dirs, address=args.address, ca_cert=args.ca_cert, fp=args.fp, tls_mode=args.tls_mode,
+            token_stdin=args.token_stdin))
     if args.cmd == "submit":
-        return cmd_submit(dirs, file_path=args.file, project=args.project, pool=args.pool,
-                          printer=args.printer, queue_offline=args.queue)
+        return _plainly(args.cmd, lambda: cmd_submit(
+            dirs, file_path=args.file, project=args.project, pool=args.pool, printer=args.printer,
+            queue_offline=args.queue))
     if args.cmd == "submit-queue":
-        return cmd_submit_queue(dirs, args)
+        return _plainly(args.cmd, lambda: cmd_submit_queue(dirs, args))
     if args.cmd == "config":
         from sw_sync import config_gui
         gui_argv = []

@@ -66,6 +66,15 @@ class _UploadGone(Exception):
     """A remembered upload that the Hub no longer takes."""
 
 
+def _stamp(path: Path) -> tuple[int, int] | None:
+    """Size and write time of a file, or None when it cannot be asked."""
+    try:
+        st = win_long_path(path).stat()
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
 class _TlsConnection(http.client.HTTPSConnection):
     """HTTPSConnection enforcing strict CA verification and/or leaf fingerprint pinning before any send."""
 
@@ -191,7 +200,7 @@ class SubmitClient:
                 conn.close()
                 continue
             except (OSError, ssl.SSLError) as exc:
-                offline.append(f"{addr}: {exc}")
+                offline.append(f"{addr}: {client._broken(exc, False)}")
                 conn.close()
                 continue
 
@@ -211,7 +220,7 @@ class SubmitClient:
                 data = resp.read()
                 status = resp.status
             except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
-                raise client.Offline(f"{addr}:{self.port}: {type(exc).__name__}: {client.hub_text(exc)}") from None
+                raise client.Offline(f"{addr}:{self.port}: {client._broken(exc, True)}") from None
             finally:
                 conn.close()
 
@@ -385,6 +394,7 @@ class SubmitClient:
         """Send what the Hub does not have yet and finalize. _UploadGone: a taken-up upload cannot be used any more."""
         upload_id, offset = entry["upload_id"], entry["offset"]
         skip = resumed  # the reply to the last chunk may be what was lost: the Hub then holds one chunk more
+        before = _stamp(file_path)
         try:
             with open(win_long_path(file_path), "rb") as fh:
                 fh.seek(offset)
@@ -405,6 +415,9 @@ class SubmitClient:
             refused = exc.status in (400, 413, 422)
             if remember is not None and (lost or unusable or refused):
                 self.discard_upload(remember, entry)
+            elif remember is not None and (before is None or before[0] != size or _stamp(file_path) != before):
+                with contextlib.suppress(client.Offline, client.ApiError, client.CertChanged):
+                    self.discard_upload(remember, entry)  # written over during its upload: no file asks for it
             if resumed and (lost or unusable):
                 raise _UploadGone from None
             raise

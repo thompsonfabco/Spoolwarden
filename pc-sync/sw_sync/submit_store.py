@@ -30,6 +30,7 @@ DEFAULT_QUEUE_MAX_BYTES = 512 * 1024 * 1024  # default 512 MiB staging quota for
 JOURNAL_LOCK = "journal.lock"  # file in submit-queue/ whose lock serialises every journal change across processes
 JOURNAL_LOCK_WAIT = 60.0  # seconds a queue command waits for another one's journal change before it gives up
 UPLOADS_FILE = "uploads.json"  # in submit-queue/: the uploads at the Hub of contents that are not queued yet
+ALREADY_SENDING = "this file is already being sent by another PC Sync command"  # said by the second one
 
 IMMUTABLE_IDENTITY_FIELDS = (
     "artifact_sha256",
@@ -65,6 +66,10 @@ class JournalBusy(QueueTrouble):
 
 class WatchRunning(Exception):
     """Another watch holds this folder for this pairing."""
+
+
+class AlreadySending(Exception):
+    """Another process is sending this content."""
 
 
 class ImmutableRecordError(ValueError):
@@ -242,19 +247,32 @@ def save_submit_config(dirs: SubmitDirs, cfg: dict) -> None:
 
 def load_submit_config(dirs: SubmitDirs) -> dict:
     """Load companion submit connection configuration, or {} when absent."""
-    try:
-        raw = store.win_long_path(dirs.config).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("submit_config.json must be a JSON object")
-    return data
+    with _trouble(dirs.config):
+        try:
+            raw = store.win_long_path(dirs.config).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("submit_config.json must be a JSON object")
+        return data
 
 
 def wall() -> float:
     """The time of day, for the ages of remembered uploads."""
     return time.time()
+
+
+def _advice(path: Path, damaged: bool) -> str:
+    """What the owner does about a queue file in trouble."""
+    if not damaged:
+        return "Close the program that holds it, let this user read and write it, or move away what is in its place."
+    if path.name == UPLOADS_FILE:
+        return "Delete it; an unfinished upload at the Hub expires by itself."
+    if path.name == "submit_config.json":
+        return "Run 'spoolwarden-sync submit-enroll' again."
+    return ("Move it away. The jobs it listed are then forgotten on this PC: see on the Hub what was ordered before "
+            "you queue a file again.")
 
 
 @contextlib.contextmanager
@@ -265,33 +283,47 @@ def _trouble(path: Path):
     except QueueTrouble:
         raise
     except (OSError, ValueError, TypeError, RecursionError) as exc:
-        why = getattr(exc, "strerror", None) or exc  # without a temporary file's name: the same trouble reads the same
-        raise QueueTrouble(f"{path}: {type(exc).__name__}: {why}") from None
+        damaged = not isinstance(exc, OSError)
+        # without a temporary file's name: the same trouble reads the same
+        why = "it is damaged" if damaged else exc.strerror or "it cannot be used"
+        raise QueueTrouble(f"{path}: {why}. {_advice(path, damaged)}") from None
+
+
+def _still_there(f, path: Path) -> bool:
+    """True when the open lock file is still the one at `path` (its last holder may have removed it)."""
+    try:
+        return os.fstat(f.fileno()).st_ino == os.stat(store.win_long_path(path)).st_ino
+    except FileNotFoundError:
+        return False
 
 
 @contextlib.contextmanager
 def _file_lock(path: Path, wait: float, busy: Exception):
     """Hold the lock on `path`; raises `busy` when another holder keeps it longer than `wait` seconds."""
-    with _trouble(path):
-        f = open(store.win_long_path(path), "a+b")
+    deadline = time.monotonic() + wait
+    if sys.platform == "win32":
+        import msvcrt
+    else:
+        import fcntl
+    while True:
+        with _trouble(path):
+            f = open(store.win_long_path(path), "a+b")
+        try:
+            if sys.platform == "win32":
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            if time.monotonic() >= deadline:
+                raise busy from None
+            time.sleep(0.02)
+            continue
+        if sys.platform == "win32" or _still_there(f, path):
+            break
+        f.close()
     try:
-        deadline = time.monotonic() + wait
-        if sys.platform == "win32":
-            import msvcrt
-        else:
-            import fcntl
-        while True:
-            try:
-                if sys.platform == "win32":
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise busy from None
-                time.sleep(0.02)
         try:
             yield
         finally:
@@ -313,7 +345,8 @@ def _journal_lock(dirs: SubmitDirs):
     with _trouble(dirs.queue_dir):
         dirs.ensure()
     with _file_lock(dirs.queue_dir / JOURNAL_LOCK, JOURNAL_LOCK_WAIT,
-                    JournalBusy("another submit-queue command is still changing the queue")):
+                    JournalBusy(f"{dirs.queue_dir / JOURNAL_LOCK}: another submit-queue command is still "
+                            "changing the queue; try again when it has ended.")):
         yield
 
 
@@ -326,6 +359,25 @@ def watch_lock(dirs: SubmitDirs, folder: Path, account: str):
         dirs.ensure()
     with _file_lock(dirs.queue_dir / f"watch-{name}.lock", 0.0, WatchRunning()):
         yield
+
+
+@contextlib.contextmanager
+def content_lock(dirs: SubmitDirs, account: str, sha256: str, project: str):
+    """One process at a time sends one content of one pairing and project: AlreadySending while another one does."""
+    name = hashlib.sha256(f"{account}\n{sha256}\n{project}".encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    path = dirs.queue_dir / f"send-{name}.lock"
+    with _trouble(dirs.queue_dir):
+        dirs.ensure()
+    with _file_lock(path, 0.0, AlreadySending(ALREADY_SENDING)):
+        try:
+            yield
+        finally:
+            if sys.platform != "win32":  # removed while held: a taker sees that and opens the new one
+                with contextlib.suppress(OSError):
+                    store.win_long_path(path).unlink()
+    if sys.platform == "win32":  # refused while another process has it open, which then keeps it
+        with contextlib.suppress(OSError):
+            store.win_long_path(path).unlink()
 
 
 def _load_journal_raw(dirs: SubmitDirs) -> list[dict]:
@@ -412,10 +464,37 @@ def drop_upload(dirs: SubmitDirs, account: str, sha256: str, project: str) -> No
             _save_uploads_raw(dirs, kept)
 
 
+def patch_upload(dirs: SubmitDirs, account: str, sha256: str, project: str, **fields: object) -> None:
+    """Change some fields of one remembered upload, if it is still there."""
+    with _journal_lock(dirs):
+        rows = _load_uploads_raw(dirs)
+        for row in rows:
+            if _upload_of(row) == (account, sha256, project):
+                row.update(fields)
+                _save_uploads_raw(dirs, rows)
+                return
+
+
+def drop_used_uploads(dirs: SubmitDirs) -> None:
+    """Forget uploads whose context a queued item already uses (a kill left the row): the next order gets its own."""
+    with _journal_lock(dirs):
+        rows = _load_uploads_raw(dirs)
+        with _trouble(dirs.journal_file):
+            used = {str(item.get("admission_context_id")) for item in _load_journal_raw(dirs)
+                    if isinstance(item, dict)}
+        kept = [r for r in rows if not (isinstance(r.get("context"), dict)
+                                        and str(r["context"].get("admission_context_id")) in used)]
+        if len(kept) != len(rows):
+            _save_uploads_raw(dirs, kept)
+
+
 def check_room(dirs: SubmitDirs, size_bytes: int, max_items: int = DEFAULT_QUEUE_MAX_ITEMS,
                max_bytes: int = DEFAULT_QUEUE_MAX_BYTES) -> None:
-    """QuotaExceeded when the queue has no room for one more file of this size."""
+    """Asked before a file is sent: QuotaExceeded when the queue has no room for one of this size, QueueTrouble when
+    the journal cannot be written (it is written back as it is)."""
     _check_quota(list_records(dirs), size_bytes, max_items, max_bytes)
+    with _journal_lock(dirs):
+        _save_journal_raw(dirs, _load_journal_raw(dirs))
 
 
 def _check_quota(records: list[SubmitRecord], size_bytes: int, max_items: int, max_bytes: int) -> None:
@@ -461,12 +540,21 @@ def stage_submission(
     max_bytes: int = DEFAULT_QUEUE_MAX_BYTES,
     artifact_id: str | None = None,
     now: float | None = None,
+    once: bool = False,
 ) -> SubmitRecord:
-    """Atomically stage an artifact copy and append an immutable journal entry."""
+    """Atomically stage an artifact copy and append an immutable journal entry. With `once`, an item still open for the
+    same content, project and destination is returned instead: looked for under the lock that appends."""
     if destination_kind not in VALID_DESTINATION_KINDS:
         raise ValueError(f"invalid destination_kind {destination_kind!r}")
     dirs.ensure()
     with _journal_lock(dirs):   # quota check, staging and append are one step against other queue commands
+        if once:
+            with _trouble(dirs.journal_file):
+                for row in _load_journal_raw(dirs):
+                    rec = SubmitRecord(**row)
+                    if (rec.status not in ("submitted", "superseded") and rec.destination == destination
+                            and rec.artifact_sha256 == artifact_sha256.lower() and rec.project_id == project_id):
+                        return rec
         return _stage_locked(dirs, source_path, artifact_sha256=artifact_sha256, size_bytes=size_bytes,
                              idempotency_key=idempotency_key, admission_context_id=admission_context_id,
                              admission_epoch=admission_epoch, context_issued_at=context_issued_at,
@@ -520,7 +608,12 @@ def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, 
     )
     rows = _load_journal_raw(dirs)
     rows.append(asdict(record))
-    _save_journal_raw(dirs, rows)
+    try:
+        _save_journal_raw(dirs, rows)
+    except OSError:  # no item, so no staged copy either
+        with contextlib.suppress(OSError):
+            store.win_long_path(staged_file).unlink()
+        raise
     return record
 
 
