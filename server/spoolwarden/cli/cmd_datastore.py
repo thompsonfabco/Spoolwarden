@@ -344,7 +344,8 @@ def _handle_migrate(args, **_kw) -> int:
         _refusal_error(e)
         return _migrate_stopped("The database mode did not allow it.")
     except FreezeRefused as e:
-        return _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked"))   # rows are gone
+        return _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked")
+                                and not getattr(e, "says_next", False))   # rows are gone
     except SourceChanged:
         return _migrate_stopped("a source changed during the import")
     except ImportStopped as e:

@@ -31,7 +31,7 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
-from . import moved_store, apply, backup, backup_io as bio, config, datastore_mode, demo, inventory_database, modules, steps, work_admission
+from . import moved_store, apply, backup, backup_io as bio, config, datastore_mode, demo, hostlayout, inventory_database, modules, steps, work_admission
 from . import moonraker_takeover as takeover
 from .bridge import registry
 from .backup.archive import _spoolman_pin
@@ -443,9 +443,20 @@ def _capture(get=None) -> dict:
     return snapshot
 
 
+class StillStarting(Exception):
+    """A start was not over within the wait: systemd goes on with it, so nothing has failed and nothing is undone."""
+
+
 def _systemctl(*args: str) -> str:
-    proc = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=90)
+    starts = args[0] in ("start", "restart") or "--now" in args and args[0] == "enable"      # waits for a unit start
+    try:
+        proc = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=hostlayout.UNIT_START_TIMEOUT_S if starts else 90)
+    except subprocess.TimeoutExpired:
+        if not starts:
+            raise
+        units = " ".join(a for a in args[1:] if not a.startswith("-"))
+        raise StillStarting(hostlayout.still_starting(units)) from None
     if proc.returncode:
         raise MigrationError(f"systemctl {args[0]} did not complete. Check the Hub system log.")
     return proc.stdout.strip()
@@ -1492,9 +1503,19 @@ def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stop
         _set_aside(native_db())
     if source_stopped and reenable_source:
         _systemctl("enable", SOURCE_UNIT)
-        _systemctl("start", SOURCE_UNIT)
+        _start("start", SOURCE_UNIT)
     if stopped:
-        _systemctl("start", *units)
+        _start("start", *units)
+
+
+def _start(*args: str) -> bool:
+    """_systemctl of a start where nothing waits on the result: one that is still starting is said, and False."""
+    try:
+        _systemctl(*args)
+    except StillStarting as exc:
+        print(exc, flush=True)
+        return False
+    return True
 
 
 def _require_no_slot_rename() -> None:
@@ -1602,13 +1623,17 @@ def write_missing_report() -> bool:
 def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *, reenable_source: bool = False) -> None:
     """2.5 step 5: enable and start native, check it, bring the listener up, start the Hub units. A failure before
     native answers is reverted (config back, store aside); after that it never is, and names the repair."""
-    answered = False
+    answered = starting = False
     try:
         step("Checking the native service")
-        _systemctl("enable", "--now", NATIVE_UNIT)
+        starting = not _start("enable", "--now", NATIVE_UNIT)
         _wait_native()
         answered = True
     except Exception as exc:
+        if starting:        # not a failed health check: it has not had its turn yet, so nothing is reverted
+            _start("start", *units)
+            print("Native inventory is selected. When it runs, finish with: sudo spoolwarden modules apply", flush=True)
+            return
         try:
             _systemctl("disable", "--now", NATIVE_UNIT)
             _revert(raw, units, saved=True, moved=_store_files(native_db()), stopped=True, source_stopped=True,
@@ -1626,13 +1651,15 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
             takeover.require_port_owner(serving=True)      # the answer alone does not say who gave it
             _systemctl("enable", takeover.UNIT)
             apply.execute([policy.policy_action(armed=True)])
+    except StillStarting as exc:
+        print(f"{exc}. When it runs, finish with: sudo spoolwarden modules apply", flush=True)
     except Exception as exc:
         why = str(exc) if isinstance(exc, takeover.TakeoverError) else takeover.port_taken() if policy is not None else ""
         raise MigrationError("Native inventory was selected, but activation did not finish. "
                              f"{why + ' ' if why else ''}Finish with: sudo spoolwarden modules apply") from None
     finally:
         if answered:
-            _systemctl("start", *units)
+            _start("start", *units)
 
 
 # ---------------------------------------------------------------- the report and the pending request
@@ -1961,7 +1988,7 @@ def import_into_empty(staged: Staged, *, units: list[str], step) -> str | None:
         if stopped:
             for names in ((NATIVE_UNIT,), tuple(units)):   # the Hub units start even when the native one does not
                 try:
-                    _systemctl("start", *names)
+                    _start("start", *names)
                 except Exception as exc:  # noqa: BLE001 - the first one is kept and said
                     first = first or exc
     shutil.rmtree(staged.folder, ignore_errors=True)

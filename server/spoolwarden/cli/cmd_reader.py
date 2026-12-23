@@ -121,7 +121,7 @@ def _flash_existing_secrets(a, rs, port: str | None, pio, who) -> int:
         _err_line(f"cannot read {a.secrets} ({e.strerror or e})")
         return 1
     try:
-        with reader_usb._station_stopped():
+        with reader_usb._station_stopped() as late:
             rc = rs.flash(Path(a.source), text, port, pio, who=who)
     except _StationBusy as e:
         _err_line(str(e))
@@ -130,7 +130,7 @@ def _flash_existing_secrets(a, rs, port: str | None, pio, who) -> int:
         _err_line(f"the build or flash failed (PlatformIO exit {rc}){_port_hint(who)}")
         return 1
     output.result("Flashed.")
-    return 0
+    return output.FAILED if late else 0
 
 
 def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, flashing: bool) -> int | None:
@@ -157,9 +157,9 @@ def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, fl
 
 
 def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, who, tid: str | None, ssid: str, base: str) -> int:
-    busy = None
+    busy = late = None
     try:
-        with reader_usb._station_stopped():
+        with reader_usb._station_stopped() as late:
             rc = rs.flash(Path(a.source), text, port, pio, who=who)
     except _StationBusy as e:
         rc, busy = 1, e
@@ -176,7 +176,7 @@ def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, wh
             output.note("The new token was removed, since nothing holds it.")
         return 1
     output.result(f"Flashed. The reader joins {ssid} and calls {base}.")
-    return 0
+    return output.FAILED if late else 0
 
 
 def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: bool, low: bool, who, pio, port: str | None) -> int:
