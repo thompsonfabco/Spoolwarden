@@ -122,15 +122,19 @@ def _open_owner_conn():
     import psycopg
     from .. import pool
     from ..errors import RestorePendingError, StoreUnavailable
+    from .... import database_ask
 
     pool.check_restore_pending_file()
+    database_ask.check()
     kwargs = _owner_connect_kwargs()    # outside the try: a missing database.xml keeps its own reason
     try:
         conn = psycopg.connect(**kwargs)
     except RestorePendingError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise StoreUnavailable(f"owner database connection failed: {exc}") from exc
+        failed = StoreUnavailable(f"owner database connection failed: {exc}")
+        database_ask.missed(failed)
+        raise failed from exc
 
     try:
         with conn.cursor() as cur:

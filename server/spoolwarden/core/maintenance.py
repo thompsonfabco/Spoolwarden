@@ -16,7 +16,7 @@ import re
 import threading
 import time
 
-from .. import config, datastore_mode, demo, moved_store, operational_state
+from .. import config, database_ask, datastore_mode, demo, moved_store, operational_state
 from .registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -123,7 +123,7 @@ def _growth_checks(cfg):
 
 def health_rows(cfg):
     """Existing health rows, with no callback exception text or native payload."""
-    from ..status import Row, OK, FAIL
+    from ..status import Row, UnreadRow, OK, FAIL
 
     if demo.is_on():
         return []
@@ -131,10 +131,15 @@ def health_rows(cfg):
     checks = list(configured_checks(cfg).values())
     try:
         checks.extend(_growth_checks(cfg))
+    except moved_store.Unreachable:
+        why, fix = database_ask.say_unread()
+        rows.append(UnreadRow(FAIL, f"Storage growth could not be read ({why}).", fix,
+                              group="Hub", key="extension.maintenance"))
     except datastore_mode.DatastoreRefused as exc:
         rows.append(Row(FAIL, datastore_mode.refusal_fields(exc)["message"], exc.action,
                         group="Hub", key="extension.maintenance"))
     for spec in checks:
+        before = database_ask.misses()      # a check that could not read says nothing about the alert
         try:
             healthy = spec.check() is True
         except Exception as exc:
@@ -145,8 +150,8 @@ def health_rows(cfg):
                 continue
             log.warning("module health check failed: %s", spec.key)
             healthy = False
-        rows.append(Row(OK if healthy else FAIL, spec.label, group=spec.group,
-                        key="extension." + spec.key))
+        kind = UnreadRow if database_ask.misses() != before else Row
+        rows.append(kind(OK if healthy else FAIL, spec.label, group=spec.group, key="extension." + spec.key))
     return rows
 
 

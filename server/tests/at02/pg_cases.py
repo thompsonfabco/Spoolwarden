@@ -238,7 +238,7 @@ def test_at02_4c_product_dump(pg_db, pg_role_conn, tmp_path, monkeypatch):
         assert archive.stat().st_size and pg_dump_restore.manifest_sidecar_path(archive).is_file()
         with pg_role_conn("sw_service_r") as reader:
             epoch = reader.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone()[0]
-        assert epoch == dm.read_mode().record.epoch == bound.epoch + 1
+        assert epoch == dm.read_mode().record.epoch == bound.epoch + 2    # raised before the dump and after it
 
 
 _WRITERS = ("service_w", "helper_w", "owner", "inventory_w")     # every login that can write to the database
@@ -351,11 +351,11 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
                 pg_dump_restore.dump_to_file(archive)
             receipt = pg_dump_restore.read_dump_manifest(pg_dump_restore.manifest_sidecar_path(archive))
 
-            # 3. row and record at E+1, every other field as before
+            # 3. the dump raised the epoch before and after: row and record at E+2, every other field as before
             record = dm.read_mode().record
-            assert record == replace(first, epoch=epoch + 1)
+            assert record == replace(first, epoch=epoch + 2)
             at_source = _observe(source)
-            assert [row[:3] for row in at_source["row"]] == [("cutover-archive-1", 1, epoch + 1)]
+            assert [row[:3] for row in at_source["row"]] == [("cutover-archive-1", 1, epoch + 2)]
             assert [name for name, _xmin in at_source["witnesses"]] == ["witness_a", "witness_b"]
             # the control: the source lets every writer in
             assert [log_in(key) for key in _WRITERS] == [f"sw_{key}" for key in _WRITERS]
@@ -364,13 +364,13 @@ def test_at02_4c_one_archive(tmp_path, monkeypatch):
             assert _restore_by_hand(bins, archive, target) == receipt.sha256
             at_target = _observe(target)
             assert at_target["system"] == at_source["system"] == record.system_identifier
-            assert [row[:3] for row in at_target["row"]] == [("cutover-archive-1", 1, epoch)]
+            assert [row[:3] for row in at_target["row"]] == [("cutover-archive-1", 1, epoch + 1)]
             assert [name for name, _xmin in at_target["witnesses"]] == ["witness_a"]
             with psycopg.connect(host="127.0.0.1", port=target, dbname="spoolwarden", user="postgres") as conn:
                 counts = {name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in receipt.row_counts}
             assert counts == receipt.row_counts and counts["sw_meta.datastore_singleton"] == 1
 
-            # 5. every writer meets the older copy with the record at E+1
+            # 5. every writer meets the older copy (E+1, raised before the dump) with the record at E+2
             point_at(tmp_path, target)
             record_bytes = dm.record_path().read_bytes()
             store.reset_for_tests()

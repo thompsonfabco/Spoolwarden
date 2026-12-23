@@ -92,6 +92,7 @@ def _installation(tmp_path, monkeypatch, *, legacy=False, off=False):
     modules.native_settings(cfg)
     (etc / "config.xml").write_bytes(statexml.dumps("config", cfg))
     (etc / "config.json").unlink(missing_ok=True)
+    config._keep_start_copy(etc, cfg)      # a Hub's own save leaves this copy; a start reads it with the database away
     pairing.make_cert("localhost", [], etc)
     pairing.make_cert("reader", [], tmp_path / "reader")
     with monkeypatch.context() as seed:
@@ -141,7 +142,7 @@ def _web(*, legacy_grant=False):
         tokens.d["access"][auth._h("fixture")] = {
             "expires_at": int(time.time()) + 600, "client_id": "local", "scopes": [auth.SCOPE],
         }
-    return web.build_app(config.load(), store=tokens)
+    return web.build_app(config.load_for_start(config.paths().web), store=tokens)    # as web/__main__ starts
 
 
 def _refusal(response):
@@ -363,10 +364,7 @@ def _check_spool_auth(hub, phone):
     assert anonymous.status_code == 401 and anonymous.json()["error"] == "unauthorized"
     paired = hub.get("/api/spools", headers={"Authorization": f"Bearer {phone}"})
     _refusal(paired)
-    if dm.read_mode().mode == dm.ENTERPRISE_PG:
-        assert paired.json()["error"] == dm.REFUSAL_CODE and paired.json()["reason"] == "sealed_source"
-    else:
-        assert paired.json()["code"] == "ent_db_unavailable"
+    assert paired.json()["code"] == "ent_db_unavailable"      # both modes: fails when the pairing is read from files
 
 
 def test_explicit_off(stopped_pg, tmp_path, monkeypatch):

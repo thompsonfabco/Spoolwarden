@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import config, datastore_mode as dm
+from spoolwarden import config, datastore_mode as dm, moved_store
 
 pytestmark = pytest.mark.datastore_record  # All processes in a case see the same temporary authority.
 linux = pytest.mark.skipif(os.name == "nt", reason="The Windows Hub has a fixed HOME reader")  # POSIX record cases.
@@ -82,7 +82,10 @@ def _child(role, path, expect):
         else:
             from spoolwarden import station_client
             operation = lambda: station_client.pin_get("reader", "localhost")
-        if denied:
+        if role in ("hub", "station") and expect == dm.ENTERPRISE_PG:    # their store is in the database: none answers
+            with pytest.raises(moved_store.Unreachable):
+                operation()
+        elif denied:
             with pytest.raises(dm.DatastoreRefused) as refusal:
                 operation()
             assert refusal.value.mode == expect

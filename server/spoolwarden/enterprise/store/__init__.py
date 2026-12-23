@@ -78,6 +78,11 @@ def get(process: ProcessName = "service") -> Store:
         return store
 
 
+def open_stores() -> list[Store]:
+    """The stores this process has open, without opening one and without waiting for one that is being opened."""
+    return [store for store in list(_STORES.values()) if not store.closed]
+
+
 def jsonb(value: object) -> object:
     """Wrap a JSON-serializable Python value in psycopg.types.json.Jsonb lazily."""
     from psycopg.types.json import Jsonb

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
+from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -37,6 +37,26 @@ class Row:
     action: str = ""        # what the console can do about it, by its own name ("" = nothing)
     group: str = ""         # the heading the Overview files it under; `print_rows` does not print it
     key: str = ""           # who the row is, the same whether it is OK or needs a look: `<group>.<name>`, unique in a run
+
+
+class UnreadRow(Row):
+    """A row made while something it is made from could not be read: the watcher neither raises nor clears its alert.
+    The fields are a Row's, so it reads and prints as one."""
+
+    unread = True      # what the watcher asks a row; not a field, so the status JSON is unchanged
+
+
+def _unread(row: Row) -> Row:
+    return UnreadRow(**vars(row)) if type(row) is Row else row
+
+
+def _marked(source: Iterable[Row], settings: bool = False) -> Iterator[Row]:
+    """The rows of one source, each marked unread when a read failed while it was made, or when the source depends on
+    the settings (`settings`) and they could not be read."""
+    before = database_ask.misses()
+    for r in source:
+        yield _unread(r) if database_ask.misses() != before or settings and database_ask.short() else r
+        before = database_ask.misses()
 
 
 def _in(group: str, source: Iterable[Row]) -> Iterator[Row]:
@@ -64,10 +84,27 @@ def _fours(text: str) -> str:
     return re.sub(r"[0-9A-Fa-f]{32,}", lambda m: " ".join(m[0][i:i + 4] for i in range(0, len(m[0]), 4)), text)
 
 
+def checks_settings() -> tuple[dict, bool]:
+    """The settings the Checks are read with, and whether the database did not answer (a missing database.xml
+    included): then these are the settings a service starts on over the defaults, so that the rows still come. The scope
+    keeps that too, so every row made from them is marked unread."""
+    try:
+        return config.load(), False
+    except moved_store.Unreachable:     # no default name: an unknown one stays unknown
+        database_ask.settings_short()
+        defaults = {k: v for k, v in config.DEFAULTS.items() if k != "server_name"}
+        return config._merge(defaults, config.load_short()), True
+
+
+def _unread_row(what: str, key: str, group: str) -> Row:
+    why, fix = database_ask.say_unread()
+    return UnreadRow(FAIL, f"{what} could not be read ({why}).", fix, group=group, key=key)
+
+
 def header_line(cfg: dict | None = None) -> str:
     """`Spoolwarden 0.5.2 · Workshop hub · server`: the version, the Hub's display name and the setup."""
     from . import updates
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else checks_settings()[0]
     sep = output.sym("sep")
     return sep.join([f"Spoolwarden {updates.current_version()}", str(cfg.get("server_name") or "Hub"),
                      modules.mode_of(modules.enabled(cfg))])
@@ -161,7 +198,7 @@ def _station_rows(url: str) -> Iterator[Row]:
     if not state.get("scale") and not state.get("last_weight"):
         yield Row(INFO, "Weigh Station scale not seen", key="weigh-station.scale")
     from .station import panel_setup      # how the panel is connected (Devices), a panel that is not there (Weigh Station)
-    yield from panel_setup.panel_rows(config.load(), state, has_station=True)      # these rows carry their own groups
+    yield from panel_setup.panel_rows(checks_settings()[0], state, has_station=True)      # these rows carry their own groups
 
 
 def satellite_rows(cfg: dict | None = None) -> Iterator[Row]:
@@ -262,10 +299,16 @@ def rename_rows() -> Iterator[Row]:
     and no button while the inventory is being changed."""
     from . import rename_discard
     try:
+        if _converted():    # ask first: unanswered, the plan reads as damaged and the check takes the inventory lock
+            with moved_store.read():
+                pass
         found = rename_discard.unfinished()
         busy = bool(found) and rename_discard.running()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.renames", "Hub")
+        return
+    except moved_store.Unreachable:
+        yield _unread_row("Unfinished renames", "hub.renames", "Hub")
         return
     except Exception as e:  # noqa: BLE001 - the check says it could not look
         yield Row(FAIL, f"unfinished renames could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.renames")
@@ -562,6 +605,8 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
         yield from _key_check(client_factory, live_key)
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "label-reader.anthropic-key")
+    except moved_store.Unreachable:
+        yield _unread_row("The Anthropic key", "label-reader.anthropic-key", "")
 
 
 def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
@@ -576,7 +621,8 @@ def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
                 yield Row(OK, "Anthropic key set (Check it under Settings)", key="label-reader.anthropic-key")
                 return
         except moved_store.Unreachable:
-            yield Row(FAIL, "Anthropic key not read: the database does not answer", key="label-reader.anthropic-key")
+            why, fix = database_ask.say_unread()
+            yield UnreadRow(FAIL, f"Anthropic key not read: {why}", fix, key="label-reader.anthropic-key")
             return
         except OSError:
             pass
@@ -644,12 +690,13 @@ def device_warning(*, paired: bool = False, readers: bool = False) -> Row | None
 
 
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
-         station_pairing: str | None = None, device_names: bool = False) -> Iterator[Row]:
+         station_pairing: str | None = None, device_names: bool = False, waiting: bool = True) -> Iterator[Row]:
     """`spoolwarden status`, row by row, each filed under its group (the Overview's headings).
     `live_key` False: the Anthropic key is only looked at, not tried.
-    `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing."""
+    `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing.
+    `waiting` False: the caller adds `waiting_rows` after the rows of its own."""
     from . import cli
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else checks_settings()[0]
     p = config.paths()
     on = modules.enabled(cfg)
 
@@ -663,26 +710,28 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                 active = r.stdout.strip() == "active"
             except (OSError, subprocess.SubprocessError):
                 active = False
-            yield Row(OK if active else FAIL, f"service {svc} active", f"sudo systemctl start {svc}",
+            row = Row(OK if active else FAIL, f"service {svc} active", f"sudo systemctl start {svc}",
                       group="Hub", key=f"hub.service.{svc}")
+            yield _unread(row) if database_ask.short() else row
         if "server" in on:
             ok, url = cli._api_answers(cfg["port"])
             api_up = ok
-            yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
+            row = Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
+            yield _unread(row) if database_ask.short() else row
 
-    yield from datastore_rows()
-    yield from backup_rows()
-    yield from _ignored_emergency_files()
+    yield from _marked(datastore_rows())
+    yield from _marked(backup_rows())
+    yield from _marked(_ignored_emergency_files())
     if "server" in on:
-        yield from inventory_rows(cfg, on)
+        yield from _marked(inventory_rows(cfg, on), settings=True)
     if "enterprise" in on and "server" in on:
-        yield from _forwarded_loopback_rows()
+        yield from _marked(_forwarded_loopback_rows(), settings=True)
 
     if "ai_intake" in on:
-        yield from _key_rows(client_factory, live_key)
+        yield from _marked(_key_rows(client_factory, live_key), settings=True)
     if "local_intake" in on:
-        yield from local_reader_rows(cfg)
+        yield from _marked(local_reader_rows(cfg), settings=True)
 
     if "server" in on:
         cert = p.etc / "cert.pem"
@@ -692,25 +741,28 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
-        yield from storage_rows(api_up)
-        yield from alerts_rows(cfg)
-        yield from siem_rows(cfg)
+        yield from _marked(storage_rows(api_up), settings=True)
+        yield from _marked(alerts_rows(cfg), settings=True)
+        yield from _marked(siem_rows(cfg), settings=True)
     if "enterprise" in on or _converted():
-        yield from enterprise_db_rows(cfg)
+        yield from _marked(enterprise_db_rows(cfg), settings=True)
     if "enterprise" in on or datastore_mode.enterprise_auth_forced():
-        yield from admin_sign_in_rows(cfg)
+        yield from _marked(admin_sign_in_rows(cfg), settings=True)
 
     station_url = (cfg.get("station") or {}).get("url")
     if station_url:
-        yield from station_rows(station_url)
-    yield from satellite_rows(cfg)
+        yield from _marked(station_rows(station_url), settings=True)
+    yield from _marked(satellite_rows(cfg), settings=True)
     if "station" in on:
-        yield from _station_pairing_rows(station_pairing)
+        yield from _marked(_station_pairing_rows(station_pairing), settings=True)
 
     if "server" in on:
-        yield Row(INFO, f"display name: {cfg['server_name']}", group="Hub", key="hub.display-name")
+        if name := cfg.get("server_name"):     # unknown while the database is away and no copy of it was kept
+            yield Row(INFO, f"display name: {name}", group="Hub", key="hub.display-name")
         try:
             paired = len(pairing.devices())
+        except moved_store.Unreachable:
+            yield _unread_row("Paired devices", "devices.paired", "Devices")
         except Exception as exc:
             if (refused := datastore_mode.refusal_from(exc)) is None:
                 raise
@@ -718,12 +770,18 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(INFO, f"paired devices: {paired}", group="Devices", key="devices.paired")
         try:
+            before = database_ask.misses()
             if warning := device_warning(paired=device_names, readers=device_names):
-                yield warning
+                yield _unread(warning) if database_ask.misses() != before or database_ask.short() else warning
+            elif database_ask.misses() != before:      # no warning, but not because every device is up to date
+                yield UnreadRow(INFO, "Whether a device needs an update could not be read.", group="Devices",
+                                key="devices.out-of-date")
         except datastore_mode.DatastoreRefused as exc:
             yield _refusal_row(exc, "devices.out-of-date", "Devices")
         try:
             reads = cli._reads_today()
+        except moved_store.Unreachable:
+            yield _unread_row("Reads used today", "label-reader.reads-today", "Label Reader")
         except Exception as exc:
             if (refused := datastore_mode.refusal_from(exc)) is None:
                 raise
@@ -731,17 +789,32 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
                       key="label-reader.reads-today")
-        yield from save_rows()
-    yield from rename_rows()
-    yield from damaged_rows()
+        yield from _marked(save_rows())
+    yield from _marked(rename_rows())
+    yield from _marked(damaged_rows())
     if "printers" in on:
-        yield from hardware_rows()
-        yield from settlement_rows()
-        yield from klipper_usage_rows()
+        yield from _marked(hardware_rows(), settings=True)
+        yield from _marked(settlement_rows(), settings=True)
+        yield from _marked(klipper_usage_rows(), settings=True)
     if "presets" in on:
-        yield from profile_rows()
+        yield from _marked(profile_rows(), settings=True)
     elif "library" in on:
-        yield from _library_safe()
+        yield from _marked(_library_safe(), settings=True)
+    if waiting:
+        yield from waiting_rows()
+
+
+def waiting_rows() -> Iterator[Row]:
+    """The row of a refused new connection, and the one row that says alerts wait; asked for after every row whose
+    reading could make them wait."""
+    if words := database_ask.refusal():     # the database is there: the refusal is a fault of its own (D673)
+        yield Row(FAIL, f"The database refuses a new connection: {words}.",
+                  "Check the database: sudo spoolwarden enterprise db status", group="Hub",
+                  key="hub.database-refuses")
+    if reason := database_ask.unread():     # said once, so whoever looks sees that alerts are waiting
+        why = database_ask.say_unread(database_ask.whole() or reason)[0]
+        held = "All alerts from the Checks wait" if database_ask.whole() else "Alerts for what was not read wait"
+        yield Row(INFO, f"{held}: {why}.", group="Hub", key="hub.alerts-waiting")
 
 
 def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
@@ -821,6 +894,22 @@ NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept be
 NOT_SENT_ACTION = "inventory_not_sent_seen"     # the Overview's button for it: POST inventory/not-sent/seen
 
 
+def _why_unknown(exc: Exception) -> tuple[str, str, type[Row]]:
+    """(reason, fix, the kind of row) of a count the database did not give: the true reason with its own advice. Only a
+    database that does not answer is said not to answer."""
+    from .inventory_client import InventoryError
+    reason = str(getattr(exc, "reason", "") or "")
+    if isinstance(exc, InventoryError) and not database_ask.away():
+        return ("the inventory service could not be asked",
+                "check the inventory service, then look again: sudo spoolwarden status", Row)
+    if not reason:      # not a refusal of the store: whatever it is, the database is not said to be away
+        return (type(exc).__name__, "check the database: sudo spoolwarden enterprise db status", Row)
+    why, fix = database_ask.say_unread(reason)
+    if reason in ("connect_failed", "no_answer") and not database_ask.answers():
+        fix = catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers")
+    return why, fix, UnreadRow
+
+
 def not_sent_rows() -> Iterator[Row]:
     """D457: the inventory changes the Hub kept before a restore and never sent to the restored inventory, while they
     are not marked as seen. Nothing outside ENTERPRISE_PG or when there are none. A database that does not answer is
@@ -832,10 +921,9 @@ def not_sent_rows() -> Iterator[Row]:
         yield _refusal_row(exc, NOT_SENT_KEY, "Hub")
         return
     except Exception as exc:    # Unreachable, or any other database error: the count is unknown, not 0
-        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
-        yield Row(FAIL, catalogue_text("check_not_sent_unknown", "The Hub could not count the unconfirmed inventory changes from before the restore ({reason})", reason=reason),
-                  catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
-                  group="Hub", key=NOT_SENT_KEY)
+        reason, fix, kind = _why_unknown(exc)
+        yield kind(FAIL, catalogue_text("check_not_sent_unknown", "The Hub could not count the unconfirmed inventory changes from before the restore ({reason})", reason=reason),
+                   fix, group="Hub", key=NOT_SENT_KEY)
         return
     if count:
         yield Row(FAIL, catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not confirmed and are not sent again", count=str(count)),
@@ -853,10 +941,9 @@ def station_save_rows() -> Iterator[Row]:
         yield _refusal_row(exc, "hub.station-saves", "Hub")
         return
     except Exception as exc:    # unknown, not none
-        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
-        yield Row(FAIL, catalogue_text("check_station_saves_unknown", "The Hub could not look for unfinished Weigh Station saves ({reason})", reason=reason),
-                  catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers"),
-                  group="Hub", key="hub.station-saves")
+        reason, fix, kind = _why_unknown(exc)
+        yield kind(FAIL, catalogue_text("check_station_saves_unknown", "The Hub could not look for unfinished Weigh Station saves ({reason})", reason=reason),
+                   fix, group="Hub", key="hub.station-saves")
         return
     for rec in waiting:
         number = rec["number"]
@@ -926,7 +1013,15 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
         bad = worst = None
     except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
         bad, worst = ("unreadable", str(exc)), None
-    if bad:
+    why = database_ask.unread() if bad and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else ""
+    if why == "away":
+        from .station.page import say as page_say     # these settings are in the database: no file is at fault
+        yield Row(FAIL, page_say("ent_db_unavailable_banner"),
+                  page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
+                  key="hub.alerts-settings")
+    elif why:
+        yield _unread_row("Alert settings", "hub.alerts-settings", "Hub")
+    elif bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),
                   say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}_fix"), group="Hub",
@@ -1164,6 +1259,8 @@ def numbers(cfg: dict | None = None) -> dict:
     for key, read in (("storage", alerts_api.storage_view), ("running_low", lambda: low_spools(cfg))):
         try:
             result[key] = read()
+        except moved_store.Unreachable:
+            result[key] = None
         except Exception as exc:
             if datastore_mode.refusal_from(exc) is None:
                 raise
@@ -1297,17 +1394,24 @@ def _oauth_unreadable() -> str:
 
 def hub_web_rows(cfg: dict | None = None) -> list[Row]:
     """`web_rows` as the Overview files them: under Hub, without "Web access is on" (design gap: no group for it)."""
-    return [r for r in _in("Hub", web_rows(cfg)) if r.text != "Web access is on"]
+    return [r for r in _in("Hub", _marked(web_rows(cfg), settings=True)) if r.text != "Web access is on"]
 
 
 def collect(cfg: dict | None = None, client_factory=None, station_pairing: str | None = None) -> list[Row]:
     """The console's Overview: `status` without spending an Anthropic call, and `web status` when the web module is on."""
-    cfg = cfg if cfg is not None else config.load()
+    with database_ask.once():
+        database_ask.ask()
+        return _collect(cfg, client_factory, station_pairing)
+
+
+def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> list[Row]:
+    cfg = cfg if cfg is not None else checks_settings()[0]
     on = modules.enabled(cfg)
-    out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing))
+    out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing, waiting=False))
     if "web" in on:
         out += hub_web_rows(cfg)
     from .core.maintenance import health_rows
 
-    out += health_rows(cfg)
+    out += _marked(health_rows(cfg), settings=True)
+    out += waiting_rows()
     return out

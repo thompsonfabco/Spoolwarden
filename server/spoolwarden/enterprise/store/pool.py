@@ -6,14 +6,17 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from concurrent.futures import Future, TimeoutError as NoneInTime, as_completed
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
+from ... import database_ask
 from ... import datastore_mode as dm
 from . import conninfo
 from .datastore_identity import check_binding
@@ -104,6 +107,16 @@ def _until(gen: Any, conn: Any) -> Any:
                 raise _NoAnswer()
     except StopIteration as done:
         return done.value
+
+
+def _forget_gone_callers(pool: Any) -> None:
+    """Take the callers that gave up out of the queue of the psycopg pool `pool`. The library leaves them there until a
+    connection is made and counts them against max_waiting: after enough of them it turns everybody away before queueing,
+    and only a queued caller makes it connect again, so without connections it stayed so until a restart."""
+    if getattr(pool, "_waiting", None):    # somebody is, or was, queueing
+        with pool._lock:
+            for gone in [caller for caller in pool._waiting if caller.error]:    # no connection can be given to it
+                pool._waiting.remove(gone)
 
 
 def _commit_unanswered() -> CommitUnknown:
@@ -251,7 +264,12 @@ def check_restore_pending_file(marker_path: Path | None = None) -> None:
 def _check_before_connect() -> None:
     """Refuse a disallowed backend before a missing configuration or outage can mask the mode."""
     dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
-    check_restore_pending_file()
+    try:
+        check_restore_pending_file()
+    except RestorePendingError as exc:
+        database_ask.missed(exc)
+        raise
+    database_ask.check()
 
 
 @contextmanager
@@ -661,6 +679,17 @@ class _PooledConnector:
                 raise translated from exc
             raise
 
+    def ask(self, limit: float) -> datetime | None:
+        """The server's time over a connection of this pool, without `connection()`'s checks and notes."""
+        pool = self._pool
+        if self._closed or pool is None:
+            return None
+        try:
+            with pool.connection(timeout=limit) as conn:
+                return conn.execute("SELECT pg_catalog.statement_timestamp()").fetchone()[0]
+        finally:
+            _forget_gone_callers(pool)
+
     @contextmanager
     def connection(self) -> Iterator[Any]:
         if self._closed or self._pool is None:
@@ -668,8 +697,9 @@ class _PooledConnector:
         _check_before_connect()
         self._checkout.pending = None
         held = False  # whether this caller got a connection
+        pool = self._pool  # the psycopg pool asked here, also when close() drops it meanwhile
         try:
-            with self._pool.connection(timeout=self._spec.timeout) as conn:
+            with pool.connection(timeout=self._spec.timeout) as conn:
                 with self._taken_lock:
                     self._taken += 1
                 held = True
@@ -686,6 +716,7 @@ class _PooledConnector:
                 # connection idle so the caller can select its own isolation level and transaction mode.
                 with _check_cursor(conn) as cur:
                     check_binding(cur)
+                database_ask.heard()
                 yield conn
         except Exception as exc:
             # A full wait queue is always busy (a pool still opening its connections has none taken). A database that does
@@ -693,8 +724,12 @@ class _PooledConnector:
             refused = type(exc).__name__
             if not held and (refused == "TooManyRequests"
                              or refused == "PoolTimeout" and self._taken >= self._spec.max_size):
-                raise StoreBusy() from exc
+                busy = StoreBusy()
+                database_ask.missed(busy)
+                raise busy from exc
             translated = translate_db_error(exc)
+            if translated is not None:
+                database_ask.missed(translated)
             if translated is not None and translated is not exc:
                 raise translated from exc
             raise
@@ -702,6 +737,8 @@ class _PooledConnector:
             if held:
                 with self._taken_lock:
                     self._taken -= 1
+            else:
+                _forget_gone_callers(pool)
 
     def stats(self) -> dict[str, int]:
         if self._closed or self._pool is None:
@@ -813,13 +850,34 @@ class _OnDemandConnector:
         self.self_check_info = info
         return conn
 
+    def ask(self, limit: float) -> datetime | None:
+        """The server's time over the connection held here; None when none is held or it is in use."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            conn = self._conn
+            if conn is None or getattr(conn, "closed", False):
+                return None
+            with _check_cursor(conn) as cur:
+                cur.execute("SELECT pg_catalog.statement_timestamp()")
+                return cur.fetchone()[0]
+        finally:
+            self._lock.release()
+
     @contextmanager
     def connection(self) -> Iterator[Any]:
         acquired = self._lock.acquire(timeout=self._spec.timeout)
         if not acquired:
-            raise StoreBusy()
+            busy = StoreBusy()
+            database_ask.missed(busy)
+            raise busy
         try:
-            conn = self._ensure_connected_locked()
+            try:
+                conn = self._ensure_connected_locked()
+            except StoreUnavailable as exc:
+                database_ask.missed(exc)
+                raise
+            database_ask.heard()
             self._in_use = True
             try:
                 yield conn
@@ -827,6 +885,8 @@ class _OnDemandConnector:
                 if getattr(conn, "closed", False) or getattr(conn, "broken", False):
                     self._conn = None
                 translated = translate_db_error(exc)
+                if translated is not None:
+                    database_ask.missed(translated)
                 if translated is not None and translated is not exc:
                     raise translated from exc
                 raise
@@ -958,7 +1018,10 @@ class Store:
 def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     """What `Store.health()` adds when the database answered and refused, so its readers tell that apart from an
     outage: a restore that has not finished, a start-up role check that failed, or a schema this release cannot use.
-    Nothing for any other error (the database did not answer)."""
+    Nothing for any other error (the database did not answer). A full pool says that it is busy, and a lock or statement
+    limit gives its code."""
+    if isinstance(exc, StoreBusy) or database_ask.timed_out(getattr(exc, "reason", "")):
+        return {"reason": exc.reason}
     if isinstance(exc, RestorePendingError):
         return {"reason": exc.reason, "restore_incomplete": True, "restore_step": exc.step or "unknown"}
     if isinstance(exc, RoleCheckError):
@@ -969,6 +1032,66 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     return {}
 
 
+_POOLED_ASK: dict[Any, Future] = {}  # connector -> the question last put to it; one not answered yet is shared
+_POOLED_LOCK = threading.Lock()  # guards _POOLED_ASK
+
+
+def ask_database(process: ProcessName) -> datetime | None:
+    """One new connection with the read role of `process`, closed at once; StoreUnavailable when none is had. Returns
+    the server's time, None when the connection was had and the time was not."""
+    _check_before_connect()
+    cfg = conninfo.require_config(process=process)
+    role_key = PROCESS_ROLE_MAP[process][0]
+    psycopg, _psycopg_pool = _import_psycopg()
+    try:
+        conn = psycopg.connect(conninfo.build_conninfo(cfg, role_key),
+                               **conninfo.build_connect_kwargs(cfg, role_key))
+    except Exception as exc:
+        translated = translate_db_error(exc)
+        if translated is not None:
+            raise translated from exc
+        raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+    database_ask.heard()
+    try:
+        return conn.execute("SELECT pg_catalog.statement_timestamp()").fetchone()[0]
+    except Exception:  # noqa: BLE001 - the connection was had: that is the answer
+        return None
+    finally:
+        conn.close()
+
+
+def _asking(connector: Any, limit: float) -> Future:
+    """The question running on `connector`, or a new one, on a thread of its own: a server that has stopped answering
+    would hold the caller."""
+    with _POOLED_LOCK:
+        running = _POOLED_ASK.get(connector)
+        if running is not None and not running.done():
+            return running
+        asked = _POOLED_ASK[connector] = Future()
+
+    def run() -> None:
+        try:
+            asked.set_result(connector.ask(limit))
+        except Exception:  # noqa: BLE001 - this pool gives no answer
+            asked.set_result(None)
+
+    threading.Thread(target=run, name="database-ask", daemon=True).start()
+    return asked
+
+
+def ask_pooled(stores: list[Store], limit: float) -> datetime | None:
+    """The server's time from the first connection of `stores`' pools that answers within `limit` seconds, each pool
+    asked at the same time; None when none does."""
+    asked = [_asking(connector, limit) for store in stores
+             for connector in {store._read_connector, store._write_connector} - {None}]
+    with suppress(NoneInTime):
+        for one in as_completed(asked, timeout=limit):
+            if (now := one.result()) is not None:
+                database_ask.heard()
+                return now
+    return None
+
+
 def open_store(
     process: ProcessName = "service",
     *,
@@ -977,6 +1100,15 @@ def open_store(
     writer: bool = True,
 ) -> Store:
     """Open a Store for the given process with §7.7 start-up self-checks. `writer=False`: its read role only."""
+    try:
+        return _open_store(process, config, prepare_threshold, writer)
+    except StoreUnavailable as exc:
+        database_ask.missed(exc)
+        raise
+
+
+def _open_store(process: ProcessName, config: DatabaseConfig | None, prepare_threshold: int | None | object,
+                writer: bool) -> Store:
     if process not in PROCESS_ROLE_MAP:
         raise ValueError(f"unknown process name: {process!r}")
 

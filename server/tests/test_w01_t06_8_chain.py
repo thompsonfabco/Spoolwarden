@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -259,6 +260,8 @@ LEFT_OUT = {        # a file of a store that no adapter reads (a pattern of its 
 }
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="on Windows the adapters read by path and never call core.open_binary, "
+                    "which this test watches")
 @pytest.mark.parametrize("name", FIXTURES)
 def test_each_file_of_a_store_is_imported_or_named_with_its_reason(request, name, monkeypatch):
     hub = request.getfixturevalue(name)
