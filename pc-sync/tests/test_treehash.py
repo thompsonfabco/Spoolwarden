@@ -73,21 +73,25 @@ def test_of_two_names_equal_when_casefolded_the_first_is_sent(tmp_path):
 def test_of_two_presets_the_generated_one_is_sent(tmp_path, generated, sent):
     other = "Stra\u00dfe" if sent == "Strasse" else "Strasse"
     root = tmp_path / "tree"
-    _write(root, {"base/Strasse.json": b"Strasse", "base/Stra\u00dfe.json": "Stra\u00dfe".encode()})
-    assert [rel for rel, _ in preset_files(root, generated=generated)] == [f"base/{sent}.json"]
-    assert left_out_for(root, generated=generated) == [(f"base/{other}.json", f"base/{sent}.json")]
-    assert tree_hash(root, generated) == _formula({f"base/{sent}.json": sent.encode()})
-    assert zipfile.ZipFile(io.BytesIO(zips.pack(root, generated=generated))).namelist() == [f"base/{sent}.json"]
+    _write(root, {f"base/{stem}{s}": stem.encode() for stem in ("Strasse", "Stra\u00dfe") for s in (".info", ".json")})
+    both = [f"base/{sent}.info", f"base/{sent}.json"]
+    assert [rel for rel, _ in preset_files(root, generated=generated)] == both
+    assert left_out_for(root, generated=generated) == [(f"base/{other}{s}", f"base/{sent}{s}") for s in (".info", ".json")]
+    assert tree_hash(root, generated) == _formula({rel: sent.encode() for rel in both})
+    assert zipfile.ZipFile(io.BytesIO(zips.pack(root, generated=generated))).namelist() == both
 
 
 @pytest.mark.parametrize("files,sent,left", [
-    # the preset is chosen once: its info does not come from the other one
-    (["Strasse.json", "Stra\u00dfe.json", "Stra\u00dfe.info"], ["Strasse.json"],
-     [("Stra\u00dfe.info", "Strasse.json"), ("Stra\u00dfe.json", "Strasse.json")]),
+    # an info with no rival of its own goes up, whichever json wins
+    (["Strasse.json", "Stra\u00dfe.json", "Stra\u00dfe.info"], ["Strasse.json", "Stra\u00dfe.info"],
+     [("Stra\u00dfe.json", "Strasse.json")]),
     (["Strasse.json", "Strasse.info", "Stra\u00dfe.info"], ["Strasse.info", "Strasse.json"],
      [("Stra\u00dfe.info", "Strasse.info")]),
-    # names of json and info that differ, with nothing else like them: one preset, the first of each kind
-    (["Strasse.info", "Stra\u00dfe.json"], ["Strasse.info"], [("Stra\u00dfe.json", "Strasse.info")]),
+    # names of json and info that differ, with nothing else like them: the Hub takes both, both go up
+    (["Strasse.info", "Stra\u00dfe.json"], ["Strasse.info", "Stra\u00dfe.json"], []),
+    # both kinds have a rival: the preset that has both, though another name of each kind sorts before it
+    (["Strasse.json", "Stra\u00dfe.json", "STRASSE.info", "Stra\u00dfe.info"], ["Stra\u00dfe.info", "Stra\u00dfe.json"],
+     [("STRASSE.info", "Stra\u00dfe.info"), ("Strasse.json", "Stra\u00dfe.json")]),
 ])
 def test_json_and_info_are_chosen_together(tmp_path, files, sent, left):
     root = tmp_path / "tree"

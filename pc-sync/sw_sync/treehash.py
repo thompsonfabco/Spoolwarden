@@ -1,11 +1,12 @@
 """Tree hash of a preset folder. Must match the server's builds.tree_hash byte for byte.
 
 Contract: every file under root whose suffix casefolds to .json or .info and whose name the Hub
-accepts (hub_refuses; of presets whose names are equal when casefolded, one: see _split), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
+accepts (hub_refuses; of files whose names are equal when casefolded, one: see _split), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
 sha256(content).digest()); result h.hexdigest(). A missing root gives sha256(b"").hexdigest().
 """
 import hashlib
 import re
+from collections import Counter
 from pathlib import Path
 
 if __package__:
@@ -51,31 +52,20 @@ def _stem(rel: str) -> str:
 
 def _split(root: Path, prefix: str, generated) -> tuple[list[tuple[str, Path]], list[tuple[str, str | None]]]:
     """(files that are sent, (name left out, name sent in its place or None)). The Hub refuses a whole zip for a
-    name _safe_rel does not take, and for two names equal when casefolded. Of two presets with such names, the one
-    in `generated` (names without suffix) is sent; if neither or both are, the first in sorted order."""
+    name _safe_rel does not take, and for two entry names, suffix included, equal when casefolded. Of two such
+    files the one of a preset in `generated` (names without suffix) is sent; if neither or both are, the first in
+    sorted order. Where the json and the info both have such a rival, both are taken from the same preset."""
     files = _all_files(root)
-    chosen: dict[str, str] = {}  # casefolded preset name inside the zip (the Hub's comparison) -> the one sent
-    for stem in sorted((_stem(rel) for rel, _ in files if not hub_refuses(prefix + rel)),
-                       key=lambda s: (s not in generated, s)):
-        chosen.setdefault((prefix + stem).casefold(), stem)
-    sent: list[tuple[str, Path]] = []
+    keys = {rel: (prefix + rel).casefold() for rel, _ in files}  # path -> the name the Hub compares
+    taken = [rel for rel in keys if not hub_refuses(prefix + rel)]
+    count = Counter(keys[rel] for rel in taken)
+    rivalled = Counter(stem for stem, _ in {(_stem(r), keys[r]) for r in taken if count[keys[r]] > 1})  # 2: json and info
     names: dict[str, str] = {}  # casefolded entry name -> the file sent under it
-    lost: list[str] = []
-    for rel, p in files:
-        key = (prefix + rel).casefold()
-        if hub_refuses(prefix + rel) or chosen[(prefix + _stem(rel)).casefold()] != _stem(rel) or key in names:
-            lost.append(rel)
-        else:
-            names[key] = rel
-            sent.append((rel, p))
-    out: list[tuple[str, str | None]] = []
-    for rel in lost:
-        other = None
-        if not hub_refuses(prefix + rel):
-            stem = (prefix + chosen[(prefix + _stem(rel)).casefold()]).casefold()
-            # the file of the same kind, else whichever that preset has
-            other = next(filter(None, (names.get(stem + s) for s in (rel[len(_stem(rel)):].casefold(), *SUFFIXES))), None)
-        out.append((rel, other))
+    for rel in sorted(taken, key=lambda r: (_stem(r) not in generated, rivalled[_stem(r)] < 2, _stem(r), r)):
+        names.setdefault(keys[rel], rel)
+    sent = [(rel, p) for rel, p in files if names.get(keys[rel]) == rel]
+    out = [(rel, None if hub_refuses(prefix + rel) else names[keys[rel]])
+           for rel, _ in files if names.get(keys[rel]) != rel]
     return sent, out
 
 
