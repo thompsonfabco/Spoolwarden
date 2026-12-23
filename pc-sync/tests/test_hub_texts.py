@@ -568,7 +568,7 @@ def test_sign_in_methods_that_are_no_list_are_none(tmp_path):
         assert client.Client({"host": s.host, "port": s.port, "fp": fp}, None, timeout=20).enterprise_info()["methods"] == []
 
 
-@pytest.mark.parametrize("token", ["a\r\nb", "a b", "x" * 600, "abc\n"])
+@pytest.mark.parametrize("token", ["a\r\nb", "a b", pytest.param("x" * 600, id="long"), "abc\n"])
 def test_a_sign_in_token_no_request_can_carry_is_refused(tmp_path, token):
     with pytest.raises(client.ApiError) as caught:
         client._complete_session({"token": token})
