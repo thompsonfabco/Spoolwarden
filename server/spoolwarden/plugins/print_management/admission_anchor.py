@@ -209,7 +209,15 @@ def provision_command(args):
     if args.recover and args.open_intake:
         output.error("Recovery and opening manual intake are separate operations.")
         return 1
-    service.require_capability("manual_execution")
+    from ...modules import ModuleError
+
+    try:
+        service.require_capability("manual_execution")
+    except ModuleError as exc:
+        if str(exc) != "print management is draining":
+            raise
+        output.error(f"Print management is draining. End the drain first: {service.END_DRAIN_COMMAND}")
+        return 1
     try:
         with admin_ops.open_owner_connection() as conn, conn.cursor() as cur:
             if args.open_intake:

@@ -103,15 +103,9 @@ def _check(req: dict) -> dict:
 
 
 def _orders_file(value: str) -> None:
-    state = config.paths().state.resolve()
-    p = Path(value)
-    try:
-        real = p.resolve(strict=True)
-    except (OSError, RuntimeError):
-        real = None
-    if (not p.is_absolute() or p.suffix.lower() != ".json" or real is None or not real.is_file()
-            or state not in real.parents):
-        raise Refused(400, f"orders.file must be an existing .json file in {state}")
+    problem = modules.orders_file_error(value)
+    if problem:
+        raise Refused(400, problem)
 
 
 def _answers(raw) -> dict[str, str]:
@@ -166,6 +160,22 @@ def _module(req: dict) -> dict:
     _jobs._start_apply(checked=True)
     notes = notes + backup_policy.enterprise_backup_note(on, chosen)
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(cfg))}
+
+
+def _print_drain_end(req: dict) -> dict:
+    """The Hub page's way out of a Print management drain; job intake stays closed."""
+    from spoolwarden.plugins.print_management import service
+
+    _jobs._not_applying()
+    try:
+        ended = service.end_drain(from_helper=True)
+    except modules.DrainError as exc:
+        raise Refused(409, str(exc), code=f"print_end_drain_{exc.stage}") from None
+    except modules.ModuleError as exc:
+        raise Refused(409, str(exc)) from None
+    if ended:
+        _emit_settings_changed(group="modules", feature="print_management", names="draining")
+    return {"changed": ended}
 
 
 def _mode(req: dict) -> dict:
@@ -705,6 +715,7 @@ _SET_RULE = AccessRule(min_role="system.settings", allow_local_setup=True, step_
 OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("check", {}, _ADMIN_RULE, _check),
     OpSpec("module", {"name": _n_text(64), "on": _n_flag, "settings": _n_obj}, _FEAT_RULE, _module, "settings.changed"),
+    OpSpec("print_drain_end", {}, _FEAT_RULE, _print_drain_end, "settings.changed"),
     OpSpec("mode", {"mode": _n_text(64), "settings": _n_obj}, _FEAT_RULE, _mode, "settings.changed"),
     OpSpec("apply", {}, _FEAT_RULE, _apply),
     OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag,

@@ -182,6 +182,19 @@ Keys kept in the database:
 
 A key not named here is kept in the database.
 
+How each database key is changed (`setting_keys.KEYS` and `setting_keys.OTHER_WAYS`; a test fails on a key with no
+way):
+
+| Keys | Changed with |
+|---|---|
+| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `locations`, `placement` | `spoolwarden locations` |
+| `printers` | `spoolwarden printer` |
+| `intake.model` | not used; the label model is `model` |
+| `web.lan` | the Hub page, Settings > Security |
+| `print_management.draining` | `spoolwarden print-management drain` and `print-management end-drain` (`config get` shows it) |
+| `web.push`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
+
 Rules:
 
 - `config.load()` and `load_raw()` give both halves together. A file's value of a database key is not read, so an old

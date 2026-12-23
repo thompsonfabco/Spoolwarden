@@ -24,7 +24,7 @@ import logging
 import threading
 import time
 
-from .. import datastore_mode, demo, event_sink, intake_history, save_identity, tags
+from .. import datastore_mode, demo, event_sink, intake_history, moved_store, save_identity, tags
 from ..bridge.settlement import DEFINITE_REFUSALS
 from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import client_authority
@@ -131,7 +131,11 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
     mutations.drop_half_characters(items)
     digest = records.digest([items, uid, keep_sealed, *((history or {}).get(k) for k in ("read_id", "weight"))])
     _require_marks(sm)
-    if key not in records.keys():
+    try:
+        new = key not in records.keys()
+    except OSError as e:
+        raise SaveUnavailable(reason=_reason(e)) from e
+    if new:
         mutations._validate(items)
         mutations._check_parents(items)     # before _LOCK: it may wait on the build's live.lock
     with event_sink.held(), _LOCK:
@@ -189,7 +193,11 @@ def _known(sm, key: str, digest: str) -> tuple[dict | None, list[dict]]:
         if rec["phase"] == records.PLANNED:
             _close(rec, "lost")
         raise SaveLost()
-    if rec is None and not marks and records.is_finished(key):
+    try:
+        finished = rec is None and not marks and records.is_finished(key)
+    except OSError as e:
+        raise SaveUnavailable(reason=_reason(e)) from e
+    if finished:
         raise SaveLost()
     return rec, marks
 
@@ -254,7 +262,8 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
     try:
         records.store(rec)
     except OSError as e:
-        records.forget_left(key)
+        if not records.forget_left(key):
+            look_again()                    # it keeps its reservation until the keeper can finish or remove it
         raise (SaveNoSpace() if e.errno == errno.ENOSPC else SaveUnavailable(reason=_reason(e))) from e
     return rec, (vendors, fils, exact)
 
@@ -368,6 +377,12 @@ def _reason(e: Exception) -> str:
     refused = datastore_mode.refusal_from(e)
     if refused is not None:
         return datastore_mode.REASONS.get(refused.reason, refused.reason)
+    if isinstance(e, records.DatabaseError):
+        from ..station.page import say
+        return say("save_db_refused")
+    if isinstance(e, moved_store.Unreachable):
+        from ..station.page import say
+        return say("save_db_unanswered")
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__
     if isinstance(e, InventoryError) and e.body.get("code") == MAINTENANCE_CODE:
@@ -506,7 +521,8 @@ def _close(rec: dict, outcome: str) -> None:
     """Nothing is done for this save any more."""
     rec.update(phase=records.CLOSED, outcome=outcome, stamp=int(time.time()), placed=[], exact={}, events=[],
                result=rec["result"] or dataclasses.asdict(AddResult()))
-    records.keep(rec)
+    if not records.keep(rec):
+        look_again()
 
 
 # ---------------------------------------------------------------- after the lock
@@ -591,11 +607,16 @@ def recover(sm) -> bool:
     """Finish the saves that are not finished, without their clients. True: something is left, try again later."""
     if demo.is_on():                        # the real records wait until the demo ends
         return bool(records.keys())
-    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:     # the inventory keeps what is left there
-        from . import save_intent
-        return save_intent.recover(sm)
     again = False
-    for key in records.keys():
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:     # the inventory keeps the stations' saves
+        from . import save_intent
+        again = save_intent.recover(sm)
+    try:
+        found = records.keys()
+    except (OSError, datastore_mode.DatastoreRefused) as e:
+        log.warning("the records of saves cannot be read now: %s", e)
+        return True
+    for key in found:
         why = ""
         try:
             if not _take_up(sm, key):
@@ -625,8 +646,7 @@ def tidy() -> None:
     if demo.is_on():
         return
     try:
-        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
-            records.tidy()
+        records.tidy()
     except (OSError, datastore_mode.DatastoreRefused) as e:
         log.warning("the records of saves cannot be tidied: %s", e)
 

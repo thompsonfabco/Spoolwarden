@@ -77,6 +77,22 @@ possible. If two records collide, the message names a report: choose with
 `sudo spoolwarden datastore migrate --resolve REPORT --keep existing` (or `--keep source`; `--row N` picks single
 rows), then run `--resume`.
 
+### Changing settings on PostgreSQL
+
+On a Hub on PostgreSQL most settings are in the database: a value written into `config.json` or `config.xml` for one of
+them is not read, and Checks names it (`The settings file holds values that are not used`). Change a setting on its
+page, with its command, or with `sudo spoolwarden config set <key> <value>`:
+
+- A list or an object is given as JSON, or read from a file with `sudo spoolwarden config set <key> --file PATH`.
+- `null` takes an optional setting back to its default.
+- A value that is not accepted is refused, saying what is expected, and nothing is saved.
+- `spoolwarden config get <key>` prints the value in effect.
+- After a change the command says when it takes effect, or which command to run.
+
+Each change is recorded as a `settings.changed` event with who made it and the key, never the value. The keys are in
+[datastore-mode.md](architecture/datastore-mode.md#hub-settings-bootstrap-files-and-database). The same commands work
+without PostgreSQL and write the settings files.
+
 ### Exporting a PostgreSQL Hub as local files
 
 `sudo spoolwarden datastore export-legacy DIR` writes the data of a Hub on PostgreSQL into DIR, a new or empty folder
@@ -878,6 +894,8 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `backup password [--show \| --remove] [-y]` | Sets, shows or removes the backup password |
 | `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so is `--without-sealed-secrets`, which is only for such a backup |
 | `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
+
+**Ending a Print Management drain.** On the Hub, run `sudo spoolwarden print-management end-drain`, or press **End drain** under Production on the Hub page. It is refused while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`.
 
 ## Uninstall behaviour
 

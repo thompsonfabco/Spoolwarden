@@ -436,6 +436,7 @@ def save_rows() -> Iterator[Row]:
     from .inventory import save_records
     try:
         damaged, newer, kept, waiting = save_records.problems()
+        rows = save_records.in_database()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.saves", "Hub")
         return
@@ -444,7 +445,8 @@ def save_rows() -> Iterator[Row]:
         return
     if damaged:
         yield Row(FAIL, catalogue_text("check_saves_damaged", "{count} damaged records of saved spools are set aside; the Hub does nothing for them", count=str(len(damaged))),
-                  catalogue_text("check_saves_damaged_fix", "check that the spools you added last are in the list once and have their tags, then remove the files"),
+                  catalogue_text("check_saves_damaged_fix_db", "check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record") if rows
+                  else catalogue_text("check_saves_damaged_fix", "check that the spools you added last are in the list once and have their tags, then remove the files"),
                   group="Hub", key="hub.saves-damaged")
     if newer:
         yield Row(FAIL, catalogue_text("check_saves_newer", "{count} records of saved spools are from a newer release; the Hub does nothing for them", count=str(len(newer))),
@@ -453,7 +455,8 @@ def save_rows() -> Iterator[Row]:
         yield Row(DETAIL, str(path), group="Hub", key=f"hub.saves-file.{i}")
     if kept:
         yield Row(FAIL, catalogue_text("check_saves_unsaved", "{count} saves of new spools cannot be recorded; their spools are in the inventory", count=str(kept)),
-                  catalogue_text("check_saves_unsaved_fix", "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself"),
+                  catalogue_text("check_saves_unsaved_fix_db", "check that the database answers and has free space; until then do not stop the Hub, which has them only in memory") if rows
+                  else catalogue_text("check_saves_unsaved_fix", "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself"),
                   group="Hub", key="hub.saves-unsaved")
     for rec in waiting:
         number, made, total = rec["key"][:save_records.SHOWN], str(len(rec["rows"])), str(rec["total"])
@@ -735,6 +738,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
+    yield from _marked(settings_file_rows(), settings=True)
     yield from _marked(backup_rows())
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
@@ -1152,6 +1156,20 @@ def datastore_rows() -> Iterator[Row]:
     yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
 
 
+def settings_file_rows() -> Iterator[Row]:
+    """A row only when a settings file holds database keys with other values than the database's (ENTERPRISE_PG): an
+    edit of the file that does nothing (`config.unused_file_keys`)."""
+    try:
+        keys = config.unused_file_keys()
+    except (datastore_mode.DatastoreRefused, OSError, ValueError):
+        return                      # the database and unreadable-settings rows say this
+    if keys:
+        shown = address_texts.clean_line(", ".join(keys))
+        yield Row(FAIL, catalogue_text("check_file_settings_unused", "The settings file holds values that are not used: {keys}", keys=shown),
+                  catalogue_text("check_file_settings_unused_fix", "The Hub uses the database's values. Change a setting on its page or with: sudo {command} config set KEY VALUE. The next save takes these out of the file."),
+                  group="Hub", key="hub.settings-file")
+
+
 def _converted() -> bool:
     """The record says the database holds the data (or a conversion is under way): the settings cannot say no."""
     return not datastore_mode.windows() and datastore_mode.read_mode().mode not in datastore_mode.FILE_MODES
@@ -1369,6 +1387,11 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
               "sudo systemctl restart filament-kit-web; "
               + "journalctl -u filament-kit-web", key="web.unit")
     if "remote" in on:
+        window = str((cfg.get("remote") or {}).get("acme_window") or "")
+        if window and not remote.window_ok(window):
+            yield Row(FAIL, catalogue_text("check_acme_window", "remote.acme_window is {value}, which the renewal timer does not accept, so the renewal is not pinned to a time.", value=address_texts.clean_line(window)),
+                      catalogue_text("check_acme_window_fix", "Set it again: sudo {command} config set remote.acme_window 03:30"),
+                      key="web.acme-window")
         warn = remote.certificate_warning(remote.served_certificate())
         if warn:
             expired, text, fix = warn

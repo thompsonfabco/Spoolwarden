@@ -1,4 +1,4 @@
-import { api, h, S } from "./setup_core.js";
+import { api, h, S, needCode, theCode, say, working, hubText } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 import { renderCommandView, renderJobView, renderQueueView, renderReconciliationView } from "./setup_production_queue.js";
 import { renderAssignmentView } from "./setup_production_assignment.js";
@@ -89,9 +89,39 @@ function keepOutage() {
   if (S.print_management) S.print_management = { ...S.print_management, status };
 }
 
-function renderDrainBanner(st) {
+// The Hub's refusal of ending a drain, by its code.
+const END_DRAIN_REFUSALS = { print_end_drain_pending: "prod_drain_end_refused", print_end_drain_unknown: "prod_drain_end_unknown" };
+
+// An observing profile runs no jobs, so it has no intake to open.
+function takesJobs(st) {
+  return Boolean(st.capabilities?.includes("manual_execution"));
+}
+
+// The button that ends a drain, for those who may switch features; `ended` reads the status again.
+function endDrainControl(st, ended) {
+  if (!st.draining || st.recovery_hold || !(Number(S?.enterprise?.permissions?.["system.features"]) >= 2)) return [];
+  const result = h("div", { class: "result result--block", role: "status" });
+  const button = h("button", { type: "button", class: "btn", "data-end-drain": "" }, SW.t("prod_drain_end"));
+  button.addEventListener("click", () => needCode(async () => {
+    working(result, SW.t("prod_drain_end_running"));
+    try {
+      await api("print-management/end-drain", { code: theCode() });
+    } catch (e) {
+      if (e.locked) throw e;
+      const key = END_DRAIN_REFUSALS[e.data?.code];
+      say(result, SW.unconfirmedText(e) || (key ? SW.t(key) : hubText(e.data?.error || e.message)), false);
+      return;
+    }
+    SW.toast(SW.t(takesJobs(st) ? "prod_drain_ended" : "prod_drain_ended_observe"), "ok");
+    ended();
+  }));
+  return [button, result];
+}
+
+function renderDrainBanner(st, ended) {
   if (st?.unreadable) return renderStatusUnavailable();
-  if (!st || (!st.draining && !st.recovery_hold)) return null;
+  if (!st) return null;
+  if (!st.draining && !st.recovery_hold) return st.admission_open === false && takesJobs(st) ? renderIntakeClosed() : null;
   const counts = SW.t("prod_drain_counts", {
     pending: st.pending_commands ?? st.pending_count ?? 0,
     admitted: st.admitted_commands ?? st.admitted_count ?? 0,
@@ -101,7 +131,15 @@ function renderDrainBanner(st) {
   const key = st.recovery_hold ? "prod_drain_hold" : st.admission_open === false ? "prod_drain_closed" : "prod_drain_open";
   return h("div", { class: "banner banner--warn", role: "status" },
     SW.icon("warning", "icon--s"),
-    h("p", { class: "banner__text" }, SW.t(key), " ", counts));
+    h("p", { class: "banner__text" }, SW.t(key), " ", counts, st.draining ? " " + SW.t("prod_drain_end_how") : ""),
+    ...endDrainControl(st, ended));
+}
+
+// Ending a drain opens no intake: the page keeps saying so until it is opened.
+function renderIntakeClosed() {
+  return h("div", { class: "banner banner--warn", role: "status" },
+    SW.icon("warning", "icon--s"),
+    h("p", { class: "banner__text" }, SW.t("prod_intake_closed")));
 }
 
 function renderStatusUnavailable() {
@@ -163,7 +201,7 @@ export function productionTab() {
     if (at) [...navSlot.querySelectorAll("a")].find(a => a.getAttribute("href") === at)?.focus({ preventScroll: true }); // a redraw keeps focus
   }
   function paintDrain(st) {
-    const banner = renderDrainBanner(st);
+    const banner = renderDrainBanner(st, () => readStatus());
     if (banner) drainSlot.replaceChildren(banner);
     else drainSlot.replaceChildren();
   }
