@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import cli, hostlayout, inventory_migration as mig, output, safe_fs
-from spoolwarden.cli import cmd_enterprise, reader_usb
+from spoolwarden.cli import cmd_datastore, cmd_enterprise, reader_usb
 from spoolwarden.enterprise.store import admin_ops
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_recovery as recovery
@@ -429,6 +429,26 @@ def test_a_replay_refusal_in_an_abandon_names_the_next_command(tmp_path: Path, m
         assert "still stopped" in message and all(u in message for u in recovery.dm.freeze_units())
     else:
         assert "stopped no service" in message
+
+
+@pytest.mark.parametrize("says_next", [True, False])
+def test_no_resume_is_offered_beside_a_refusal_that_says_what_comes_next(tmp_path: Path, monkeypatch, capsys,
+                                                                         says_next: bool) -> None:
+    refusal = freezer.FreezeRefused("link", "j.db was not replayed")
+    refusal.says_next = says_next
+
+    def refuse():
+        raise refusal
+
+    (tmp_path / "run.json").write_text("{}")
+    monkeypatch.setattr(recovery, "abandon", refuse)
+    monkeypatch.setattr(freezer, "run_file", lambda: tmp_path / "run.json")
+    monkeypatch.setattr(cmd_datastore.demo, "stop", lambda: None)
+    monkeypatch.setattr(cmd_datastore.datastore_mode, "read_mode", lambda: SimpleNamespace(mode="migrating"))
+    monkeypatch.setattr(cli.context, "_confirm", lambda *a, **kw: None)
+    args = SimpleNamespace(abandon=True, resume=False, resolve=None, keep=None, row=None, yes=True)
+    assert cmd_datastore._handle_migrate(args) == 1
+    assert ("--resume` goes on" in capsys.readouterr().err) is not says_next
 
 
 def test_a_key_rotation_whose_web_restart_is_late_ends_with_a_failure(monkeypatch) -> None:
