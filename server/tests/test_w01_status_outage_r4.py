@@ -244,7 +244,7 @@ def test_a_device_warning_that_was_not_read_is_a_row(monkeypatch):
     def unread(**_kwargs):
         database_ask.missed(StoreUnavailable(reason="55P03"))
     monkeypatch.setattr(status, "device_warning", unread)
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setattr(cli, "_no_systemd", lambda: True)
     with database_ask.once():
         found = list(status.rows({"modules": {"server": True}}, live_key=False))
     (row,) = [r for r in found if r.key == "devices.out-of-date"]
