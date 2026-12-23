@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 
 import httpx
 import pytest
@@ -1208,3 +1209,118 @@ def test_a_look_that_keeps_failing_is_logged_in_full_once_and_then_counted(moved
     assert text.count("Traceback (most recent call last)") == 1, text
     counts = [int(line.split(" times now")[0].split()[-1]) for line in text.splitlines() if " times now" in line]
     assert counts == [2 ** n for n in range(1, len(counts) + 1)], text    # the gaps double
+
+
+_LOOK_NAMES = ("mode-look", "mode-look-watch")    # the two threads of the look
+
+
+def _look_threads() -> set[threading.Thread]:
+    return {thread for thread in threading.enumerate() if thread.name in _LOOK_NAMES}
+
+
+def _assert_left(before: set[threading.Thread]) -> None:
+    """Fail when a look thread started since `before` does not leave."""
+    for thread in _look_threads() - before:
+        thread.join(5)
+        assert not thread.is_alive(), f"{thread.name} is still there"
+
+
+def test_a_look_that_ends_after_its_application_asks_for_no_stop(monkeypatch, tmp_path):
+    entered, release = threading.Event(), threading.Event()    # the first look is under way; it may answer
+
+    def look(in_database):
+        if entered.is_set():
+            return False
+        entered.set()
+        release.wait(20)
+        return True    # the late answer: the mode names the other store
+
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.02)
+    monkeypatch.setattr(nis, "_store_moved", look)
+    asked: list[str] = []    # which application was asked to stop
+    before = _look_threads()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: asked.append("first"))):
+        assert entered.wait(10)
+    first = _look_threads() - before    # still in its look
+    with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: asked.append("second"))):
+        release.set()
+        for thread in first:
+            thread.join(5)
+            assert not thread.is_alive(), f"{thread.name} is still there"
+    assert asked == []
+
+
+def test_no_look_thread_is_left_after_the_application_ends(monkeypatch, tmp_path):
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.02)
+    monkeypatch.setattr(nis, "_store_moved", lambda in_database: False)
+    before = _look_threads()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: True)):
+        assert len(_look_threads() - before) == 2
+    _assert_left(before)
+
+
+def test_a_second_look_thread_that_cannot_start_takes_the_first_with_it(monkeypatch, tmp_path):
+    start = threading.Thread.start
+
+    def refuse_the_look(thread):
+        if thread.name == "mode-look":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.02)
+    monkeypatch.setattr(threading.Thread, "start", refuse_the_look)
+    before = _look_threads()
+    with pytest.raises(RuntimeError, match="new thread"):
+        with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: True)):
+            pass
+    _assert_left(before)
+
+
+def _looks(monkeypatch, answers) -> mock.Mock:
+    """Run the look's own loop over `answers`, one for each look (an exception is raised), and then one that finds the
+    change; the log it wrote."""
+    left = list(answers)    # the answers not yet given
+
+    def look(in_database):
+        if not left:
+            return True
+        answer = left.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0)
+    monkeypatch.setattr(nis, "_store_moved", look)
+    log, acted = mock.Mock(), []    # the look's log; one entry for each ask for the stop
+    nis._look_at_mode(True, lambda: acted.append(True) or True, threading.Event(), [None], log)
+    assert acted == [True]
+    return log
+
+
+@pytest.mark.parametrize("stretch,full,counts", [(3, 2, [2, 2]), (4, 1, [2, 4])],
+                         ids=["a-long-good-time", "a-short-good-time"])
+def test_the_failure_count_starts_again_after_a_long_good_time(monkeypatch, stretch, full, counts):
+    monkeypatch.setattr(nis, "GOOD_STRETCH", stretch)
+    failure = RuntimeError("the look failed")
+    log = _looks(monkeypatch, [failure] * 3 + [False] * 3 + [failure] * 2)
+    assert sum("exc_info" in call.kwargs for call in log.error.call_args_list) == full, log.error.call_args_list
+    assert [call.args[1] for call in log.error.call_args_list if "exc_info" not in call.kwargs] == counts
+
+
+def test_good_looks_between_failures_do_not_add_up_to_a_long_good_time(monkeypatch):
+    monkeypatch.setattr(nis, "GOOD_STRETCH", 3)
+    failure = RuntimeError("the look failed")
+    log = _looks(monkeypatch, [failure, False, False] * 2 + [failure])
+    assert sum("exc_info" in call.kwargs for call in log.error.call_args_list) == 1, log.error.call_args_list
+
+
+class _Unprintable(Exception):
+    """An exception whose text cannot be made."""
+
+    def __str__(self):
+        raise ValueError("no text")
+
+
+def test_an_exception_whose_text_cannot_be_made_does_not_end_the_look(monkeypatch):
+    log = _looks(monkeypatch, [_Unprintable()] * 3)    # _looks fails unless the change is then acted on
+    assert log.error.called
