@@ -294,6 +294,25 @@ For an authorized unified restore, keep writers frozen through verification and 
 | Destination changes or becomes unreachable between checks | Stop before the first database write. Preserve recovery state. |
 | Valid restore with committed receipt and paused submission | Rebind to the restored data. Replay returns the recorded result. The paused attempt is reconciled before resuming. |
 
+### The database restore of a converted Hub
+
+`sudo spoolwarden restore ZIP` in `ENTERPRISE_PG`, or on a new installation whose Enterprise database is set up and not
+activated, loads a scratch database, proves it, renames the live one to `<name>_before_restore` and the scratch one to
+`<name>`, places the files and binds above both epochs. The record is `RECOVERY_REQUIRED` with `restore_interrupted`
+from before the first rename until resume or abandon has passed its checks. The journal is
+`/etc/spoolwarden-authority/restore-journal.xml`. A boot writes no file mode while a journal, staged files or a scratch
+database is there. `database.xml` is never restored. [Operator steps](../enterprise.md#restore-a-hub-on-postgresql).
+
+| Facts | Words that go on |
+|---|---|
+| Stopped while loading, or nothing renamed | `sudo spoolwarden restore --abandon` |
+| Renamed and not yet bound, staged files whole | `sudo spoolwarden restore --resume` or `--abandon` |
+| The live database is bound after the kept one, or this cannot be excluded | `sudo spoolwarden restore --resume`; the live database is never dropped or renamed |
+| An abandon has begun | `sudo spoolwarden restore --abandon` |
+| PostgreSQL does not answer, or the databases are not as a restore leaves them | None: the Hub stays held and the message says why |
+
+A lost or damaged journal or record is written again from the other and the databases' rows.
+
 ## Compatibility and verification boundaries
 
 In the interface register below, W01–W25 require changes, including the new boot service in W22. W26–W28 reuse existing interfaces. W29–W50 map individual opens to those boundaries. Each data writer needs a guard. Read-only and lock-only sites retain the stated access checks.

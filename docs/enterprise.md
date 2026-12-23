@@ -103,7 +103,7 @@ is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 | `migrating` | The Hub is in maintenance while data moves. |
 | `recovery_required` | The owner must check the database mode before work can resume. |
 | `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. |
-| `restore_interrupted` | A restore of the database is not finished: run `sudo spoolwarden restore --resume` or `--abandon`. |
+| `restore_interrupted` | A restore of the database is not finished: see [An interrupted restore](#an-interrupted-restore). |
 
 See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
 associated with each code.
@@ -643,6 +643,91 @@ restore sequence (`store/restore.py`) against a temporary PostgreSQL cluster und
 using a read-only snapshot of live security state (never writing the production host marker). It verifies row counts
 (accounting for never-wider removals), runs chain verification from anchor to head, runs the start-up self-check and five
 sample RLS reads, deletes the temporary cluster, and updates the Checks row (two consecutive failures escalate).
+
+### Restore a Hub on PostgreSQL
+
+`sudo spoolwarden restore` restores the backup of a Hub on PostgreSQL. This release refuses it (see "Moving all Hub
+data to PostgreSQL"); what follows is what the command does. `enterprise db restore` is refused on such a Hub.
+
+**Before you start** have:
+
+- The backup zip, made by this Hub after it moved to PostgreSQL, by this release or an older one. A backup of another
+  installation is refused.
+- The backup password. The command tries the one saved on the Hub, then asks; `--password-file FILE` reads it from a
+  file.
+- The enterprise master key the backup was made with. A new or rebuilt machine needs the `enterprise key-export` file
+  and its passphrase. It is in no backup. If it is lost for good, `restore ZIP --without-sealed-secrets` removes the
+  sealed secrets and names what to set up again, including who can sign in.
+- A local database. With a remote PostgreSQL server the command is refused: its operator restores it.
+
+The Hub is stopped while it runs: the Hub service, web app and setup page, the inventory and Weigh Station services
+and the scheduled jobs. It refuses, changing no data, while a Hub job runs, a Weigh Station save or an inventory
+change is still waiting, or the database kept from an earlier restore is still there.
+
+**Same machine.** Run `sudo spoolwarden backup create` first: the files the restore replaces are not kept. Then run
+`sudo spoolwarden restore ZIP` and type `restore`. `-y` skips that word. Everything written since the backup leaves the
+Hub's database. Accounts, devices, tokens and roles that you have since removed or narrowed are not brought back (see
+"Never-wider rules"). `--disaster`, on the same machine only, skips those rules and always asks.
+
+**New or reinstalled machine.** From a release tarball of the backup's release or newer:
+
+```bash
+sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE --key-file KEYFILE
+```
+
+- Do not set Enterprise up first with `features on enterprise`: on an empty Hub that activates an empty database of its
+  own, and the backup is then refused as another installation's.
+- The installer does not ask for the typed word, and without `--password-file` it cannot open the backup.
+- `--key-file` asks for the passphrase at the terminal. If the installer stops after setting Enterprise up, import the
+  key with `sudo spoolwarden enterprise key-import KEYFILE` if that is still to do, then run
+  `sudo spoolwarden restore ZIP`.
+- `database.xml` is never restored: the new machine keeps the one its set-up wrote. It keeps its own certificate too,
+  so paired devices must be paired again; compare the fingerprint the restore shows.
+- Accounts, devices, the inventory client list, phone notification subscriptions and certificate pins come back as the
+  backup had them. Check them and remove again any you had removed.
+- The key for authenticator codes (`/etc/filament-kit/root-mfa/mfa.key`) is in no backup and the restore does not say
+  so. Run `sudo spoolwarden enterprise reset-mfa USERNAME` for each local account that uses a code.
+
+**With or without the Hub's own files.** The certificate and its key, the setup code and lockout, the trusted
+computers, the certificate request keys and the mTLS files stay as this machine has them. `--with-host-files` replaces
+them with the backup's. The installer does not pass that option: on a new machine restore first, remove the kept
+database (below), then run `sudo spoolwarden restore ZIP --with-host-files`.
+
+The result lists what was switched off or left out, such as webhooks. Read it before you close the terminal.
+
+**What is kept afterwards.**
+
+| Kept | For how long | To remove |
+|---|---|---|
+| The database from before, `spoolwarden_before_restore` (on a new machine the installer's empty one) | Until you remove it; the next restore is refused while it is there | No Spoolwarden command: `sudo -u postgres dropdb -h /run/spoolwarden-db -p 5433 spoolwarden_before_restore` |
+| New machine: the installer's empty stores, under `/var/lib/spoolwarden-authority-archive/` | 90 days | Removed by itself |
+| `cert.pem.from-backup`, `key.pem.from-backup` or `.before-restore` files in `/etc/filament-kit`, when your own working pair was kept | Until you remove them | Delete the files; they include a private key |
+| `/etc/spoolwarden-authority/restore-prior-kept`, the earlier files when the restore's list of them was lost | Until you remove it | Delete the folder |
+
+Take the database name and port from `/etc/filament-kit/enterprise/database.xml` if yours differ. Drop the database
+only once you are sure the restore is good.
+
+### An interrupted restore
+
+While a restore is unfinished the Hub is held: its services stay stopped, a restart does not change that, and updates
+and removal refuse. The reason is `restore_interrupted`. The message names the word that can go on; when it names both,
+choose:
+
+| Command | Result | Data |
+|---|---|---|
+| `sudo spoolwarden restore --resume` | The restore is finished | The restored database stays. What was written after the backup is only in `spoolwarden_before_restore` |
+| `sudo spoolwarden restore --abandon` | Back to how the Hub was | The earlier database returns with all it held; the loaded copy is dropped, with anything in it |
+
+- Stopped while loading, or before the Hub's database was replaced: `--abandon` only. It keeps what the Hub wrote in
+  the meantime.
+- Once the Hub is bound to the restored database: `--resume` only.
+- A file you changed after the restore placed it is kept and named.
+- A lost or damaged restore note or mode record is written again from the other, and the command says so.
+
+If no word is named, the message says why. PostgreSQL does not answer: get it running, then try again. The databases
+are not as a restore leaves them: change nothing until you know which one is the Hub's. To get help, bring the message,
+the output of `sudo spoolwarden datastore verify` and of `sudo -u postgres psql -h /run/spoolwarden-db -p 5433 -l`, the
+backup zip and a copy of `/etc/spoolwarden-authority`. Do not drop or rename a database or edit those files first.
 
 ### Restore runbook (`--resume`, `--abandon`, `--allow-wider`)
 
