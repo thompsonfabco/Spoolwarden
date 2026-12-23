@@ -48,7 +48,8 @@ EXCLUDE = {
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
                              "inventory-upload", "inventory-file.db", "inventory-import-request.xml",
                              "datastore-epoch.warning", "datastore-epoch.lock",
-                             "database-away"),       # the watcher's open outage: of this Hub, now
+                             "database-away",        # the watcher's open outage: of this Hub, now
+                             "database-seen"),       # the database's clock at its last answer to this Hub
 }
 # The master key's, key-mode switch's, and restore marker's files in every form a writer leaves them (`.new`, a crash's
 # `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root
@@ -61,7 +62,7 @@ START_COPIES = re.compile(re.escape(config.START_COPY) + r"(?:\..*)?")   # the l
 EXCLUDE_GLOB = {
     "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),
                              re.compile(r"datastore-epoch\.warning(?:\..*)?"),
-                             re.compile(r"\.database-away\..*\.tmp"), START_COPIES),
+                             re.compile(r"\.database-(away|seen)\..*\.tmp"), START_COPIES),
     "etc/filament-kit": (KEY_FILES, re.compile(re.escape(config.PRINT_MANAGEMENT_MARKER) + r"(?:\..*)?"),
                          re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?"), START_COPIES),
 }

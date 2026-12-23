@@ -1,13 +1,16 @@
 """One command, or one watcher round, asks a database that does not answer only once (D589).
 
 Inside `once()` one plain question decides whether the database is away: put up front, and once more after a read or
-write has failed (D661). When it gets no answer, every later connection in the same context is refused at once, before
-it waits. A failure the database answers around is remembered for what it hit, so the watcher leaves that alone and
-compares the rest (D611). Outside it nothing changes: each caller connects and waits as before."""
+write has failed (D661). The database is away only when the Hub cannot use it at all (D673): a new connection fails and
+no connection a pool already has answers either. Then every later connection in the same context is refused at once,
+before it waits. A failure the database answers around is remembered for what it hit, so the watcher leaves that alone
+and compares the rest (D611). Outside it nothing changes: each caller connects and waits as before."""
 from __future__ import annotations
 
 import contextlib
 import contextvars
+import time
+from datetime import datetime, timedelta
 from typing import Iterator
 
 from . import datastore_mode, demo
@@ -21,6 +24,10 @@ _TIMEOUTS = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled"})
 # the answers that concern the whole database, as a failed role check and a mode refusal do; every other is one read's
 _WHOLE = frozenset({"no_write_role", "pool_closed", "restore_incomplete", "schema_incompatible", "schema_unknown",
                     "policy_missing"})
+POOLED_LIMIT = 5.0  # seconds a connection a pool already has may take to answer: the connect timeout of a new one
+# the database's clock as last read: (its time, the monotonic time then). It outlives a scope, so that a wrong clock of
+# this machine is still seen, and a time still known, while the database is away
+_CLOCK: list[tuple[datetime, float]] = []
 
 
 class Ask:
@@ -38,6 +45,9 @@ class Ask:
         self.answers = False  # it was answered then: the database is there, whatever failed
         self.uses: bool | None = None  # whether this mode reads rows from the database; None: not known
         self.mode = ""  # the database mode at the up-front question
+        self.spoke = False  # a statement was answered on a connection the product used
+        self.refusal = ""  # the server's words when it refused a new connection and is there all the same
+        self.short = False  # the settings could not be read: the short ones over the defaults are in use
 
 
 _ASK: contextvars.ContextVar[Ask | None] = contextvars.ContextVar("database_ask", default=None)  # the open scope
@@ -93,6 +103,45 @@ def misses() -> int:
     return 0 if held is None else held.misses
 
 
+def heard() -> None:
+    """A statement was answered."""
+    held = _ASK.get()
+    if held is not None:
+        held.spoke = True
+
+
+def refusal() -> str:
+    """The server's words for refusing a new connection while the database is there, "" when it did not."""
+    held = _ASK.get()
+    return "" if held is None or held.failed else held.refusal
+
+
+def settings_short() -> None:
+    """The settings could not be read: what is made from them in this scope is made from stand-ins."""
+    held = _ASK.get()
+    if held is not None:
+        held.short = True
+
+
+def short() -> bool:
+    """`settings_short` was said in this scope."""
+    held = _ASK.get()
+    return held is not None and held.short
+
+
+def server_now() -> datetime | None:
+    """The database's time now, from its last answer and the time passed since; None before any answer."""
+    if not _CLOCK:
+        return None
+    then, at = _CLOCK[-1]
+    return then + timedelta(seconds=time.monotonic() - at)
+
+
+def _read_clock(now: datetime | None) -> None:
+    if now is not None:
+        _CLOCK[:] = [(now, time.monotonic())]
+
+
 def step() -> None:
     """A step of the watcher's round begins: `step_missed` counts from here."""
     held = _ASK.get()
@@ -141,6 +190,11 @@ def say_unread(reason: str = "") -> tuple[str, str]:
                                    "Check the database: sudo spoolwarden enterprise db status")
 
 
+def timed_out(reason: str) -> bool:
+    """`reason` is a lock or statement limit: the server answered, about one statement."""
+    return reason in _TIMEOUTS
+
+
 def check() -> None:
     """Called before a connection is made or taken from a pool."""
     if away():
@@ -173,7 +227,42 @@ def _question() -> None:
     """A new connection outside the pools, with the connect timeout."""
     from . import moved_store
     from .enterprise.store import pool
-    pool.ask_database(moved_store._process(None))
+    _read_clock(pool.ask_database(moved_store._process(None)))
+
+
+def _pooled_answers() -> bool:
+    """A connection a pool of this process already has answers a statement in time."""
+    from .enterprise import store
+    from .enterprise.store import pool
+    answered, now = pool.ask_pooled(store.open_stores(), POOLED_LIMIT)
+    _read_clock(now)
+    return answered
+
+
+def _server_words(exc: BaseException) -> str:
+    """What the server, or else the driver, said of a refused connection, on one line."""
+    return " ".join(str(exc).split("FATAL:")[-1].split()).rstrip(".")[:200]
+
+
+def _put(held: Ask) -> bool:
+    """The question; whether the database is there for the reads after it. When the new connection fails, a pool's
+    connection is asked too, and a statement answered before counts where the server itself refused (D673)."""
+    from .enterprise.store.errors import RoleCheckError, StoreUnavailable
+    try:
+        _question()
+    except StoreUnavailable as exc:
+        reason = getattr(exc, "reason", "")
+        no_answer = not (isinstance(exc, RoleCheckError) or reason in _ANSWERED or reason in _WHOLE
+                         or reason in datastore_mode.REASONS)
+        if no_answer:
+            said = str(exc)     # a server that is starting or stopping refuses everybody
+            if _pooled_answers() or (held.spoke and "FATAL:" in said and "the database system is" not in said):
+                held.answers, held.refusal = True, _server_words(exc)
+                return True
+            held.failed = True
+        missed(exc)         # whole or one read, as any answer
+        return False
+    return True
 
 
 def _ask_again(held: Ask) -> None:
@@ -181,18 +270,10 @@ def _ask_again(held: Ask) -> None:
     if held.checked:
         return
     held.checked = True     # set first: the question's own refusals come back through `missed`
-    from .enterprise.store.errors import StoreUnavailable
     try:
-        _question()
-    except StoreUnavailable as exc:
-        missed(exc)         # whole or one read, as any answer
-        reason = getattr(exc, "reason", "")
-        if reason not in _ANSWERED and reason not in _WHOLE and reason not in datastore_mode.REASONS:
-            held.failed = True
+        held.answers = _put(held)
     except Exception as exc:  # noqa: BLE001 - a refusal before any connection (the mode): not an outage
         held.whole = held.whole or str(getattr(exc, "reason", "") or type(exc).__name__)
-    else:
-        held.answers = True
 
 
 def ask() -> None:
@@ -210,7 +291,6 @@ def ask() -> None:
             uses = enterprise_log()
         held.uses = uses
         if uses:
-            _question()
-            held.answered = True
+            held.answered = _put(held)
     except Exception as exc:  # noqa: BLE001 - anything but a store refusal is for the caller's own read to report
         missed(exc)

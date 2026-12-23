@@ -52,6 +52,13 @@ def _reset_health_state_for_tests() -> None:
         _UNREACHABLE_SINCE = None
 
 
+def _unread_refusal(reason: str) -> dict[str, str]:
+    """The `store_refusal` of a database that answers and could not be read: it is busy, or one read failed."""
+    why, fix = database_ask.say_unread(reason)
+    return {"reason": reason or database_ask.unread(),
+            "message": f"The Enterprise database could not be read: {why}", "action": fix}
+
+
 def _note_unreachable(now: datetime | None = None) -> str:
     global _UNREACHABLE_SINCE
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -335,10 +342,9 @@ def _collect_health_snapshot() -> dict[str, Any]:
                     schema_new = (schema_version, compatible_from)
         elif role_failed is None and not info.get("restore_incomplete"):     # a refusal is not an outage
             reason = str(info.get("reason") or "")
-            if not database_ask.away() and (reason == "pool_exhausted" or database_ask.answers()):
-                why, fix = database_ask.say_unread(reason)      # busy, or one read failed: not unreachable
-                store_refusal = {"reason": reason or database_ask.unread(), "message": why[:1].upper() + why[1:],
-                                 "action": fix}
+            if not database_ask.away() and (reason == "pool_exhausted" or database_ask.timed_out(reason)
+                                            or database_ask.answers()):
+                store_refusal = _unread_refusal(reason)      # busy, or one read failed: not unreachable
             else:
                 unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
     except datastore_mode.DatastoreRefused as exc:
@@ -365,7 +371,11 @@ def _collect_health_snapshot() -> dict[str, Any]:
     except (StoreUnavailable, OSError, RuntimeError, ImportError) as exc:
         log.debug("enterprise DB health check unreachable: %s", exc)
         connected = False
-        unreachable_since = _note_unreachable()
+        reason = str(getattr(exc, "reason", ""))
+        if database_ask.timed_out(reason):      # a lock while the store opens: the server answered
+            store_refusal = _unread_refusal(reason)
+        else:
+            unreachable_since = _note_unreachable()
 
     if unreachable_since is not None:
         try:

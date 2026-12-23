@@ -49,11 +49,12 @@ def _unread(row: Row) -> Row:
     return UnreadRow(**vars(row)) if type(row) is Row else row
 
 
-def _marked(source: Iterable[Row]) -> Iterator[Row]:
-    """The rows of one source, each marked unread when a read failed while it was made."""
+def _marked(source: Iterable[Row], settings: bool = False) -> Iterator[Row]:
+    """The rows of one source, each marked unread when a read failed while it was made, or when the source depends on
+    the settings (`settings`) and they could not be read."""
     before = database_ask.misses()
     for r in source:
-        yield _unread(r) if database_ask.misses() != before else r
+        yield _unread(r) if database_ask.misses() != before or settings and database_ask.short() else r
         before = database_ask.misses()
 
 
@@ -84,10 +85,12 @@ def _fours(text: str) -> str:
 
 def checks_settings() -> tuple[dict, bool]:
     """The settings the Checks are read with, and whether the database did not answer (a missing database.xml
-    included): then these are the settings a service starts on over the defaults, so that the rows still come."""
+    included): then these are the settings a service starts on over the defaults, so that the rows still come. The scope
+    keeps that too, so every row made from them is marked unread."""
     try:
         return config.load(), False
     except moved_store.Unreachable:     # no default name: an unknown one stays unknown
+        database_ask.settings_short()
         defaults = {k: v for k, v in config.DEFAULTS.items() if k != "server_name"}
         return config._merge(defaults, config.load_short()), True
 
@@ -704,26 +707,28 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                 active = r.stdout.strip() == "active"
             except (OSError, subprocess.SubprocessError):
                 active = False
-            yield Row(OK if active else FAIL, f"service {svc} active", f"sudo systemctl start {svc}",
+            row = Row(OK if active else FAIL, f"service {svc} active", f"sudo systemctl start {svc}",
                       group="Hub", key=f"hub.service.{svc}")
+            yield _unread(row) if database_ask.short() else row
         if "server" in on:
             ok, url = cli._api_answers(cfg["port"])
             api_up = ok
-            yield Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
+            row = Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
+            yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
     yield from _marked(backup_rows())
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
-        yield from _marked(inventory_rows(cfg, on))
+        yield from _marked(inventory_rows(cfg, on), settings=True)
     if "enterprise" in on and "server" in on:
-        yield from _marked(_forwarded_loopback_rows())
+        yield from _marked(_forwarded_loopback_rows(), settings=True)
 
     if "ai_intake" in on:
-        yield from _marked(_key_rows(client_factory, live_key))
+        yield from _marked(_key_rows(client_factory, live_key), settings=True)
     if "local_intake" in on:
-        yield from _marked(local_reader_rows(cfg))
+        yield from _marked(local_reader_rows(cfg), settings=True)
 
     if "server" in on:
         cert = p.etc / "cert.pem"
@@ -733,20 +738,20 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
-        yield from _marked(storage_rows(api_up))
-        yield from _marked(alerts_rows(cfg))
-        yield from _marked(siem_rows(cfg))
+        yield from _marked(storage_rows(api_up), settings=True)
+        yield from _marked(alerts_rows(cfg), settings=True)
+        yield from _marked(siem_rows(cfg), settings=True)
     if "enterprise" in on or _converted():
-        yield from _marked(enterprise_db_rows(cfg))
+        yield from _marked(enterprise_db_rows(cfg), settings=True)
     if "enterprise" in on or datastore_mode.enterprise_auth_forced():
-        yield from _marked(admin_sign_in_rows(cfg))
+        yield from _marked(admin_sign_in_rows(cfg), settings=True)
 
     station_url = (cfg.get("station") or {}).get("url")
     if station_url:
-        yield from _marked(station_rows(station_url))
-    yield from _marked(satellite_rows(cfg))
+        yield from _marked(station_rows(station_url), settings=True)
+    yield from _marked(satellite_rows(cfg), settings=True)
     if "station" in on:
-        yield from _marked(_station_pairing_rows(station_pairing))
+        yield from _marked(_station_pairing_rows(station_pairing), settings=True)
 
     if "server" in on:
         if name := cfg.get("server_name"):     # unknown while the database is away and no copy of it was kept
@@ -764,7 +769,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         try:
             before = database_ask.misses()
             if warning := device_warning(paired=device_names, readers=device_names):
-                yield _unread(warning) if database_ask.misses() != before else warning
+                yield _unread(warning) if database_ask.misses() != before or database_ask.short() else warning
             elif database_ask.misses() != before:      # no warning, but not because every device is up to date
                 yield UnreadRow(INFO, "Whether a device needs an update could not be read.", group="Devices",
                                 key="devices.out-of-date")
@@ -785,19 +790,24 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     yield from _marked(rename_rows())
     yield from _marked(damaged_rows())
     if "printers" in on:
-        yield from _marked(hardware_rows())
-        yield from _marked(settlement_rows())
-        yield from _marked(klipper_usage_rows())
+        yield from _marked(hardware_rows(), settings=True)
+        yield from _marked(settlement_rows(), settings=True)
+        yield from _marked(klipper_usage_rows(), settings=True)
     if "presets" in on:
-        yield from _marked(profile_rows())
+        yield from _marked(profile_rows(), settings=True)
     elif "library" in on:
-        yield from _marked(_library_safe())
+        yield from _marked(_library_safe(), settings=True)
     if waiting:
         yield from waiting_rows()
 
 
 def waiting_rows() -> Iterator[Row]:
-    """The one row that says alerts wait; asked for after every row whose reading could make them wait."""
+    """The row of a refused new connection, and the one row that says alerts wait; asked for after every row whose
+    reading could make them wait."""
+    if words := database_ask.refusal():     # the database is there: the refusal is a fault of its own (D673)
+        yield Row(FAIL, f"The database refuses a new connection: {words}.",
+                  "Check the database: sudo spoolwarden enterprise db status", group="Hub",
+                  key="hub.database-refuses")
     if reason := database_ask.unread():     # said once, so whoever looks sees that alerts are waiting
         why = database_ask.say_unread(database_ask.whole() or reason)[0]
         held = "All alerts from the Checks wait" if database_ask.whole() else "Alerts for what was not read wait"
@@ -1368,7 +1378,7 @@ def _oauth_unreadable() -> str:
 
 def hub_web_rows(cfg: dict | None = None) -> list[Row]:
     """`web_rows` as the Overview files them: under Hub, without "Web access is on" (design gap: no group for it)."""
-    return [r for r in _in("Hub", _marked(web_rows(cfg))) if r.text != "Web access is on"]
+    return [r for r in _in("Hub", _marked(web_rows(cfg), settings=True)) if r.text != "Web access is on"]
 
 
 def collect(cfg: dict | None = None, client_factory=None, station_pairing: str | None = None) -> list[Row]:
@@ -1386,6 +1396,6 @@ def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> l
         out += hub_web_rows(cfg)
     from .core.maintenance import health_rows
 
-    out += health_rows(cfg)
+    out += _marked(health_rows(cfg), settings=True)
     out += waiting_rows()
     return out

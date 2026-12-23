@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -572,6 +573,13 @@ class _PooledConnector:
                 raise translated from exc
             raise
 
+    def ask(self, limit: float) -> datetime | None:
+        """The server's time over a connection of this pool, without `connection()`'s checks and notes."""
+        if self._closed or self._pool is None:
+            return None
+        with self._pool.connection(timeout=limit) as conn:
+            return conn.execute(_ASK_TIME).fetchone()[0]
+
     @contextmanager
     def connection(self) -> Iterator[Any]:
         if self._closed or self._pool is None:
@@ -596,6 +604,7 @@ class _PooledConnector:
                 # connection idle so the caller can select its own isolation level and transaction mode.
                 with _check_cursor(conn) as cur:
                     check_binding(cur)
+                database_ask.heard()
                 yield conn
         except Exception as exc:
             # A full wait queue is always busy (a pool still opening its connections has none taken). A database that does
@@ -727,6 +736,20 @@ class _OnDemandConnector:
         self.self_check_info = info
         return conn
 
+    def ask(self, limit: float) -> datetime | None:
+        """The server's time over the connection held here; None when none is held or it is in use."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            conn = self._conn
+            if conn is None or getattr(conn, "closed", False):
+                return None
+            with _check_cursor(conn) as cur:
+                cur.execute(_ASK_TIME)
+                return cur.fetchone()[0]
+        finally:
+            self._lock.release()
+
     @contextmanager
     def connection(self) -> Iterator[Any]:
         acquired = self._lock.acquire(timeout=self._spec.timeout)
@@ -740,6 +763,7 @@ class _OnDemandConnector:
             except StoreUnavailable as exc:
                 database_ask.missed(exc)
                 raise
+            database_ask.heard()
             self._in_use = True
             try:
                 yield conn
@@ -880,8 +904,9 @@ class Store:
 def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     """What `Store.health()` adds when the database answered and refused, so its readers tell that apart from an
     outage: a restore that has not finished, a start-up role check that failed, or a schema this release cannot use.
-    Nothing for any other error (the database did not answer). A full pool says that it is busy."""
-    if isinstance(exc, StoreBusy):
+    Nothing for any other error (the database did not answer). A full pool says that it is busy, and a lock or statement
+    limit gives its code."""
+    if isinstance(exc, StoreBusy) or database_ask.timed_out(getattr(exc, "reason", "")):
         return {"reason": exc.reason}
     if isinstance(exc, RestorePendingError):
         return {"reason": exc.reason, "restore_incomplete": True, "restore_step": exc.step or "unknown"}
@@ -893,20 +918,56 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     return {}
 
 
-def ask_database(process: ProcessName) -> None:
-    """One new connection with the read role of `process`, closed at once; StoreUnavailable when none is had."""
+_ASK_TIME = "SELECT pg_catalog.statement_timestamp()"  # the question's statement: its answer is the server's clock
+_POOLED_ASK: list[threading.Thread] = []  # the last question on a pool's connection; a hung one is not joined by more
+
+
+def ask_database(process: ProcessName) -> datetime | None:
+    """One new connection with the read role of `process`, closed at once; StoreUnavailable when none is had. Returns
+    the server's time, None when the connection was had and the time was not."""
     _check_before_connect()
     cfg = conninfo.require_config(process=process)
     role_key = PROCESS_ROLE_MAP[process][0]
     psycopg, _psycopg_pool = _import_psycopg()
     try:
-        psycopg.connect(conninfo.build_conninfo(cfg, role_key),
-                        **conninfo.build_connect_kwargs(cfg, role_key)).close()
+        conn = psycopg.connect(conninfo.build_conninfo(cfg, role_key),
+                               **conninfo.build_connect_kwargs(cfg, role_key))
     except Exception as exc:
         translated = translate_db_error(exc)
         if translated is not None:
             raise translated from exc
         raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+    try:
+        return conn.execute(_ASK_TIME).fetchone()[0]
+    except Exception:  # noqa: BLE001 - the connection was had: that is the answer
+        return None
+    finally:
+        conn.close()
+
+
+def ask_pooled(stores: list[Store], limit: float) -> tuple[bool, datetime | None]:
+    """Whether a connection one of `stores` already has answers within `limit` seconds, and the server's time. It runs
+    on a thread of its own, because a server that has stopped answering would hold the caller without limit."""
+    if _POOLED_ASK and _POOLED_ASK[-1].is_alive():      # the last one still waits for its answer
+        return False, None
+    found: list[datetime] = []  # the answer, once there is one
+
+    def run() -> None:
+        for store in stores:
+            for connector in (store._read_connector, store._write_connector):
+                try:
+                    now = connector.ask(limit) if connector is not None else None
+                except Exception:  # noqa: BLE001 - this connection does not answer: the next one is asked
+                    continue
+                if now is not None:
+                    found.append(now)
+                    return
+
+    asked = threading.Thread(target=run, name="database-ask", daemon=True)
+    _POOLED_ASK[:] = [asked]
+    asked.start()
+    asked.join(limit)
+    return (True, found[0]) if found else (False, None)
 
 
 def open_store(

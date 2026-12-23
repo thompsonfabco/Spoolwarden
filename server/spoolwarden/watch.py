@@ -725,6 +725,7 @@ def check_rows(sink, rows) -> set[str]:
 # the file in the state folder that says an outage is open: it outlives a restart of the Hub. Not beside the event
 # files, which are sealed in ENTERPRISE_PG
 OUTAGE_MARK = "database-away"
+SEEN_MARK = "database-seen"  # the file in the state folder with the database's clock at its last answer, to the hour
 # the steps of a round that compare what they see with the raised conditions, which live in the database
 COMPARING = frozenset({"printers", "disk", "spools", "devices", "humidity", "checks", "prune"})
 
@@ -764,14 +765,32 @@ def _write_mark(held: dict | None) -> None:
         backup_io.write_atomic(_outage_mark(), statexml.dumps(OUTAGE_MARK, held), 0o600)
 
 
+def _long_after_seen() -> bool:
+    """This machine's clock is more than a day past the database's last noted answer."""
+    try:
+        seen = iso_time.parse_utc(safe_fs.read_bytes(config.paths().state / SEEN_MARK, 64).decode("ascii"))
+        return datetime.now(timezone.utc) > seen + timedelta(days=1)
+    except (OSError, ValueError, TypeError):    # none noted, or not a time: nothing to go by
+        return False
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _impossible(at: str) -> bool:
-    """A time the database refuses for an event: before 2000, or more than a day ahead."""
+    """A time that cannot be true, which the database refuses for an event: before 2000, or more than a day ahead of
+    the database's clock as last read (this machine's before any answer)."""
     when = iso_time.parse_utc(at)
-    return when.year < 2000 or when > datetime.now(timezone.utc) + timedelta(days=1)
+    return when.year < 2000 or when > (database_ask.server_now() or datetime.now(timezone.utc)) + timedelta(days=1)
+
+
+def _best_now() -> str:
+    """The time now: this machine's clock, or the database's as last read when this one cannot be true."""
+    now = _now()
+    if _impossible(now) and (server := database_ask.server_now()):
+        return server.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return now
 
 
 class Loop:
@@ -792,6 +811,7 @@ class Loop:
         self.production_health = None  # Optional health publisher on installations without printer families.
         self._outage: dict | None = None  # the open outage (see _read_mark): its end event is not yet kept
         self._marked: dict | None = None  # what the outage mark on disk says
+        self._seen = ""  # the database's hour last written to SEEN_MARK
         self._mark_read = False  # whether the mark of an earlier run has been looked at
         self._waiting: set[str] = set()  # what the alerts wait for, as last logged
         self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
@@ -870,16 +890,31 @@ class Loop:
         except Exception:  # noqa: BLE001 - the watcher's thread outlives any refusal of the note
             log.warning("the database outage event is not written; tried again in the next round", exc_info=True)
 
+    def _note_seen(self) -> None:
+        """Keep the database's clock on disk, for a process that starts while the database is away."""
+        if (server := database_ask.server_now()) is None:
+            return
+        hour = server.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00:00Z")
+        if hour != self._seen:
+            from . import backup_io
+            backup_io.write_atomic(config.paths().state / SEEN_MARK, hour.encode("ascii"), 0o600)
+            self._seen = hour
+
     def _record_outage(self, asked) -> None:
+        if not asked.failed:
+            self._note_seen()
         if not self._mark_read:
             self._outage = _read_mark()
             self._marked = dict(self._outage) if self._outage else None
             self._mark_read = True
         if asked.failed:
             if self._outage is None:
-                self._outage = {"id": str(uuid4()), "at": _now(), "kept": False, "closing": ""}
+                self._outage = {"id": str(uuid4()), "at": _best_now(), "kept": False, "closing": ""}
             self._outage["closing"] = ""        # an end that was not kept did not happen
-            self._keep_start()
+            if database_ask.server_now() is None and _long_after_seen():    # this clock may be ahead: it waits
+                self._mark()
+            else:
+                self._keep_start()
         elif self._outage is not None:
             if asked.uses is False:     # the mode reads nothing from it: closed for that reason, not as reachable
                 self._keep_end({"state": "not used", "reason": f"database mode {asked.mode}"}, "warn")
@@ -893,24 +928,33 @@ class Loop:
         self._mark()
 
     def _keep_start(self) -> bool:
-        """Whether the start of the open outage is kept, after trying once more when it is not."""
+        """Whether the start of the open outage is kept, after trying once more when it is not. While this machine's
+        clock cannot be true nothing is stored or spooled: the outage waits in the mark."""
         if not self._outage["kept"]:
             now = _now()
-            if _impossible(self._outage["at"]) and not _impossible(now):    # the database would refuse it for ever
+            if _impossible(now):
+                self._mark()
+                return False
+            if _impossible(self._outage["at"]):    # seen under a wrong clock, with no answer to go by
+                closing = self._outage["closing"]
+                at = closing if closing and not _impossible(closing) else now
                 log.warning("the database outage began at %s, which cannot be true (the clock was wrong): it is "
-                            "stored as %s", self._outage["at"], now)
-                self._outage["at"] = now
+                            "stored as %s", self._outage["at"], at)
+                self._outage["at"] = at
             self._mark()        # its id is on disk before the event, so a restart asks for the same one
             self._outage["kept"] = self._keep_db_state({"state": "unreachable"}, "bad", UUID(self._outage["id"]),
                                                        self._outage["at"])
         return self._outage["kept"]
 
     def _keep_end(self, data: dict, severity: str) -> None:
-        """Close the open outage. No end is written while its start is not kept."""
-        if not self._keep_start():
-            return
-        self._outage["closing"] = self._outage["closing"] or _now()
+        """Close the open outage. No end is written while its start is not kept, or while the clock cannot be true."""
+        self._outage["closing"] = self._outage["closing"] or _best_now()
         self._mark()
+        if not self._keep_start() or _impossible(_now()):
+            return
+        if _impossible(self._outage["closing"]):    # one that was tried and refused, among others
+            self._outage["closing"] = _now()
+            self._mark()
         if self._keep_db_state(data, severity, uuid5(UUID(self._outage["id"]), "end"), self._outage["closing"]):
             self._outage = None
 
