@@ -56,8 +56,10 @@
     <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
     <string name="prod_drain_end_running">Ending the drain…</string>
     <string name="prod_drain_ended">The drain is ended. Job intake stays closed until you open it on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
+    <string name="prod_drain_ended_observe">The drain is ended. This profile only observes, so job intake stays closed.</string>
     <string name="prod_drain_end_refused">The drain cannot be ended yet: a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Finish or reconcile the open work here, or run on the Hub for the steps: `sudo spoolwarden print-management end-drain`.</string>
     <string name="prod_drain_end_unknown">The drain cannot be ended: the database could not be asked about open work. Try again when it answers.</string>
+    <string name="prod_intake_closed">Job intake is closed. To open it, run on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
     <!-- 1=cap -->
     <string name="prod_perm_missing">Missing permission: %1$s</string>
     <string name="prod_queue">Production queue</string>
@@ -1428,7 +1430,7 @@
     <!-- 1=feature -->
     <string name="features_drain_needed">%1$s must be drained before this change. Run on the Hub: `sudo spoolwarden print-management drain`. It stops new jobs; once the open work is finished, turn the feature off here.</string>
     <!-- 1=feature -->
-    <string name="features_drain_pending">%1$s is draining, but work is still open or the drain is not confirmed. Finish or reconcile the open work under Production, then try again. If no work is open there, run on the Hub again: `sudo spoolwarden print-management drain`. To end the drain instead: `sudo spoolwarden print-management end-drain`.</string>
+    <string name="features_drain_pending">%1$s is draining, but work is still open or the drain is not confirmed. Finish or reconcile the open work under Production, then try again. If no work is open there, run on the Hub again: `sudo spoolwarden print-management drain`.</string>
     <!-- 1=feature -->
     <string name="features_drain_unknown">The Hub cannot check the drain of %1$s right now. It checks again when you apply, and changes nothing while the drain is not confirmed.</string>
     <string name="features_filter_all">All</string>

@@ -92,6 +92,11 @@ function keepOutage() {
 // The Hub's refusal of ending a drain, by its code.
 const END_DRAIN_REFUSALS = { print_end_drain_pending: "prod_drain_end_refused", print_end_drain_unknown: "prod_drain_end_unknown" };
 
+// An observing profile runs no jobs, so it has no intake to open.
+function takesJobs(st) {
+  return Boolean(st.capabilities?.includes("manual_execution"));
+}
+
 // The button that ends a drain, for those who may switch features; `ended` reads the status again.
 function endDrainControl(st, ended) {
   if (!st.draining || st.recovery_hold || !(Number(S?.enterprise?.permissions?.["system.features"]) >= 2)) return [];
@@ -107,7 +112,7 @@ function endDrainControl(st, ended) {
       say(result, key ? SW.t(key) : hubText(e.data?.error || e.message), false);
       return;
     }
-    SW.toast(SW.t("prod_drain_ended"), "ok");
+    SW.toast(SW.t(takesJobs(st) ? "prod_drain_ended" : "prod_drain_ended_observe"), "ok");
     ended();
   }));
   return [button, result];
@@ -115,7 +120,8 @@ function endDrainControl(st, ended) {
 
 function renderDrainBanner(st, ended) {
   if (st?.unreadable) return renderStatusUnavailable();
-  if (!st || (!st.draining && !st.recovery_hold)) return null;
+  if (!st) return null;
+  if (!st.draining && !st.recovery_hold) return st.admission_open === false && takesJobs(st) ? renderIntakeClosed() : null;
   const counts = SW.t("prod_drain_counts", {
     pending: st.pending_commands ?? st.pending_count ?? 0,
     admitted: st.admitted_commands ?? st.admitted_count ?? 0,
@@ -127,6 +133,13 @@ function renderDrainBanner(st, ended) {
     SW.icon("warning", "icon--s"),
     h("p", { class: "banner__text" }, SW.t(key), " ", counts, st.draining ? " " + SW.t("prod_drain_end_how") : ""),
     ...endDrainControl(st, ended));
+}
+
+// Ending a drain opens no intake: the page keeps saying so until it is opened.
+function renderIntakeClosed() {
+  return h("div", { class: "banner banner--warn", role: "status" },
+    SW.icon("warning", "icon--s"),
+    h("p", { class: "banner__text" }, SW.t("prod_intake_closed")));
 }
 
 function renderStatusUnavailable() {

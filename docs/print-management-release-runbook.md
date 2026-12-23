@@ -33,10 +33,10 @@ Check the active profile and any reported refusal. Do not bypass printer qualifi
 
 For backup and database recovery, see [Enterprise administration](enterprise.md).
 
-## Historical maintainer record
-
 ## End a drain
 
 Run `sudo spoolwarden print-management end-drain` on the Hub, or press **End drain** under Production on the Hub page. It is refused, with the reason, while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. A switched-off Print Management keeps its drain: switch it on first. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`; queued jobs wait until then.
+
+## Historical maintainer record
 
 The [0.7.5 release qualification runbook](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/print-management-release-runbook.md) is retained in Git history. It documents an older rollout and is not the capability matrix or release procedure for 0.8.0.

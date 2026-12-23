@@ -202,6 +202,9 @@ def _end_drain(_args):
     if not ended:
         output.out("Print management is not draining.")
         return 0
+    if not service.capability_configured("manual_execution"):
+        output.out("The drain is ended. This profile only observes, so job intake stays closed.")
+        return 0
     output.out("The drain is ended. Job intake stays closed until you open it: "
                "sudo spoolwarden print-management admission-anchor --open-intake")
     return 0
@@ -291,8 +294,9 @@ def _admission_anchor(args):
         if not isinstance(evidence, str) or not evidence.strip():
             output.error("--clear-recovery-hold requires non-empty --evidence.")
             return 1
-        # Allowed while draining: a drain cannot be ended while a hold is set, and clearing it opens no intake.
-        service.require_capability("manual_execution", during_drain=True)
+        # Recovery, not running work: every profile may clear a hold, also while draining (a hold blocks ending the
+        # drain). It opens no intake.
+        service.require_capability("core", during_drain=True)
         try:
             with admin_ops.open_owner_connection() as conn, conn.cursor() as cur:
                 admission_anchor.clear_recovery_hold(cur, evidence=evidence)

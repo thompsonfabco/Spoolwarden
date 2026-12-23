@@ -4,16 +4,20 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
+import enterprise_seal
 import pytest
 
 from fakes.hub_settings import NATIVE
-from spoolwarden import cli, config, setup_code
+from spoolwarden import cli, config, helper as setup_helper, setup_code
 from spoolwarden.cli import context
+from spoolwarden.enterprise import policy, rbac, sessions, users
+from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import handles
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.helper import ops_system
 from spoolwarden.plugins.print_management import admission_anchor, service
 from test_enterprise_c2_c_login import ORIGIN, _setup_client
+from test_enterprise_c3_fixes import _make_page_and_client, _signed_in
 from test_print_management_admission_anchor import host  # noqa: F401
 from test_print_management_feature import _cfg
 from test_setup_page import CODE
@@ -124,3 +128,58 @@ def test_the_hub_page_ends_the_drain(drained, monkeypatch):
         done = end()
         assert done.status_code == 200 and done.json()["changed"] and not _draining() and not _intake(drained)
         assert end().json()["changed"] is False and not starts
+
+
+def test_an_observing_hub_clears_its_hold_and_ends_its_drain(drained, capsys):
+    config.save(dict(config.load(), print_management={"profile": "observe_only", "draining": True}))
+    drained.execute("UPDATE production.control SET recovery_hold=true")
+    code, text = _command(capsys, "end-drain")
+    assert code == 1 and "--clear-recovery-hold" in text and _draining()
+    assert _command(capsys, "admission-anchor", "--clear-recovery-hold", "--evidence", "checked")[0] == 0
+    code, text = _command(capsys, "end-drain")
+    assert code == 0 and "only observes" in text and "--open-intake" not in text
+    assert not _draining() and not _intake(drained)
+
+
+@pytest.mark.parametrize("answer, words", [("pending", "cannot be ended yet"), ("unknown", "could not be asked")])
+def test_a_refusal_inside_the_save_keeps_its_explanation(drained, monkeypatch, capsys, answer, words):
+    asked = []  # one entry per question to the database: the first is the check, the second the save's
+
+    def clear_once(self):
+        asked.append(True)
+        if len(asked) == 1:
+            return True
+        if answer == "unknown":
+            raise StoreUnavailable("offline")
+        return False
+
+    monkeypatch.setattr(handles.ReadHandle, "production_drain_clear", clear_once)
+    before = _persisted()
+    code, text = _command(capsys, "end-drain")
+    assert len(asked) == 2 and code == 1 and words in text and _persisted() == before
+
+
+@pytest.mark.parametrize("right, status", [("system.features", 200), ("system.settings", 403)])
+def test_the_page_route_asks_for_the_features_right(drained, monkeypatch, right, status):
+    monkeypatch.setattr(ops_system._jobs, "_not_applying", lambda: None)
+    monkeypatch.setattr(ops_system, "_emit_settings_changed", lambda **kw: None)
+    monkeypatch.setattr(sessions, "_RATE_LIMIT_BUCKETS", {})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    setup_code.write(CODE)
+    rules = policy.load_policy()
+    rules["toggles"].update(multiuser_login=True, rbac=True, local_accounts=True, mfa_require_all_local=False,
+                            setup_code_fallback=False)
+    policy.save_policy(rules)
+    rbac.create_role("drainer", "Drainer", sections={},
+                     functions={right: rbac.RW, "production.jobs.view": rbac.RO})
+    user = users.create_user("drainer", "drainer", password="correct horse battery staple 7")
+    enterprise_seal.enrol_totp(user["id"])
+    helper_client.set_transport(setup_helper.handle)
+    try:
+        _, client = _make_page_and_client()
+        _signed_in(client, user, mfa_satisfied=True, seal=True)
+        reply = client.post("/setup/api/print-management/end-drain", headers=ORIGIN, json={"code": CODE})
+    finally:
+        helper_client.set_transport(None)
+    assert reply.status_code == status, reply.text
+    assert _draining() is (status != 200)
