@@ -618,7 +618,7 @@ def _remove_unfinished_refusal() -> int | None:
         return None
     return _remove_enterprise_refusal(
         "removal_unfinished",
-        f"An earlier Enterprise removal is unfinished ({journal}); nothing was changed. "
+        f"An earlier Enterprise removal is unfinished ({journal}); this run did not start. "
         "Run `sudo spoolwarden datastore check-start`, which completes it, undoes it or says what to do.",
     )
 
