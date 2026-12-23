@@ -1903,6 +1903,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "shopping_list.py": "service-owned shopping state under the selected inventory authority",
     "update_preflight.py": READ + " (existing telemetry index and selected inventory state before update)",
     "usage_cost.py": "service-owned cost settings folder for the selected reporting currency",
+    "watch.py": READ + " (this boot's id from /proc; the outage note is written through backup_io and safe_fs)",
     "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
     "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
@@ -1961,6 +1962,10 @@ PG_MODULE_REASONS: dict[str, str] = {
     "inventory/sqlite_repository.py": ("the native inventory database file: the service, the Hub's observations and the look at "
                                        "its private copy"),
     "readiness.py": NET,
+    "enterprise_removal.py": ("root's own folders only: the removal journal (O_EXCL temporary file, renamed; unlinked "
+                              "when done; read bounded), database.xml in the root-owned settings folder (lexists, "
+                              "islink, bounded read; written back to an O_EXCL temporary file that gets mode and owner, "
+                              "then renamed) and its copy in the backup folder (read bounded, unlinked)"),
     "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
                                                "by path only the root-only archive and its journal"),
     "enterprise/store/reverse_export.py": "writes a new or empty folder that no other user can change (target), "

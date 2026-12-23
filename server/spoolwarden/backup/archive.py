@@ -663,6 +663,10 @@ def zip_name(prefix: str = PREFIX, now: float | None = None, *, encrypted: bool 
     return f"{prefix}-{host()}-{stamp}-v{__version__}{ext}"
 
 
+class _PartReplaced(BackupError):
+    """The name a backup was written under leads to another file now: nothing is renamed and nothing removed."""
+
+
 def _reserve(dest: Path, name: str, suffix: str) -> tuple[Path, Path, BinaryIO]:
     """The first free final name in `dest` and its `.part` file, made empty here so that no other run takes the
     name. The third
@@ -716,6 +720,7 @@ def create(
     try:
         with bio.owned_scratch_dir(dest, _SCRATCH) as scratch_dir:
             out, part, held = _reserve(dest, name, suffix)
+            written = bio.WrittenFile()
             try:
                 with held:      # closed before the `except` below takes the name away
                     bio.note_reserved(scratch_dir, part.name)
@@ -738,13 +743,19 @@ def create(
                             )
                         if not encrypted:
                             bio.sync_handle(fh)      # on the disk before its name says it is a finished backup
+                            written.hold(fh.fileno())
                     if encrypted:
                         assert pwd is not None
-                        bio.encrypt_file(zip_target, part, pwd)
+                        bio.encrypt_file(zip_target, part, pwd, written.hold)
+                if not written.still_at(part):
+                    raise _PartReplaced(bio.file_replaced_text())
                 bio.replace(part, out)
-            except BaseException:
-                bio.unlink(part)
+            except BaseException as exc:
+                if not isinstance(exc, _PartReplaced):
+                    bio.unlink(part)
                 raise
+            finally:
+                written.close()
     except Exception as e:
         _emit_event("backup.failed", actor, {"reason": str(e) or type(e).__name__, "nightly": "false"})
         raise
