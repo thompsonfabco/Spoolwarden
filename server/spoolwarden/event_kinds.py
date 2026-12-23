@@ -151,6 +151,7 @@ def _kinds() -> dict[str, Kind]:
     add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor", "db_reachable",
                                                              "login"))
     add("enterprise.context_key_rotated", "info", ("actor", "reason"))
+    add("enterprise.removed", "warn", ("backup", "moved_database_xml", "mode"))
     return out
 
 
@@ -179,7 +180,7 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "enterprise.audit_rejected", "siem.gap", "siem.anchor",
     "audit.pruned", "audit.restored", "audit.spool_broken", "audit.chain_merge",
     "enterprise.db_state", "enterprise.db_drill", "enterprise.db_upgraded", "enterprise.db_config_missing",
-    "enterprise.break_glass", "enterprise.context_key_rotated",
+    "enterprise.break_glass", "enterprise.context_key_rotated", "enterprise.removed",
 })
 
 # Security kinds: always stored and forwarded, whatever the activity-audit switch says (only the other kinds follow

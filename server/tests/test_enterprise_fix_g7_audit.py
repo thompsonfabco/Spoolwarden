@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import csv
 import hashlib
 import io
@@ -21,10 +22,10 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from test_backup import native_inventory
-from spoolwarden import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
+from spoolwarden import (backup, cli, config, datastore_mode, enterprise_removal, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
                           status, watch)
 from spoolwarden import secret_input
-from spoolwarden.cli import enterprise_ops
+from spoolwarden.cli import cmd_enterprise, enterprise_ops
 from spoolwarden.helper import _jobs as helper_jobs, tx as helper_tx
 from spoolwarden.enterprise import policy, scheduler, sessions, siem, users
 from spoolwarden.enterprise.siem import (config as siem_config, formatters as siem_formatters,
@@ -379,6 +380,29 @@ def _enterprise_subcommands():
     return out
 
 
+def _stand_in_removal(m, tmp_path):
+    """`enterprise remove` with the split Hub, its cluster, its backup and the mode write stood in for."""
+    folder = tmp_path / "removal"
+    folder.mkdir()
+    db_xml = folder / "database.xml"
+    db_xml.write_text("<enterprise-database/>", encoding="utf-8")
+    state = datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT,
+                                     record=datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT, generation=1))
+    archive = folder / "backup.zip.enc"
+    archive.write_bytes(b"backup")
+    m.setattr(cmd_enterprise, "_remove_journal_path", lambda: folder / "journal.xml")
+    m.setattr(cmd_enterprise, "_remove_enterprise_check_eligible", lambda: (state, db_xml, db_xml.read_bytes()))
+    m.setattr(cmd_enterprise, "_remove_enterprise_prepare_cluster", lambda *_a: (None, False))
+    m.setattr(cmd_enterprise, "_stop_and_disable_enterprise_units", lambda run=None: [])
+    m.setattr(cmd_enterprise, "_verify_encrypted_db_backup", lambda _p, _pw: "ab" * 32)
+    m.setattr(enterprise_removal, "unit_state", lambda run=None: ([], []))
+    m.setattr(backup, "read_password", lambda: "StrongBackupPass-99")
+    m.setattr(backup, "backups_dir", lambda: folder)
+    m.setattr(backup, "create", lambda **_kw: archive)
+    m.setattr(datastore_mode, "transition_lock", contextlib.nullcontext)
+    m.setattr(datastore_mode, "write_record", lambda *_a, **_kw: None)
+
+
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path, capsys):
     from spoolwarden.enterprise import store as ent_store
     from spoolwarden.enterprise.store import break_glass
@@ -444,8 +468,13 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
             if name == "disable-login":
                 continue
             positional_overrides[name] = ["off"]
-        rc = None
-        for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
+        if name == "remove":
+            # this Hub is not a saved-off split one: the removal's steps are stood in for, its event is real
+            with monkeypatch.context() as m:
+                _stand_in_removal(m, tmp_path)
+                assert cli._main(["enterprise", name, *flags]) == 0
+        rc = 0 if name == "remove" else None
+        for who in [] if name == "remove" else ("alice_g7", f"new_{name.replace('-', '_')}"):
             # Use the first supported choice unless the command needs a particular state.
             values = positional_overrides.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
             argv = ["enterprise", *name.split(" ")] + list(values) + flags

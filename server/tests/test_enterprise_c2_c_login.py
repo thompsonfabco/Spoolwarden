@@ -255,6 +255,7 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # a secret, though no sign-in one: it signs the user context of every database session (docs/enterprise.md)
 _CTX_KEY = "the database context key: signs each database session's user context; no sign-in credential"
 NOT_CREDENTIALS = {
+    "cli/cmd_enterprise.py:_remove_enterprise_locked": "the id of one Enterprise removal: it is part of the names of the journal's second copy and of the moved database.xml (never a credential)",
     "datastore_mode.py:write_record": "a random part of the mode record's temporary file name (never a credential)",
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
     "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",

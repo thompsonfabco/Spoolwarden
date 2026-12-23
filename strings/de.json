@@ -6479,6 +6479,8 @@
   "event_enterprise_break_glass": "Enterprise-Notfallüberbrückung: {action}",
   "event_enterprise_break_glass_anon": "Enterprise-Notfallüberbrückung geändert",
   "event_enterprise_context_key_rotated": "Enterprise-Kontextschlüssel rotiert",
+  "event_enterprise_removed": "Enterprise entfernt",
+  "event_enterprise_removal_unreadable": "Eine unvollendete Enterprise-Entfernung hat ein unlesbares Protokoll",
   "prod_nav_assignment": "Zuweisung",
   "prod_nav_work_orders": "Arbeitsaufträge",
   "prod_nav_tasks": "Aufgaben",

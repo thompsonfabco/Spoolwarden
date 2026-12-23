@@ -8078,6 +8078,8 @@
     <string name="event_enterprise_break_glass">Enterprise break-glass %1$s</string>
     <string name="event_enterprise_break_glass_anon">Enterprise break-glass changed</string>
     <string name="event_enterprise_context_key_rotated">Enterprise context key rotated</string>
+    <string name="event_enterprise_removed">Enterprise removed</string>
+    <string name="event_enterprise_removal_unreadable">An unfinished Enterprise removal has a record that cannot be read</string>
     <string name="prod_nav_assignment">Assignment</string>
     <string name="prod_nav_work_orders">Work Orders</string>
     <string name="prod_nav_tasks">Tasks</string>

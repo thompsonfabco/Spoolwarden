@@ -6769,6 +6769,8 @@
   "event_enterprise_break_glass": "Аварийный режим Enterprise: {action}",
   "event_enterprise_break_glass_anon": "Аварийный режим Enterprise изменён",
   "event_enterprise_context_key_rotated": "Ключ контекста Enterprise обновлён",
+  "event_enterprise_removed": "Enterprise удалён",
+  "event_enterprise_removal_unreadable": "Запись незавершённого удаления Enterprise не читается",
   "prod_nav_assignment": "Назначение",
   "prod_nav_work_orders": "Рабочие заказы",
   "prod_nav_tasks": "Задачи",

@@ -775,6 +775,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `enterprise db upgrade [--drop-old] [--target-major N] [-y]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key [-y]` | Rotates the HMAC key in `ctx.key` |
 | `enterprise db dba-script` | Prints the role script for the administrator of a remote database; it can be run again after an update |
+| `enterprise remove [-y]` | Removes Enterprise from a split Hub whose Enterprise feature is turned off, after a verified encrypted backup with the database; the database is stopped, never deleted. A removal that was stopped is finished or undone at the next start from its journal; a journal deleted by hand, or lost through a restored folder, is not supported |
 | `enterprise policy repair [--allow-list CIDRS] [-y]` | Writes a new whole policy when the stored one is damaged or blank (root, on the Hub) |
 | `enterprise policy set admins_local_only on\|off [-y]` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export [--out FILE] [--format jsonl\|csv\|json] [--since ID] [--until ID] [--kind PREFIX] [--security-only] [--limit N]` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
