@@ -447,14 +447,15 @@ def read_note(dirs: store.AppDirs, st: dict, now: float) -> dict | None:
         job["old_moved"] = _folder_key_of(st) == new    # the write that says so names the new folder
     if not (job.get("from") is None or _is_key(job["from"])):
         del job["from"]
-    # The old folder is the one most of the note names, `dest` first: backups never go under a name only one field has.
+    # The old folder is the one most often named, by the note and, while its records are not moved, by the state (first,
+    # so it wins a tie). A name only one field has is never used: then the backups stay where they are.
     dest = job.get("dest")
     unknown = _is_key(dest) and dest.startswith("unknown-")
-    named = [None if unknown else dest, job.get("from"), job.get("old_key")]
+    named = [None if job["old_moved"] else _folder_key_of(st),
+             None if unknown else dest, job.get("from"), job.get("old_key")]
     votes = [k for k in named if _is_key(k) and k != new]
-    if not votes and not unknown and not job["old_moved"]:
-        votes = [k for k in (_folder_key_of(st),) if _is_key(k) and k != new]
-    job["old_key"] = max(votes, key=votes.count) if votes else None
+    sure = [k for k in votes if votes.count(k) > 1]
+    job["old_key"] = max(sure, key=sure.count) if sure else None
     job["dest"] = job["old_key"] or (dest if unknown else f"unknown-{format_backup_stamp(now)}")
     old = job.get("old") if isinstance(job.get("old"), dict) else {}
     job["old"] = {k: v for k, v in old.items() if v is None or isinstance(v, str)}

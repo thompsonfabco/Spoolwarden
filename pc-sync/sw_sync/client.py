@@ -46,10 +46,33 @@ def hub_text(value: object) -> str:
     return kept.strip(" ")[:HUB_TEXT_MAX]
 
 
+def _seen(text: str) -> bool:
+    """True when `text` holds a character that can be seen."""
+    return any(unicodedata.category(ch) not in ("Cf", "Zs", "Mn") for ch in text)
+
+
 def shown_name(value: object) -> str:
     """hub_text for a name: one with nothing visible in it is shown as NO_NAME."""
     text = hub_text(value)
-    return text if any(unicodedata.category(ch) not in ("Cf", "Zs", "Mn") for ch in text) else NO_NAME
+    return text if _seen(text) else NO_NAME
+
+
+NOT_REACHED = "the Hub was not reached"                    # no connection came about
+CUT_OFF = "the connection to the Hub was cut off"          # it came about and broke
+NOT_A_HUB = "what answered did not answer as a Hub"        # no TLS, or no HTTP
+BAD_CERT = "the certificate could not be used"             # the TLS layer refused it
+
+
+def _broken(e: Exception, connected: bool) -> str:
+    """A broken connection in PC Sync's own words, by kind: no class name, and nothing the other end sent."""
+    if isinstance(e, ssl.SSLError) and "CERT" in (getattr(e, "reason", None) or ""):
+        return BAD_CERT
+    if not connected:
+        return NOT_A_HUB if isinstance(e, ssl.SSLError) and not isinstance(e, ssl.SSLEOFError) else NOT_REACHED
+    # RemoteDisconnected is both a ConnectionError and an HTTPException: the line was dropped
+    if isinstance(e, http.client.HTTPException) and not isinstance(e, (ConnectionError, http.client.IncompleteRead)):
+        return NOT_A_HUB
+    return CUT_OFF
 
 
 class Offline(Exception):
@@ -173,7 +196,7 @@ def fetch_peer(host: str, port: int, timeout: float = 10) -> tuple[str, str]:
             with _context().wrap_socket(raw, server_hostname=host) as tls:
                 return leaf_fingerprint(tls), ip
     except (OSError, ssl.SSLError) as e:
-        raise Offline(f"could not reach {host}:{port} ({e})") from None
+        raise Offline(f"could not reach {host}:{port} ({_broken(e, False)})") from None
 
 
 def fetch_fingerprint(host: str, port: int, timeout: float = 10) -> str:
@@ -261,7 +284,7 @@ class Client:
                 conn.close()
                 continue
             except (OSError, ssl.SSLError) as e:
-                offline.append(f"{addr}: {e}")
+                offline.append(f"{addr}: {_broken(e, False)}")
                 conn.close()
                 continue
             headers = {"Accept": "application/json", "Connection": "close", "X-Spoolwarden-Client": CLIENT_HEADER}
@@ -279,7 +302,7 @@ class Client:
                     raise ValueError("Hub response exceeds download limit")
                 status = resp.status
             except (OSError, ssl.SSLError, http.client.HTTPException) as e:
-                raise Offline(f"{addr}:{self.port}: {type(e).__name__}: {hub_text(e)}") from None  # e can be the raw answer
+                raise Offline(f"{addr}:{self.port}: {_broken(e, True)}") from None
             finally:
                 conn.close()
             self._good = addr
@@ -299,13 +322,13 @@ class Client:
                 body = json.loads(data)
                 if isinstance(body, dict):
                     named, said = body.get("code") or body.get("error"), body.get("message")
-                    code = named if isinstance(named, str) and named else code
+                    code = named if isinstance(named, str) and _seen(hub_text(named)) else code
                     message = said if isinstance(said, str) else ""
-            except ValueError:
+            except (ValueError, RecursionError):     # RecursionError: nested deeper than can be read
                 pass
             if status == 503 and code == ENT_DB_UNAVAILABLE_CODE and not message:
                 message = ENT_DB_UNAVAILABLE_MSG
-            if not hub_text(message):
+            if not _seen(hub_text(message)):
                 message = STATUS_WORDS.get(status, NO_WORDS)
             raise ApiError(status, code, message)
         if raw:
@@ -314,6 +337,8 @@ class Client:
             return json.loads(data) if data else {}
         except ValueError:
             raise ApiError(status, "bad_response", "the Hub's answer is not JSON") from None
+        except RecursionError:
+            raise ApiError(status, "bad_response", "the Hub's answer is not in a form PC Sync can read") from None
 
     # --- routes -----------------------------------------------------------------------------
 

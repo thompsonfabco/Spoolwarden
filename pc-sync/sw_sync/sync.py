@@ -79,25 +79,31 @@ def _shown(name: str) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
 
 
-def _usable(server: object) -> bool:
-    """True when what a run reads by name from the Hub's state has a shape it can read. A build stamp is printed and
-    kept, so it must be a clean line."""
+def _readable(server: dict) -> dict:
+    """The Hub's state as a run reads it. A value the run reads by name that has a shape it cannot read counts as
+    missing; a key it does not read is left as it is. `owner` and `you` are only compared, so they stay. A build needs
+    a stamp that is a clean line, since the stamp is printed and kept."""
     def text(value: object) -> bool:
         return value is None or isinstance(value, str)
 
-    def table(value: object) -> bool:
-        return value is None or isinstance(value, dict)
-
-    if not isinstance(server, dict):
-        return False
-    build, rows = server.get("build"), server.get("installed_trees")
+    out = dict(server)
+    for key in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash"):
+        if key in out and not text(out[key]):
+            out[key] = None             # the key stays: a Hub with no `orca_live_hash` does not know Orca Slicer
+    if "installed" in out and not isinstance(out["installed"], dict):
+        out["installed"] = None
+    rows = out.get("installed_trees")
+    if isinstance(rows, dict):          # a row of one slicer says nothing about the other's
+        out["installed_trees"] = {t: r for t, r in rows.items() if t not in sync_io.TREES or isinstance(r, dict)}
+    elif "installed_trees" in out:
+        out["installed_trees"] = None   # the key stays: a Hub with no `installed_trees` is an older one
+    build = out.get("build")
     if build:
         stamp = build.get("stamp") if isinstance(build, dict) else None
-        if not (isinstance(stamp, str) and stamp and stamp == hub_text(stamp)
-                and text(build.get("live_hash")) and text(build.get("orca_live_hash"))):
-            return False
-    return (text(server.get("owner")) and text(server.get("you")) and table(server.get("installed"))
-            and table(rows) and all(table(row) for row in (rows or {}).values()))
+        usable = isinstance(stamp, str) and stamp and stamp == hub_text(stamp)
+        out["build"] = {k: v for k, v in build.items()
+                        if k not in ("live_hash", "orca_live_hash") or text(v)} if usable else None
+    return out
 
 
 def _owed_seen(rec: dict) -> dict:
@@ -163,6 +169,7 @@ class Run:
         self.fresh_sent = False
         self.orca_on = False
         self.server: dict = {}              # the Hub's last answer to a state request
+        self.build_unread = False           # the log says that the Hub's build cannot be read
         self.old_hub = False                # the Hub keeps no install record per slicer (an older release)
         self._tree_cache: dict[Path, str] = {}
         self._orca_system_fp: str | None = None
@@ -285,10 +292,12 @@ class Run:
                 self.save()
 
     def _state(self) -> dict:
-        """The Hub's state, or ApiError when it has a shape this run cannot read."""
-        server = self.c.state()
-        if not _usable(server):
-            raise ApiError(200, "bad_response", "the Hub's state is not in a form PC Sync can read")
+        """The Hub's state as this run reads it (`_readable`)."""
+        sent = self.c.state()
+        server = _readable(sent)
+        if sent.get("build") and not server["build"] and not self.build_unread:
+            self.build_unread = True
+            self.log("the Hub names a build in a form PC Sync cannot read; it is not installed")
         return server
 
     def _needs_upload(self, kind: str, here: str, server_hash) -> bool:
@@ -911,7 +920,8 @@ class Run:
             return self._run_secondary(server)
         owner, you = server.get("owner"), server.get("you")
         if owner not in (None, you):
-            return self._other_pc(f"the server's sync PC is device {hub_text(owner)}")
+            device = hub_text(owner) if isinstance(owner, str) else "that PC Sync cannot read"
+            return self._other_pc(f"the server's sync PC is device {device}")
         if self._orca_wanted(server) and self.orca_running():
             return self.finish("studio_running", "Orca Slicer is open; trying again next run", ORCA)
 
@@ -1120,6 +1130,7 @@ class Run:
         if not lost:
             return
         one = len(lost) == 1
+        lost = [_shown(n) for n in lost]    # names the Hub sent: printed from here on
         commands = [c for n in lost for c in _apply_commands(studio.folder_key(f), n)]
         self.log(
             f"{f.variant} user {f.user_id}: {len(lost)} update{'' if one else 's'} you accepted for an earlier build "
@@ -1258,6 +1269,11 @@ class Run:
         if gone:
             self.save()
             self.log(f"gone since the change of Bambu Studio folder began, so not moved: {', '.join(gone)}")
+        if not job["old_moved"] and not job["old_key"]:
+            left = sync_io._backup_names(self.d.backups)
+            if left:
+                self.log(f"the note of the change of Bambu Studio folder does not say for certain whose the kept backups "
+                         f"are; they stay in {store.plain_path(self.d.backups)}: {', '.join(left)}")
         sync_io.migrate_primary_records(self.d, self.st, None, None, self.f, to, self.now)
         self.log(
             f"Bambu Studio folder changed to {to.get('variant')} user {to.get('user_id')} (begun by an earlier run): this "
