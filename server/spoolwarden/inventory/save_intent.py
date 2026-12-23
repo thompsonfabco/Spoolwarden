@@ -2,8 +2,8 @@
 
 Responsibility: the order of that save and what a repeated one is answered. The inventory stores the spool and the pending
 tag (`inventory.save_intent`) in one transaction; this module links the tag and settles the intent. A missing link is
-finished by the same station sending the same save, or by the Hub's keeper from the stored row (`recover`). Other modes
-use `save_replay`."""
+finished by the same station sending the same save, or by the Hub's keeper from the stored row (`recover`). Every other
+sender's save, and every save in the other modes, is `save_replay`'s."""
 from __future__ import annotations
 
 import datetime
@@ -31,15 +31,14 @@ class Unwritten(Exception):
 _SETTLE = threading.Lock()  # one settling of an intent at a time: a request's or the keeper's; taken before _LOCK
 
 
-def offered(sm, scope: str) -> bool:
-    """Whether a save with an id of this sender has a place here: a station's, on the built-in inventory."""
-    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG or not scope.startswith("station:"):
-        return False
+def carried(sm, scope: str, save_id: str) -> bool:
+    """Whether this save was finished before the move to PostgreSQL: `save` answers it from the row of the conversion."""
+    key = records.key_of(scope, save_identity.save_id(save_id))
+    save_replay._require_marks(sm)
     try:
-        save_replay._require_marks(sm)
-    except (save_replay.SaveError, InventoryError, datastore_mode.DatastoreRefused):
-        return False
-    return True
+        return inventory_provider(sm).save_intent(producer=records.IMPORTED, save_id=key) is not None
+    except InventoryError as e:
+        raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
 
 
 def _inventory():
