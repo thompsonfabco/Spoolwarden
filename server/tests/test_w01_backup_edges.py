@@ -420,6 +420,7 @@ def _plant(dest: Path, name: str) -> Path:
 @posix_only
 def test_a_folder_that_only_looks_like_a_leftover_is_left(kit, tmp_path):  # noqa: F811
     dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
     photos = _plant(dest, ".backup-photos")
     dead = _plant(dest, _DEAD)
     backup.create(dest)
@@ -698,7 +699,7 @@ def test_a_living_dumps_files_are_left(tmp_path, monkeypatch):
 @posix_only
 @pytest.mark.parametrize("sig", ["SIGTERM", "SIGKILL"])
 @pytest.mark.parametrize("password,module,name", [
-    (None, "backup_io", "note_reserved"), (None, "backup_io", "sync_file"),
+    (None, "backup_io", "note_reserved"), (None, "backup_io", "sync_handle"),
     ("a-long-backup-password", "backup_crypt", "encrypt_stream"),
     ("a-long-backup-password", "backup_io", "encrypt_file"),
 ], ids=["named", "written", "encrypting", "encrypted"])
@@ -711,3 +712,168 @@ def test_the_next_backup_clears_what_a_killed_backup_left(kit, monkeypatch, sig,
     assert any(p.name.endswith(".part") for p in backup.backups_dir().iterdir())
     made = backup.create(now=time.time() + 3600)
     assert [p.name for p in backup.backups_dir().iterdir()] == [made.name]
+
+
+# ---------------------------------------------------------------- the zip goes through the descriptor that made it
+
+_OTHER = 1000  # the other account's uid and gid inside the user namespace
+
+
+def _as_namespace_root() -> None:
+    if os.geteuid() != 0:
+        pytest.skip("needs root (a user namespace) to give a folder to another account")
+
+
+@posix_only
+def test_a_file_put_in_the_part_s_place_gets_none_of_the_backup(kit, tmp_path, monkeypatch):  # noqa: F811
+    _as_namespace_root()
+    dest = tmp_path / "theirs"
+    dest.mkdir(mode=0o700)
+    os.chown(dest, _OTHER, _OTHER)
+    real = backup_io.note_reserved
+    theirs: list[int] = []  # the other account's open descriptor of its own file
+
+    def swap(scratch, name):
+        real(scratch, name)
+        (dest / name).unlink()
+        theirs.append(os.open(dest / name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))
+        os.fchown(theirs[0], _OTHER, _OTHER)
+
+    monkeypatch.setattr(backup_io, "note_reserved", swap)
+    backup.create(dest)
+    try:
+        assert os.fstat(theirs[0]).st_size == 0
+    finally:
+        os.close(theirs[0])
+
+
+# ---------------------------------------------------------------- nothing is cleared where another account may write
+
+
+def _leftovers(dest: Path) -> list[Path]:
+    """A dead run's working folder and a dead dump that was to be sealed, both in `dest`."""
+    folder = _plant(dest, _DEAD)
+    dump = dest / "pre-migrate-1-2-x.dump"
+    dump.write_text("PGDMP")
+    (dest / f".{dump.name}.dump-run").write_text(f"seal\n{dump.name}")
+    return [folder, dump]
+
+
+def _cleared(dest: Path) -> None:
+    backup_io.remove_dead_scratch(dest, ".backup-")
+    backup_io.remove_dead_dumps(dest)
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [0o700, 0o755, 0o770, 0o702, 0o1777])
+def test_only_a_folder_that_no_other_account_may_write_is_cleared(tmp_path, caplog, mode):
+    dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
+    made = _leftovers(dest)
+    dest.chmod(mode)
+    _cleared(dest)
+    cleared = not mode & 0o022
+    assert [p.exists() for p in made] == [not cleared] * 2
+    said = [r for r in caplog.records if r.getMessage().startswith("nothing is cleared")]
+    assert len(said) == (0 if cleared else 2)      # one line for the working folders, one for the dumps
+
+
+@posix_only
+@pytest.mark.parametrize("owner", [0, _OTHER], ids=["root", "other-account"])
+def test_root_clears_only_its_own_folder(tmp_path, owner):
+    _as_namespace_root()
+    dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
+    made = _leftovers(dest)      # root's folder, lock, dump and mark, as if renamed there by the folder's owner
+    os.chown(dest, owner, owner)
+    _cleared(dest)
+    assert [p.exists() for p in made] == [owner != 0] * 2
+
+
+@posix_only
+def test_an_account_clears_its_own_folder(tmp_path):
+    _as_namespace_root()
+    dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
+    os.chown(dest, _OTHER, _OTHER)
+    closed = {p: p.stat().st_mode for p in (tmp_path, *tmp_path.parents)
+              if not p.stat().st_mode & 0o001}  # folders on the way that the other account may not pass, and their modes
+    for path, mode in closed.items():
+        path.chmod(mode | 0o001)
+    child = os.fork()
+    if child == 0:
+        status = 1  # the child's exit status: 0 when all it left was cleared
+        try:
+            os.setgroups([])      # or root's group, kept across setuid, decides what it may pass
+            os.setgid(_OTHER)
+            os.setuid(_OTHER)
+            made = _leftovers(dest)
+            _cleared(dest)
+            status = int(any(p.exists() for p in made))
+        finally:
+            os._exit(status)
+    status = os.waitpid(child, 0)[1]
+    for path, mode in closed.items():
+        path.chmod(mode)
+    assert status == 0
+
+
+# ---------------------------------------------------------------- the smaller edges of the clearing
+
+
+@posix_only
+def test_the_folder_is_synced_after_a_dump_s_mark_goes(tmp_path, monkeypatch):
+    dump = tmp_path / "pre-migrate-1-2-x.dump"
+    mark = tmp_path / f".{dump.name}.dump-run"
+    backup_io.mark_dump(dump, seal=True)
+    synced: list[tuple[Path, bool]] = []  # each folder synced, and whether the mark was still there
+    monkeypatch.setattr(safe_fs, "fsync_dir", lambda path: synced.append((Path(path), mark.exists())))
+    backup_io.finish_dump(dump)
+    assert synced == [(tmp_path, False)]
+
+
+@posix_only
+def test_an_enc_beside_a_plain_dump_does_not_count_as_its_sealed_copy(tmp_path):
+    dump = tmp_path / "pre-migrate-1-2-x.dump"
+    kept = [dump, tmp_path / f"{dump.name}.manifest.xml", tmp_path / f"{dump.name}.enc"]
+    for path in kept:
+        path.write_text("kept")
+    mark = tmp_path / f".{dump.name}.dump-run"
+    mark.write_text(f"plain\n{dump.name}")
+    backup_io.remove_dead_dumps(tmp_path)
+    assert all(path.exists() for path in kept) and not mark.exists()
+
+
+@posix_only
+def test_a_clearing_that_is_killed_leaves_no_lock_that_names_a_part(tmp_path, monkeypatch):
+    folder = _plant(tmp_path, _DEAD)
+    part = tmp_path / "x.zip.part"
+    part.write_text("half")
+    (tmp_path / f"{_DEAD}.lock").write_text(part.name)
+
+    def killed(folder, lock):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as once:
+        once.setattr(backup_io, "_remove_scratch", killed)
+        with pytest.raises(KeyboardInterrupt):
+            backup_io.remove_dead_scratch(tmp_path, ".backup-")
+    assert not part.exists()
+    part.write_text("another run's")      # that run took the same name
+    backup_io.remove_dead_scratch(tmp_path, ".backup-")
+    assert part.read_text() == "another run's" and not folder.exists()
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_a_disk_full_from_the_start_still_says_no_dump_was_kept(kit, own_dumps, monkeypatch):  # noqa: F811
+    backup.write_password("a-long-backup-password")
+
+    def full(path):
+        path.write_bytes(b"")
+        return open("/dev/full", "wb")      # takes the text, then fails at the flush and again at the close
+
+    monkeypatch.setattr(backup_io, "_lock_new", full)
+    with pytest.raises(StoreError, match="No space left.*no dump was kept"):
+        migrate._take_pre_migrate_dump(1, 2)
+    _nothing_kept()
+
