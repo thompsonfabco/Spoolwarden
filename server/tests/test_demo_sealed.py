@@ -279,6 +279,8 @@ class Outside:
         monkeypatch.setattr(socket.socket, "sendto", note("send", socket.socket.sendto))      # a datagram (mDNS, SSDP) leaves too
         monkeypatch.setattr(socket, "getaddrinfo", note("lookup"))
         monkeypatch.setattr(urllib.request, "urlopen", note("urlopen"))
+        with contextlib.suppress(ImportError):
+            import psycopg  # noqa: F401 - loaded first: it looks for libpq by child processes, once per process
         monkeypatch.setattr(subprocess, "Popen", note("process"))
         monkeypatch.setattr(subprocess, "run", note("process"))
 
