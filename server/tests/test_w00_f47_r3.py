@@ -53,12 +53,23 @@ def _make(path, code: str, key: str) -> None:
             db.execute(f"PRAGMA user_version={inventory_meta.USER_VERSION}")
 
 
+def _hand_over(path, tmp) -> None:
+    """The store and its folder to an unprivileged user who passes through to them."""
+    for folder in (tmp, *tmp.parents):
+        if folder.stat().st_uid == 0 and not folder.stat().st_mode & 0o001:
+            folder.chmod(folder.stat().st_mode | 0o011)
+    for name in (path, path.parent):
+        os.chown(name, 65534, 65534)
+
+
 def _stores(source, tmp_path, code: str):
     """(the store of `code`, a database of the same kind outside the source folders)."""
     path = dd._file(source, code)
     outside = tmp_path / "outside" / path.name
     _make(path, code, "inside")
     _make(outside, code, SECRET)
+    if os.name == "posix" and os.geteuid() == 0:       # as root the folder's owner does the work (D594)
+        _hand_over(path, tmp_path)
     return path, outside
 
 
@@ -105,6 +116,7 @@ def test_a_store_swapped_between_its_check_and_its_read_is_not_followed(source, 
         return real(*args)
 
     monkeypatch.setattr(dd, "_image", swapped)
+    monkeypatch.setattr(dd, "_apart", lambda path: False)     # the hook is in this process, not the one root starts
     _refused(lambda: dd.survey(source), path)
 
 
@@ -117,9 +129,9 @@ def test_the_removal_reads_no_store_swapped_after_roots_check(source, tmp_path, 
     before = outside.read_bytes()
     real = dd._as_owner
 
-    def swapped(info):              # called after root's look at the file, before the removal's process starts
+    def swapped(*args):             # called after root's look at the file, before the removal's process starts
         plant(path, outside)
-        return real(info)
+        return real(*args)
 
     monkeypatch.setattr(dd, "_as_owner", swapped)
     with pytest.raises(dd.Refused, match="cannot be read: a "):
@@ -200,6 +212,7 @@ def test_the_copy_the_reader_reads_lies_with_the_backups(source, tmp_path, monke
         return read(given, code, **kwargs)
 
     monkeypatch.setattr(dd, "_read", seen)
+    monkeypatch.setattr(dd, "_apart", lambda path: False)     # the hook is in this process, not the one root starts
     dd.survey(source)
     copies = [f for f in folders if f.name.startswith(core.SCRATCH)]
     assert copies and all(f.parent == source.backups for f in copies)
