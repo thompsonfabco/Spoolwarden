@@ -1857,6 +1857,11 @@
     <write role="helper_w" access="direct" ops="insert update delete"/>
   </table>
   <!-- ======== 0058 t04_intake -->
+  <!-- the Hub's records of saves (`inventory.save_records`): the service writes them, no other login does -->
+  <table schema="intake" name="save_record" template="ops" backup="data">
+    <read role="owner helper_r backup service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update delete"/>
+  </table>
   <table schema="intake" name="read_stamp" template="ops" backup="data">
     <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update delete"/>

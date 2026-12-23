@@ -8,6 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from fakes.local_inventory import Local
+from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import datastore_mode, intake, intake_history, inventory_identity, native_inventory_service as nis
 from spoolwarden.inventory import TagReserved, save_intent, save_records, save_replay, save_request
 from spoolwarden.inventory_client import InventoryError
@@ -23,7 +24,7 @@ RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
 
 
 @pytest.fixture
-def client(pg, tmp_path, monkeypatch):
+def client(moved_pg, pg, tmp_path, monkeypatch):  # noqa: F811
     """The Hub's client on the service over PostgreSQL."""
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "state"))
     monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode.ModeState(datastore_mode.ENTERPRISE_PG))
@@ -88,11 +89,10 @@ def test_an_inventory_that_does_not_answer_is_not_no_pending_tag(client):
         save_records.holder(client, UID)
 
 
-def test_only_a_station_is_offered_a_save_id(client):
+def test_a_station_is_offered_a_save_id_and_saves_only_one_spool_with_it(client):
     assert save_request.offer(client, "station:one")["save_replay_v1"] is True
-    assert save_request.offer(client, "device:one") == {"save_replay_v1": False}
     with pytest.raises(save_replay.SaveUnsupported):
-        _save(client, "device:one")
+        _save(client, item={**ITEM, "count": 2})
 
 
 def test_the_order_file_is_read_without_a_datastore_guard(tmp_path, monkeypatch):

@@ -693,6 +693,8 @@ def _full_disk_rounds(hub):
     raised, before = _raised(loop), hub.events()
     cert = config.paths().etc / "cert.pem"
     filler = hub.data / "filler"
+    # logged in while there is room: a full disk can refuse a new login (no room for the server's init file)
+    admin = psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres", autocommit=True)
     with open(filler, "wb", buffering=0) as out, contextlib.suppress(OSError):
         while True:
             out.write(b"x" * 4096)
@@ -700,11 +702,12 @@ def _full_disk_rounds(hub):
     for _ in range(4):
         grow.append(1)
         loop.tick()
-        _sql(hub, "SELECT 1")   # it answers
+        admin.execute("SELECT 1")   # it answers
     waiting = [f.read_text(encoding="utf-8") for f in audit_spool.spool_dir("service").glob("2*.xml")]
     assert waiting, "nothing failed to be stored: the disk was not full enough"
     said = [f"{row.text} {row.fix}" for row in status.collect()]
     assert not [one for one in _database_words(said) if "does not answer" in one or "unreachable" in one], said
+    admin.close()
     filler.unlink()
     grow.clear()
     loop.tick()

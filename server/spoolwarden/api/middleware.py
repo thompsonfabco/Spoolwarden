@@ -653,10 +653,14 @@ FORWARD_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip")  # a program tha
 def _web_save_may(request: Request, device: str) -> bool:
     """The separate web page service, asking from this computer with its own pairing, may have the Hub add and open spools
     while that service is switched on and the Hub has no sign-in. With a sign-in the person's right decides, and that
-    service then writes as it always did. It asks directly, so a request that was passed on is not its own."""
+    service then writes as it always did. In ENTERPRISE_PG it may also have the Hub add, where only the Hub writes the
+    records of saves. It asks directly, so a request that was passed on is not its own."""
     if (request.method, request.scope["path"]) not in WEB_SAVE_ROUTES:
         return False
-    return (datastore_mode.read_mode().mode == datastore_mode.HOME and not _auth_on() and _own_address(request) is not None
+    mode = datastore_mode.read_mode().mode
+    here = ((mode == datastore_mode.HOME and not _auth_on())
+            or (mode == datastore_mode.ENTERPRISE_PG and request.scope["path"] == "/api/web/add"))
+    return (here and _own_address(request) is not None
             and not any(name in request.headers for name in FORWARD_HEADERS)
             and not request.headers.get(READER_HEADER) and _device_kind(device, "web") == "web"
             and "web" in modules.enabled(config.load_bootstrap()))
@@ -974,7 +978,9 @@ def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> Non
 
 WEB_UNIT_HOP = "x-spoolwarden-web-unit"
 APPROVAL_CLIENT = "mcp-approval"
-_WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout"})
+# the routes where the web unit may vouch for the browser's address
+_WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout",
+                                 "/api/web/add"})
 
 
 def _own_address(request: Request):
@@ -1004,6 +1010,13 @@ def _web_unit_hop_address(request: Request, *, client_type: str = "") -> str | N
     if got is None or got[1] != "web" or _device_kind(got[0], got[1]) != "web":
         return None
     return _client_address(request, peer_trusted=True)
+
+
+def _web_unit_add_for_person(request: Request) -> bool:
+    """A signed-in person's Add that the separate web page service passes on in ENTERPRISE_PG, vouched for by its own
+    token: the one web-unit route a user's session reaches."""
+    return (request.scope["path"] == "/api/web/add" and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+            and _web_unit_hop_address(request) is not None)
 
 
 def _need_settings() -> None:
@@ -1435,7 +1448,8 @@ async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str, *, pc
         if code == "mfa_enroll_required":
             return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, status_code=403)
         return JSONResponse({"error": code, code: True}, status_code=403)
-    if path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET:
+    if (path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET) and not await run_in_threadpool(
+            _web_unit_add_for_person, request):
         return _err(403, "forbidden", "this route is for the web unit only")
     actor = {"type": "user", "id": user["id"], "name": user["username"]}
     request.state.rbac_caller = user
