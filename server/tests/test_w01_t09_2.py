@@ -1,5 +1,6 @@
 """Consistency checks for operator documentation and datastore mode contracts."""
 import argparse
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -8,9 +9,10 @@ import pytest
 
 from spoolwarden import config, datastore_mode, modules, output, status
 from spoolwarden.cli import cmd_datastore, cmd_enterprise, context, enterprise_ops
+from spoolwarden.enterprise import sessions, users
 from spoolwarden.enterprise import policy as enterprise_policy
 from spoolwarden.enterprise.policy import break_glass as policy_break_glass
-from spoolwarden.enterprise.store import break_glass
+from spoolwarden.enterprise.store import admin_ops, audit_spool, break_glass, remote
 from spoolwarden.setup_page import proxy
 from test_settings_loss_gates import _fault, _hub, _unavailable, install, policy  # noqa: F401 - fixtures
 
@@ -115,7 +117,7 @@ def test_ignored_emergency_files_have_the_documented_severity(tmp_path, monkeypa
     glass.parent.mkdir()
     glass.write_text("x", encoding="ascii")
     rows = list(status._ignored_emergency_files())
-    assert [row.status for row in rows] == [status.FAIL]
+    assert [row.state for row in rows] == [status.FAIL]
     assert "| Ignored recovery files (`fail`) |" in _read(ENTERPRISE_DOC)
 
 
@@ -167,6 +169,51 @@ def test_unreadable_policy_answer_is_the_documented_503(install, policy):  # noq
     for doc in (ENTERPRISE_DOC, DATASTORE_DOC):
         text = _read(doc)
         assert "ent_db_unavailable" in text and "LEGACY_SPLIT" in text
+
+
+def test_datastore_doc_states_conversion_stale_dataset_and_network_recovery():
+    datastore = _read(DATASTORE_DOC)
+    assert "`sudo spoolwarden datastore migrate` converts a real installation to unified PostgreSQL." in datastore
+    assert "provides no command" not in datastore
+    assert "an unreadable cutover table, `migration_interrupted` or `stale_dataset`." in datastore  # revalidate refuses
+    assert ("For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the "
+            "intended one, run `sudo spoolwarden datastore rebind`.") in datastore
+    assert "Network recovery through an override file is refused in every mode." in datastore
+
+
+def test_print_only_enterprise_commands_record_no_audit_event(monkeypatch):
+    recorded = []  # every audit event any command tried to store or spool
+    record = lambda *args, **kwargs: recorded.append((args, kwargs))  # noqa: E731
+    for name in dir(enterprise_ops.event_sink):
+        if name.startswith("emit"):
+            monkeypatch.setattr(enterprise_ops.event_sink, name, record)
+    monkeypatch.setattr(audit_spool, "spool_event", record)
+    enterprise_ops._enterprise_audit("enterprise.control", {})
+    assert recorded  # control: a recorded event is seen here
+    recorded.clear()
+    monkeypatch.setattr(context, "_is_root", lambda: True)
+    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(modules, "enabled", lambda _cfg: {"enterprise"})
+    monkeypatch.setattr(enterprise_policy, "load_policy", lambda **_kw: {"toggles": {}, "devices": {}})
+    monkeypatch.setattr(users, "list_users", lambda *a, **kw: [])
+    monkeypatch.setattr(sessions, "list_sessions", lambda *a, **kw: [])
+    database = {"mode": "remote", "server": {"host": "db.example", "hostaddr": "192.0.2.1"}, "roles": {}}
+    monkeypatch.setattr(admin_ops, "read_database_config", lambda: database)
+    monkeypatch.setattr(remote, "render_dba_script", lambda _cfg: "-- script")
+    for args in (argparse.Namespace(enterprise_cmd="status"),
+                 argparse.Namespace(enterprise_cmd="devices", legacy=None, role=None),
+                 argparse.Namespace(enterprise_cmd="db", db_cmd="dba-script")):
+        assert cmd_enterprise._cmd_enterprise(args) == 0, args.enterprise_cmd
+        assert not recorded, f"`enterprise {args.enterprise_cmd}` recorded an audit event"
+
+
+@pytest.mark.datastore_record  # writes its own mode record
+@pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")
+def test_listed_proxies_are_trusted_with_the_login_policy_off(install, policy, monkeypatch):  # noqa: F811
+    install(datastore_mode.LEGACY_SPLIT)  # Enterprise module on
+    document = {"toggles": {"multiuser_login": False}, "network": {"trusted_proxies": ["192.0.2.10/32"]}}
+    monkeypatch.setattr(enterprise_policy, "load_policy", lambda **_kw: document)
+    assert proxy._read_network_state()[0] == (ipaddress.ip_network("192.0.2.10/32"),)
 
 
 def test_readme_links_enterprise_and_datastore_docs():

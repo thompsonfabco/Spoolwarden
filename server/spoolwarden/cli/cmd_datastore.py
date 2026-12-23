@@ -3,8 +3,8 @@
 `migrate` converts an installation to PostgreSQL (MIGRATING, then ENTERPRISE_PG). `check-start` only writes what the root rules
 give (HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) or restores the mode a dead migration left, and `clear` only removes a
 leftover record from an earlier installation. `revalidate` leaves RECOVERY_REQUIRED only for HOME or LEGACY_SPLIT,
-when the root rules give that again. `rebind` alone takes a RECOVERY_REQUIRED record back to ENTERPRISE_PG, after a
-confirmation.
+when the root rules give that again. `rebind` takes a RECOVERY_REQUIRED record back to ENTERPRISE_PG, after a
+confirmation; `migrate --resume` does so too for a `migration_interrupted` record when the cutover row exists.
 """
 from __future__ import annotations
 
