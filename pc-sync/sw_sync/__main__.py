@@ -390,7 +390,8 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
                 return _fail(dirs, echo, f"{_unread_words(e)}{_also(e)}", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
-                return _fail(dirs, echo, f"{type(e).__name__}: {e}{_also(e)}", "crash", cfg, token, role=role)
+                why = client.hub_text(store.plain_text(e))  # one clean line, whatever the error holds
+                return _fail(dirs, echo, f"{type(e).__name__}: {why}{_also(e)}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:
         if echo:
             echo("Another sync run is in progress.")

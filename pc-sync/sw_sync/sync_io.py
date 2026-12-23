@@ -1,6 +1,7 @@
 """Safe state, marker, backup, partial-build, and folder-record I/O for sw_sync."""
 
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -114,6 +115,7 @@ def read_bytes(path: Path) -> bytes | None:
         return None
 
 
+FOLDER_KEY = re.compile(r"[A-Za-z0-9_-]+")  # a folder's directory name under `folders`
 TREES = ("base", "orca")        # a build's folders: Bambu Studio's presets and Orca Slicer's
 
 
@@ -245,7 +247,8 @@ def held_dir(sd: store.AppDirs) -> Path:
 def keep_build_copies(sd: store.AppDirs, build_dir: Path, names: list[str]) -> None:
     """Save the build's copy of each differing preset for `apply-updates --folder`."""
     held = held_dir(sd)
-    shutil.rmtree(store.win_long_path(held, tree=True), ignore_errors=True)
+    if store.win_long_path(held).exists():
+        shutil.rmtree(store.win_long_path(held, tree=True))  # a copy that stays raises, and is named
     if not names:
         return
     store.win_long_path(held).mkdir(parents=True)
@@ -420,26 +423,52 @@ def _folder_key_of(st: dict) -> str | None:
     return folder.get("key") if isinstance(folder, dict) else None
 
 
+def _is_key(value: object) -> bool:
+    """True for a folder's directory name as `studio.folder_key` (or `unknown-<stamp>`) writes it."""
+    return isinstance(value, str) and FOLDER_KEY.fullmatch(value) is not None
+
+
+def _is_names(value: object) -> bool:
+    """True for a note's backups of one folder: names, or {name: new name}, each a plain file name."""
+    if not isinstance(value, (list, dict)):
+        return False
+    names = [*value, *value.values()] if isinstance(value, dict) else value
+    return all(isinstance(n, str) and n not in ("", ".", "..") and Path(n).name == n for n in names)
+
+
 def read_note(dirs: store.AppDirs, st: dict, now: float) -> dict | None:
-    """The note of an unfinished change of folder, with every field this version reads: those an unreleased build did
-    not write are filled in. None when it does not name the new folder."""
+    """The note of an unfinished change of folder, with every field this version reads. A field that is missing (an
+    unreleased build did not write it) or of a wrong type is filled in. None when it does not name the new folder."""
     job = st.get("moving")
-    if not isinstance(job, dict) or not isinstance(job.get("new"), dict) or not job["new"].get("key"):
+    if not isinstance(job, dict) or not isinstance(job.get("new"), dict) or not _is_key(job["new"].get("key")):
         return None
-    job.setdefault("old_key", None)
-    job.setdefault("old_moved", False)
-    job.setdefault("dest", job["old_key"] or f"unknown-{format_backup_stamp(now)}")
-    job.setdefault("old", {})
-    job.setdefault("snapshot", True)    # not known: what the old folder's directory already holds is then left
-    job.setdefault("marked", True)
+    new = job["new"]["key"]
+    if not isinstance(job.get("old_moved"), bool):
+        job["old_moved"] = _folder_key_of(st) == new    # the write that says so names the new folder
+    if not (job.get("from") is None or _is_key(job["from"])):
+        del job["from"]
+    # The old folder is the one most of the note names, `dest` first: backups never go under a name only one field has.
+    dest = job.get("dest")
+    unknown = _is_key(dest) and dest.startswith("unknown-")
+    named = [None if unknown else dest, job.get("from"), job.get("old_key")]
+    votes = [k for k in named if _is_key(k) and k != new]
+    if not votes and not unknown and not job["old_moved"]:
+        votes = [k for k in (_folder_key_of(st),) if _is_key(k) and k != new]
+    job["old_key"] = max(votes, key=votes.count) if votes else None
+    job["dest"] = job["old_key"] or (dest if unknown else f"unknown-{format_backup_stamp(now)}")
+    old = job.get("old") if isinstance(job.get("old"), dict) else {}
+    job["old"] = {k: v for k, v in old.items() if v is None or isinstance(v, str)}
+    for key in ("snapshot", "marked"):
+        if not isinstance(job.get(key), bool):
+            job[key] = True    # not known: what the old folder's directory already holds is then left
     folders = dirs.base / "folders"
-    kept = job.get("backups") or {}     # an unreleased build wrote no backups, or only their names
-    if "old" not in kept:
+    kept = job.get("backups") if isinstance(job.get("backups"), dict) else {}
+    if not _is_names(kept.get("old")):
         kept["old"] = _backup_names(dirs.backups) if job["old_key"] and not job["old_moved"] else []
-    if "new" not in kept:
-        kept["new"] = _backup_names(folders / job["new"]["key"] / "backups")
-    job["backups"] = {which: names if isinstance(names, dict) else {n: n for n in names}
-                      for which, names in kept.items()}
+    if not _is_names(kept.get("new")):
+        kept["new"] = _backup_names(folders / new / "backups")
+    job["backups"] = {which: kept[which] if isinstance(kept[which], dict) else {n: n for n in kept[which]}
+                      for which in ("old", "new")}
     return job
 
 
@@ -521,7 +550,8 @@ def migrate_primary_records(
     if not job["old_moved"]:
         dest = store.AppDirs(folders / job["dest"])
         dest.ensure()
-        shutil.rmtree(store.win_long_path(held_dir(dest), tree=True), ignore_errors=True)
+        if store.win_long_path(held_dir(dest)).exists():  # while a copy stays, the change waits and names it
+            shutil.rmtree(store.win_long_path(held_dir(dest), tree=True))
         _move_snapshot(dirs, dest, job["snapshot"])
         if not job["marked"]:
             clear_marker(dest)  # left from earlier
