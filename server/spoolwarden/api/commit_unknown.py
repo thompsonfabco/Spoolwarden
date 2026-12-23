@@ -6,7 +6,7 @@ import json
 
 from starlette.responses import JSONResponse
 
-from ..enterprise.store.errors import UNCONFIRMED_CODE as CODE, UNCONFIRMED_TEXT as TEXT, unconfirmed_commits
+from ..enterprise.store.errors import UNCONFIRMED_CODE as CODE, unconfirmed_commits
 
 
 class TellUnconfirmed:
@@ -60,7 +60,10 @@ def _unconfirmed(body: bytes, headers) -> JSONResponse:
         fields = None
     fields = fields if isinstance(fields, dict) else {}
     fields.pop("reason", None)
-    reply = JSONResponse({**fields, "error": CODE, "code": CODE, "message": catalogue_text(CODE, TEXT)}, status_code=500,
+    message = catalogue_text("ent_db_unconfirmed",        # literals: the catalogue rule reads them here
+                             "The database did not confirm the change. It may have been stored: check before you "
+                             "try again.")
+    reply = JSONResponse({**fields, "error": CODE, "code": CODE, "message": message}, status_code=500,
                          headers={"Cache-Control": "no-store"})
     reply.raw_headers.extend((name, value) for name, value in headers if name.lower() not in
                              (b"content-type", b"content-length", b"cache-control", b"retry-after"))

@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from xml.sax.saxutils import quoteattr
 
+from psycopg import sql
+
 from .reverse_export_files import (
     ExportRefused, iso, sec, js, xml, Data, Out,
 )
@@ -323,8 +325,9 @@ def _w_orders(data: Data, out: Out) -> None:
 
 
 def _photos(data: Data, out: Out, table: str, column: str, value: str, folder: str) -> None:
-    for n, jpeg in data.connection.execute(f"SELECT n, jpeg FROM {table} WHERE {column} = %s ORDER BY n",
-                                           (value,)).fetchall():
+    query = sql.SQL("SELECT n, jpeg FROM {} WHERE {} = %s ORDER BY n").format(sql.Identifier(*table.split(".")),
+                                                                             sql.Identifier(column))
+    for n, jpeg in data.connection.execute(query, (value,)).fetchall():
         out.file(f"{folder}/photo{n}.jpg", bytes(jpeg))
 
 
