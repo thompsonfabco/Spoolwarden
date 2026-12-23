@@ -1267,6 +1267,7 @@
   "flash_display_hub": "Plug the display into the Weigh Station computer. The Weigh Station writes its own firmware to it by itself.",
   "flash_done_display": "Done. The Weigh Station display firmware {version} is written. Plug it into the Weigh Station computer.",
   "flash_done_reader": "Done. The Tag Reader joined '{wifi}' and reached the Hub. Unplug it and power it where it lives; it keeps its settings.",
+  "flash_done_station_down": "The Tag Reader was flashed and reached the Hub, but the Weigh Station on this computer is not running again. If it does not come up, start it with: sudo systemctl start {unit}",
   "flash_empty_text": "This Hub has no device firmware installed. Updating {product} brings it.",
   "flash_empty_title": "No firmware to write",
   "flash_error_answer": "The board did not answer before the settings. Run this again.",

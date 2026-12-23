@@ -215,7 +215,16 @@ try {
   check(!(await result()).includes("has started"), "Hub way: a failed job leaves no 'has started' text");
   check(!(await writeButton("Write on the Hub")).busy, "Hub way: the button is free after a failed job");
   await audited("hub-failed");
-  ctl({ jobfail: false });
+
+  // ---- the reader was flashed and reported; only the Weigh Station did not start again ----
+  ctl({ jobfail: false, stationdown: true });
+  await openUnlocked("#flash/tag-reader"); await radio("flash-where", "hub"); await fill3();
+  await click(".flash-write button", "Write on the Hub");
+  check(await waitFor(`(document.querySelector('.flash-write .result') || {}).textContent?.includes('was flashed')`, 25000), "station down: the flash is said to have worked");
+  check(!!(await result()).match(/sudo systemctl start \S+-station\.service/), "station down: the command that starts the station is given");
+  check(JSON.stringify(await states()) === JSON.stringify(["done", "done", "done", "done", "done"]), "station down: no step is marked failed");
+  await audited("hub-station-down");
+  ctl({ jobfail: false, stationdown: false });
 
   // ---- a Hub job that ends before the page looks: the section is not left stuck ----
   ctl({ jobfail: true, instant: true });
