@@ -30,6 +30,8 @@ ROOT_COMMANDS = [
     ["locations", "remove", "x"], ["locations", "default-overflow", "x"], ["locations", "sealed", "x"],
     ["update-migrate", "run"], ["update-migrate", "finish"], ["update-migrate", "recover"],
     ["inventory", "import", "--pending"], ["inventory", "old-data", "remove", "--yes"], ["klipper-compat", "--pending"],
+    ["alerts", "set", "x"], ["alerts", "test"], ["alerts", "rules"], ["demo", "on"], ["demo", "off"],
+    ["tag-reader", "flash"],
 ]
 USER_COMMANDS = [
     ["local-intake", "status"], ["local-intake", "test", "a.jpg"], ["web", "status"], ["reader", "tokens"],
@@ -37,6 +39,7 @@ USER_COMMANDS = [
     ["catalog", "update"], ["spoolman", "fields"], ["spoolman", "address"], ["add"], ["spool"], ["help", "aliases"],
     ["locations"], ["locations", "list"], ["locations", "--json"],
     ["inventory", "report"], ["inventory", "old-data"], ["inventory", "fields", "list"],
+    ["alerts"], ["alerts", "list"], ["demo"], ["demo", "status"],
 ]
 
 

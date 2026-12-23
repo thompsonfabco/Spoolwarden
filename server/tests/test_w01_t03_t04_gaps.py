@@ -77,7 +77,7 @@ PRINTER_OPERATIONS = {
 }
 BAD_ID = "the id must be a whole number"       # how a word in the place of a record's id is refused (422)
 NEW_ROUTE = "add the route to {} with the answer it gives in an outage"    # what a failing route test asks for
-PRINTER, WRITER = "192.168.1.10", "192.168.1.20"    # a printer (and tag reader) and a listed client of the listener
+PRINTER, WRITER = "192.168.77.10", "192.168.77.20"    # a printer (and tag reader) and a listed client of the listener
 RUN = "3" * 32                                # the conversion run of the validation test
 SIEM_POLICY = {                               # forwarding on, to a collector that is never dialled
     "toggles": {"siem_forwarding": True, "activity_audit": True},

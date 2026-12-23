@@ -31,12 +31,13 @@ from sw_pg import (  # noqa: E402, F401
     pg_hub_db,
     pg_ident_db,
     pg_ro_db,
+    pg_root_db,
     pg_role_conn,
     pg_store,
     pg_template_db,
     pg_web_db,
 )
-from sw_epg import epg, epg_hub, epg_web  # noqa: E402, F401 - the filled ENTERPRISE_PG database
+from sw_epg import epg, epg_hub, epg_root, epg_web  # noqa: E402, F401 - the filled ENTERPRISE_PG database
 from sw_sources import home_turned_enterprise, split_enterprise  # noqa: E402, F401 - conversion sources
 from sw_lanes import is_browser_file  # noqa: E402
 

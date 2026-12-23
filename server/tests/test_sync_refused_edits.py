@@ -11,8 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve()
-REPO = HERE.parents[2]
+HERE = Path(__file__).resolve()  # this tests folder, for loading a sibling test module
+REPO = HERE.parents[2]  # repository root, for the pc-sync sources
 REPLY = "HUB "                      # starts each answer line of the Hub process
 MAX_BODY = 64 << 10                 # the older Hub's limit of an install report
 RUN_EVERY = 600                     # seconds between two runs of the PC's scheduled task

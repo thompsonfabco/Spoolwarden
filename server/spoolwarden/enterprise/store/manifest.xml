@@ -24,7 +24,7 @@
 
   <schema name="inventory" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_inventory_r sw_inventory_w"/>
 
-  <schema name="monitoring" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w"/>
+  <schema name="monitoring" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w sw_web_r"/>
 
   <schema name="delivery" backup="data" usage="sw_owner sw_helper_r sw_helper_w sw_backup sw_service_r sw_service_w sw_web_r"/>
 
@@ -1646,7 +1646,8 @@
   </table>
   <!-- installation scope only (T05-3): no person, device or inventory is bound in the row -->
   <table schema="monitoring" name="alert_settings" template="ops" backup="data">
-    <read role="owner helper_r backup service_r service_w helper_w" access="direct"/>
+    <!-- web_r: the phone web app's spool list marks spools that run low -->
+    <read role="owner helper_r backup service_r service_w web_r helper_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
     <write role="helper_w" access="direct" ops="insert update"/>
   </table>

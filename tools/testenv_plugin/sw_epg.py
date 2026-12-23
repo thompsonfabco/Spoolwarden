@@ -267,5 +267,10 @@ def epg_hub(request: pytest.FixtureRequest) -> Iterator[Filled]:
 
 
 @pytest.fixture
+def epg_root(request: pytest.FixtureRequest) -> Iterator[Filled]:
+    yield from _filled(request, "pg_root_db")
+
+
+@pytest.fixture
 def epg_web(request: pytest.FixtureRequest) -> Iterator[Filled]:
     yield from _filled(request, "pg_web_db")
