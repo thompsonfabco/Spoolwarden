@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from spoolwarden import apply, inventory_access, inventory_api_clients
+from spoolwarden import apply, datastore_mode, inventory_access, inventory_api_clients
 from spoolwarden.enterprise.store import conninfo, pool
 from spoolwarden.hostlayout import HUB_GROUP
 from spoolwarden.inventory_backends import NATIVE_UNIT
@@ -84,6 +84,24 @@ def make_settings(etc: Path) -> None:
         path.write_text(f"content of {name}")
         os.chown(path, 0, group)
         os.chmod(path, mode)
+
+
+def own_record(base: Path) -> None:
+    """A mode record of this case's own, holding ENTERPRISE_PG before any settings exist."""
+    path = base / "authority" / datastore_mode.RECORD_NAME
+    datastore_mode.record_path = lambda: path
+    path.parent.mkdir()
+    record(datastore_mode.ENTERPRISE_PG)
+
+
+def record(mode: str) -> None:
+    """Write the mode record through the product's writer."""
+    fields = ({"cutover_id": "c" * 32, "system_identifier": "7", "database_name": "spoolwarden"}
+              if mode == datastore_mode.ENTERPRISE_PG else {"earlier_mode": datastore_mode.LEGACY_SPLIT}
+              if mode == datastore_mode.MIGRATING else {})
+    with datastore_mode.record_lock():
+        datastore_mode.forget_cache()
+        datastore_mode.write_record(datastore_mode.transition(datastore_mode.read_mode().record, mode, **fields))
 
 
 def run(kind: str) -> None:
@@ -169,6 +187,7 @@ def markers(etc: Path) -> dict:
 def access(base: Path) -> dict:
     etc = base / "etc"
     os.environ["SPOOLWARDEN_ETC"] = str(etc)
+    own_record(base)
     make_settings(etc)
     reachable(etc)
     out = {"before": reach(etc), "markers_before": marker_state(etc), "modes_before": modes(etc)}
@@ -189,6 +208,7 @@ def access(base: Path) -> dict:
         "192.0.2.1", (inventory_api_clients.Client("192.0.2.2", "kept-out", inventory_api_clients.READ),))
     inventory_api_clients.save(clients, etc / "inventory-api-clients.xml")   # written while the search is granted
     out["saved"] = reach(etc)
+    os.chmod(etc / "cert.pem", 0o640)               # closed by its mode since the grant: its entry goes too
     run("disable")                                  # the native inventory removed
     out.update(removed=entries(etc), removed_reach=reach(etc), removed_marker=marker_state(etc))
     root, resources = base / "root", base / "resources"   # a migration's run installs the unit and starts it itself
@@ -197,8 +217,49 @@ def access(base: Path) -> dict:
     make_settings(nested)
     (resources / "systemd").mkdir(parents=True)
     (resources / "systemd" / NATIVE_UNIT).write_text("[Unit]\n")
+    under = root / str(datastore_mode.record_path()).lstrip("/")
+    under.parent.mkdir(parents=True)
+    under.write_bytes(datastore_mode.record_path().read_bytes())
     apply.execute([apply.Action("install_unit", NATIVE_UNIT)], run=lambda command: None, resources=resources, root=root)
     out["unit_installed"] = entries(nested)
+    return out
+
+
+def each_mode(base: Path) -> dict:
+    """Every mode and every change of it through the product's own writers: what the account can ask about after the
+    write alone, and again after apply's two steps on its unit."""
+    etc = base / "etc"
+    os.environ["SPOOLWARDEN_ETC"] = str(etc)
+    path = base / "authority" / datastore_mode.RECORD_NAME
+    datastore_mode.record_path = lambda: path
+    path.parent.mkdir()
+    make_settings(etc)
+    reachable(etc)
+
+    def state() -> list:
+        return [marker_state(etc) is None, entries(etc).get("")]     # can it tell there is no marker; its entry
+
+    out = {}
+
+    def step(name: str, change) -> None:
+        change()
+        written = state()
+        run("enable")
+        out[name] = [written, state()]
+
+    step("home", lambda: record(datastore_mode.HOME))
+    step("split", lambda: record(datastore_mode.LEGACY_SPLIT))
+    with datastore_mode.transition_lock() as lock:
+        step("migrating", lambda: datastore_mode.enter_migrating(lock))
+        step("left", lambda: datastore_mode.leave_migrating(lock))
+        step("again", lambda: datastore_mode.enter_migrating(lock))
+    step("database", lambda: record(datastore_mode.ENTERPRISE_PG))
+    step("recovery", lambda: record(datastore_mode.RECOVERY_REQUIRED))
+    step("rebound", lambda: record(datastore_mode.ENTERPRISE_PG))
+    run("disable")
+    out["unit_off"] = [state(), entries(etc)]
+    run("enable")
+    step("cleared", lambda: datastore_mode.clear_leftover())
     return out
 
 
@@ -268,7 +329,8 @@ def ready(base: Path) -> dict:
 
     out = {"root": answer()}                        # also loads every module before a child drops its rights
     out["before"] = as_inventory(answer)
-    run("enable")
+    record(datastore_mode.MIGRATING)                # the conversion's way in: the record's writer alone, no apply
+    record(datastore_mode.ENTERPRISE_PG)
     marker = etc / "enterprise" / "restore-pending.xml"
     out["absent"] = as_inventory(answer)
     for name, text in (("present", MARKER), ("damaged", "<restore-pending")):
@@ -293,5 +355,5 @@ if __name__ == "__main__":
         import spoolwarden_record_hook
         spoolwarden_record_hook.install()
     accounts(folder)
-    result = {"access": access, "no_acl": no_acl, "ready": ready}[case](folder)
+    result = {"access": access, "no_acl": no_acl, "ready": ready, "modes": each_mode}[case](folder)
     print("RESULT " + json.dumps(result))

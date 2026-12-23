@@ -12,8 +12,9 @@ rules_sha256 and the three successful checks (active, lan_denied, verified_befor
 deliberate reboot. Use a separate disposable clone per case and install this script as
 /root/at02/lifecycle_guest.py. Supply the candidate release unpacked into /root/at02/release (install.sh,
 wheels and systemd units). The baseline for update-* is a prior installation in the named layout with no
-record. Boot cases and toggle start with the candidate in HOME. bound-off starts with Enterprise enabled on the local
-cluster (LEGACY_SPLIT); call it with prepare as third argument to bind that cluster, then without it to measure. No guest may contain production settings, pairings or data.
+record. Boot cases, toggle and bound-off start with the candidate in HOME; call bound-off with prepare as third argument
+to switch Enterprise on where nothing is held, which activates the empty database, then without it to measure. No guest
+may contain production settings, pairings or data.
 
 After verifying the inventory and firewall, the controller writes a 0600 root-owned /root/at02/permit.json
 with guest (short hostname), case, host, folder, revision (full tested Git id), and isolated (true). Invoke
@@ -55,35 +56,7 @@ WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.se
            f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
-# The bound-off fixture runs under the installed interpreter. Only the guest's managed local cluster is eligible.
-GUARD = """
-from spoolwarden.enterprise.store import conninfo
-cfg = conninfo.load_config()
-if (cfg.mode, cfg.socket_dir, cfg.cluster, cfg.dbname) != ("local", "/run/spoolwarden-db", "spoolwarden", "spoolwarden"):
-    raise RuntimeError("not the disposable local cluster")
-"""
-# The product's own freeze, activation and unit start, on a run that holds nothing. No data is imported and no store is
-# sealed or archived, so this does not prove a migration.
-BIND = """
-import types, uuid
-from spoolwarden import datastore_mode as dm
-from spoolwarden.enterprise.store import activation, activation_archive, conversion_import, conversion_recovery
-from spoolwarden.enterprise.store import conversion_freeze as freezer
-from spoolwarden.import_adapters import core
-with dm.transition_lock() as lock:
-    if dm.read_mode().mode != dm.LEGACY_SPLIT:
-        raise RuntimeError("wrong starting record")
-    frozen = freezer.freeze(lock, core.Source.installed(), run=freezer._systemctl, is_active=freezer._is_active)
-    run = types.SimpleNamespace(run_id=uuid.uuid4().hex, cutover_id=uuid.uuid4().hex, set_phase=lambda phase: None)
-    with conversion_recovery._connections() as (owner, _helper):
-        conversion_import.open_run(owner, run.run_id, run.cutover_id)
-        conversion_import.set_phase(owner, run.run_id, activation.SEALED_PHASE)
-        activation.activate(types.SimpleNamespace(owner=owner, run=run, seals=()))
-    frozen.release()
-failed = activation_archive.start_units(frozen.active, freezer._systemctl, freezer._is_active)
-if failed:
-    raise RuntimeError("units did not start: " + ", ".join(failed))
-"""
+OWNER_LOCATION = "AT02 shelf"  # the one record of an owner that keeps the toggle case's Hub split
 
 
 def require(ok, message):
@@ -270,16 +243,16 @@ raise SystemExit(0 if after.pop("epoch") >= before.pop("epoch") and after == bef
 
 
 def bind():
-    """The bound-off fixture: what an activation leaves in the database, the record and the files, with no data."""
-    mode("LEGACY_SPLIT")
-    require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
-    command(PYTHON, "-I", "-B", "-c", GUARD + BIND, timeout=600)
+    """The bound-off fixture: Enterprise switched on where nothing is held, which activates the empty database."""
+    mode("HOME")
+    command(CLI, "modules", "enable", "enterprise", "--yes", timeout=1200)
     mode("ENTERPRISE_PG")
 
 
 def toggles(case):
     if case == "toggle":
         mode("HOME")
+        command(CLI, "locations", "add", OWNER_LOCATION)     # data of an owner: this Hub stays split until converted
         writer_probe()
         command(CLI, "modules", "enable", "enterprise", "--yes", timeout=1200)
         mode("LEGACY_SPLIT")

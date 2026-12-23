@@ -3,6 +3,7 @@ so its restore-marker check can answer; perms, conninfo and acl with real accoun
 fresh install and its Hub write themselves does not stop fresh activation (import_registry.Seeded)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -11,18 +12,22 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from uuid import uuid4
+from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import config, datastore_mode as dm, event_sink, hostlayout, pairing, storage
-from spoolwarden.apply import executor
+from spoolwarden import config, datastore_mode as dm, event_sink, hostlayout, inventory_access, inventory_migration
+from spoolwarden import acl, pairing, storage
+from spoolwarden.apply import executor, systemd_units
 from spoolwarden.enterprise import store
-from spoolwarden.enterprise.store import conversion_freeze, conversion_preflight, import_registry
+from spoolwarden.enterprise.store import activation_archive, conversion_preflight, conversion_recovery
+from spoolwarden.enterprise.store import datastore_rebind, import_registry
+from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.import_adapters import core
+from spoolwarden.inventory_backends import NATIVE_UNIT
 from spoolwarden.profiles import builds, statexml
-from test_w01_t05_7 import guest
-from test_w01_t06_3 import Units, hub  # noqa: F401 - hub is a fixture
+from test_w01_t05_7 import home_hub, switch_enterprise_on  # noqa: F401 - home_hub is a fixture
+from test_w01_t06_3 import hub  # noqa: F401 - hub is a fixture
 from test_w01_t07_8 import _first_install
 
 TESTS = Path(__file__).resolve().parent                 # this folder, where the namespace's driver is
@@ -99,27 +104,15 @@ def test_without_acls_apply_says_so_and_the_account_stays_closed(folder):
 
 @needs_accounts
 @pytest.mark.datastore_record
-def test_the_inventory_service_itself_is_ready_only_without_a_marker(hub, folder, pg_cluster, pg_template_db,
-                                                                     monkeypatch):
-    import psycopg
-    import sw_pg
-
-    name = "invacc_" + uuid4().hex  # a private copy of the migrated database
-    units = Units(hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT)
-    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: hub))
-    monkeypatch.setattr(conversion_freeze, "_systemctl", units.run)
-    monkeypatch.setattr(conversion_freeze, "_is_active", units.active)
-    (hub.etc / "config.json").write_text('{"port": 8443, "server_name": "Fixture Hub", "inventory_backend": "native"}',
-                                         encoding="utf-8")
-    config._invalidate_load_cache()
-    store.reset_for_tests()
-    sw_pg._clone_database(pg_cluster, pg_template_db, name, psycopg, psycopg.sql)
+def test_the_inventory_service_itself_is_ready_only_without_a_marker(home_hub, folder, pg_cluster, monkeypatch,
+                                                                     tmp_path):
     socket_dir = Path(pg_cluster.socket_dir)
     before = socket_dir.stat().st_mode & 0o7777
+    home_hub.enable()
+    switch_enterprise_on(monkeypatch, tmp_path / "archive")
+    assert dm.read_mode().mode == dm.ENTERPRISE_PG
+    store.reset_for_tests()
     try:
-        sw_pg.write_database_xml(hub.etc, pg_cluster, name)
-        exec(guest.BIND, {})
-        store.reset_for_tests()
         got, _ = _drive("ready", folder, {"SPOOLWARDEN_TEST_DATASTORE_RECORD": str(dm.record_path()),
                                           "INVENTORY_ACCESS_HOOK": str(TESTS / "datastore_harness"),
                                           "INVENTORY_ACCESS_SOCKET": str(socket_dir)})
@@ -127,9 +120,148 @@ def test_the_inventory_service_itself_is_ready_only_without_a_marker(hub, folder
                        "cleared": 200}
     finally:
         socket_dir.chmod(before)
-        store.reset_for_tests()
-        dm.forget_cache()
-        sw_pg._drop_database(pg_cluster, name, psycopg, psycopg.sql)
+
+
+@needs_accounts
+def test_the_search_is_there_in_database_mode_only_at_every_change(folder):
+    got, _ = _drive("modes", folder)
+    yes, no = [True, 1], [False, None]      # the account can ask about the marker, and its entry is search only
+    wanted = {"home": no, "split": no, "migrating": yes, "left": no, "again": yes, "database": yes, "recovery": no,
+              "rebound": yes, "cleared": no}
+    assert got.pop("unit_off") == [no, {}]
+    assert got == {name: [state, state] for name, state in wanted.items()}      # after the write, and after apply
+
+
+@pytest.fixture
+def follows(monkeypatch):
+    """The modes the record's writer handed to the access, each with the units started by then."""
+    seen = []  # (mode, number of unit commands so far)
+    units = []  # the Units stand-in of the test, when it has one
+    monkeypatch.setattr(inventory_access, "follow",
+                        lambda etc, mode: seen.append((mode, len(units[0].calls) if units else 0)))
+    return SimpleNamespace(seen=seen, units=units)
+
+
+@pytest.mark.datastore_record
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+@pytest.mark.parametrize("data", [False, True], ids=["fresh-activation", "conversion-with-data"])
+def test_the_way_into_the_database_has_the_search_before_the_first_start(home_hub, follows, monkeypatch, tmp_path,
+                                                                         data):
+    follows.units.append(home_hub.units)
+    home_hub.enable()
+    if not data:
+        switch_enterprise_on(monkeypatch, tmp_path / "archive")
+    else:
+        saved = storage.migrate(config.load())
+        saved.locations.append(storage.Location("Shelf 9"))
+        storage.save(saved)
+        monkeypatch.setattr(activation_archive, "ARCHIVE", tmp_path / "archive")
+        with dm.record_lock():
+            dm.write_record(dm.transition(dm.read_mode().record, dm.LEGACY_SPLIT))
+        del follows.seen[:]
+        conversion_recovery.start(home_hub.source, confirm=lambda lines: True, activate=activation_archive.activate)
+    dm.forget_cache()
+    assert dm.read_mode().mode == dm.ENTERPRISE_PG
+    modes = [mode for mode, _ in follows.seen]
+    assert modes[-2:] == [dm.MIGRATING, dm.ENTERPRISE_PG]
+    given = follows.seen[modes.index(dm.MIGRATING)][1]      # unit commands run when the search was first given
+    assert not any(command[0] in ("start", "restart") and command[1] == hostlayout.INVENTORY_UNIT
+                   for command in home_hub.units.calls[:given])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_a_restore_on_a_new_machine_gives_the_search_as_it_binds(hub, follows, monkeypatch):
+    class Cursor:
+        def execute(self, *args):
+            pass
+
+        def fetchone(self):
+            return (9,)
+
+    connection = SimpleNamespace(cursor=lambda: contextlib.nullcontext(Cursor()), commit=lambda: None)
+    monkeypatch.setattr(restore_files, "_cutover", lambda journal: "c" * 32)
+    monkeypatch.setattr(datastore_rebind, "_read", lambda cursor: ("7", "c" * 32, 3, 4))
+    restore_files._bind_new(lambda *args: contextlib.nullcontext(connection),
+                            SimpleNamespace(live_db="spoolwarden"))
+    assert dm.read_mode().mode == dm.ENTERPRISE_PG
+    assert [mode for mode, _ in follows.seen] == [dm.ENTERPRISE_PG]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_a_failing_access_change_leaves_the_record_written(hub, monkeypatch, capsys):
+    def fail(etc, mode):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(inventory_access, "follow", fail)
+    with dm.record_lock():
+        dm.write_record(dm.transition(dm.read_mode().record, dm.HOME))
+    assert dm.read_mode().mode == dm.HOME and "was not set" in capsys.readouterr().out
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    """The access functions replaced by a list of what was asked of them."""
+    seen = []  # (function, folder or file)
+    for name in ("grant", "revoke", "follow"):
+        monkeypatch.setattr(inventory_access, name, lambda path, *args, name=name: seen.append((name, path)))
+    return seen
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["enable", "disable"])
+def test_a_dry_run_changes_no_entry(calls, tmp_path, on):
+    ex = systemd_units._Exec(lambda command: None, tmp_path, tmp_path)
+    ex.dry = True
+    executor._inventory_access(ex, NATIVE_UNIT, on=on)
+    assert calls == []
+    ex.dry = False
+    executor._inventory_access(ex, "spoolwarden.service", on=on)      # another unit: nothing
+    assert calls == []
+    executor._inventory_access(ex, NATIVE_UNIT, on=on)
+    assert [name for name, _ in calls] == ["follow" if on else "revoke"]
+
+
+def _failing_migration(monkeypatch):
+    def down():
+        raise inventory_migration.MigrationError("no answer")
+
+    monkeypatch.setattr(inventory_migration, "_systemctl", lambda *args: "")
+    monkeypatch.setattr(inventory_migration, "_wait_native", down)
+    monkeypatch.setattr(inventory_migration, "_store_files", lambda path: [])
+    monkeypatch.setattr(config, "save", lambda cfg: None)
+    with pytest.raises(inventory_migration.MigrationError, match="reverted"):
+        inventory_migration.finish({}, [], None, lambda line: None)
+
+
+def test_a_failed_migration_takes_the_entries_back(calls, monkeypatch):
+    _failing_migration(monkeypatch)
+    assert calls == [("revoke", config.paths().etc)]
+
+
+@pytest.fixture
+def entry_calls(monkeypatch, tmp_path):
+    """grant and revoke on a made settings folder, with the ACL writes listed in order."""
+    etc = tmp_path / "etc"
+    (etc / "enterprise").mkdir(parents=True)
+    for name in ("open.pem", "enterprise/open.pem"):
+        (etc / name).write_text("x")
+        (etc / name).chmod(0o644)
+    (etc / "link").symlink_to(etc / "open.pem")
+    seen = []  # (function, path below the settings folder)
+    monkeypatch.setattr(inventory_access, "_uid", lambda: 4321)
+    for name in ("grant", "revoke"):
+        monkeypatch.setattr(acl, name, lambda path, *args, name=name: seen.append((name, str(path.relative_to(etc)))))
+    return SimpleNamespace(etc=etc, seen=seen)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes and links")
+def test_files_are_closed_before_a_folder_is_opened_and_a_link_is_left_alone(entry_calls):
+    inventory_access.grant(entry_calls.etc)
+    assert entry_calls.seen == [("grant", "open.pem"), ("grant", "."), ("grant", "enterprise/open.pem"),
+                                ("grant", "enterprise")]
+    del entry_calls.seen[:]
+    inventory_access.revoke(entry_calls.etc)        # the search goes first
+    assert entry_calls.seen == [("revoke", "enterprise"), ("revoke", "enterprise/open.pem"), ("revoke", "."),
+                                ("revoke", "open.pem")]
 
 
 # ---- F68: a fresh install counts as empty
