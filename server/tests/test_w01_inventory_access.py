@@ -26,7 +26,7 @@ from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory_backends import NATIVE_UNIT
 from spoolwarden.profiles import builds, statexml
-from test_w01_t05_7 import home_hub, switch_enterprise_on  # noqa: F401 - home_hub is a fixture
+from test_w01_t05_7 import home_hub, own_work_folder, switch_enterprise_on  # noqa: F401 - home_hub is a fixture
 from test_w01_t06_3 import hub  # noqa: F401 - hub is a fixture
 from test_w01_t07_8 import _first_install
 
@@ -156,10 +156,13 @@ def test_the_way_into_the_database_has_the_search_before_the_first_start(home_hu
         saved.locations.append(storage.Location("Shelf 9"))
         storage.save(saved)
         monkeypatch.setattr(activation_archive, "ARCHIVE", tmp_path / "archive")
+        own_work_folder(monkeypatch, tmp_path / "conversion-work")
+        monkeypatch.setattr(conversion_preflight, "_data_refusals", lambda facts, now: ())    # backup and space checks
         with dm.record_lock():
             dm.write_record(dm.transition(dm.read_mode().record, dm.LEGACY_SPLIT))
         del follows.seen[:]
-        conversion_recovery.start(home_hub.source, confirm=lambda lines: True, activate=activation_archive.activate)
+        conversion_recovery.start(home_hub.source, accept=lambda report: True, confirm=lambda lines: True,
+                                  activate=activation_archive.activate)
     dm.forget_cache()
     assert dm.read_mode().mode == dm.ENTERPRISE_PG
     modes = [mode for mode, _ in follows.seen]
@@ -178,10 +181,11 @@ def test_a_restore_on_a_new_machine_gives_the_search_as_it_binds(hub, follows, m
         def fetchone(self):
             return (9,)
 
-    connection = SimpleNamespace(cursor=lambda: contextlib.nullcontext(Cursor()), commit=lambda: None)
+    connection = SimpleNamespace(cursor=lambda: contextlib.nullcontext(Cursor()), commit=lambda: None,
+                                 close=lambda: None)
     monkeypatch.setattr(restore_files, "_cutover", lambda journal: "c" * 32)
     monkeypatch.setattr(datastore_rebind, "_read", lambda cursor: ("7", "c" * 32, 3, 4))
-    restore_files._bind_new(lambda *args: contextlib.nullcontext(connection),
+    restore_files._bind_new(lambda *args: connection,
                             SimpleNamespace(live_db="spoolwarden"))
     assert dm.read_mode().mode == dm.ENTERPRISE_PG
     assert [mode for mode, _ in follows.seen] == [dm.ENTERPRISE_PG]

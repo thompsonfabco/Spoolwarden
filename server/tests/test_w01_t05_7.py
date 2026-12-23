@@ -16,7 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from at02 import lifecycle_cases
-from spoolwarden import apply, config, envnames, hostlayout, native_inventory_service, readiness, storage
+from spoolwarden import apply, config, envnames, hostlayout, modules, native_inventory_service, readiness, storage
 from spoolwarden import datastore_mode as dm
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
@@ -111,16 +111,24 @@ def test_prepare_starts_from_a_home_hub_only(monkeypatch, found):
     assert not ran
 
 
+def own_work_folder(monkeypatch, folder: Path) -> None:
+    """The conversion's work folder, both where it is read by name and where it is a default."""
+    monkeypatch.setattr(conversion_freeze, "WORK", folder)
+    monkeypatch.setitem(conversion_freeze.conversion.__wrapped__.__kwdefaults__, "work", folder)
+
+
 def switch_enterprise_on(monkeypatch, archive: Path) -> None:
     """What `modules enable enterprise` does to the record and the stores: the apply's own record and activation steps
     under its lock. The database cluster is the caller's database.xml; no unit is really started."""
     monkeypatch.setattr(activation_archive, "ARCHIVE", archive)
+    own_work_folder(monkeypatch, archive.parent / "conversion-work")
     monkeypatch.setattr(activation_archive, "finish", lambda *args, **kwargs: [])    # it asks a serving Hub
+    monkeypatch.setattr(executor, "_after_activation", lambda rest: rest)   # no backup timer: it is a system unit
     for name in ("FK_NO_SYSTEMD", "SPOOLWARDEN_NO_SYSTEMD", executor.NO_FRESH_ACTIVATION):
         monkeypatch.delenv(name, raising=False)
     assert not envnames.env_for_old("FK_NO_SYSTEMD")
     apply.execute([apply.Action(kind) for kind in ("datastore_record", "datastore_recompute",
-                                                   "datastore_activate_fresh")], run=lambda command: None)
+                                                   "datastore_activate_fresh")], run=lambda command: None, root=Path("/"))
     dm.forget_cache()
     config._invalidate_load_cache()
 
@@ -136,16 +144,22 @@ def home_hub(hub, pg_cluster, pg_template_db, monkeypatch):
     monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: hub))
     monkeypatch.setattr(conversion_freeze, "_systemctl", units.run)
     monkeypatch.setattr(conversion_freeze, "_is_active", units.active)
-    (hub.etc / "config.json").write_text('{"port": 8443, "server_name": "Fixture Hub", "inventory_backend": "native"}',
-                                         encoding="utf-8")
     with dm.record_lock():
         dm.write_record(dm.transition(dm.read_mode().record, dm.HOME))
-    config._invalidate_load_cache()
+    cfg = modules.set_mode(config._merge(config.DEFAULTS, {"port": 8443, "server_name": "Fixture Hub",
+                                                           "inventory_backend": "native"}), "server")
+    config.save(cfg)
+    native_inventory_service.init_empty(hub.inventory / "inventory.db", hub.inventory / "inventory-meta.db")
+
+    def enable() -> None:
+        """The settings and the cluster `modules enable enterprise` makes before its apply."""
+        config.save({**cfg, "modules": {**cfg["modules"], "enterprise": True}})
+        sw_pg.write_database_xml(hub.etc, pg_cluster, name)
+
     store.reset_for_tests()
     sw_pg._clone_database(pg_cluster, pg_template_db, name, psycopg, psycopg.sql)
     try:
-        yield SimpleNamespace(source=hub, units=units, database=name,
-                              enable=lambda: sw_pg.write_database_xml(hub.etc, pg_cluster, name))
+        yield SimpleNamespace(source=hub, units=units, database=name, enable=enable)
     finally:
         store.reset_for_tests()
         dm.forget_cache()

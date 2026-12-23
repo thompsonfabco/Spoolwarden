@@ -206,7 +206,15 @@ def access(base: Path) -> dict:
     out.update(restored=entries(etc), restored_marker=marker_state(etc))
     clients = inventory_api_clients.ClientList(
         "192.0.2.1", (inventory_api_clients.Client("192.0.2.2", "kept-out", inventory_api_clients.READ),))
+    held = datastore_mode.record_path()             # the list is a file only on a Hub in a file mode: a HOME record of
+    other = base / "home-record.xml"                # its own, so the entries given above stay
+    with datastore_mode.record_lock():
+        datastore_mode.write_record(datastore_mode.transition(None, datastore_mode.HOME), other)
+    datastore_mode.record_path = lambda: other
+    datastore_mode.forget_cache()
     inventory_api_clients.save(clients, etc / "inventory-api-clients.xml")   # written while the search is granted
+    datastore_mode.record_path = lambda: held
+    datastore_mode.forget_cache()
     out["saved"] = reach(etc)
     os.chmod(etc / "cert.pem", 0o640)               # closed by its mode since the grant: its entry goes too
     run("disable")                                  # the native inventory removed
@@ -259,6 +267,7 @@ def each_mode(base: Path) -> dict:
     run("disable")
     out["unit_off"] = [state(), entries(etc)]
     run("enable")
+    (etc / "enterprise" / "database.xml").unlink()      # Enterprise removed: what is left of its record is a leftover
     step("cleared", lambda: datastore_mode.clear_leftover())
     return out
 
@@ -275,6 +284,7 @@ def no_acl(base: Path) -> dict:
     held.chmod(0o755)
     etc = held / "etc"
     os.environ["SPOOLWARDEN_ETC"] = str(etc)
+    own_record(base)
     make_settings(etc)
     reachable(etc)
     run("enable")
@@ -308,10 +318,10 @@ def ready(base: Path) -> dict:
         if path.exists():
             os.chown(path, 0, KIT)
             os.chmod(path, 0o640)
-    record = datastore_mode.record_path()
-    record.chmod(0o644)
-    record.parent.chmod(0o755)
-    for path in (etc, credentials, record):
+    held = datastore_mode.record_path()
+    held.chmod(0o644)
+    held.parent.chmod(0o755)
+    for path in (etc, credentials, held):
         reachable(path)
     database = base / "inventory" / "inventory.db"
 
@@ -329,8 +339,15 @@ def ready(base: Path) -> dict:
 
     out = {"root": answer()}                        # also loads every module before a child drops its rights
     out["before"] = as_inventory(answer)
-    record(datastore_mode.MIGRATING)                # the conversion's way in: the record's writer alone, no apply
-    record(datastore_mode.ENTERPRISE_PG)
+    # The conversion's way in: the record's writer alone, no apply. The second write is the binding the activation
+    # made, as it was.
+    datastore_mode.forget_cache()
+    bound = datastore_mode.read_mode().record
+    moving = datastore_mode.transition(bound, datastore_mode.MIGRATING, earlier_mode=datastore_mode.ENTERPRISE_PG)
+    for written in (moving, bound):
+        with datastore_mode.record_lock():
+            datastore_mode.write_record(written)
+    datastore_mode.forget_cache()
     marker = etc / "enterprise" / "restore-pending.xml"
     out["absent"] = as_inventory(answer)
     for name, text in (("present", MARKER), ("damaged", "<restore-pending")):
