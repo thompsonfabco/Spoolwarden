@@ -7,10 +7,10 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from . import installer, store, studio, sync_diff, sync_io, sync_slicers, zips
+from . import installer, statexml, store, studio, sync_diff, sync_io, sync_slicers, zips
 from .client import ApiError, CertChanged, Offline
 from .studio import OrcaFolders, StudioFolders
-from .treehash import left_out, tree_hash
+from .treehash import left_out_for, tree_hash
 
 REQUEST_RETRY = 15 * 60
 UPLOAD_BACKOFF = 6 * 3600
@@ -29,7 +29,7 @@ OUTCOMES = (
 # RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
 STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
              "the other slicer only)")  # appended to the stale-preset log lines
-# names the Hub's name rule refuses (treehash.hub_refuses); they stay on this PC
+# names the Hub does not take (treehash.left_out); they stay on this PC
 LEFT_OUT = "left out of the upload, the Hub does not accept these names (the files stay on this PC)"
 REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it, go on
 MAX_HELD_REPORTS = 10                # refused install reports kept for later runs, the newest ones
@@ -101,6 +101,7 @@ class Run:
         self.role = role
         self.st = sync_io.load_state(dirs)
         self.uploaded = False
+        self.orca_failure: str | None = None  # why Orca Slicer's presets did not go up, to name beside Bambu Studio's
         self.change_reason = change_reason
         self.fresh_sent = False
         self.orca_on = False
@@ -112,9 +113,17 @@ class Run:
     def _tree_hash(self, path: Path) -> str:
         cached = self._tree_cache.get(path)
         if cached is None:
-            cached = tree_hash(path)
+            cached = tree_hash(path, self._generated())
             self._tree_cache[path] = cached
         return cached
+
+    def _generated(self) -> frozenset[str]:
+        """The preset names the installed build lists, as the slicers' preset folders hold them (Bambu Studio's
+        under base/): of two names the Hub takes for the same, these are sent (treehash)."""
+        meta = statexml.read(self.d.installed / "BUILD.json")
+        rows = meta.get("presets") if isinstance(meta, dict) else None
+        names = [r["name"] for r in rows or [] if isinstance(r, dict) and isinstance(r.get("name"), str)]
+        return frozenset(prefix + name for name in names for prefix in ("", "base/"))
 
     def log(self, msg: str) -> None:
         store.log(self.d, msg)
@@ -248,6 +257,8 @@ class Run:
             if e.status not in (400, 413):
                 raise
             err = f"{e.status} {e.code}: {e.message}"
+            if kind.startswith("orca_"):
+                self.orca_failure = f"the server refused the {label} upload ({err})"
             self.st.setdefault("rejected", {})[kind] = {"kind": kind, "hash": here, "at": self.now, "error": err}
             self.save()
             self.log(f"the server refused the {label} upload ({err}); not sending this version again for {UPLOAD_BACKOFF // 3600} h")
@@ -272,6 +283,29 @@ class Run:
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
             self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
 
+    def _send_orca(self, kind: str, data: bytes, here: str, unread: OSError | None) -> None:
+        """_send for Orca Slicer. With Bambu Studio already failed, a failure here is kept to be named with that
+        one, which ends the run. Not a 401 or a changed certificate: those end the run as they do without it, and
+        carry Bambu Studio's failure (`beside`) for the command line's words."""
+        try:
+            self._send(kind, data, here)
+        except (ApiError, Offline, CertChanged, OSError) as e:
+            if unread is None or (isinstance(e, ApiError) and e.code == "other_pc"):
+                raise
+            if isinstance(e, CertChanged) or (isinstance(e, ApiError) and e.status == 401):
+                e.beside = unread
+                raise
+            self.orca_failure = f"{LABELS[kind]} not uploaded: {store.plain_text(e)}"
+            self.log(self.orca_failure)
+
+    def _raise_unread(self, unread: OSError | None) -> None:
+        """End the run with Bambu Studio's failure; `also` carries Orca Slicer's, for the command line's words."""
+        if unread is None:
+            return
+        if self.orca_failure:
+            unread.also = self.orca_failure
+        raise unread
+
     def _note_left_out(self, app: str) -> None:
         """Keep the names of `app` that are not uploaded for `status`, and log each one once. The other slicer's
         names are kept as they are, so a folder of one that cannot be read does not touch the other."""
@@ -283,8 +317,10 @@ class Run:
             keys = ("orca_live", "orca_system")
             trees = ([(self.o.user_filament, ""), (self.o.system_bbl, "BBL/filament/")]
                      if self.orca_on and self.o is not None else [])
-        mine = [f'{LABELS[key]}: "{_shown(rel)}"' for key, (root, prefix) in zip(keys, trees) if root is not None
-                for rel in left_out(root, prefix)]
+        generated = self._generated()
+        mine = [f'{LABELS[key]}: "{_shown(rel)}"' + (f' ("{_shown(other)}" was sent in its place)' if other else "")
+                for key, (root, prefix) in zip(keys, trees) if root is not None
+                for rel, other in left_out_for(root, prefix, generated)]
         before = self.st.get("left_out") or []
         others = [n for n in before if not n.startswith(tuple(f"{LABELS[key]}: " for key in keys))]
         new = [n for n in mine if n not in before]
@@ -301,7 +337,7 @@ class Run:
             try:
                 self._note_left_out(BAMBU)
                 here = self._tree_hash(self.f.user_filament)
-                data = zips.pack(self.f.user_filament, LIVE_MAX)
+                data = zips.pack(self.f.user_filament, LIVE_MAX, self._generated())
             except OSError as e:
                 if not self.orca_on:  # no other slicer to go on with: the CLI names the file
                     raise
@@ -316,14 +352,14 @@ class Run:
             try:
                 self._note_left_out(ORCA)
                 h = self._tree_hash(self.o.user_filament)
-                data = zips.pack(self.o.user_filament, LIVE_MAX)
+                data = zips.pack(self.o.user_filament, LIVE_MAX, self._generated())
             except (zips.TooLarge, OSError) as e:
                 self._failed("orca_live", h, str(e))
+                self.orca_failure = f"Orca Slicer live presets not uploaded: {store.plain_text(e)}"
                 self.log(f"Orca Slicer live presets not uploaded: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
             else:
-                self._send("orca_live", data, h)
-        if unread is not None:
-            raise unread  # the failure path of the command line, as without Orca Slicer
+                self._send_orca("orca_live", data, h, unread)
+        self._raise_unread(unread)  # the failure path of the command line, as without Orca Slicer
 
     def _orca_off(self, note: str, unsupported: bool = False) -> None:
         self.orca_on = False
@@ -370,8 +406,8 @@ class Run:
                 here = self._tree_hash(self.f.user_filament)
                 system = self._tree_hash(self.f.system_filament)
                 owed = bool(self.st.get("live_owed") or self.st.get("fresh_owed"))
-                live_zip = zips.pack(self.f.user_filament, LIVE_MAX) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
-                sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX) if self._needs_upload("system", system, server.get("system_hash")) else None
+                live_zip = zips.pack(self.f.user_filament, LIVE_MAX, self._generated()) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
+                sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX, self._generated()) if self._needs_upload("system", system, server.get("system_hash")) else None
             except OSError as e:
                 if not self.orca_on:  # no other slicer to go on with: the CLI names the file
                     raise
@@ -390,7 +426,7 @@ class Run:
                 h = olive = self._tree_hash(self.o.user_filament)
                 owed = self.st.get("orca_live_owed") and not self._backed_off("orca_live", olive)
                 if owed or self._needs_upload("orca_live", olive, server.get("orca_live_hash")):
-                    orca.append(("orca_live", zips.pack(self.o.user_filament, LIVE_MAX), olive))
+                    orca.append(("orca_live", zips.pack(self.o.user_filament, LIVE_MAX, self._generated()), olive))
                 elif server.get("orca_live_hash") != olive and self._backed_off("orca_live", olive):
                     self.orca_on = False
                     self.log(f"Orca Slicer not synced this run: its live presets were refused or could not be sent less than {UPLOAD_BACKOFF // 3600} h ago")
@@ -420,6 +456,7 @@ class Run:
                             self.save()
             except (zips.TooLarge, OSError) as e:
                 self._failed(kind, h, str(e))
+                self.orca_failure = f"Orca Slicer not synced this run: {store.plain_text(e)}"
                 self.log(f"Orca Slicer not synced this run: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
                 self.orca_on, orca = False, []
 
@@ -429,11 +466,12 @@ class Run:
             self._send("system", sys_zip, system)
         for kind, data, h in orca:
             if self.orca_on:
-                self._send(kind, data, h)
+                self._send_orca(kind, data, h, unread)
+                if unread is not None and self.orca_failure:
+                    break  # one failed upload is enough to name; the Hub may be out of reach
                 if kind == "orca_live" and self._backed_off("orca_live", h):
                     self.orca_on = False
-        if unread is not None:
-            raise unread  # nothing is compared or installed with a folder that could not be read
+        self._raise_unread(unread)  # nothing is compared or installed with a folder that could not be read
         return here
 
     def orca_accepted(self) -> set[str] | None:
@@ -657,7 +695,14 @@ class Run:
                 self.st["orca_live_owed"] = True
 
         self.st["differing"] = list(getattr(res, "differing", []) or [])
+        # before the report is recorded and sent: the Hub stops offering these updates once it has it
+        self._owe_secondaries((accept or {}).get("base"))
         self.save()
+        for f in self.sec:
+            try:
+                self._write_secondary(f)
+            except OSError as e:  # the names stay in this state; secondaries() tries again
+                self.log(f"{f.variant} user {f.user_id}: its record could not be written yet: {store.plain_text(e)}")
         if res.stale:
             self.log(f"{len(res.stale)} presets are no longer generated{STALE_WHY}; delete them in Bambu Studio: {', '.join(res.stale)}")
         if stale_orca:
@@ -680,7 +725,7 @@ class Run:
         if self.role != "secondary":
             self.report(stamp, trees, written, install_id)
             self.upload_live()
-        self.secondaries(stamp, build_dir, (accept or {}).get("base"))
+        self.secondaries(stamp, build_dir)
         backup_name = res.backup.name if res.backup is not None else (res.backup_orca.name if res.backup_orca is not None else "none")
         if self.f is None:
             return self.finish("installed", f"installed build {stamp} ({len(installed_orca)} Orca Slicer presets written, {len(kept)} kept, backup {backup_name})")
@@ -903,42 +948,72 @@ class Run:
                 f"(never replaced; to take the generated ones: sudo spoolwarden presets accept-updates): {', '.join(names)}"
             )
 
-    def secondaries(self, stamp: str, build_dir: Path | None = None, accepted: list | None = None) -> None:
+    def _secondary_record(self, f: StudioFolders) -> tuple[store.AppDirs, dict, dict]:
+        """(app dirs of the secondary folder `f`, its state with the folder named, the state as it is on disk)."""
+        sd = store.AppDirs(self.d.base / "folders" / studio.folder_key(f))
+        sd.ensure()
+        rec = sync_io.load_state(sd)
+        before = dict(rec)
+        rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
+        owed = (self.st.get("owed_secondaries") or {}).get(studio.folder_key(f))
+        if owed:
+            rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(owed))
+        return sd, rec, before
+
+    def _owe_secondaries(self, accepted: list | None) -> None:
+        """Note the accepted updates for every secondary folder, so that a run that fails later does not lose them.
+        They go into this run's own state first: a folder whose state cannot be written must not cost that save."""
+        if not (accepted and self.sec):
+            return
+        owed = dict(self.st.get("owed_secondaries") or {})  # folder key -> names not yet in that folder's state
+        for f in self.sec:
+            key = studio.folder_key(f)
+            owed[key] = sorted(set(owed.get(key) or []) | set(accepted))
+        self.st["owed_secondaries"] = owed
+
+    def _write_secondary(self, f: StudioFolders) -> tuple[store.AppDirs, dict]:
+        """The secondary folder's state on disk, with what this run's state holds for it moved there."""
+        sd, rec, before = self._secondary_record(f)
+        if rec != before:
+            sync_io.save_state(sd, rec)
+        if (self.st.get("owed_secondaries") or {}).pop(studio.folder_key(f), None) is not None:
+            self.save()
+        return sd, rec
+
+    def secondaries(self, stamp: str, build_dir: Path | None = None) -> None:
         if not self.sec:
             return
-        work = None
+        work, failed = None, None  # failed: the first folder that could not be written; raised at the end
         try:
             for f in self.sec:
                 where = f"{f.variant} user {f.user_id}"
-                sd = store.AppDirs(self.d.base / "folders" / studio.folder_key(f))
-                sd.ensure()
-                rec = sync_io.load_state(sd)
-                before = dict(rec)
-                rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
-                if accepted:
-                    rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(accepted))
-                if rec != before:
-                    sync_io.save_state(sd, rec)
-                marker = sync_io.read_marker(sd)
-                if (rec.get("installed") or {}).get("stamp") == stamp and not rec.get("owed_accept") and not marker:
-                    continue
-                if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
-                    continue
-                if build_dir is None:
-                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
-                    try:
-                        build_dir, meta = self._download(stamp, work)
-                    except Exception as e:  # noqa: BLE001
-                        build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
+                try:
+                    sd, rec = self._write_secondary(f)
+                    marker = sync_io.read_marker(sd)
+                    if (rec.get("installed") or {}).get("stamp") == stamp and not rec.get("owed_accept") and not marker:
+                        continue
+                    if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
+                        continue
                     if build_dir is None:
-                        rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
-                        sync_io.save_state(sd, rec)
-                        self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
-                        return
-                self._secondary(f, sd, rec, stamp, build_dir, marker)
+                        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
+                        try:
+                            build_dir, meta = self._download(stamp, work)
+                        except Exception as e:  # noqa: BLE001
+                            build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
+                        if build_dir is None:
+                            rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
+                            sync_io.save_state(sd, rec)
+                            self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
+                            break
+                    self._secondary(f, sd, rec, stamp, build_dir, marker)
+                except OSError as e:  # one folder's record does not hold up the ones after it
+                    failed = failed or e
+                    self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
         finally:
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
+        if failed is not None:
+            raise failed
 
     def _secondary(self, f: StudioFolders, sd: store.AppDirs, rec: dict, stamp: str, build_dir: Path, marker: dict | None) -> None:
         where = f"{f.variant} user {f.user_id}"
