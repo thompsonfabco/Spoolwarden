@@ -10,7 +10,7 @@ from typing import Callable
 from . import installer, store, studio, sync_diff, sync_io, sync_slicers, zips
 from .client import ApiError, CertChanged, Offline
 from .studio import OrcaFolders, StudioFolders
-from .treehash import tree_hash
+from .treehash import left_out, tree_hash
 
 REQUEST_RETRY = 15 * 60
 UPLOAD_BACKOFF = 6 * 3600
@@ -29,6 +29,8 @@ OUTCOMES = (
 # RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
 STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
              "the other slicer only)")  # appended to the stale-preset log lines
+# names the Hub's name rule refuses (treehash.hub_refuses); they stay on this PC
+LEFT_OUT = "left out of the upload, the Hub does not accept these names (the files stay on this PC)"
 REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it, go on
 MAX_HELD_REPORTS = 10                # refused install reports kept for later runs, the newest ones
 HELD_RETRY_MAX = 24 * 3600           # longest wait before a refused report is sent again (the wait doubles up to it)
@@ -65,6 +67,11 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
         if st["heartbeat"].pop("empty_build_pending", None):
             st["heartbeat"].pop("recovery_retry_at", None)
             sync_io.save_state(dirs, st)
+
+
+def _shown(name: str) -> str:
+    """`name` with its unprintable characters escaped, for the log, the state file and `status`."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
 
 
 class Run:
@@ -265,20 +272,58 @@ class Run:
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
             self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
 
+    def _note_left_out(self, app: str) -> None:
+        """Keep the names of `app` that are not uploaded for `status`, and log each one once. The other slicer's
+        names are kept as they are, so a folder of one that cannot be read does not touch the other."""
+        if app == BAMBU:
+            keys = ("live", "system")  # upload kinds of this slicer
+            trees = ([(self.f.user_filament, ""), (self.f.system_filament, "")]  # (folder, prefix inside the zip)
+                     if self.f is not None else [])
+        else:
+            keys = ("orca_live", "orca_system")
+            trees = ([(self.o.user_filament, ""), (self.o.system_bbl, "BBL/filament/")]
+                     if self.orca_on and self.o is not None else [])
+        mine = [f'{LABELS[key]}: "{_shown(rel)}"' for key, (root, prefix) in zip(keys, trees) if root is not None
+                for rel in left_out(root, prefix)]
+        before = self.st.get("left_out") or []
+        others = [n for n in before if not n.startswith(tuple(f"{LABELS[key]}: " for key in keys))]
+        new = [n for n in mine if n not in before]
+        if new:
+            self.log(f"{LEFT_OUT}: {'; '.join(new)}")
+        now = mine + others if app == BAMBU else others + mine
+        if now != before:
+            self.st["left_out"] = now
+            self.save()
+
     def upload_live(self) -> None:
+        unread = None  # Bambu Studio's failure, raised once Orca Slicer is done
         if self.f is not None:
-            here = self._tree_hash(self.f.user_filament)
-            self._send("live", zips.pack(self.f.user_filament, LIVE_MAX), here)
-        if self.orca_on and self.o is not None:
+            try:
+                self._note_left_out(BAMBU)
+                here = self._tree_hash(self.f.user_filament)
+                data = zips.pack(self.f.user_filament, LIVE_MAX)
+            except OSError as e:
+                if not self.orca_on:  # no other slicer to go on with: the CLI names the file
+                    raise
+                self.log(f"{BAMBU} live presets not uploaded: {store.plain_text(e)}")
+                unread = e
+            else:
+                self._send("live", data, here)
+        if not self.orca_on:
+            self._note_left_out(ORCA)  # drops the names of a slicer that is not synced
+        elif self.o is not None:
             h = None
             try:
+                self._note_left_out(ORCA)
                 h = self._tree_hash(self.o.user_filament)
                 data = zips.pack(self.o.user_filament, LIVE_MAX)
             except (zips.TooLarge, OSError) as e:
                 self._failed("orca_live", h, str(e))
                 self.log(f"Orca Slicer live presets not uploaded: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
-                return
-            self._send("orca_live", data, h)
+            else:
+                self._send("orca_live", data, h)
+        if unread is not None:
+            raise unread  # the failure path of the command line, as without Orca Slicer
 
     def _orca_off(self, note: str, unsupported: bool = False) -> None:
         self.orca_on = False
@@ -313,22 +358,35 @@ class Run:
 
     def uploads(self, server: dict) -> str | None:
         """Pack and upload changed live/system preset trees for Bambu Studio and Orca Slicer."""
-        if self.f is not None:
-            here = self._tree_hash(self.f.user_filament)
-            system = self._tree_hash(self.f.system_filament)
-            owed = bool(self.st.get("live_owed") or self.st.get("fresh_owed"))
-            live_zip = zips.pack(self.f.user_filament, LIVE_MAX) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
-            sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX) if self._needs_upload("system", system, server.get("system_hash")) else None
-        else:
-            here = system = None
-            live_zip = sys_zip = None
-
         self.orca_on = self._orca_wanted(server)
+        unread = None  # Bambu Studio's failure, raised once Orca Slicer is done
+        here = system = None
+        live_zip = sys_zip = None
+        if self.f is None:
+            self._note_left_out(BAMBU)  # drops the names of a slicer that is gone
+        else:
+            try:
+                self._note_left_out(BAMBU)
+                here = self._tree_hash(self.f.user_filament)
+                system = self._tree_hash(self.f.system_filament)
+                owed = bool(self.st.get("live_owed") or self.st.get("fresh_owed"))
+                live_zip = zips.pack(self.f.user_filament, LIVE_MAX) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
+                sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX) if self._needs_upload("system", system, server.get("system_hash")) else None
+            except OSError as e:
+                if not self.orca_on:  # no other slicer to go on with: the CLI names the file
+                    raise
+                self.log(f"{BAMBU} not synced this run: {store.plain_text(e)}")
+                unread = e
+                live_zip = sys_zip = None
+
         orca: list[tuple[str, bytes, str]] = []
         self._orca_system_fp = None
-        if self.orca_on:
+        if not self.orca_on:
+            self._note_left_out(ORCA)  # drops the names of a slicer that is not synced
+        else:
             kind, h = "orca_live", None
             try:
+                self._note_left_out(ORCA)
                 h = olive = self._tree_hash(self.o.user_filament)
                 owed = self.st.get("orca_live_owed") and not self._backed_off("orca_live", olive)
                 if owed or self._needs_upload("orca_live", olive, server.get("orca_live_hash")):
@@ -374,6 +432,8 @@ class Run:
                 self._send(kind, data, h)
                 if kind == "orca_live" and self._backed_off("orca_live", h):
                     self.orca_on = False
+        if unread is not None:
+            raise unread  # nothing is compared or installed with a folder that could not be read
         return here
 
     def orca_accepted(self) -> set[str] | None:
@@ -501,7 +561,7 @@ class Run:
         try:
             return build_dir, zips.unpack_build(data, build_dir)
         except ValueError as e:
-            return None, f"build {stamp}: {e}"
+            return None, f"build {stamp}: {store.plain_text(e)}"
 
     def _install(self, stamp: str, build_dir: Path, resuming: bool, with_orca: bool = True, accept: dict | None = None) -> str:
         with_orca = with_orca and self.o is not None
@@ -544,7 +604,7 @@ class Run:
         if self.o is not None:
             self._tree_cache.pop(self.o.user_filament, None)
         sync_io.clear_marker(self.d)
-        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and (build_dir / "orca").is_dir() else [])
+        trees = (["base"] if self.f is not None else []) + (["orca"] if with_orca and store.win_long_path(build_dir / "orca").is_dir() else [])
         sync_io.clear_partial(self.d, self.st, trees)
 
         self.st["stale"] = list(res.stale)
@@ -628,7 +688,7 @@ class Run:
         return self.finish("installed", f"installed build {stamp} ({len(res.installed)} presets{orca_msg} written, {len(kept)} kept, backup {backup_name})")
 
     def install(self, stamp: str, accepted: set[str], accept: dict | None = None, orca_extra: set | None = None, updates_only: bool = False) -> str:
-        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             build_dir, meta = self._download(stamp, work)
             if build_dir is None:
@@ -639,7 +699,7 @@ class Run:
             if orca_ok is not None and orca_extra:
                 orca_ok |= orca_extra
             with_orca = orca_ok is not None and meta.get("orca_live_hash") in orca_ok
-            if not with_orca and self.o is not None and (build_dir / "orca").is_dir():
+            if not with_orca and self.o is not None and store.win_long_path(build_dir / "orca").is_dir():
                 why = "Orca Slicer is not synced this run" if orca_ok is None else "the build was not made from your current Orca Slicer presets"
                 if self.f is None:
                     return self.finish("refused", f"build {stamp}: {why}")
@@ -655,7 +715,7 @@ class Run:
 
     def resume(self, marker: dict) -> str | None:
         stamp = marker["stamp"]
-        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             try:
                 build_dir, meta = self._download(stamp, work)
@@ -670,7 +730,7 @@ class Run:
                 self.log(f"interrupted install not resumed: {meta}")
                 return None
             if marker.get("trees") == ["orca"]:     # Bambu Studio's folder changed since: only a proof for Orca Slicer
-                if (build_dir / "orca").is_dir():
+                if store.win_long_path(build_dir / "orca").is_dir():
                     sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now, ("orca",))
                 sync_io.clear_marker(self.d)
                 self.log(f"interrupted install of build {stamp} not resumed: the Bambu Studio folder changed")
@@ -683,13 +743,13 @@ class Run:
             )
             edited_orca = (
                 sync_diff.find_edited_presets(build_dir / "orca", self.o.user_filament, self.d.orca_backups / backup_name)
-                if self.o is not None and (build_dir / "orca").is_dir() and marker.get("orca", True) is not False
+                if self.o is not None and store.win_long_path(build_dir / "orca").is_dir() and marker.get("orca", True) is not False
                 else []
             )
             if edited or edited_orca:
                 went = [("base", self.f is not None), ("orca", self.o is not None and marker.get("orca", True) is not False)]
                 sync_io.keep_partial(self.d, self.st, stamp, build_dir, self.now,
-                                     tuple(t for t, on in went if on and (build_dir / t).is_dir()))
+                                     tuple(t for t, on in went if on and store.win_long_path(build_dir / t).is_dir()))
                 sync_io.clear_marker(self.d)
                 where = ([f"edited in Bambu Studio since: {', '.join(edited[:20])}"] if edited else []) + (
                     [f"edited in Orca Slicer since: {', '.join(edited_orca[:20])}"] if edited_orca else []
@@ -820,15 +880,15 @@ class Run:
         return self._install_secondary(stamp, server)
 
     def _install_secondary(self, stamp: str, server: dict, accept: dict | None = None) -> str:
-        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             build_dir, meta = self._download(stamp, work)
             if build_dir is None:
                 return self.finish("refused", meta)
             if meta.get("stamp") not in (None, stamp):
                 return self.finish("refused", f"build {stamp}: its BUILD.json does not match the server's state")
-            with_orca = self.orca_on and self.o is not None and (build_dir / "orca").is_dir()
-            if not with_orca and self.o is not None and (build_dir / "orca").is_dir() and self.f is None:
+            with_orca = self.orca_on and self.o is not None and store.win_long_path(build_dir / "orca").is_dir()
+            if not with_orca and self.o is not None and store.win_long_path(build_dir / "orca").is_dir() and self.f is None:
                 return self.finish("refused", f"build {stamp}: {(self.st.get('orca') or {}).get('note') or 'Orca Slicer is not synced this run'}")
             if accept is None:
                 accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
@@ -865,11 +925,11 @@ class Run:
                 if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
                     continue
                 if build_dir is None:
-                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=self.d.base))
+                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
                     try:
                         build_dir, meta = self._download(stamp, work)
                     except Exception as e:  # noqa: BLE001
-                        build_dir, meta = None, f"build {stamp} could not be downloaded: {e}"
+                        build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
                     if build_dir is None:
                         rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
                         sync_io.save_state(sd, rec)
@@ -894,7 +954,7 @@ class Run:
                 accept=accept, secondary=True, trusted_extra=(self.f.system_filament,),
             )
         except Exception as e:  # noqa: BLE001
-            err = e.reason if isinstance(e, installer.Refused) else f"{type(e).__name__}: {e}"
+            err = e.reason if isinstance(e, installer.Refused) else f"{type(e).__name__}: {store.plain_text(e)}"
             if isinstance(e, installer.Refused):
                 sync_io.clear_marker(sd)
             if isinstance(e, installer.Refused) and e.code == "studio_running":

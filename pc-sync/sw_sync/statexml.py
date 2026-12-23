@@ -260,22 +260,29 @@ def clear_problem(path: Path) -> None:
     _unreadable.pop(str(path), None)
 
 
+def _lp(path: Path, tree: bool = False) -> Path:
+    from .store import win_long_path  # here: store imports this module
+    return win_long_path(path, tree)
+
+
 def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     """Write data to a temp file next to path, then replace path with it."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    parent_lp = _lp(path.parent, tree=True)  # the temp name is longer than the folder
+    parent_lp.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=parent_lp)
+    tmp_lp = _lp(Path(tmp))
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         if sys.platform != "win32":
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
+            os.chmod(tmp_lp, mode)
+        os.replace(tmp_lp, _lp(path))
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(tmp)
+            os.unlink(tmp_lp)
         raise
 
 
@@ -289,31 +296,32 @@ def _put(path: Path, data: bytes, mode: int, state_owned: bool) -> None:      # 
 
 
 def _mkdir(path: Path) -> None:
-    Path(path).mkdir(parents=True, exist_ok=True)
+    _lp(path).mkdir(parents=True, exist_ok=True)
 
 
 def _unlink(path: Path, missing_ok: bool = False) -> None:
-    Path(path).unlink(missing_ok=missing_ok)
+    _lp(path).unlink(missing_ok=missing_ok)
 
 
 def _rename(src: Path, dst: Path) -> None:
-    os.replace(src, dst)
+    os.replace(_lp(src), _lp(dst))
 
 
 def _link(src: Path, dst: Path) -> None:
-    os.link(src, dst)
+    os.link(_lp(src), _lp(dst))
 
 
 def _open_read(path: Path, flags: int) -> int:
-    return os.open(path, flags)
+    return os.open(_lp(path), flags)
 
 
 def _exists(path: Path) -> bool:
-    return os.path.lexists(path)
+    return os.path.lexists(_lp(path))
 
 
 def _is_file(path: Path) -> bool:
-    return Path(path).is_file() and not Path(path).is_symlink()
+    p = _lp(path)
+    return p.is_file() and not p.is_symlink()
 
 
 def _plain(path: Path):
@@ -652,10 +660,11 @@ def write_plain(path: Path, obj: dict, *, also_json: bool = False) -> None:
     """Like `write` for a folder being made (no temp file, no check of an earlier file). `also_json` writes the JSON
     form too: the two forms of a marker file stay for one release."""
     xp = xml_path(path)
-    xp.parent.mkdir(parents=True, exist_ok=True)
-    xp.write_bytes(dumps(tag_of(path), obj))
+    xp_lp = _lp(xp)
+    xp_lp.parent.mkdir(parents=True, exist_ok=True)
+    xp_lp.write_bytes(dumps(tag_of(path), obj))
     if also_json:
-        Path(path).write_text(json.dumps(obj), encoding="utf-8", newline="\n")
+        _lp(path).write_text(json.dumps(obj), encoding="utf-8", newline="\n")
 
 
 def exists(path: Path) -> bool:

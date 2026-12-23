@@ -17,7 +17,6 @@ import threading
 import time
 
 from .. import config, datastore_mode, demo, moved_store, operational_state
-from ..enterprise.store.repos import forms
 from .registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -26,7 +25,15 @@ _MIN_INTERVAL = 300
 _MAX_INTERVAL = 7 * 86400
 _MAX_CONTRIBUTIONS = 128
 FILE = "maintenance-schedule.json"
-_ATTEMPTS = forms.Records("ops.maintenance_attempt", ("task_key",))  # last attempt of each scheduled task
+_ATTEMPTS = None  # lazily initialized Records for ops.maintenance_attempt (breaks plugin import cycle)
+
+
+def _attempts():
+    global _ATTEMPTS
+    if _ATTEMPTS is None:
+        from ..enterprise.store.repos import forms
+        _ATTEMPTS = forms.Records("ops.maintenance_attempt", ("task_key",))
+    return _ATTEMPTS
 
 
 @dataclass(frozen=True)
@@ -179,7 +186,7 @@ class MaintenanceLoop:
             with moved_store.read() as tx:
                 value = {"version": 1, "tasks": {
                     row["task_key"]: {"revision": row["revision"], "attempted_at": row["attempted_at"].timestamp()}
-                    for row in _ATTEMPTS.rows(tx)}}
+                    for row in _attempts().rows(tx)}}
         else:
             path = self._file()
             datastore_mode.guard_store("O24", path)
@@ -200,12 +207,13 @@ class MaintenanceLoop:
     def _save(self, value):
         if moved_store.in_database("O24"):
             with moved_store.write() as tx:
-                for row in _ATTEMPTS.rows(tx):
+                attempts = _attempts()
+                for row in attempts.rows(tx):
                     if row["task_key"] not in value["tasks"]:
-                        _ATTEMPTS.delete(tx, {"task_key": row["task_key"]})
+                        attempts.delete(tx, {"task_key": row["task_key"]})
                 for key, row in value["tasks"].items():
-                    _ATTEMPTS.put(tx, {"task_key": key, "revision": row["revision"], "attempted_at":
-                                       dt.datetime.fromtimestamp(row["attempted_at"], dt.timezone.utc)})
+                    attempts.put(tx, {"task_key": key, "revision": row["revision"], "attempted_at":
+                                      dt.datetime.fromtimestamp(row["attempted_at"], dt.timezone.utc)})
             return
         path = self._file()
         datastore_mode.guard_store("O24", path)

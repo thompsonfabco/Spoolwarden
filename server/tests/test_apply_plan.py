@@ -27,6 +27,7 @@ def _of(actions, kind):
 def test_legacy_config_plans_todays_install():
     acts = apply.plan({})
     assert _of(acts, "enable") == [
+        hostlayout.ARCHIVE_EXPIRE_TIMER,
         "filament-kit.service", "filament-kit-setup.socket", "filament-kit-build.path",
         "filament-kit-library.timer", "filament-kit-backup.timer"]
     assert not [a for a in acts if "spoolman" in str(a.arg) and a.kind != "retire_spoolman"]  # none is installed or listed

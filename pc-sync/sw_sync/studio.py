@@ -36,6 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
+from .store import win_long_path
+
 VARIANTS = ("BambuStudio", "BambuStudioBeta")
 CONF = "BambuStudio.conf"
 _USER_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # same rule as PUT /api/sync/live?user_id=
@@ -58,7 +60,7 @@ class StudioFolders:
 
 def _mtime(path: Path) -> float | None:
     try:
-        return path.stat().st_mtime
+        return win_long_path(path).stat().st_mtime
     except OSError:
         return None
 
@@ -67,12 +69,12 @@ def _user_filament_dirs(root: Path) -> list[tuple[float, str, Path]]:
     """(mtime, user_id, filament dir) for every user/<id>/filament dir with a valid id."""
     out = []
     try:
-        users = list((root / "user").iterdir())
+        users = [root / "user" / found.name for found in win_long_path(root / "user", tree=True).iterdir()]
     except OSError:
         return out
     for user in users:
         fil = user / "filament"
-        if _USER_ID.match(user.name) and fil.is_dir():
+        if _USER_ID.match(user.name) and win_long_path(fil).is_dir():
             m = _mtime(fil)
             if m is not None:
                 out.append((m, user.name, fil))
@@ -90,7 +92,7 @@ def _root_rank(root: Path, conf_name: str = CONF) -> float | None:
 
 def _pick_root(roots: dict[str, Path], conf: str) -> str | None:
     """The name of the root whose conf is newest (else newest user filament dir); None when none is usable."""
-    ranked = [(r, n) for n, p in roots.items() if p.is_dir() and (r := _root_rank(p, conf)) is not None]
+    ranked = [(r, n) for n, p in roots.items() if win_long_path(p).is_dir() and (r := _root_rank(p, conf)) is not None]
     return max(ranked)[1] if ranked else None
 
 
@@ -126,7 +128,7 @@ def locate(appdata: Path | None, pin: dict | None = None, *, layout: "LinuxLayou
         if not isinstance(variant, str) or variant not in roots:
             raise NotFound(f"Bambu Studio variant {variant!r} in the sync config is not one of {', '.join(roots)}.")
         root = roots[variant]
-        if not root.is_dir():
+        if not win_long_path(root).is_dir():
             raise NotFound(f"Bambu Studio folder {root} (pinned variant {variant}) does not exist.")
     else:
         variant = _pick_root(roots, CONF)
@@ -142,7 +144,7 @@ def locate(appdata: Path | None, pin: dict | None = None, *, layout: "LinuxLayou
         if not _USER_ID.match(str(user_id)):
             raise NotFound(f"Bambu Studio user id {user_id!r} in the sync config is not valid.")
         user_filament = root / "user" / user_id / "filament"
-        if not user_filament.is_dir():
+        if not win_long_path(user_filament).is_dir():
             raise NotFound(f"Bambu Studio user folder {user_filament} (pinned user_id {user_id}) does not exist.")
     else:
         dirs = _user_filament_dirs(root)
@@ -179,7 +181,7 @@ def primary(appdata: Path | None, pin: dict | None, recorded: dict | None, *,
         return f, f"the sync config pins {f.variant} user {f.user_id} ({keys})"
     roots = dict(layout.studio_roots()) if layout else {v: Path(appdata) / v for v in VARIANTS}
     root = roots.get(variant)
-    if root is not None and _USER_ID.match(user_id) and (root / "user" / user_id / "filament").is_dir():
+    if root is not None and _USER_ID.match(user_id) and win_long_path(root / "user" / user_id / "filament").is_dir():
         return StudioFolders(root=root, variant=variant, user_id=user_id,
                              user_filament=root / "user" / user_id / "filament",
                              system_filament=root / "system" / "BBL" / "filament"), None
@@ -212,7 +214,7 @@ def secondaries(appdata: Path | None, primary: StudioFolders, *,
     roots = dict(layout.studio_roots()) if layout else {v: Path(appdata) / v for v in VARIANTS}
     out = []
     for variant, root in roots.items():
-        if variant == primary.variant or Path(root) == Path(primary.root) or not root.is_dir():
+        if variant == primary.variant or Path(root) == Path(primary.root) or not win_long_path(root).is_dir():
             continue
         dirs = _user_filament_dirs(root)
         if not dirs:
@@ -389,7 +391,7 @@ def _conf_preset_folder(root: Path) -> str | None:
     """app.preset_folder from OrcaSlicer.conf (JSON, then Orca's '# MD5 checksum' line); None if unreadable.
     Nothing else of the conf is read (it also holds printer access codes)."""
     try:
-        text = (root / ORCA_CONF).read_text(encoding="utf-8")
+        text = win_long_path(root / ORCA_CONF).read_text(encoding="utf-8")
         conf = json.loads(text[:text.rindex("}") + 1])
     except (OSError, UnicodeDecodeError, ValueError):
         return None
@@ -441,7 +443,7 @@ def _exe_dir(value: str) -> Path | None:
 
 
 def _is_install(path: Path | None) -> bool:
-    return path is not None and (path / ORCA_EXE).is_file()
+    return path is not None and win_long_path(path / ORCA_EXE).is_file()
 
 
 def _orca_install(pin: str | None, program_files: Iterable[Path], registry: Callable[[], list[dict]]) -> Path | None:
@@ -464,7 +466,8 @@ def _orca_install(pin: str | None, program_files: Iterable[Path], registry: Call
     found = []
     for pf in program_files:
         try:
-            dirs = [d for d in Path(pf).glob(f"{ORCA}*") if _is_install(d)]
+            dirs = [d for d in (Path(pf) / found.name for found in win_long_path(pf, tree=True).glob(f"{ORCA}*"))
+                    if _is_install(d)]
         except OSError:
             continue
         found += [(m, str(d), d) for d in dirs if (m := _mtime(d / ORCA_EXE)) is not None]
@@ -476,11 +479,11 @@ def _orca_install_linux(pin: str | None, layout: "LinuxLayout | MacLayout", flat
     if pin:
         p = Path(pin)
         for cand in (p, p / "resources", p / "Contents" / "Resources"):
-            if (cand / "profiles").is_dir():
+            if win_long_path(cand / "profiles").is_dir():
                 return cand
         raise NotFound(f"Orca Slicer install folder {p} (orca_install in the sync config) has no profiles folder.")
     for cand in layout.orca_installs(flatpak_id):
-        if (cand / "profiles").is_dir():
+        if win_long_path(cand / "profiles").is_dir():
             return cand
     return None
 
@@ -526,7 +529,7 @@ def locate_orca(appdata: Path | None, pin: dict | None = None, *, program_files:
         if not _USER_ID.match(str(user_id)):
             raise NotFound(f"Orca Slicer user id {user_id!r} in the sync config is not valid.")
         user_filament = root / "user" / user_id / "filament"
-        if not user_filament.is_dir():
+        if not win_long_path(user_filament).is_dir():
             raise NotFound(f"Orca Slicer user folder {user_filament} (pinned orca_user_id {user_id}) does not exist.")
     else:
         dirs = _user_filament_dirs(root)
@@ -544,7 +547,7 @@ def locate_orca(appdata: Path | None, pin: dict | None = None, *, program_files:
     opc = None
     for cand in (packed,
                  root / "system" / LIBRARY_OPC):
-        if cand is not None and cand.is_file():
+        if cand is not None and win_long_path(cand).is_file():
             opc = cand
             break
     return OrcaFolders(root=root, user_id=user_id, user_filament=user_filament,
