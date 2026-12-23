@@ -93,7 +93,13 @@ DIR then holds:
 
 A backup password must be set first. A folder that holds `UNFINISHED` is not a finished export: remove it and run the
 command again. `sudo spoolwarden datastore export-legacy --check DIR` checks a folder against its report with the public
-key in `/etc/spoolwarden-export-trust/`.
+key in `/etc/spoolwarden-export-trust/`. It gives the export's age and, when the database is
+reached, the tables written since.
+
+Events from before the move are written as they were. One whose text the move shortened is written as it is: the
+report names it, the old hash chain cannot be proven past it and a later move refuses it. Events since the move are
+written without a chain hash. Security records among them are only in `native/`, and the command says how many.
+Klipper job counters and printer addresses kept since the move are only in `native/` too.
 
 ### How do I check database readiness?
 

@@ -254,7 +254,7 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # Classify each audited mint outside the PostgreSQL account credential subsystem.
 # a secret, though no sign-in one: it signs the user context of every database session (docs/enterprise.md)
 _CTX_KEY = "the database context key: signs each database session's user context; no sign-in credential"
-NOT_CREDENTIALS = {
+NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, and why
     "datastore_mode.py:write_record": "a random part of the mode record's temporary file name (never a credential)",
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
     "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",
@@ -275,6 +275,7 @@ NOT_CREDENTIALS = {
     "inventory_migration.py:check_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_archive": "a private scratch folder name for reading a backup (never linked to the live store)",
     "inventory_migration.py:stage": "a staging folder name for an import (never linked to the live store)",
+    "enterprise/store/reverse_export_writers.py:_w_pm": "the AES-GCM key and nonces of the exported webhooks.json and its key file: they re-seal the outbound signing secrets for the local store (never a Hub login credential)",
     "backup_io.py:write_atomic": "a temporary file name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",

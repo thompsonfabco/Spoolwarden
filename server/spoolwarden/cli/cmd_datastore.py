@@ -385,8 +385,27 @@ def _handle_export_legacy(args, **_kw) -> int:
     folder = Path(os.path.abspath(args.DIR))
     try:
         if args.check:
-            report = reverse_export.check(folder, cutover_id=cutover or None)
-            print(f"The export is as its report says: {len(report['files'])} files, written {report['written_at']}.")
+            connection = None
+            if state.mode == datastore_mode.ENTERPRISE_PG and state.ok:
+                try:
+                    connection = admin_ops.open_owner_connection()
+                    connection.autocommit = True
+                except Exception:  # noqa: BLE001 - the folder is checked without the database too
+                    connection = None
+            try:
+                report = reverse_export.check(folder, cutover_id=cutover or None, connection=connection)
+            finally:
+                if connection is not None:
+                    connection.close()
+            print(f"The export is as its report says: {len(report['files'])} files, written {report['written_at']} "
+                  f"({report['age_seconds'] // 3600} hours ago).")
+            changed = report.get("written_since")
+            if changed is None:
+                print("Whether the database was written since could not be checked: it was not reached.")
+            elif changed:
+                print("The database was written since. Changed tables: " + ", ".join(changed))
+            else:
+                print("The database is as the export has it.")
             return 0
         if state.mode != datastore_mode.ENTERPRISE_PG or not state.ok:
             _err_line("only a Hub on PostgreSQL has data to export; see `sudo spoolwarden datastore verify`")
@@ -427,6 +446,8 @@ def _handle_export_legacy(args, **_kw) -> int:
         return 1
     print(f"Exported {len(report['files'])} files to {folder}. Check them at any time with "
           "`sudo spoolwarden datastore export-legacy --check` and the folder.")
+    for note in report["notes"]:
+        print(note)
     return 0
 
 

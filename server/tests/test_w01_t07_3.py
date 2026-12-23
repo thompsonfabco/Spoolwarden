@@ -6,6 +6,10 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
+import sys
+import subprocess
+import shutil
+import time
 import os
 import stat
 from pathlib import Path
@@ -129,7 +133,8 @@ def test_a_filled_hub_is_exported_after_new_writes_and_converts_again(split_ente
                        " WHERE id = (SELECT min(id) FROM inventory.spool)")
     first = tmp_path / "first"
     report = _export(connection, live, first)
-    assert rx.check(first, tmp_path / "keys" / "trust" / "export.pub", CUTOVER) == report
+    checked = rx.check(first, tmp_path / "keys" / "trust" / "export.pub", CUTOVER)
+    assert checked == {**report, "age_seconds": checked["age_seconds"]}
     assert connection.execute("SELECT count(*) FROM devices.hub").fetchone()[0] == before
     assert any(b"77.5" in (first / p).read_bytes() for p in report["files"] if p.startswith("inventory/"))
     assert stat.S_IMODE(first.stat().st_mode) == 0o700
@@ -143,7 +148,24 @@ def test_a_filled_hub_is_exported_after_new_writes_and_converts_again(split_ente
 
 # a source whose database rows no file can give back, and the words of the refusal: the import shortens a party text
 # over 1,000 characters, so the event's hash no longer fits it
-REFUSED = {"test_long_party_texts_are_shortened_and_the_chain_stays": "hash-chain check"}
+# the source whose import shortens a chained event's texts
+SHORTENED = "test_long_party_texts_are_shortened_and_the_chain_stays"
+# what the Hub writes itself after the move that this file does not write through the program and export again
+NOT_PROVEN = ("usage and meter entries", "receipts and pending saves (only native/: no legacy file holds them)",
+              "profile builds", "printer care", "webhooks", "print management", "the root-only tokens")
+
+
+def _finished_save(live: core.Source) -> None:
+    """The record of one finished save of a reader that linked a tag."""
+    key = save_records.key_of("station:one", "s1")
+    record = {"version": 1, "key": key, "save": "0" * 64, "authority": "a", "digest": "1" * 64,
+              "at": "2026-01-01T00:00:00+00:00", "stamp": int(time.time()), "phase": "closed", "outcome": "done",
+              "refusal": "", "uid": "04AABBCC", "keep_sealed": False, "tag": "linked", "placed": [], "exact": {},
+              "filaments": {}, "total": 1, "rows": [{"number": 0, "id": 7, "registered": "r"}], "events": [],
+              "result": {}, "lined": False, "history": None, "recorded": "done", "actor": {}, "batch": "b",
+              "audited": False, "looks": 0, "why": ""}
+    (live.state / save_records.FOLDER).mkdir(parents=True, exist_ok=True)
+    (live.state / save_records.FOLDER / f"{key}.xml").write_bytes(save_records.render(record))
 
 
 @posix
@@ -167,13 +189,14 @@ def test_stores_no_adapter_test_leaves_filled_round_trip(connection, tmp_path, m
                    {"clients": {"c1": {"client_id": "c1", "client_secret": "made-up"}},
                     "access": {"a" * 64: {"client_id": "c1", "expires_at": 4102444800.0}}, "codes": {},
                     "refresh": {}, "used": {}, "sessions": {}}, mode=0o600, state_owned=False)
+    _finished_save(live)
     _convert(connection, live)
-    # a finished save, put into the database directly: the import of the save records gives no installation
-    connection.execute("INSERT INTO inventory.save_intent (installation, producer, save_id, request_digest,"
-                       " dataset_generation, spool_id, spool_registered, pending_uid, link_state, created_at) VALUES"
-                       " ('main', 'import', %s, %s, 0, 7, 'r', '04AABBCC', 'linked', date_trunc('second', now()))",
-                       (save_records.key_of("station:one", "s1"), "1" * 64))
+    # the Hub takes the plan up again after the move and is sending it: the export keeps the plan as it stands
+    assert connection.execute("UPDATE ops.hub_usage_state SET body = replace(body, '\"uncertain\"', '\"sending\"')"
+                              " WHERE kind = 'plan' AND body LIKE '%uncertain%'").rowcount == 1
     report = _export(connection, live, tmp_path / "out")
+    plan, = (tmp_path / "out" / "state" / "printers").glob("*/usage/settle-*.json")
+    assert '"sending"' in plan.read_text(encoding="utf-8")
     for codes in ("I16 I15", "C10 C09", "I30", "O17 C35", "C29"):
         assert sum(report["stores"][codes]["rows"].values()) > 0, codes
     assert (tmp_path / "out" / "web" / "vapid.pem").read_text() == pem
@@ -181,8 +204,9 @@ def test_stores_no_adapter_test_leaves_filled_round_trip(connection, tmp_path, m
 
 def _native_writes(monkeypatch) -> None:
     """One record from each of several of the program's own writers, on a Hub that is on PostgreSQL."""
+    from spoolwarden import alerts, event_sink, events, intake_history
     from spoolwarden import push_subscriptions, inventory_api_clients, pairing, station_requests, telemetry
-    from spoolwarden.bridge import ams, registry
+    from spoolwarden.bridge import ams, last_print, registry
     from spoolwarden.plugins.environment_monitoring import observations
     from spoolwarden.profiles import lines
     from spoolwarden.telemetry_history import TelemetryHistory
@@ -191,6 +215,7 @@ def _native_writes(monkeypatch) -> None:
     registry.upsert(registry.Printer(serial, name="Bench", model="X1C", ip="192.168.1.50", access_code="12345678",
                                      configured=True))
     ams.save_map(serial, ams.SlotMap(slots={"A1": {"ams_id": 0, "tray_id": 0, "global_id": 0}}, calibrated=True))
+    last_print.LastPrint(serial).idle()    # the note of the printer's last print
     with lines.locked():
         lines.save({"acme-pla": lines.Line("acme-pla", "Acme", "PLA", "PLA", None, "none", "P0a1b2c3",
                                            "2026-01-02T03:04:05Z", [1])})
@@ -206,6 +231,13 @@ def _native_writes(monkeypatch) -> None:
     metric = observations.METRIC
     history = TelemetryHistory(telemetry.build_registry((telemetry.MetricSpec(metric, "%", 0, 100),)), capacity=1000)
     history.record_many([(metric, "station:station1", value % 100) for value in range(300)])
+    alerts.save({})
+    spool = {"id": 7, "registered": "2026-01-02T00:00:00+00:00", "filament": {"name": "PLA", "vendor": {"name": "Acme"}}}
+    subject, data = event_sink.spool_event("spool.added", spool, 7)
+    events.store().write("spool.added", subject, "hub", data)
+    events.store().write("auth.denied", "hub", "hub")
+    intake_history.record_save([{"values": {"vendor": "Acme", "name": "PLA", "material": "PLA"}, "spool_ids": [7],
+                                 "filament_id": 1}], source="web", device="phone web app")
 
 
 @posix
@@ -215,7 +247,12 @@ def test_what_the_program_writes_after_the_move_is_exported_and_converts_again(m
     first = tmp_path / "first"
     report = _export(connection, _empty_live(tmp_path), first)
     held = {codes for codes, found in report["stores"].items() if sum(found["rows"].values())}
-    assert {"S04", "M03", "C01", "I06", "C13", "C15", "O16 C34", "O07 O08"} <= held, sorted(held)
+    assert {"S04", "M03", "C01", "I06", "C13", "C15", "O16 C34", "O07 O08", "O14"} <= held, sorted(held)
+    assert NOT_PROVEN and report["events"]["unchained"] >= 1 and report["events"]["only_in_native"] >= 1
+    assert "only in native/" in report["notes"][-1]
+    assert list((first / "state" / "printers").glob("*/usage/last-print.json"))
+    events = b"".join(p.read_bytes() for p in (first / "state" / "events").glob("????-??.xml"))
+    assert b'kind="spool.added"' in events and b"auth.denied" not in events
     _convert(second, rx.source_of(first))
     again = tmp_path / "again"
     _export(second, rx.source_of(first), again)
@@ -255,12 +292,14 @@ def test_each_store_s_own_source_round_trips(module, name, wanted, connection, t
         _convert(connection, source)
     except (ci.ImportStopped, core.Unreadable) as e:
         pytest.skip(f"this source stops a conversion: {e}")
-    if name in REFUSED:
-        with pytest.raises(rx.ExportRefused, match=REFUSED[name]):
-            _export(connection, _empty_live(tmp_path), tmp_path / "out")
-        return
     report = _export(connection, _empty_live(tmp_path), tmp_path / "out")
     assert set(report["stores"]) == {" ".join(a.codes) for a in import_registry.ADAPTERS}
+    unproven = report["events"]["old_chain_unproven"]
+    assert bool(unproven) == (name == SHORTENED) and report["events"]["unchained"] == 0
+    if unproven:    # written as it is, and the report names it
+        assert f"Events {unproven[0]}:" in report["notes"][0] and "cannot be proven" in report["notes"][0]
+        month = b"".join(p.read_bytes() for p in (tmp_path / "out" / "state" / "events").glob("????-??.xml"))
+        assert f'id="{unproven[0]}"'.encode() in month and b"i" * 997 + b"..." in month
 
 
 @posix
@@ -272,6 +311,59 @@ def test_a_row_the_files_do_not_give_back_refuses_the_export(connection, tmp_pat
     with pytest.raises(rx.ExportRefused, match="devices.hub"):
         _export(connection, _empty_live(tmp_path), tmp_path / "out")
     assert (tmp_path / "out" / rx.MARKER).exists()
+
+
+@posix
+def test_a_chain_broken_for_another_reason_stops_the_export(connection, tmp_path):
+    connection.execute("INSERT INTO sw_meta.datastore_singleton (cutover_id, generation, epoch) VALUES (%s, 1, 1)",
+                       (CUTOVER,))
+    connection.execute("INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, subject_id,"
+                       " subject_name, actor_type, actor_id, actor_name, security, value_names, value_values,"
+                       " chain_version, prev_hash, hash) OVERRIDING SYSTEM VALUE VALUES (1, now(), date_trunc('second',"
+                       " now()), 'auth.denied', 'warning', 'hub', '', '', 'hub', '', '', true, '{}', '{}', 1,"
+                       " decode(repeat('00', 32), 'hex'), decode(repeat('11', 32), 'hex'))")
+    with pytest.raises(rx.ExportRefused, match=r"id 1: the event fails its hash-chain check.*Nothing on this Hub"):
+        _export(connection, _empty_live(tmp_path), tmp_path / "out")
+
+
+@posix
+def test_a_record_a_writer_cannot_write_is_refused_by_its_store(connection, tmp_path, monkeypatch):
+    connection.execute("INSERT INTO sw_meta.datastore_singleton (cutover_id, generation, epoch) VALUES (%s, 1, 1)",
+                       (CUTOVER,))
+    monkeypatch.setitem(rx.WRITERS, ("C12",), lambda data, out: {}["missing"])
+    with pytest.raises(rx.ExportRefused, match=r"store C12 \(devices.hub\).*Nothing on this Hub"):
+        _export(connection, _empty_live(tmp_path), tmp_path / "out")
+
+
+# ---------------------------------------------------------------- as root, with the command's own backup
+
+# root in a user and a mount namespace of this account
+NAMESPACE = ("unshare", "--user", "--map-root-user", "--mount")
+
+
+@posix
+@pytest.mark.skipif(shutil.which("unshare") is None
+                    or subprocess.run([*NAMESPACE, "true"], capture_output=True).returncode != 0,
+                    reason="needs user namespaces")
+def test_as_root_the_backup_is_encrypted_and_verified(moved_pg, pg_db, pg_cluster, tmp_path, monkeypatch):
+    for name in ("state", "web", "inventory", "backups", "opt"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(config.paths().etc))
+    for name in ("STATE", "WEB_STATE", "BACKUPS", "OPT"):
+        monkeypatch.setenv(f"SPOOLWARDEN_{name}", str(tmp_path / name))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    config.save({**config.load(), "inventory_backend": "native"})     # as on a converted Hub
+    (config.paths().etc / "backup_password").write_text("a made-up password\n", encoding="utf-8")
+    here = Path(__file__).resolve().parent
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(here.parent), str(here),
+                                                        os.environ.get("PYTHONPATH", "")])}
+    done = subprocess.run([*NAMESPACE, sys.executable, str(here / "reverse_export_root_driver.py"),
+                           str(dm.record_path()), pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), str(tmp_path)],
+                          env=env, capture_output=True, text=True, timeout=240)
+    assert done.returncode == 0, done.stdout + done.stderr
+    got = json.loads(next(x for x in done.stdout.splitlines() if x.startswith("RESULT "))[7:])
+    assert got["backup"].endswith(".zip.enc") and not bytes.fromhex(got["start"]).startswith(b"PK")
+    assert got["modes"] == [0o600] and got["owner"] == 0 and got["written"] == []
 
 
 # ---------------------------------------------------------------- an unfinished export, and the report
@@ -312,7 +404,11 @@ def test_the_report_finds_every_change(small, tmp_path):
     report = _export(small.connection, small.live, small.out)
     out, public = small.out, small.public
     assert report["cutover_id"] == CUTOVER and report["files"]["etc/config.xml"]["mode"] is not None
-    assert rx.check(out, public, CUTOVER) == report
+    checked = rx.check(out, public, CUTOVER)
+    assert checked == {**report, "age_seconds": checked["age_seconds"]} and 0 <= checked["age_seconds"] < 600
+    assert rx.check(out, public, CUTOVER, small.connection)["written_since"] == []
+    small.connection.execute("UPDATE devices.hub SET hub_id = %s", ("f" * 32,))
+    assert rx.check(out, public, CUTOVER, small.connection)["written_since"] == ["devices.hub"]
     (out / rx.MARKER).write_bytes(b"")     # a stop between the report's rename and the end
     with pytest.raises(rx.ExportRefused, match="not a finished export"):
         rx.check(out, public)
@@ -423,7 +519,7 @@ def command(tmp_path, monkeypatch):
 
     def export(folder, connection, live, **kw):
         seen.append("export")
-        return {"files": {}}
+        return {"files": {}, "notes": ["a note of the report"]}
 
     monkeypatch.setattr(rx, "export", export)
     args = SimpleNamespace(DIR=str(tmp_path / "out"), check=False)
@@ -436,7 +532,8 @@ def test_the_command_says_what_it_writes_stops_the_hub_and_starts_it_again(comma
     assert command.run() == 0
     assert command.seen.index(f"stop {unit}") < command.seen.index("export") < command.seen.index(f"start {unit}")
     assert [s for s in command.seen if s.startswith("start ")] == [f"start {unit}"]
-    assert "clear files" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "clear files" in said and "a note of the report" in said
 
 
 def test_a_failed_export_starts_the_hub_again(command, monkeypatch, capsys):
@@ -461,16 +558,18 @@ def test_a_running_job_refuses_before_any_stop(command):
     assert command.seen == []
 
 
-def test_check_uses_the_installation_s_cutover_id(command, monkeypatch):
+def test_check_uses_the_installation_s_cutover_id(command, monkeypatch, capsys):
     asked = {}
 
-    def check(folder, public=None, cutover_id=None):
-        asked["cutover"] = cutover_id
-        return {"files": {}, "written_at": "now"}
+    def check(folder, public=None, cutover_id=None, connection=None):
+        asked["cutover"], asked["database"] = cutover_id, connection is not None
+        return {"files": {}, "written_at": "now", "age_seconds": 7200, "written_since": ["devices.hub"]}
 
     monkeypatch.setattr(rx, "check", check)
     command.args.check = True
-    assert command.run() == 0 and asked == {"cutover": CUTOVER} and command.seen == []
+    assert command.run() == 0 and asked == {"cutover": CUTOVER, "database": True} and command.seen == ["closed"]
+    said = capsys.readouterr().out
+    assert "(2 hours ago)" in said and "written since. Changed tables: devices.hub" in said
 
 
 def test_the_backup_is_verified_decrypted(tmp_path, monkeypatch):
