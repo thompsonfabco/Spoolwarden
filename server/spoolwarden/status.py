@@ -30,6 +30,8 @@ _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks
 
 
 BUILD_UNIT = "filament-kit-build.service"  # the preset build's unit, asked how its last run ended
+LIBRARY_UNIT = "filament-kit-library.service"  # the catalog update's unit, asked the same
+LIBRARY_TIMER = "filament-kit-library.timer"   # its timer: when the next try is
 
 
 @dataclass(frozen=True)
@@ -506,10 +508,7 @@ def _library_rows() -> Iterator[Row]:
     else:
         yield Row(INFO, f"Filament Catalog version {st['version']} ({source}), {n} local addition{'' if n == 1 else 's'}",
                   key="filament-catalog.version")
-    lc = st["last_check"]
-    if lc is not None and not lc["ok"]:
-        # a warning, not a failure: the last good version (or none) stays in use
-        yield Row(INFO, f"Filament Catalog update: {lc['error']}", key="filament-catalog.update")
+    yield from _catalog_update_rows(st["last_check"])
     if st.get("skipped"):          # .get: the CLI snapshot tests' fake status has no such key
         yield Row(INFO, f"Filament Catalog: {st['skipped']}", key="filament-catalog.skipped")
 
@@ -527,13 +526,78 @@ def _library_safe() -> Iterator[Row]:
                   key="filament-catalog.unreadable")
 
 
-def _unit_failed(unit: str) -> bool:
-    """systemd holds `unit` as failed: its last run ended with an error."""
+def _catalog_update_rows(lc: dict | None) -> Iterator[Row]:
+    """The last catalog run when it failed: what, when and the next try. A run that could not record its own failure is
+    told from its unit, until a later good check."""
+    from . import cli
+    at = _when(lc.get("at")) if lc else 0.0
+    unit = None if cli._no_systemd() else _unit_failure(LIBRARY_UNIT)
+    if unit is not None and not (lc and lc["ok"] and unit[1] and at > unit[1]):
+        if lc is None or lc["ok"] or at < unit[0]:      # no record of the failed run's own
+            yield Row(FAIL, " ".join(["Filament Catalog update: " + catalogue_text(
+                          "check_catalog_unit_failed", "the update service stopped with an error") + ".",
+                          *_failed_at(unit[1]), _next_catalog_try()]),
+                      "sudo journalctl -u filament-kit-library -n 50", key="filament-catalog.update")
+            return
+    if lc is not None and not lc["ok"]:
+        # a warning, not a failure: the last good version (or none) stays in use
+        yield Row(INFO, " ".join([f"Filament Catalog update: {str(lc['error']).rstrip('.')}.", *_failed_at(at),
+                                  _next_catalog_try()]), key="filament-catalog.update")
+
+
+def _next_catalog_try() -> str:
+    """What happens after a failed catalog run."""
+    from . import cli, library
     try:
-        r = subprocess.run(["systemctl", "is-failed", unit], capture_output=True, text=True, timeout=15)
+        off = library.schedule(config.load()) == "off"
+    except Exception:  # noqa: BLE001 - settings that cannot be read say nothing of the schedule
+        off = False
+    if off:
+        return catalogue_text("check_catalog_next_off", "Scheduled updates are off; to try again: sudo {command} "
+                                                        "catalog update")
+    when = "" if cli._no_systemd() else _unit_values(LIBRARY_TIMER, "NextElapseUSecRealtime").get(
+        "NextElapseUSecRealtime", "")
+    if not when:
+        return catalogue_text("check_catalog_next_none", "No next try is planned (the update timer is not running); "
+                                                         "now: sudo {command} catalog update")
+    return catalogue_text("check_catalog_next", "Next try by the daily timer: {time}; now: sudo {command} catalog update",
+                          time=when)
+
+
+def _when(at) -> float:
+    """A recorded time in epoch seconds, 0.0 when none is recorded."""
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+
+
+def _failed_at(at: float) -> list[str]:
+    """The sentence that says when a run failed; none when the time is not known."""
+    from . import cli
+    return [catalogue_text("check_failed_at", "Failed {time}.", time=cli._fmt_time(at))] if at else []
+
+
+def _unit_values(unit: str, *names: str) -> dict[str, str]:
+    """`systemctl show` of those properties; {} when systemd cannot be asked."""
+    try:
+        r = subprocess.run(["systemctl", "show", unit, "--property=" + ",".join(names)], capture_output=True, text=True,
+                           timeout=15)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return str(r.stdout).strip() == "failed"
+        return {}
+    return dict(line.split("=", 1) for line in str(r.stdout).splitlines() if "=" in line)
+
+
+def _unit_failure(unit: str) -> tuple[float, float] | None:
+    """When systemd holds `unit` as failed (its last run ended with an error): when that run started and when it failed,
+    in epoch seconds (0.0: systemd does not say). None when it is not failed."""
+    values = _unit_values(unit, "ActiveState", "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
+    if values.get("ActiveState") != "failed":
+        return None
+
+    def epoch(name: str) -> float:
+        micro = values.get(name, "")    # since boot, on the clock of time.monotonic()
+        return time.time() - time.monotonic() + int(micro) / 1e6 if micro.isdigit() and int(micro) else 0.0
+
+    failed = epoch("InactiveEnterTimestampMonotonic")
+    return epoch("ExecMainStartTimestampMonotonic") or failed, failed
 
 
 def profile_rows() -> Iterator[Row]:
@@ -557,11 +621,18 @@ def _profile_rows() -> Iterator[Row]:
         return
     b = st.get("build")
     error = cli._attempt_failed(st)
-    if error is None and not cli._no_systemd() and _unit_failed(BUILD_UNIT):
-        error = "the build service stopped with an error"     # it could not record the failure itself (F100)
+    last = st.get("last_attempt") or {}
+    at = _when(last.get("at"))
+    unit = None if cli._no_systemd() else _unit_failure(BUILD_UNIT)
+    if unit is not None and last.get("ok") is True and unit[1] and at > unit[1]:
+        unit = None             # a good build since, by the command: systemd still holds the unit as failed
+    if unit is not None and (error is None or at < unit[0]):    # it could not record the failure itself (F100)
+        error = catalogue_text("check_build_unit_failed", "the build service stopped with an error")
+        at = unit[1]
     if error is not None:
-        yield Row(FAIL, f"Slicer presets: last build failed: {error}; "
-                        + (f"using build {b['stamp']}" if b else "no good build yet"),
+        yield Row(FAIL, " ".join([f"Slicer presets: last build failed: {error}; "
+                                  + (f"using build {b['stamp']}." if b else "no good build yet."),
+                                  *_failed_at(at), _next_build_try()]),
                   "sudo journalctl -u filament-kit-build -n 50", key="slicer-presets.build")
     elif b:
         yield Row(OK, f"Slicer presets: build {b['stamp']}, {st.get('presets', 0)} Slicer presets for "
@@ -583,6 +654,20 @@ def _profile_rows() -> Iterator[Row]:
             yield Row(INFO, f"Slicer Sync{when}: {f['text']}", key="slicer-presets.sync-failure")
     else:
         yield Row(INFO, "Slicer Sync: not set up (see README: Pair your PC)", key="slicer-presets.sync")
+
+
+def _next_build_try() -> str:
+    """What happens after a failed build."""
+    from .profiles import builds
+    try:
+        waiting = builds.request_waiting()
+    except Exception:  # noqa: BLE001 - status reports, it does not crash
+        waiting = False
+    if waiting:
+        return catalogue_text("check_build_next_waiting", "The Hub tries it again when the database is back or when the "
+                                                          "Hub restarts; now: sudo {command} presets build")
+    return catalogue_text("check_build_next_asked", "The next change from Slicer Sync or the Filament Catalog tries it "
+                                                    "again; now: sudo {command} presets build")
 
 
 def _station_pairing_rows(state: str | None = None) -> Iterator[Row]:

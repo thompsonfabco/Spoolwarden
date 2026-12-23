@@ -375,9 +375,11 @@ def enterprise_db_dropin_text(unit: str, *, major: int | None = 16, local: bool 
         text = "[Service]\nLimitCORE=0\n"
     elif unit in ("filament-kit.service", "filament-kit-web.service", *HUB_JOB_DB_UNITS):
         pg_unit = f"postgresql@{int(major or 16)}-spoolwarden.service"
+        # the two jobs only come after the database: a timer or a PC's request must not start one stopped by hand
+        wants = "" if unit in HUB_JOB_DB_UNITS else f"Wants={pg_unit}\n"
         text = (
             "[Unit]\n"
-            f"Wants={pg_unit}\n"
+            f"{wants}"
             f"After={pg_unit}\n"
             "[Service]\n"
             "SupplementaryGroups=spoolwarden-db\n"

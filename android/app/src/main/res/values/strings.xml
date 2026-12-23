@@ -8362,6 +8362,16 @@
     <!-- 1=count -->
     <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
     <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <string name="check_build_unit_failed">the build service stopped with an error</string>
+    <!-- 1=time -->
+    <string name="check_failed_at">Failed %1$s.</string>
+    <string name="check_build_next_waiting">The Hub tries it again when the database is back or when the Hub restarts; now: sudo spoolwarden presets build</string>
+    <string name="check_build_next_asked">The next change from Slicer Sync or the Filament Catalog tries it again; now: sudo spoolwarden presets build</string>
+    <string name="check_catalog_unit_failed">the update service stopped with an error</string>
+    <!-- 1=time -->
+    <string name="check_catalog_next">Next try by the daily timer: %1$s; now: sudo spoolwarden catalog update</string>
+    <string name="check_catalog_next_off">Scheduled updates are off; to try again: sudo spoolwarden catalog update</string>
+    <string name="check_catalog_next_none">No next try is planned (the update timer is not running); now: sudo spoolwarden catalog update</string>
     <!-- 1=count -->
     <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
     <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
