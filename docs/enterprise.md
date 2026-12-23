@@ -901,7 +901,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `backup list` | Lists the backups on the Hub |
 | `backup keep DAYS` | Keeps the nightly backups for 1 to 365 days |
 | `backup password [--show \| --remove] [-y]` | Sets, shows or removes the backup password |
-| `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so is `--without-sealed-secrets`, which is only for such a backup |
+| `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets] [--disaster]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so are `--without-sealed-secrets` and `--disaster`, which are only for such a backup |
 | `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
 
 ## Uninstall behaviour
