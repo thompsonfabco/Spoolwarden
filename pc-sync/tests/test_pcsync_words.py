@@ -140,7 +140,7 @@ def test_an_install_whose_old_build_copy_cannot_be_removed_lists_none(two):  # n
     assert "copies for apply-updates could not be replaced: " in _log(dirs)
 
 
-GONE = object()  # a damage value that takes the field out
+GONE = "<gone>"  # a damage value that takes the field out
 DAMAGE = [  # what a hand or a fault can leave in the note: {field: its value}
     {"backups": "x"}, {"backups": ["x"]}, {"backups": {"old": "", "new": 5}}, {"backups": {"old": [1], "new": [".."]}},
     {"backups": {"old": {"a": "../b"}, "new": {}}}, {"old": ""}, {"old": {"variant": 3}}, {"dest": ""}, {"dest": 7},
@@ -157,7 +157,7 @@ def test_a_damaged_note_is_finished_and_backups_stay_under_their_folder(tmp_path
     _stopped_change(dirs, folders["old"], folders["new"], T0 + HOUR, at)
     st = sync_io.load_state(dirs)
     for key, value in damage.items():
-        if value is GONE:
+        if value == GONE:
             del st["moving"][key]
         else:
             st["moving"][key] = value
