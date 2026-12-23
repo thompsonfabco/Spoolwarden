@@ -8,10 +8,13 @@ import importlib
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -593,20 +596,206 @@ def test_a_folder_above_the_links_target_that_others_can_change_is_refused(tmp_p
     assert list((outer / "held").iterdir()) == []
 
 
-@posix_only
-@pytest.mark.parametrize("which", ["folder", "parent"])
-def test_an_archive_behind_a_link_to_a_file_is_refused_in_words(tmp_path, which):
+def _give_away(monkeypatch, others: set, path):
+    """`path` is another user's: given away where this process may, else said so by every look at it."""
+    if os.geteuid() == 0:
+        with contextlib.suppress(OSError):     # a user namespace with one user has no other to give it to
+            os.lchown(path, 1000, 1000)
+            return
+    if not others:
+        real = os.lstat
+
+        def seen(name, *args, **kwargs):
+            info = real(name, *args, **kwargs)
+            if os.fspath(name) not in others:
+                return info
+            fields = list(info)
+            fields[stat.ST_UID] = os.geteuid() + 1000
+            return os.stat_result(fields)
+
+        monkeypatch.setattr(os, "lstat", seen)
+    others.add(os.fspath(path))
+
+
+def _do_as_told(message: str, others: set) -> None:
+    """Only what the refusal says to run, without root: a command it does not know fails the test."""
+    [told] = re.findall("Run `([^`]*)`, then try again", message)
+    for command in told.split(" && "):
+        words = shlex.split(command)
+        assert words[0] == "sudo", command
+        match words[1:]:
+            case ["chown", *flags, "root", path] if flags in ([], ["-h"]):
+                if path in others:
+                    others.remove(path)
+                elif os.lstat(path).st_uid != os.geteuid():     # the tester's own counts as root's here
+                    os.lchown(path, 0, 0)
+            case ["chmod", "go-w", path]:
+                os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) & ~0o022)
+            case ["rm", path]:
+                os.unlink(path)
+            case ["mv", "--backup=numbered", "-T", path, aside]:
+                assert not os.path.lexists(aside)
+                os.rename(path, aside)
+            case ["install", "-d", "-m", "700", path]:
+                mask = os.umask(0o022)      # the folders above are 0755, as install makes them
+                try:
+                    os.makedirs(path, exist_ok=True)
+                finally:
+                    os.umask(mask)
+                os.chmod(path, 0o700)
+            case _:
+                pytest.fail(f"an unknown command: {command}")
+
+
+def _folder(*folders):
+    for folder in folders:
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o755)
+
+
+def _bad(tmp_path, state, monkeypatch, others):
+    """One thing wrong on the way to the archive: (the archive's path, what the refusal has to name, its mode)."""
     _close(tmp_path)
-    file, link = tmp_path / "file", tmp_path / "link"
-    file.write_text("kept")
-    link.symlink_to(file)
-    place = link if which == "folder" else link / "archive"
+    disk, var = tmp_path / "disk", tmp_path / "var"
+    _folder(disk, var)
+    place = var / "archive"
+    if state.startswith("plain "):      # no link on the way
+        place.write_text("kept")
+        place.chmod(0o600)
+        return (place if state == "plain file" else place / "below"), place, 0o600
+    if state in ("to a file", "parent to a file"):
+        file = tmp_path / "file"
+        file.write_text("kept")
+        file.chmod(0o600)
+        place.symlink_to(file)
+        return (place if state == "to a file" else place / "archive"), file, 0o600
+    if state == "last is a file":
+        (disk / "archive").write_text("kept")
+        (disk / "archive").chmod(0o600)
+        (var / "lib").symlink_to(disk)
+        return var / "lib" / "archive", disk / "archive", 0o600
+    if state in ("to nothing", "parent to nothing"):
+        place.symlink_to(tmp_path / "gone" / "disk")
+        return (place if state == "to nothing" else place / "archive"), place, 0o777
+    if state == "circle":
+        place.symlink_to(var / "other")
+        (var / "other").symlink_to(place)
+        return place, place, 0o777
+    if state in ("sticky entry", "above the target"):
+        outer, held = tmp_path / "outer", tmp_path / "outer" / "mid" / "held"
+        _folder(outer, outer / "mid", held)
+        place.symlink_to(held)
+        if state == "above the target":
+            outer.chmod(0o777)
+            return place, outer, 0o777
+        outer.chmod(0o1777)
+        _give_away(monkeypatch, others, outer / "mid")
+        return place, outer / "mid", 0o755
+    place.symlink_to(disk)
+    named = {"link": place, "above the link": var, "last": disk}[state.partition(":")[0]]
+    fault = state.partition(":")[2]
+    if fault == "another's":
+        _give_away(monkeypatch, others, named)
+    else:
+        named.chmod(int(fault, 8))
+    return place, named, 0o777 if named == place else int(fault, 8) if fault != "another's" else 0o755
+
+
+# the one thing wrong on the way, one case each
+BAD = ("link:another's", "above the link:another's", "above the link:777", "last:another's", "last:775",
+       "last:1777", "above the target", "sticky entry", "circle", "to nothing", "parent to nothing", "to a file",
+       "parent to a file", "last is a file", "plain file", "plain file on the way")
+
+
+@posix_only
+@pytest.mark.parametrize("state", BAD)
+def test_doing_only_what_the_refusal_says_lets_the_archive_through(tmp_path, monkeypatch, state):
+    others: set = set()
+    place, named, mode = _bad(tmp_path, state, monkeypatch, others)
     snapshot = tmp_path / "snapshot"
     snapshot.mkdir()
-    with pytest.raises(freezer.FreezeRefused, match="could not be archived") as refused:
+    steps = (lambda: archive.check_archivable(None, (), snapshot, place),
+             lambda: archive.record_run(_a_run(tmp_path), place), lambda: archive.expire(place),
+             lambda: archive.move_sources(None, _a_run(tmp_path), place))
+    for step in steps:
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            step()
+        assert f"{named} (owner uid " in refused.value.message and f"mode {mode:04o})" in refused.value.message
+    _do_as_told(refused.value.message, others)
+    archive.check_archivable(None, (), snapshot, place)
+    archive.record_run(_a_run(tmp_path), place)
+    assert archive.expire(place) == [] and (place / "c1" / archive.JOURNAL).is_file()
+
+
+NO_FOLDER = ("the target is a file", "the last folder is a file", "the target is not there", "a file, no link")     # how the archive's folder stops being one
+
+
+def _no_folder(place: Path, held: Path, state: str) -> None:
+    """The archive's folder, or what its link names, stops being a folder."""
+    if held.exists():
+        shutil.rmtree(held)
+    if state == "the target is not there":
+        return
+    held.write_text("kept")
+
+
+@posix_only
+@pytest.mark.parametrize("moment", ["before the question", "before the commit", "after the commit"])
+@pytest.mark.parametrize("state", NO_FOLDER)
+def test_no_folder_is_refused_in_words_at_each_moment(hub, activated, tmp_path, state, moment):
+    _close(tmp_path)
+    disk, var = tmp_path / "disk", tmp_path / "var"
+    _folder(disk, var)
+    place = var / "archive"
+    held = disk / "archive" if state == "the last folder is a file" else disk
+    if state == "a file, no link":
+        held = place
+    elif state == "the last folder is a file":
+        (var / "lib").symlink_to(disk)
+        place = var / "lib" / "archive"
+    else:
+        place.symlink_to(disk)
+    run, snapshot = freezer.load_run(), tmp_path / "no-snapshot"
+    steps = {"before the question": lambda: archive.check_archivable(None, (), snapshot, place),
+             "before the commit": lambda: archive.record_run(run, place),
+             "after the commit": lambda: archive.finish(hub, run_units=activated.run, is_active=activated.active,
+                                                        failing=lambda: [], archive=place)}
+    if moment != "before the question":
         archive.check_archivable(None, (), snapshot, place)
-    assert refused.value.code == "archive"
-    assert archive.expire(place) == [] and file.read_text() == "kept"
+    if moment == "after the commit":
+        archive.record_run(run, place)
+    _no_folder(place, held, state)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        steps[moment]()
+    assert ("not there" if state == "the target is not there" else "not a folder") in refused.value.message
+    assert activated.calls == []
+    _do_as_told(refused.value.message, set())
+    steps[moment]()
+
+
+@posix_only
+@pytest.mark.parametrize("fault", ["another's", "open to others"])
+def test_a_runs_own_folder_others_can_change_stops_no_unit(hub, activated, tmp_path, monkeypatch, fault):
+    place, held = _held_folder(tmp_path, "folder")
+    run, others = freezer.load_run(), set()
+    archive.record_run(run, place)
+    own = place / run.cutover_id        # the path as asked for; the look is at the folder behind the link
+    behind = held / run.cutover_id
+    if fault == "another's":
+        _give_away(monkeypatch, others, behind)
+    else:
+        behind.chmod(0o777)
+    finish = lambda: archive.finish(hub, run_units=activated.run, is_active=activated.active,  # noqa: E731
+                                    failing=lambda: [], archive=place)
+    written = (behind / archive.JOURNAL).read_bytes()
+    other = replace(run, active=("other.service",))      # would show in the journal if it were written
+    for step in (lambda: archive.record_run(other, place), lambda: archive.move_sources(hub, other, place), finish):
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            step()
+        assert f"{behind} (owner uid " in refused.value.message
+    assert activated.calls == [] and own.is_dir() and (behind / archive.JOURNAL).read_bytes() == written
+    _do_as_told(refused.value.message, others)
+    finish()
 
 
 def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():
