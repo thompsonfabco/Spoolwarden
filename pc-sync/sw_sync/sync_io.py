@@ -353,26 +353,21 @@ def _move_snapshot(dirs: store.AppDirs, dest: store.AppDirs, had_one: bool) -> N
     """Give the old Bambu Studio folder's record its snapshot. The Orca Slicer part stays: it is the proof of what was
     written there, and Orca Slicer did not change. `had_one`: there was a Bambu Studio snapshot when the change began.
 
-    What an earlier time left in the old folder's directory is removed first; when it cannot be removed, the snapshot
-    is not put over it and is given up."""
+    What an earlier time left in the old folder's directory is removed first. While it cannot be removed this raises:
+    the change stays unfinished, so what was left is not used and the snapshot is not given up for it."""
     have = store.win_long_path(dirs.installed / 'base').is_dir()
     if had_one and not have:
         installer.drop_snapshot_tree(dirs, "base")  # moved by a run that was stopped here
         return
-    shutil.rmtree(store.win_long_path(dest.installed, tree=True), ignore_errors=True)
-    clear = not store.win_long_path(dest.installed).exists()
+    if store.win_long_path(dest.installed).exists():
+        shutil.rmtree(store.win_long_path(dest.installed, tree=True))
     if not store.win_long_path(dirs.installed / 'orca').is_dir():
-        if not store.win_long_path(dirs.installed).exists():
-            return
-        if clear:
+        if store.win_long_path(dirs.installed).exists():
             os.replace(store.win_long_path(dirs.installed), store.win_long_path(dest.installed))
-        else:
-            shutil.rmtree(store.win_long_path(dirs.installed, tree=True), ignore_errors=True)
         return
-    if clear:
-        source = store.win_long_path(dirs.installed, tree=True)
-        shutil.copytree(source, store.win_long_path(dest.installed, tree=True),
-                        ignore=lambda d, names: ["orca"] if Path(d) == source else [])
+    source = store.win_long_path(dirs.installed, tree=True)
+    shutil.copytree(source, store.win_long_path(dest.installed, tree=True),
+                    ignore=lambda d, names: ["orca"] if Path(d) == source else [])
     installer.drop_snapshot_tree(dirs, "base")
 
 
@@ -383,9 +378,22 @@ def _backup_names(backups: Path) -> list[str]:
     return sorted(p.name for p in store.win_long_path(backups, tree=True).iterdir())
 
 
-def _move_backups(source: Path, target: Path, together: bool = False) -> None:
-    """Move every kept backup in `source` into `target`. None is overwritten or deleted: each is renamed into place,
-    and one whose name is taken there gets the next number. `together`: when one cannot be moved, those already moved
+def _new_names(names: list[str], taken: list[str]) -> dict[str, str]:
+    """{name: the name it gets where those in `taken` are in use}, numbered as `_move_backups` does."""
+    used, out = set(taken), {}
+    for name in names:
+        new, n = name, 1
+        while new in used:
+            n += 1
+            new = f"{name}-{n}"
+        used.add(new)
+        out[name] = new
+    return out
+
+
+def _move_backups(source: Path, target: Path, names: dict[str, str], together: bool = False) -> None:
+    """Move every kept backup in `source` into `target`, under the name `names` has for it. None is overwritten or
+    deleted: each is renamed into place, and one whose name is taken there gets the next number. `together`: when one cannot be moved, those already moved
     go back, so that an older Sync run now does not find them in a directory it removes."""
     if not store.win_long_path(source).is_dir():
         return
@@ -393,7 +401,7 @@ def _move_backups(source: Path, target: Path, together: bool = False) -> None:
     moved = []  # (where it was, where it is now)
     try:
         for backup in sorted(store.win_long_path(source, tree=True).iterdir()):
-            dest, n = target / backup.name, 1
+            dest, n = target / names.get(backup.name, backup.name), 1
             while store.win_long_path(dest).exists():
                 n += 1
                 dest = target / f"{backup.name}-{n}"
@@ -412,23 +420,57 @@ def _folder_key_of(st: dict) -> str | None:
     return folder.get("key") if isinstance(folder, dict) else None
 
 
-def move_still_holds(dirs: store.AppDirs, st: dict) -> bool:
-    """True while the change of folder noted in `st` can be finished: the state still names the folder it began from
-    (the new one, once the old folder's records are moved) and each backup is where the note says, or where the
-    change itself takes it. An older Sync does not know the note and may have made the change itself since."""
+def read_note(dirs: store.AppDirs, st: dict, now: float) -> dict | None:
+    """The note of an unfinished change of folder, with every field this version reads: those an unreleased build did
+    not write are filled in. None when it does not name the new folder."""
+    job = st.get("moving")
+    if not isinstance(job, dict) or not isinstance(job.get("new"), dict) or not job["new"].get("key"):
+        return None
+    job.setdefault("old_key", None)
+    job.setdefault("old_moved", False)
+    job.setdefault("dest", job["old_key"] or f"unknown-{format_backup_stamp(now)}")
+    job.setdefault("old", {})
+    job.setdefault("snapshot", True)    # not known: what the old folder's directory already holds is then left
+    job.setdefault("marked", True)
+    folders = dirs.base / "folders"
+    kept = job.get("backups") or {}     # an unreleased build wrote no backups, or only their names
+    if "old" not in kept:
+        kept["old"] = _backup_names(dirs.backups) if job["old_key"] and not job["old_moved"] else []
+    if "new" not in kept:
+        kept["new"] = _backup_names(folders / job["new"]["key"] / "backups")
+    job["backups"] = {which: names if isinstance(names, dict) else {n: n for n in names}
+                      for which, names in kept.items()}
+    return job
+
+
+def move_still_holds(st: dict) -> bool:
+    """True while the state names the first folder the note does: the one the change began from, or the new one once
+    the old folder's records are moved. An older Sync does not know the note and may have changed the folder since."""
     job = st["moving"]
-    to = dirs.base / "folders" / job["new"]["key"] / "backups"
+    if "from" not in job:               # a note of an unreleased build: either of its two folders
+        return _folder_key_of(st) in (job["old_key"], job["new"]["key"])
+    return _folder_key_of(st) == (job["new"]["key"] if job["old_moved"] else job["from"])
+
+
+def forget_gone_backups(dirs: store.AppDirs, st: dict) -> list[str]:
+    """Take out of the note the backups that are neither where they were nor where the change puts them, and return
+    each as "name (its folder)". Those moved with the old folder's records are not looked for again."""
+    job = st["moving"]
+    folders = dirs.base / "folders"
+    new_backups = folders / job["new"]["key"] / "backups"
     if job["old_moved"]:
-        if _folder_key_of(st) != job["new"]["key"]:
-            return False
-        places = [(job["backups"]["new"], to, dirs.backups)]
+        pending = [("new", job["new"]["key"], new_backups, dirs.backups)]
     else:
-        if _folder_key_of(st) != job["from"]:
-            return False
-        dest = dirs.base / "folders" / job["dest"] / "backups"
-        places = [(job["backups"]["old"], dirs.backups, dest), (job["backups"]["new"], to, to)]
-    return all(store.win_long_path(a / n).exists() or store.win_long_path(b / n).exists()
-               for names, a, b in places for n in names)
+        pending = [("old", job["dest"], dirs.backups, folders / job["dest"] / "backups"),
+                   ("new", job["new"]["key"], new_backups, None)]   # none of these has moved yet
+    gone = []
+    for which, key, source, target in pending:
+        names = job["backups"][which]
+        for name in [n for n, to in names.items() if not store.win_long_path(source / n).exists()
+                     and not (target and store.win_long_path(target / to).exists())]:
+            del names[name]
+            gone.append(f"{name} ({key})")
+    return gone
 
 
 def migrate_primary_records(
@@ -447,16 +489,19 @@ def migrate_primary_records(
     finds it (and `move_still_holds`) finishes that change, whatever the other arguments say, and does not repeat a
     step over its own result. The write that says the old folder's records are moved names the new folder."""
     folders = dirs.base / "folders"
-    job = st.get("moving")
+    job = read_note(dirs, st, now) if st.get("moving") else None
     if not job:
+        dest_name = old_key or f"unknown-{format_backup_stamp(now)}"  # the old folder's directory in `folders`
+        own = _backup_names(dirs.backups)
         job = {
             "new": new_folder_rec,
             "old_key": old_key,
-            "dest": old_key or f"unknown-{format_backup_stamp(now)}",  # the old folder's directory in `folders`
+            "dest": dest_name,
             "from": _folder_key_of(st),   # the folder the state named when the change began
-            "backups": {                  # where each kept backup was then
-                "old": _backup_names(dirs.backups) if old_key else [],
-                "new": _backup_names(folders / new_folder_rec["key"] / "backups"),
+            "backups": {                  # each kept backup to move: {its name: the name it gets}
+                "old": _new_names(own if old_key else [], _backup_names(folders / dest_name / "backups")),
+                # backups of an unknown old folder stay where they are, so their names are taken
+                "new": _new_names(_backup_names(folders / new_folder_rec["key"] / "backups"), [] if old_key else own),
             },
             "snapshot": store.win_long_path(dirs.installed / 'base').is_dir(),
             "old": {
@@ -491,13 +536,16 @@ def migrate_primary_records(
                 statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})
         inst = st.get("installed")
         if old_key:
-            _move_backups(dirs.backups, dest.backups, together=True)
+            _move_backups(dirs.backups, dest.backups, job["backups"]["old"], together=True)
             rec = {**job["old"], "differing": list(st.get("differing") or [])}
             if isinstance(inst, dict) and inst.get("stamp"):
                 rec["installed"] = {"stamp": inst["stamp"], "at": inst.get("at")}
         else:
             rec = {"installed": inst} if isinstance(inst, dict) else {}
         save_state(dest, rec)
+
+    # The second test: an unreleased build noted the old records as moved before it named the new folder.
+    if not job["old_moved"] or _folder_key_of(st) != new_folder_rec["key"]:
         clear_partial(dirs, st, ("base",))
         held = []                                   # a refused report of the old folder says nothing about the new one
         for row in held_reports(st):
@@ -521,7 +569,7 @@ def migrate_primary_records(
 
     new_dir = store.AppDirs(folders / new_folder_rec["key"])
     if store.win_long_path(new_dir.base).is_dir():
-        _move_backups(new_dir.backups, dirs.backups)  # raises before the folder goes if one stays behind
+        _move_backups(new_dir.backups, dirs.backups, job["backups"]["new"])  # raises before the folder goes if one stays behind
         shutil.rmtree(store.win_long_path(new_dir.base, tree=True), ignore_errors=True)
 
     if record is not None:

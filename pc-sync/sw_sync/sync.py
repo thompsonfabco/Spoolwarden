@@ -1203,19 +1203,29 @@ class Run:
             self._primary_changed(studio.folder_key(old) if old else None, f"{old.variant} user {old.user_id}" if old else "an unknown folder", old)
 
     def _finish_move(self) -> None:
-        to = self.st["moving"]["new"]  # the folder record of the new first folder
         self.save()
-        if not sync_io.move_still_holds(self.d, self.st):
+        job = sync_io.read_note(self.d, self.st, self.now)
+        if job is None:
+            self.st.pop("moving")
+            self.save()
+            self.log("the note of an unfinished change of Bambu Studio folder does not name the new folder; dropped")
+            return
+        to = job["new"]  # the folder record of the new first folder
+        if not sync_io.move_still_holds(self.st):
             self.st.pop("moving")
             self.save()
             self.log(
-                f"the unfinished change of Bambu Studio folder to {to['variant']} user {to['user_id']} is dropped: "
-                "the folders or their backups have changed since (an older version ran)"
+                f"the unfinished change of Bambu Studio folder to {to.get('variant')} user {to.get('user_id')} is "
+                "dropped: the state names another first folder than it does (an older version ran)"
             )
             return
+        gone = sync_io.forget_gone_backups(self.d, self.st)
+        if gone:
+            self.save()
+            self.log(f"gone since the change of Bambu Studio folder began, so not moved: {', '.join(gone)}")
         sync_io.migrate_primary_records(self.d, self.st, None, None, self.f, to, self.now)
         self.log(
-            f"Bambu Studio folder changed to {to['variant']} user {to['user_id']} (begun by an earlier run): this "
+            f"Bambu Studio folder changed to {to.get('variant')} user {to.get('user_id')} (begun by an earlier run): this "
             "is that folder's first sync (its presets are uploaded as they are; nothing in it is replaced)"
         )
 
@@ -1323,3 +1333,8 @@ def run_once(
         if e.status == 409 and e.code == "other_pc":
             return r._other_pc(e.message)
         raise
+    finally:
+        # `r.st` alone misses a note whose last write failed
+        if r.st.get("moving") or sync_io.load_state(dirs).get("moving"):
+            r.log("a change of Bambu Studio folder is unfinished: PC Sync must run once more "
+                  "(let it finish before you go back to 0.8.2)")
