@@ -15,7 +15,7 @@
 .ent__section-title { font-size: var(--fs-m); font-weight: var(--fw-label); line-height: var(--lh-title); margin: 0; }
 .ent__func-level { font-size: var(--fs-s); line-height: var(--lh-body); font-weight: var(--fw-label); }
 .ent__funcs { display: grid; gap: var(--s2); padding-left: var(--s4); }
-.ent__func-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+.ent__func-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s1) var(--s2); }
 .ent__func-name { font-size: var(--fs-s); line-height: var(--lh-body); color: var(--muted); }
 .ent__table-wrap { min-width: 0; overflow-x: auto; }
 .ent__filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s3); }

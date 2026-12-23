@@ -23,7 +23,7 @@ const data=JSON.parse(fs.readFileSync(0,"utf8"));
 const src=fs.readFileSync("spoolwarden/setup_static/setup_enterprise_users.js","utf8");
 const names=[], saves=[], posts=[], cards=[];
 globalThis.SW={t:k=>k,empty:()=>({}),btn:(k,b)=>{if(k==="ent_role_save")saves.push(b.run);return b;},
-  segmented:({name})=>{names.push(name);return {control:name,addEventListener:()=>{}};}};
+  segmented:({name,options})=>{names.push(name);return {control:name,words:options.map(o=>o.label),addEventListener:()=>{}};}};
 const run=new Function("h","boxFor","secretSlot","change",src.replace(/^import .*;$/gm,"").replace("export function entUsersPanel","function entUsersPanel")+"\nreturn entUsersPanel;");
 const h=(tag,props,...kids)=>{const el={tag,props:props||{},kids:kids.flat()};if(el.props.class==="ent__role-card")cards.push(el);return el;};
 run(h,()=>({}),()=>({}),(_,path,body)=>posts.push({path,body}))(data,{replaceChildren(){}});
@@ -156,6 +156,8 @@ def test_builtin_cards_are_plain_text_and_custom_cards_save(profile):
     assert len(stored) == 11
     assert {n.split("-")[1] for n in page["names"]} == {"crew"}     # no control at all on a built-in card
     assert _functions(page["names"], "crew") == set(expected)
+    # no control that sets every production function at once
+    assert {n.split("-", 2)[2] for n in page["names"] if n.startswith("master-crew-")} == set(schema["sections"]) - {"production"}
     cards = {_by_class(card, "ent__role-name")[0]["props"]["textContent"]: card for card in page["cards"]}
     assert set(cards) == {*stored, "Crew"}
     for name, card in cards.items():
@@ -163,6 +165,9 @@ def test_builtin_cards_are_plain_text_and_custom_cards_save(profile):
         if name == "Crew":
             assert [button["cls"] for button in actions] == ["btn--primary", "danger"]     # Save, Delete
             assert not {"role", "aria-labelledby", "aria-describedby"} & set(card["props"])
+            controls = [e for e in _walk(card) if "control" in e]     # they keep the short words, not the full ones
+            assert len(controls) == len(page["names"])
+            assert all(c["words"] == ["ent_perm_na", "ent_perm_ro", "ent_perm_rw"] for c in controls)
             continue
         assert actions == [None, None], name     # neither Save nor Delete
         title, hints = _by_class(card, "ent__role-name")[0], _by_class(card, "field__hint")
@@ -188,6 +193,11 @@ def test_the_level_words_have_their_style_rule():
     css = (SERVER / "spoolwarden/setup_static/setup_enterprise.css").read_text(encoding="utf-8")
     rule = ".ent__func-level { font-size: var(--fs-s); line-height: var(--lh-body); font-weight: var(--fw-label); }"
     assert rule in css.splitlines()
+    # a level that wraps below its function's name sits closer to that name than to the next row
+    row = (".ent__func-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; "
+           "gap: var(--s1) var(--s2); }")
+    between = ".ent__funcs { display: grid; gap: var(--s2); padding-left: var(--s4); }"
+    assert row in css.splitlines() and between in css.splitlines()
 
 
 def test_the_page_fallback_sections_match_the_role_schema():

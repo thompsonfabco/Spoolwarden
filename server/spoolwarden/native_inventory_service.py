@@ -579,7 +579,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except InventoryError as exc:
             return JSONResponse({"message": str(exc)}, status_code=exc.status or 503, headers=headers)
         except store.unavailable:
-            return JSONResponse({"message": "inventory database unavailable"}, status_code=503, headers=headers)
+            return JSONResponse({"message": "inventory database unavailable", **away}, status_code=503, headers=headers)
 
     def probe():
         guard()

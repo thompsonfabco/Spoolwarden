@@ -89,13 +89,13 @@ class SubmitDirs:
 
     def ensure(self) -> None:
         """Create queue and staging directories with owner-only permissions on POSIX."""
-        self.base.mkdir(parents=True, exist_ok=True)
-        self.queue_dir.mkdir(parents=True, exist_ok=True)
-        self.staged_dir.mkdir(parents=True, exist_ok=True)
+        store.win_long_path(self.base).mkdir(parents=True, exist_ok=True)
+        store.win_long_path(self.queue_dir).mkdir(parents=True, exist_ok=True)
+        store.win_long_path(self.staged_dir).mkdir(parents=True, exist_ok=True)
         if sys.platform != "win32":
             for path in (self.base, self.queue_dir, self.staged_dir):
-                if (path.stat().st_mode & 0o777) != 0o700:
-                    os.chmod(path, 0o700)
+                if (store.win_long_path(path).stat().st_mode & 0o777) != 0o700:
+                    os.chmod(store.win_long_path(path), 0o700)
 
 
 @dataclass
@@ -180,7 +180,7 @@ def sha256_file(path: Path) -> tuple[str, int]:
     """Return (sha256_hex, size_bytes) for a file on disk."""
     h = hashlib.sha256()
     total = 0
-    with open(path, "rb") as fh:
+    with open(store.win_long_path(path), "rb") as fh:
         while True:
             chunk = fh.read(1024 * 1024)
             if not chunk:
@@ -203,7 +203,7 @@ def save_submit_token(dirs: SubmitDirs, token: str) -> None:
 def load_submit_token(dirs: SubmitDirs) -> str | None:
     """Load the companion submit token, or None if missing or undecryptable."""
     try:
-        raw = dirs.token.read_bytes()
+        raw = store.win_long_path(dirs.token).read_bytes()
     except FileNotFoundError:
         return None
     if sys.platform == "win32":
@@ -220,7 +220,7 @@ def load_submit_token(dirs: SubmitDirs) -> str | None:
 
 def clear_submit_token(dirs: SubmitDirs) -> None:
     """Delete the stored companion submit token."""
-    dirs.token.unlink(missing_ok=True)
+    store.win_long_path(dirs.token).unlink(missing_ok=True)
 
 
 def save_submit_config(dirs: SubmitDirs, cfg: dict) -> None:
@@ -234,7 +234,7 @@ def save_submit_config(dirs: SubmitDirs, cfg: dict) -> None:
 def load_submit_config(dirs: SubmitDirs) -> dict:
     """Load companion submit connection configuration, or {} when absent."""
     try:
-        raw = dirs.config.read_text(encoding="utf-8")
+        raw = store.win_long_path(dirs.config).read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     data = json.loads(raw)
@@ -249,7 +249,7 @@ def _journal_lock(dirs: SubmitDirs):
     each load, change and save journal.json, and without it the later save drops the other's change (RTA-X0105).
     Waits up to JOURNAL_LOCK_WAIT for the other command, then raises JournalBusy. Not reentrant."""
     dirs.ensure()
-    f = open(dirs.queue_dir / JOURNAL_LOCK, "a+b")
+    f = open(store.win_long_path(dirs.queue_dir / JOURNAL_LOCK), "a+b")
     try:
         deadline = time.monotonic() + JOURNAL_LOCK_WAIT
         if sys.platform == "win32":
@@ -289,7 +289,7 @@ def _journal_lock(dirs: SubmitDirs):
 
 def _load_journal_raw(dirs: SubmitDirs) -> list[dict]:
     try:
-        raw = dirs.journal_file.read_text(encoding="utf-8")
+        raw = store.win_long_path(dirs.journal_file).read_text(encoding="utf-8")
     except FileNotFoundError:
         return []
     data = json.loads(raw)
@@ -320,16 +320,16 @@ def get_record(dirs: SubmitDirs, queue_id: str) -> SubmitRecord | None:
 
 def _stage_artifact_atomic(src: Path, dest: Path) -> None:
     """Copy src into a temporary file next to dest, fsync, chmod 0600, and atomically replace dest."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".part", dir=dest.parent)
+    store.win_long_path(dest.parent).mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".part", dir=store.win_long_path(dest.parent, tree=True))
     try:
-        with os.fdopen(fd, "wb") as out_fh, open(src, "rb") as in_fh:
+        with os.fdopen(fd, "wb") as out_fh, open(store.win_long_path(src), "rb") as in_fh:
             shutil.copyfileobj(in_fh, out_fh, 1024 * 1024)
             out_fh.flush()
             os.fsync(out_fh.fileno())
         if sys.platform != "win32":
             os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, dest)
+        os.replace(tmp_name, store.win_long_path(dest))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
