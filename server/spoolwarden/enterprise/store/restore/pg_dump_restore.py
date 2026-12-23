@@ -1,6 +1,7 @@
 """Manifest-driven pg_dump, TOC verification, and safe COPY-stream restore loading."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -12,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from .... import __version__, config, datastore_mode, safe_fs
+from .... import __version__, backup_io, config, datastore_mode, safe_fs
 from .. import datastore_epoch, migrate, render
 from ..datastore_identity import verify_target
 from ..errors import StoreError
@@ -774,6 +775,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 f"--snapshot={snapshot_id}",
                 "--data-only",
                 "--format=custom",
+                "--no-sync",      # synced below, outside the watch: a long flush moves no mark
                 _dump_compression(pg_dump_bin),
                 "--enable-row-security",
                 *_dump_lock_wait_args(),
@@ -795,22 +797,34 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 what="the database dump",
             )
             if code != 0:
-                raise StoreError(f"pg_dump failed (exit {code}): {said}")
+                lost = snap_conn.broken or snap_conn.closed       # pg_dump needs the snapshot until it takes it
+                why = "the connection that held the dump's snapshot was lost; " if lost else ""
+                raise StoreError(f"{why}pg_dump failed (exit {code}): {said}")
         except BaseException:
             server.close()
             stall.end_sessions(snap_conn, app_name)
             raise
         server.close()
 
-        snap_conn.rollback()
+        with contextlib.suppress(psycopg.Error):      # pg_dump ended well: a connection lost since takes nothing
+            snap_conn.rollback()
 
         _verify_dump_toc(pg_restore_bin, tmp_path)
         sha256 = _sha256_file(tmp_path)
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
+        unsaved = "the database dump was written but could not be saved to the disk"
+        try:
+            backup_io.sync_file(tmp_path)
+        except OSError as exc:
+            raise StoreError(f"{unsaved}: {exc}") from exc
         if safe_fs.supported():
             safe_fs.rename(tmp_path, out_path)
-            safe_fs.fsync_dir(out_path.parent)
+            try:
+                safe_fs.fsync_dir(out_path.parent)
+            except OSError as exc:
+                _unlink_path(out_path)
+                raise StoreError(f"{unsaved}: {exc}") from exc
         else:
             os.replace(tmp_path, out_path)
 
@@ -851,7 +865,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
         if owned_conn is not None:
             owned_conn.close()
         elif prev_autocommit is not None:
-            conn.autocommit = prev_autocommit
+            with contextlib.suppress(psycopg.Error):      # a lost connection: the first error stays the one raised
+                conn.autocommit = prev_autocommit
 
 
 def _infer_dump_version(dump_path: Path, pg_restore_bin: Path) -> tuple[int, DumpManifest | None]:

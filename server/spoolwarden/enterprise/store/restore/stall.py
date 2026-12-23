@@ -1,7 +1,8 @@
 """Ending a dump or restore step only when it stands still (F60, D656): never for being long alone.
 
-A step moves when its file grows, its rows pass or the server process working for it does something. After
-``LIMIT_S`` seconds without any of these it is ended."""
+A step moves when its file grows, its rows pass or the server process working for it does something. A server on
+this machine shows that in /proc; a load on another one is asked for on a second connection. After ``LIMIT_S``
+seconds without any of these it is ended, or after ``UNASKED_LIMIT_S`` where the server cannot be asked."""
 from __future__ import annotations
 
 import contextlib
@@ -18,10 +19,17 @@ from typing import Any
 from ..errors import StoreError
 
 LIMIT_S = 300.0  # longest a dump or restore step may make no progress before it is ended
+UNASKED_LIMIT_S = 1800.0  # the same for a load whose remote server cannot be asked whether it works
+_ASK_CONNECT_S = 10  # longest the second connection to a remote server may take to open
 _CANCEL_WAIT_S = 10.0  # longest a cancelled statement may take to answer before its connection is cut
 _DUMP_MARKS = (  # what the server says of the processes working for one pg_dump
     "SELECT a.pid, a.query_start, p.bytes_processed, p.tuples_processed FROM pg_catalog.pg_stat_activity a "
     "LEFT JOIN pg_catalog.pg_stat_progress_copy p ON p.pid = a.pid WHERE a.application_name = %s ORDER BY a.pid"
+)
+_LOAD_STATE = (  # whether a load's session works (not waiting for a lock or for the client), and how far its COPY is
+    "SELECT a.state = 'active' AND coalesce(a.wait_event_type, '') NOT IN ('Lock', 'Client'), p.tuples_processed, "
+    "p.bytes_processed FROM pg_catalog.pg_stat_activity a "
+    "LEFT JOIN pg_catalog.pg_stat_progress_copy p ON p.pid = a.pid WHERE a.pid = %s"
 )
 
 
@@ -29,8 +37,11 @@ class Stalled(StoreError):
     """A step that made no progress for the set time, and was ended."""
 
 
-def _stalled_error(what: str) -> Stalled:
-    return Stalled(f"{what} made no progress for {LIMIT_S:g} seconds and was ended")
+def _stalled_error(what: str, unasked: str = "") -> Stalled:
+    said = f"{what} made no progress for {UNASKED_LIMIT_S if unasked else LIMIT_S:g} seconds and was ended"
+    if unasked:
+        said += f"; the server could not be asked whether its session was still working ({unasked})"
+    return Stalled(said)
 
 
 def _poll_s() -> float:
@@ -47,10 +58,10 @@ class _Clock:
         self.mark: object = None  # the last thing seen
         self.since = time.monotonic()  # when it was first seen
 
-    def stalled(self, mark: object) -> bool:
+    def stalled(self, mark: object, limit: float | None = None) -> bool:
         if mark != self.mark:
             self.mark, self.since = mark, time.monotonic()
-        return time.monotonic() - self.since >= LIMIT_S
+        return time.monotonic() - self.since >= (LIMIT_S if limit is None else limit)
 
 
 def file_size(path: Path) -> int:
@@ -104,6 +115,7 @@ class ServerMarks:
         self.value: object = None  # the latest answer
         self._conn = conn  # the connection asked
         self._app = app_name  # the watched sessions' application_name
+        self._local = _local(conn)  # the server's processes can be read in /proc
         self._stop = threading.Event()  # set by close
         self._thread = threading.Thread(target=self._run, daemon=True)  # the reader
         self._thread.start()
@@ -114,7 +126,9 @@ class ServerMarks:
                 with self._conn.cursor() as cur:
                     cur.execute("SELECT pg_catalog.pg_stat_clear_snapshot()")
                     cur.execute(_DUMP_MARKS, (self._app,))
-                    self.value = tuple(cur.fetchall())
+                    rows = tuple(cur.fetchall())
+                # a statement that passes no row and no byte (a scan of dead rows) still shows as the process's work
+                self.value = (rows, tuple(_server_work(row[0]) for row in rows) if self._local else ())
                 if self._stop.wait(_poll_s()):
                     return
 
@@ -123,6 +137,56 @@ class ServerMarks:
         self._thread.join(_CANCEL_WAIT_S)
         if self._thread.is_alive():
             cut(self._conn)
+            self._thread.join(_CANCEL_WAIT_S)
+
+
+def _ask_connection(conn: Any) -> Any:
+    """A second connection to the server of ``conn``, as the same role."""
+    return type(conn).connect(conn.info.dsn, password=conn.info.password or None, autocommit=True,
+                              connect_timeout=_ASK_CONNECT_S)
+
+
+class LoadAsker:
+    """Asks a remote server, on a second connection and a thread of its own, whether the session loading on ``conn``
+    works. A server that stops answering adds nothing to ``worked``."""
+
+    def __init__(self, conn: Any) -> None:
+        self.worked = 0  # answers so far that found the session working or its COPY further on
+        self.unasked = ""  # why the server cannot be asked; "" while it can
+        self._conn = conn  # the connection that loads
+        self._asking: Any = None  # the second connection, once open
+        self._stop = threading.Event()  # set by close
+        self._thread = threading.Thread(target=self._run, daemon=True)  # the asker
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            pid = self._conn.info.backend_pid
+            self._asking = _ask_connection(self._conn)
+            done: object = None  # how far the COPY was at the last answer
+            while not self._stop.is_set():
+                with self._asking.cursor() as cur:
+                    cur.execute(_LOAD_STATE, (pid,))
+                    row = cur.fetchone()
+                if row is None or row[0] is None:
+                    self.unasked = "it does not show the session to this role"
+                    return
+                if row[0] or row[1:] != done:
+                    self.worked += 1
+                done = row[1:]
+                self._stop.wait(_poll_s())
+        except Exception as exc:  # noqa: BLE001 - the longer limit then applies, and its message says why
+            self.unasked = type(exc).__name__
+        finally:
+            if self._asking is not None:
+                with contextlib.suppress(Exception):
+                    self._asking.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(_CANCEL_WAIT_S)
+        if self._thread.is_alive() and self._asking is not None:
+            cut(self._asking)
             self._thread.join(_CANCEL_WAIT_S)
 
 
@@ -154,19 +218,29 @@ def _server_work(pid: int) -> object:
     return work
 
 
+def _local(conn: Any) -> bool:
+    """Whether the server process behind ``conn`` can be read in /proc on this machine."""
+    host = str(conn.info.host)
+    on_this_machine = host.startswith("/") or host in ("localhost", "127.0.0.1", "::1")
+    return on_this_machine and _server_work(conn.info.backend_pid) is not None
+
+
 @contextlib.contextmanager
 def watched_load(conn: Any, passed: Callable[[], int], what: str) -> Iterator[None]:
     """Cancel the statement on ``conn``, then cut the connection, once neither ``passed()`` nor the server process
-    behind it has moved for the set time."""
+    behind it has moved for the set time (``UNASKED_LIMIT_S`` where a remote server cannot be asked)."""
     stop, fired = threading.Event(), threading.Event()
-    info = conn.info
-    local = str(info.host).startswith("/") or str(info.host) in ("localhost", "127.0.0.1", "::1")
-    pid = info.backend_pid
+    pid = conn.info.backend_pid
+    asker = None if _local(conn) else LoadAsker(conn)
+    unasked: list[str] = []  # why the server could not be asked, when the load was ended on that limit
 
     def watch() -> None:
         clock = _Clock()
         while not stop.wait(_poll_s()):
-            if clock.stalled((passed(), _server_work(pid) if local else None)):
+            why = "" if asker is None else asker.unasked
+            work = _server_work(pid) if asker is None else asker.worked
+            if clock.stalled((passed(), work), UNASKED_LIMIT_S if why else None):
+                unasked.append(why)
                 fired.set()
                 with contextlib.suppress(Exception):
                     getattr(conn, "cancel_safe", conn.cancel)()
@@ -180,11 +254,13 @@ def watched_load(conn: Any, passed: Callable[[], int], what: str) -> Iterator[No
         yield
     except BaseException as exc:
         if fired.is_set():
-            raise _stalled_error(what) from exc
+            raise _stalled_error(what, unasked[0]) from exc
         raise
     finally:
         stop.set()
         thread.join(2 * _CANCEL_WAIT_S)
+        if asker is not None:
+            asker.close()
 
 
 def watched_lines(proc: subprocess.Popen, what: str, read: list | None = None) -> Iterator[bytes]:
