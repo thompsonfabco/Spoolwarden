@@ -107,11 +107,18 @@ def _drive(url: str, steps: str, ids: dict, *extra: str, **arg) -> subprocess.Co
     return run
 
 
+# for the audit's --ready: the Hub's state has arrived, so the page draws its section (which is then aria-busy until it has its data)
+STATE_READ = """new Promise((done) => {
+  const look = () => (window.S && !document.querySelector(".chip--lock .skeleton__line") ? done() : setTimeout(look, 50));
+  look();
+})"""
+
+
 def test_recently_added_passes_the_page_audit_with_every_kind_of_record(recent_hub):
     """The list and four records (marks and a note, revisions, an item choice, long names) at 1280 and 320 px, light and dark; no allow-list."""
     url, ids = recent_hub
     views = ",".join(["#recent"] + [f"#recent/{ids[k]}" for k in ("local", "cloud", "long", "hand")] + ["#recent/000000000000"])
-    run = _run("--url", url, "--views", views)
+    run = _run("--url", url, "--views", views, "--ready", STATE_READ)
     assert run.returncode == 0, run.stdout + run.stderr
     assert json.loads(run.stdout)["views"] == 6 * 2 * 2
 
