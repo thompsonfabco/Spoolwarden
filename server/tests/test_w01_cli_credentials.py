@@ -138,8 +138,13 @@ def test_a_refusal_is_two_plain_lines_and_the_command_is_not_run(tmp_path, monke
 
 
 @posix
-def test_a_unit_that_cannot_be_read_is_a_sentence(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("PATH", str(tmp_path))       # no systemctl
+@pytest.mark.parametrize("systemctl", [None, "#!/bin/sh\nexit 1\n"], ids=["not there", "fails"])
+def test_a_unit_that_cannot_be_read_is_a_sentence(tmp_path, monkeypatch, capsys, systemctl):
+    if systemctl:
+        (tmp_path / "systemctl").write_text(systemctl, encoding="utf-8")
+        (tmp_path / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(os, "execvpe", lambda *a: pytest.fail("the command ran"))
     assert cli_credentials.main(["daemon", "--", "true"]) == 1
     assert f"the Hub's unit {HUB} cannot be read" in capsys.readouterr().err
 
@@ -162,7 +167,8 @@ def _helper(box, command, unit=None):
             "from spoolwarden import cli_credentials as c\n"
             f"c.RUN_DIR = Path({str(box / 'run')!r}); c.unit_text = lambda: {unit!r}\n"
             "raise SystemExit(c.main(sys.argv[1:]))\n")
-    after = f'"$@"; r=$?; ls -A {box / "run"} 2>/dev/null; exit $r'     # what the caller's own namespace sees then
+    # systemd shares a real system's mounts, so the test's are shared too; then what the caller's own namespace sees
+    after = f'mount --make-rshared / || exit; "$@"; r=$?; ls -A {box / "run"} 2>/dev/null; exit $r'
     return [*NAMESPACE, "sh", "-c", after, "sh", sys.executable, "-c", code, "daemon", "--",
             "setpriv", "--reuid=1", "--regid=1", "--clear-groups", "sh", "-c", command]
 
