@@ -1,17 +1,24 @@
 """The bound-off lifecycle case (AT05-7) as far as it can be checked without a guest: the harness judgments with the
-guest's commands replaced, and the bind step's writes against the migrated schema."""
+guest's commands replaced, and the bind step against a real database."""
 from __future__ import annotations
 
 import importlib.util
 import os
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from starlette.testclient import TestClient
 
 from at02 import lifecycle_cases
-from spoolwarden import config, datastore_mode
-from test_datastore_ready import bound_database  # noqa: F401 - shared PostgreSQL fixture
+from spoolwarden import config, hostlayout, native_inventory_service, readiness
+from spoolwarden import datastore_mode as dm
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store import conversion_freeze
+from spoolwarden.import_adapters import core
+from test_w01_t06_3 import Units, hub  # noqa: F401 - hub is a fixture
 
 _SOURCE = Path(__file__).resolve().parents[2] / "tools" / "at02" / "lifecycle_guest.py"  # the guest script
 _SPEC = importlib.util.spec_from_file_location("at02_lifecycle_guest", _SOURCE)  # it is not part of a package
@@ -85,33 +92,46 @@ def test_binding_is_refused_before_enterprise_has_its_record(monkeypatch):
     assert not ran
 
 
-def test_the_bind_insert_fits_the_migrated_schema(pg_cluster, pg_template_db):
+@pytest.mark.datastore_record
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_the_bound_fixture_is_ready_on_a_real_database(hub, pg_cluster, pg_template_db, inventory_api, monkeypatch):
     import psycopg
     import sw_pg
 
     name = "t057_" + uuid4().hex  # a private copy of the migrated database
+    units = Units(hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT)  # the writers that run before the bind
+    monkeypatch.setattr(core.Source, "installed", classmethod(lambda cls: hub))
+    monkeypatch.setattr(conversion_freeze, "_systemctl", units.run)
+    monkeypatch.setattr(conversion_freeze, "_is_active", units.active)
+    (hub.etc / "config.json").write_text('{"port": 8443, "server_name": "Fixture Hub", "inventory_backend": "native"}',
+                                         encoding="utf-8")
+    config._invalidate_load_cache()
+    store.reset_for_tests()
     sw_pg._clone_database(pg_cluster, pg_template_db, name, psycopg, psycopg.sql)
     try:
-        cutover = uuid4().hex  # the identity the insert writes
+        sw_pg.write_database_xml(hub.etc, pg_cluster, name)
+        exec(guest.BIND, {})
+        config._invalidate_load_cache()
+        record = dm.read_mode().record
+        assert record.mode == dm.ENTERPRISE_PG and (hub.etc / config.SPLIT_MARKER).exists()
+        assert config.load_raw()["server_name"] == "Fixture Hub"
+        assert units.running == {hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT}  # stopped, then started again
+        assert ("restart", hostlayout.DATASTORE_CHECK_UNIT) in units.calls
         with psycopg.connect(pg_cluster.conninfo(name)) as admin:
-            admin.execute("SET ROLE sw_owner")
-            admin.execute(guest.BIND_SQL.format(cutover=cutover, generation=3))
-            assert admin.execute("SELECT cutover_id, generation, epoch FROM sw_meta.datastore_singleton"
-                                 ).fetchall() == [(cutover, 3, 1)]
-            with pytest.raises(psycopg.errors.UniqueViolation):
-                admin.execute(guest.BIND_SQL.format(cutover=uuid4().hex, generation=4))
+            assert admin.execute("SELECT minimum_release IS NOT NULL, cutover_id::text FROM sw_meta.datastore_singleton"
+                                 ).fetchone()[0]
+        # The inventory service as it starts after the bind, asked by the Hub's own readiness probe.
+        provider = native_inventory_service._backend()()  # the store the service's start picks in this mode
+        try:
+            app = native_inventory_service.create_app(hub.inventory / "inventory.db", provider=provider)
+            with TestClient(app, base_url="http://localhost") as client:
+                monkeypatch.setattr(readiness.urllib.request, "build_opener", lambda *handlers: SimpleNamespace(
+                    open=lambda url, timeout: nullcontext(SimpleNamespace(status=client.get("/ready").status_code))))
+                monkeypatch.setattr(readiness, "_cache", None)
+                assert readiness.probe() == {"ready": True, "mode": dm.ENTERPRISE_PG}
+        finally:
+            provider.close()
     finally:
+        store.reset_for_tests()
+        dm.forget_cache()
         sw_pg._drop_database(pg_cluster, name, psycopg, psycopg.sql)
-
-
-@pytest.mark.datastore_record
-@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
-def test_the_seeded_settings_are_what_a_bound_hub_reads(bound_database, tmp_path):
-    etc = tmp_path / "etc"  # the fixture's settings folder
-    (etc / "config.json").write_text('{"port": 8443, "server_name": "Fixture Hub"}', encoding="utf-8")
-    config._invalidate_load_cache()
-    with pytest.raises(datastore_mode.DatastoreRefused, match="not in its database"):
-        config.load_raw()
-    exec(guest.SEED, {})
-    config._invalidate_load_cache()
-    assert config.load_raw() == {"port": 8443, "server_name": "Fixture Hub"}

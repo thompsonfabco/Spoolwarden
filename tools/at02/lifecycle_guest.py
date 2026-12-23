@@ -55,41 +55,35 @@ WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.se
            f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
-# The cutover row alone: the product's migration already made sw_meta, so the contract DDL must not run again.
-BIND_SQL = ("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
-            "VALUES ('{cutover}', {generation}, 1);")
-# A bound Hub reads its settings from the database, so the fixture puts them there as the activation does.
-SEED = """
-from spoolwarden import config, datastore_mode, moved_store
-from spoolwarden.enterprise.store.repos import intake_state_c
-datastore_mode.forget_cache()
-with moved_store.write() as tx:
-    intake_state_c.save(tx, config.SETTINGS_DOCUMENT, config.split_bootstrap(config.load_files_raw())[1])
-"""
-# Runs under the installed interpreter; the argument is BIND_SQL. Only the guest's managed local cluster is eligible.
-BIND = """
-import subprocess, sys, uuid
-from spoolwarden import datastore_mode as dm
+# The bound-off fixture runs under the installed interpreter. Only the guest's managed local cluster is eligible.
+GUARD = """
 from spoolwarden.enterprise.store import conninfo
 cfg = conninfo.load_config()
 if (cfg.mode, cfg.socket_dir, cfg.cluster, cfg.dbname) != ("local", "/run/spoolwarden-db", "spoolwarden", "spoolwarden"):
     raise RuntimeError("not the disposable local cluster")
-with dm.transition_lock(), dm.record_lock():
-    old = dm.read_mode().record
-    if not old or old.mode != dm.LEGACY_SPLIT:
+"""
+# The product's own freeze, activation and unit start, on a run that holds nothing. No data is imported and no store is
+# sealed or archived, so this does not prove a migration.
+BIND = """
+import types, uuid
+from spoolwarden import datastore_mode as dm
+from spoolwarden.enterprise.store import activation, activation_archive, conversion_import, conversion_recovery
+from spoolwarden.enterprise.store import conversion_freeze as freezer
+from spoolwarden.import_adapters import core
+with dm.transition_lock() as lock:
+    if dm.read_mode().mode != dm.LEGACY_SPLIT:
         raise RuntimeError("wrong starting record")
-    cutover = uuid.uuid4().hex
-    sql = ("BEGIN; SET ROLE sw_owner; " + sys.argv[1].format(cutover=cutover, generation=old.generation + 1)
-           + " RESET ROLE; SELECT current_database(), system_identifier::text FROM pg_control_system(); COMMIT;")
-    result = subprocess.check_output(["runuser", "-u", "postgres", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
-                                      "-h", cfg.socket_dir, "-p", str(cfg.port), "-d", cfg.dbname],
-                                     input=sql, text=True, cwd="/")
-    database, system = result.strip().split("|")
-    if database != cfg.dbname or not system.isdigit() or dm.probe_database(conninfo.database_xml_path())[0] != dm.DB_ROW:
-        raise RuntimeError("missing local binding")
-    dm.write_record(dm.transition(old, dm.ENTERPRISE_PG, database_name=database, system_identifier=system,
-                                  cutover_id=cutover, epoch=1))
-""" + SEED
+    frozen = freezer.freeze(lock, core.Source.installed(), run=freezer._systemctl, is_active=freezer._is_active)
+    run = types.SimpleNamespace(run_id=uuid.uuid4().hex, cutover_id=uuid.uuid4().hex, set_phase=lambda phase: None)
+    with conversion_recovery._connections() as (owner, _helper):
+        conversion_import.open_run(owner, run.run_id, run.cutover_id)
+        conversion_import.set_phase(owner, run.run_id, activation.SEALED_PHASE)
+        activation.activate(types.SimpleNamespace(owner=owner, run=run, seals=()))
+    frozen.release()
+failed = activation_archive.start_units(frozen.active, freezer._systemctl, freezer._is_active)
+if failed:
+    raise RuntimeError("units did not start: " + ", ".join(failed))
+"""
 
 
 def require(ok, message):
@@ -266,10 +260,10 @@ def observed(expected):
 
 
 def bind():
-    """The bound-off fixture: the singleton row, the matching mode record and the settings. It does not prove a migration."""
+    """The bound-off fixture: what an activation leaves in the database, the record and the files, with no data."""
     mode("LEGACY_SPLIT")
     require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
-    command(PYTHON, "-I", "-B", "-c", BIND, BIND_SQL)
+    command(PYTHON, "-I", "-B", "-c", GUARD + BIND, timeout=600)
     mode("ENTERPRISE_PG")
 
 
