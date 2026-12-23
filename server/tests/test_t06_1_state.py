@@ -178,7 +178,7 @@ def test_what_cannot_be_imported_is_refused(filled):
     refused = _refused(filled)
     assert {(code, reason) for code, _place, reason in refused} == {
         ("O06", "not a record of this store"), ("O24", "not valid JSON"),
-        ("O12", "the scope and inventory of this file cannot be recovered"),
+        ("O12", "nothing on this Hub names whose file this is"),
         ("O13", "not a file name this store writes"),
         ("O29", "a field is missing or holds a value the column cannot take"),
         ("O28", "this mark does not belong to a readable barrier"), ("O27", "a second record with this key"),
