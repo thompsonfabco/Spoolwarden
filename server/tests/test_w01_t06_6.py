@@ -331,6 +331,80 @@ def test_abandon_without_the_snapshot_gives_the_hub_back_and_restores_nothing(hu
     assert not freezer.run_file().exists()
 
 
+def _second_name(state, outside):
+    """Plant a second name for a newer file. Answers what the refusal names and a file that must survive."""
+    os.link(state / "a.xml", outside)
+    return state / "a.xml", outside
+
+
+def _linked_folder(state, outside):
+    (state / "sub").rename(outside)
+    (state / "sub").symlink_to(outside)
+    return state / "sub", outside / "b.xml"
+
+
+def _linked_journal(state, outside):
+    outside.write_text("journal")
+    (state / "j.db-journal").symlink_to(outside)
+    return state / "j.db-journal", outside
+
+
+@posix_only
+@pytest.mark.parametrize("frozen", [True, False])
+@pytest.mark.parametrize("plant", [_second_name, _linked_folder, _linked_journal])
+def test_an_abandon_says_to_move_a_file_away_only_while_the_hub_is_frozen(hub, database, tmp_path, plant, frozen):
+    (hub.state / "a.xml").write_text("<a/>")
+    (hub.state / "sub").mkdir()
+    (hub.state / "sub" / "b.xml").write_text("<b/>")
+    with contextlib.closing(sqlite3.connect(hub.state / "j.db")) as made:
+        made.execute("create table t (x)")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    if not frozen:
+        dm.check_start()                        # the boot check gives the old mode back: the Hub runs again
+        assert dm.read_mode().mode == dm.LEGACY_SPLIT
+    (hub.state / "a.xml").write_text("<newer/>")
+    with contextlib.closing(sqlite3.connect(hub.state / "j.db")) as made:
+        made.execute("create table u (x)")      # changed, so a frozen abandon judges it, sidecars and all
+        made.commit()
+    named, kept = plant(hub.state, tmp_path / "outside")
+    before = kept.read_bytes()
+    if plant is _linked_journal and not frozen:     # no sidecar is judged once the Hub has run: nothing to refuse
+        told = recovery.abandon(run=units.run, is_active=units.active)
+        assert kept.read_bytes() == before and named.is_symlink() and "The Hub has run since" in " ".join(told)
+        return
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    message = refused.value.message
+    assert kept.read_bytes() == before and (hub.state / "a.xml").read_text() == "<newer/>"
+    assert "`sudo spoolwarden datastore migrate --abandon` again" in message
+    if not frozen:
+        assert "newer than the snapshot and is left alone: nothing needs to be moved" in message
+        assert "move the named file" not in message and "copy in its place" not in message
+        return
+    assert "move the named file away first: --abandon then puts the snapshot's copy in its place" in message
+    named.rename(tmp_path / "moved-away")
+    recovery.abandon(run=units.run, is_active=units.active)     # the words followed
+    assert not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_source_not_checked_after_the_hub_has_run_is_left_without_a_move(hub, database, tmp_path, monkeypatch):
+    (hub.state / "a.xml").write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    dm.check_start()
+
+    def fails(*_args):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(recovery, "_unlike", fails)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert refused.value.code == "not_checked"
+    assert "nothing needs to be moved" in refused.value.message and "move the named file" not in refused.value.message
+
+
 @posix_only
 def test_a_planted_link_is_refused_by_name_and_its_target_stays(hub, database, tmp_path):
     (hub.state / "a.xml").write_text("<a/>")

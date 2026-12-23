@@ -431,6 +431,24 @@ def test_a_replay_refusal_in_an_abandon_names_the_next_command(tmp_path: Path, m
         assert "stopped no service" in message
 
 
+@posix_only
+def test_a_working_folder_swept_before_it_is_locked_is_refused_by_name(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+
+    monkeypatch.setattr(replay, "_WORK", str(tmp_path))
+    flock = fcntl.flock
+
+    def late(fd, how):
+        if how == fcntl.LOCK_EX:        # the run's own lock: another run's sweep came first
+            for made in tmp_path.glob(f"{replay._PREFIX}*"):
+                made.rmdir()
+        flock(fd, how)
+
+    monkeypatch.setattr(fcntl, "flock", late)
+    with pytest.raises(safe_fs.Refused, match="removed before it could be locked"):
+        replay.Stage(tmp_path / "j.db", tmp_path, (os.getuid(), os.getgid()))
+
+
 @pytest.mark.parametrize("says_next", [True, False])
 def test_no_resume_is_offered_beside_a_refusal_that_says_what_comes_next(tmp_path: Path, monkeypatch, capsys,
                                                                          says_next: bool) -> None:
@@ -488,8 +506,10 @@ def test_a_station_start_after_flashing_outwaits_the_check(monkeypatch, capsys) 
     def run(command, **kwargs):
         if command[1] == "start":
             _timing_out(waits)(command, **kwargs)
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="active")
 
+    monkeypatch.setattr(reader_usb, "_owed", [])
+    monkeypatch.setattr(reader_usb, "_failed", [])
     monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     with reader_usb._station_stopped(run) as late:

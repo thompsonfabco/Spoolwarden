@@ -113,6 +113,46 @@ def test_tree_hash_matches_pc_sync(tmp_path):
     assert builds.tree_hash(tmp_path / "nope") == mod.tree_hash(tmp_path / "nope")
 
 
+def test_pc_sync_hashes_only_the_names_the_hub_accepts(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def refused(name):
+        try:
+            builds._safe_rel(name)
+        except builds.BadZip:
+            return True
+        return False
+
+    bad = ["dir./a.json", "dir /a.json", "a\\b.json", "a:b.json", "C:/a.json", "x/q?.info", 'a".json', "a<.json",
+           "a>.json", "a|.json", "a*.json", "a\x01.json", "a\x7f.json", "\udcff.json", "\u00fc" * 126 + ".json",
+           "/".join(["d" * 200] * 3) + ".json"]
+    good = ["a.json", "base/b.info", "CON.json", "stem .json", "x/y/\u00fc.json", "a" * 250 + ".json",
+            "/".join(["d" * 100] * 5) + "/a.json"]
+    for name in good:
+        assert not mod.hub_refuses(name) and not refused(name), name
+    for name in bad:
+        assert mod.hub_refuses(name), name
+        if "\udcff" not in name:  # the Hub never gets a name that is not text
+            assert refused(name), name
+    if os.name == "nt":  # the folder part below needs a file system that keeps a trailing dot
+        return
+    root = tmp_path / "t"
+    for rel in ("a.json", "base/b.info", "dir./c.json", "q?.json"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"{}")
+    assert [rel for rel, _ in mod.preset_files(root)] == ["a.json", "base/b.info"]
+    assert mod.left_out(root) == ["dir./c.json", "q?.json"]
+    assert mod.tree_hash(root) == formula(root, ["a.json", "base/b.info"])
+    zpath = tmp_path / "up.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root):
+            zf.write(path, rel)
+    builds._extract(zpath, tmp_path / "hub")
+    assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
+
+
 # ---------- uploads ----------
 
 def test_upload_live_stores_and_hashes(env):

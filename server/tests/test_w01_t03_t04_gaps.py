@@ -5,6 +5,7 @@ import ast
 import dataclasses
 import datetime as dt
 import inspect
+import json
 import shutil
 import socket
 import sqlite3
@@ -20,7 +21,8 @@ from psycopg import sql
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg  # noqa: F401
-from spoolwarden import config, datastore_mode as dm, event_sink, events, inventory_backends, readiness
+from spoolwarden import config, datastore_mode as dm, event_sink, events, inventory_api_clients, inventory_backends
+from spoolwarden import readiness
 from spoolwarden import native_inventory_service as nis
 from spoolwarden.enterprise import policy, siem
 from spoolwarden.enterprise.auth import helper_client
@@ -50,8 +52,21 @@ OPERATIONS = [
     ("POST", "observations/tare"), ("POST", "observations/ratings"), ("POST", "spool/save"), ("POST", "spool/intent"),
     ("POST", "usage"), ("GET", "usage/marker?printer=a"), ("GET", "usage/printers"), ("GET", "usage/receipt?key=a"),
 ]
-# the functions of the service that choose a route from the path of a request
+# what a listed client may ask of the printer listener, which chooses its routes on its own
+LISTENER_OPERATIONS = [
+    ("GET", "health"), ("GET", "info"), ("GET", "location"), ("GET", "material"), ("GET", "lot-number"),
+    ("GET", "spool"), ("POST", "spool"), ("GET", "spool/1"), ("PATCH", "spool/1"), ("DELETE", "spool/1"),
+    ("PUT", "spool/1/use"), ("PUT", "spool/1/measure"), ("GET", "filament"), ("POST", "filament"),
+    ("GET", "filament/1"), ("PATCH", "filament/1"), ("DELETE", "filament/1"), ("GET", "vendor"), ("POST", "vendor"),
+    ("GET", "vendor/1"), ("PATCH", "vendor/1"), ("DELETE", "vendor/1"), ("GET", "field/spool"),
+    ("POST", "field/spool/x"), ("GET", "setting/currency"), ("POST", "setting/currency"),
+]
+METHODS = ("GET", "POST", "PATCH", "PUT", "DELETE")     # what the services' catch-all routes take
+# the functions of the service that choose a route from the path of a request: of the 7913 app, then of the listener
 DISPATCHERS = ("dispatch", "route", "usage_route", "meta_operation", "observation")
+LISTENER_DISPATCHERS = ("client_route", "client_dispatch", "client_meta")     # the listener's own route choosers
+NEW_ROUTE = "add the route to {} with the answer it gives in an outage"    # what a failing route test asks for
+PRINTER, WRITER = "192.168.1.10", "192.168.1.20"    # a printer (and tag reader) and a listed client of the listener
 RUN = "3" * 32                                # the conversion run of the validation test
 SIEM_POLICY = {                               # forwarding on, to a collector that is never dialled
     "toggles": {"siem_forwarding": True, "activity_audit": True},
@@ -74,25 +89,41 @@ def test_at03_2_the_writer_role_locks_the_gate_and_cannot_change_it(pg_role_conn
 # ---------------------------------------------------------------- AT03-6
 
 
-def _route_words():
-    """What the service's dispatch compares a request's path with: (whole paths, single words)."""
-    paths, words = set(), set()     # "usage/marker" from `operation == [...]`; "tare" from any other comparison
+def _route_words(dispatchers):
+    """What these functions compare a request's path with: (whole paths, single words, the functions found)."""
+    paths, words, seen = set(), set(), set()     # "usage/marker" from `operation == [...]`; "tare" from another one
     for function in ast.walk(ast.parse(inspect.getsource(nis))):
-        if not (isinstance(function, ast.FunctionDef) and function.name in DISPATCHERS):
+        if not (isinstance(function, ast.FunctionDef) and function.name in dispatchers):
             continue
+        seen.add(function.name)
         for node in ast.walk(function):
             if isinstance(node, ast.Dict) and function.name == "observation":       # kind -> handler
                 words.update(key.value for key in node.keys)
             if not isinstance(node, ast.Compare):
                 continue
-            if not {"operation", "kind"} & {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}:
+            names = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
+            if not {"operation", "kind", "first"} & names:
                 continue
             right = node.comparators[0]
             found = [c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+            for name in names:      # a tuple of route words held by the module, such as LOOKUP_ROUTES
+                held = getattr(nis, name, None)
+                if isinstance(held, tuple):
+                    words.update(held)
             if isinstance(node.left, ast.Name) and node.left.id == "operation" and isinstance(right, ast.List):
                 paths.add("/".join(found))
             else:
                 words.update(found)
+    return paths, words, seen
+
+
+def _unlisted(operations, dispatchers, table):
+    """Fail when these functions choose a path or a word that the list of operations does not have."""
+    listed = {path.split("?")[0] for _, path in operations}     # the listed paths without their query
+    paths, words, seen = _route_words(dispatchers)
+    assert seen == set(dispatchers), "a dispatcher was renamed or removed: correct DISPATCHERS"
+    assert paths - listed == set(), NEW_ROUTE.format(table)
+    assert words - {word for path in listed for word in path.split("/")} == set(), NEW_ROUTE.format(table)
     return paths, words
 
 
@@ -103,14 +134,55 @@ def test_at03_6_the_list_of_operations_covers_the_services_own_routes(tmp_path, 
     finally:
         provider.close()
     catch_all = inventory_api + "{operation:path}"      # the one route behind which the dispatch chooses
-    assert {route.path for route in app.routes} == {inventory_api + "spool", catch_all, "/ready"}
+    assert {route.path for route in app.routes} == {inventory_api + "spool", catch_all, "/ready"}, \
+        NEW_ROUTE.format("OPERATIONS")
     (methods,) = [route.methods for route in app.routes if route.path == catch_all]
-    assert methods - {"HEAD"} == {method for method, _ in OPERATIONS}
-    listed = {path.split("?")[0] for _, path in OPERATIONS}     # the listed paths without their query
-    paths, words = _route_words()
+    assert methods - {"HEAD"} == set(METHODS) == {method for method, _ in OPERATIONS}
+    paths, words = _unlisted(OPERATIONS, DISPATCHERS, "OPERATIONS")
     assert {"usage/marker", "spool/save"} <= paths and {"tare", "currency"} <= words    # the reading still finds them
-    assert paths - listed == set()
-    assert words - {word for path in listed for word in path.split("/")} == set()
+
+
+def test_at03_6_no_method_is_served_that_the_list_does_not_have(moved_pg, tmp_path, inventory_api):
+    listed = {(method, path.split("?")[0]) for method, path in OPERATIONS}
+    asked = {path.split("?")[0]: path for _, path in OPERATIONS}     # each path with the query it is listed with
+    provider = PostgresStoreProvider()
+    served = []      # the methods on listed paths that were not refused as unknown
+    try:
+        app = nis.create_app(tmp_path / "inventory.db", provider=provider)
+        with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
+            for bare, path in asked.items():
+                for method in METHODS:
+                    if (method, bare) in listed:
+                        continue
+                    body = None if method in ("GET", "DELETE") else {}
+                    answer = client.request(method, inventory_api + path, json=body)
+                    if answer.status_code not in (404, 405):     # a 422 means a handler read the body: served
+                        served.append((method, path, answer.status_code, answer.text[:90]))
+    finally:
+        provider.close()
+    assert served == [], NEW_ROUTE.format("OPERATIONS")
+
+
+def test_at03_6_the_list_covers_the_printer_listeners_routes(tmp_path, inventory_api):
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps({"bind": "0.0.0.0", "clients": [PRINTER], "armed": True}), encoding="utf-8")
+    provider = PostgresStoreProvider()
+    try:
+        app = nis.create_app(tmp_path / "inventory.db", provider=provider, legacy_policy=policy_file)
+    finally:
+        provider.close()
+    catch_all = inventory_api + "{operation:path}"
+    assert {route.path for route in app.routes} == {
+        *(inventory_api + name for name in ("spool", "filament", "vendor", "nfc/{uid}")), nis.takeover.READY, catch_all}, \
+        NEW_ROUTE.format("LISTENER_OPERATIONS")
+    (methods,) = [route.methods for route in app.routes if getattr(route, "path", "") == catch_all]
+    assert methods - {"HEAD"} == set(METHODS)
+    paths, words = _unlisted(LISTENER_OPERATIONS, LISTENER_DISPATCHERS, "LISTENER_OPERATIONS")
+    assert "setting/currency" in paths and {"measure", "location"} <= words    # the reading still finds them
+    listed = set(LISTENER_OPERATIONS)
+    served = {(method, path) for _, path in listed for method in METHODS
+              if nis.client_route(method, path.split("/")) == "ok"}
+    assert served == listed, NEW_ROUTE.format("LISTENER_OPERATIONS")
 
 
 @pytest.mark.parametrize("mode,reason", [
@@ -127,6 +199,11 @@ def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path
     monkeypatch.setattr(sqlite3, "connect", refuse)
     provider = Away() if mode is None else PostgresStoreProvider()
     wrong = []      # the operations that did not answer 503 with the reason
+    policy_file = tmp_path / "policy.json"     # the listener's: one printer, which is also a tag reader
+    policy_file.write_text(json.dumps(
+        {"bind": "0.0.0.0", "clients": [PRINTER], "nfc_readers": [PRINTER], "armed": True}), encoding="utf-8")
+    listener_asks = [(WRITER, method, path) for method, path in LISTENER_OPERATIONS] + [
+        (PRINTER, "GET", "nfc/04AABBCC"), (PRINTER, "GET", "spool/1"), (PRINTER, "PUT", "spool/1/use")]
     try:
         app = nis.create_app(tmp_path / "inventory.db", provider=provider)
         with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
@@ -143,6 +220,20 @@ def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path
                 got = answer.json().get("reason") if answer.status_code == 503 else None
                 if got != reason:
                     wrong.append((method, path, answer.status_code, answer.text[:90]))
+        clients = inventory_api_clients.ClientList(
+            "0.0.0.0", (inventory_api_clients.Client(WRITER, "Label tool", "read-write"),))
+        listener = nis.create_app(tmp_path / "inventory.db", provider=provider, legacy_policy=policy_file,
+                                  api_clients=lambda: clients)
+        for peer, method, path in listener_asks:
+            body = None if method in ("GET", "DELETE") else \
+                ({"use_weight": 1} if path.endswith("/use") else
+                 '"EUR"' if path == "setting/currency" else {"name": "a"})
+            client = TestClient(listener, base_url="http://192.168.1.1", client=(peer, 4000),
+                                raise_server_exceptions=False)
+            answer = client.request(method, inventory_api + path, json=body)
+            got = answer.json().get("reason") if answer.status_code == 503 else None
+            if got != reason:
+                wrong.append((peer, method, path, answer.status_code, answer.text[:90]))
     finally:
         if mode is not None:
             provider.close()

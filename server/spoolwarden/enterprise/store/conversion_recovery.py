@@ -415,6 +415,18 @@ def _restored_line(folder: Path) -> str:
     return f"Restored from the snapshot, missing or damaged: {', '.join(sorted(set(names)))}."
 
 
+def _way_on(folder: Path, frozen: bool) -> str:
+    """How an abandon that was refused over a source goes on. Only a frozen Hub gets the snapshot's copy put back, so
+    only then is the owner told to move a file away."""
+    again = "then `sudo spoolwarden datastore migrate --abandon` again."
+    if frozen:
+        return (f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again} If the "
+                "cause cannot be corrected, move the named file away first: --abandon then puts the snapshot's copy in "
+                "its place.")
+    return ("The Hub has run since, so what is there now is newer than the snapshot and is left alone: nothing needs to "
+            f"be moved. The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again}")
+
+
 def _note_restored(folder: Path, name: str) -> None:
     with open(folder / RESTORED, "a", encoding="utf-8") as noted:
         noted.write(name + "\n")
@@ -508,10 +520,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                     units = ("These services are still stopped, and stay so until the abandon or a resume ends: "
                              f"{', '.join(dm.freeze_units())}." if frozen else "This abandon stopped no service.")
                     refusal = freezer.FreezeRefused("link", " ".join(filter(None, (
-                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units,
-                        f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, then "
-                        "`sudo spoolwarden datastore migrate --abandon` again. If the cause cannot be corrected, move "
-                        "the named file away first: --abandon then puts the snapshot's copy in its place."))))
+                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units, _way_on(folder, frozen)))))
                     refusal.says_next = True    # its own next command: a resume is not offered beside it
                     raise refusal from exc
                 except freezer.FreezeRefused:
@@ -526,10 +535,8 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         unchecked.append(f"the sources: {_why(exc)}")
             if unchecked:
                 raise freezer.FreezeRefused("not_checked", " ".join(filter(None, (
-                    _restored_line(folder), f"Not checked, so left as it is: {'; '.join(unchecked)}. The snapshot in "
-                    f"{folder} is kept and the run is not abandoned: correct the cause, then `sudo spoolwarden "
-                    "datastore migrate --abandon` again. If the cause cannot be corrected, move the named file away: "
-                    "--abandon then puts the snapshot's copy in its place."))))
+                    _restored_line(folder), f"Not checked, so left as it is: {'; '.join(unchecked)}.",
+                    _way_on(folder, frozen)))))
             if restored := _restored_line(folder):
                 told.append(restored)
             if hasattr(os, "sync"):

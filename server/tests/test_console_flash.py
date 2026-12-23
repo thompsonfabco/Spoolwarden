@@ -310,7 +310,7 @@ def _no_ask(prompt=""):
 
 
 def _run(cmd, **kw):
-    return subprocess.CompletedProcess(cmd, 3, b"", b"")
+    return subprocess.CompletedProcess(cmd, 3 if cmd[1:2] == ["is-active"] else 0, b"", b"")
 
 
 def test_pending_takes_the_answers_once_asks_nothing_and_prints_no_secret(usb, capsys):
