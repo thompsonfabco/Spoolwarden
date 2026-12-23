@@ -108,7 +108,6 @@ class Run:
         self.old_hub = False                # the Hub keeps no install record per slicer (an older release)
         self._tree_cache: dict[Path, str] = {}
         self._orca_system_fp: str | None = None
-        self.unread: str | None = None  # why Bambu Studio's folders could not be read this run
 
     def _tree_hash(self, path: Path) -> str:
         cached = self._tree_cache.get(path)
@@ -278,7 +277,8 @@ class Run:
         names are kept as they are, so a folder of one that cannot be read does not touch the other."""
         if app == BAMBU:
             keys = ("live", "system")  # upload kinds of this slicer
-            trees = [(self.f.user_filament, ""), (self.f.system_filament, "")]  # (folder, prefix inside the zip)
+            trees = ([(self.f.user_filament, ""), (self.f.system_filament, "")]  # (folder, prefix inside the zip)
+                     if self.f is not None else [])
         else:
             keys = ("orca_live", "orca_system")
             trees = ([(self.o.user_filament, ""), (self.o.system_bbl, "BBL/filament/")]
@@ -296,6 +296,7 @@ class Run:
             self.save()
 
     def upload_live(self) -> None:
+        unread = None  # Bambu Studio's failure, raised once Orca Slicer is done
         if self.f is not None:
             try:
                 self._note_left_out(BAMBU)
@@ -305,6 +306,7 @@ class Run:
                 if not self.orca_on:  # no other slicer to go on with: the CLI names the file
                     raise
                 self.log(f"{BAMBU} live presets not uploaded: {store.plain_text(e)}")
+                unread = e
             else:
                 self._send("live", data, here)
         if not self.orca_on:
@@ -318,8 +320,10 @@ class Run:
             except (zips.TooLarge, OSError) as e:
                 self._failed("orca_live", h, str(e))
                 self.log(f"Orca Slicer live presets not uploaded: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
-                return
-            self._send("orca_live", data, h)
+            else:
+                self._send("orca_live", data, h)
+        if unread is not None:
+            raise unread  # the failure path of the command line, as without Orca Slicer
 
     def _orca_off(self, note: str, unsupported: bool = False) -> None:
         self.orca_on = False
@@ -355,10 +359,12 @@ class Run:
     def uploads(self, server: dict) -> str | None:
         """Pack and upload changed live/system preset trees for Bambu Studio and Orca Slicer."""
         self.orca_on = self._orca_wanted(server)
-        self.unread = None
+        unread = None  # Bambu Studio's failure, raised once Orca Slicer is done
         here = system = None
         live_zip = sys_zip = None
-        if self.f is not None:
+        if self.f is None:
+            self._note_left_out(BAMBU)  # drops the names of a slicer that is gone
+        else:
             try:
                 self._note_left_out(BAMBU)
                 here = self._tree_hash(self.f.user_filament)
@@ -369,8 +375,8 @@ class Run:
             except OSError as e:
                 if not self.orca_on:  # no other slicer to go on with: the CLI names the file
                     raise
-                self.unread = f"{BAMBU} not synced this run: {store.plain_text(e)}"
-                self.log(self.unread)
+                self.log(f"{BAMBU} not synced this run: {store.plain_text(e)}")
+                unread = e
                 live_zip = sys_zip = None
 
         orca: list[tuple[str, bytes, str]] = []
@@ -426,6 +432,8 @@ class Run:
                 self._send(kind, data, h)
                 if kind == "orca_live" and self._backed_off("orca_live", h):
                     self.orca_on = False
+        if unread is not None:
+            raise unread  # nothing is compared or installed with a folder that could not be read
         return here
 
     def orca_accepted(self) -> set[str] | None:
@@ -788,8 +796,6 @@ class Run:
             server = self.server = self.c.state()
 
         here = self.uploads(server)
-        if self.unread:  # nothing is compared or installed with a folder that could not be read
-            return self.finish("refused", self.unread)
         if self.fresh_sent:
             server = self.server = self.c.state()
 
