@@ -12,13 +12,14 @@ from pathlib import Path
 
 from spoolwarden import apply, inventory_access, inventory_api_clients
 from spoolwarden.enterprise.store import conninfo, pool
+from spoolwarden.hostlayout import HUB_GROUP
 from spoolwarden.inventory_backends import NATIVE_UNIT
 
 UID = GID = 999       # the inventory service's account in the namespace
-KIT = 998             # the kit's group there
-PASSWD = ("root:x:0:0::/root:/bin/sh\nfilament-kit:x:998:998::/nonexistent:/usr/sbin/nologin\n"
+KIT = 998             # the Hub's group there
+PASSWD = (f"root:x:0:0::/root:/bin/sh\n{HUB_GROUP}:x:998:998::/nonexistent:/usr/sbin/nologin\n"
           "spoolwarden-inventory:x:999:999::/nonexistent:/usr/sbin/nologin\n")    # the namespace's accounts
-GROUPS = "root:x:0:\nfilament-kit:x:998:\nspoolwarden-inventory:x:999:\n"          # and their groups
+GROUPS = f"root:x:0:\n{HUB_GROUP}:x:998:\nspoolwarden-inventory:x:999:\n"          # and their groups
 MARKER = '<?xml version="1.0"?><restore-pending restore_id="r1" step="loaded"/>'    # a restore's own marker
 # The settings folder as install and apply leave it: name -> (mode, group).
 FILES = {"config.xml": (0o640, KIT), "config.json": (0o640, KIT), "key.pem": (0o640, KIT), "cert.pem": (0o644, KIT),
@@ -73,7 +74,7 @@ def as_inventory(probe):
 
 def make_settings(etc: Path) -> None:
     """The settings folder made anew, as a first install or a restore's swap leaves it: no ACL entries."""
-    subprocess.run(["install", "-d", "-m", "2750", "-o", "root", "-g", "filament-kit", str(etc)], check=True)
+    subprocess.run(["install", "-d", "-m", "2750", "-o", "root", "-g", HUB_GROUP, str(etc)], check=True)
     for name, (mode, group) in FOLDERS.items():
         (etc / name).mkdir(exist_ok=True)
         os.chown(etc / name, 0, group)
@@ -135,7 +136,7 @@ def marker_state(etc: Path):
     conninfo.read_restore_pending_file(marker)     # loads what it imports before a child drops its rights
 
     def probe():
-        os.environ["FK_ETC"] = str(etc)
+        os.environ["SPOOLWARDEN_ETC"] = str(etc)
         found = conninfo.read_restore_pending_file(marker)
         try:
             pool.check_restore_pending_file(marker)
@@ -167,7 +168,7 @@ def markers(etc: Path) -> dict:
 
 def access(base: Path) -> dict:
     etc = base / "etc"
-    os.environ["FK_ETC"] = str(etc)
+    os.environ["SPOOLWARDEN_ETC"] = str(etc)
     make_settings(etc)
     reachable(etc)
     out = {"before": reach(etc), "markers_before": marker_state(etc), "modes_before": modes(etc)}
@@ -175,7 +176,7 @@ def access(base: Path) -> dict:
     out.update(installed=reach(etc), entries=entries(etc), markers=markers(etc), modes=modes(etc))
     run("enable")                                   # the same apply again
     out["twice"] = entries(etc)
-    subprocess.run(["install", "-d", "-m", "2750", "-o", "root", "-g", "filament-kit", str(etc)], check=True)
+    subprocess.run(["install", "-d", "-m", "2750", "-o", "root", "-g", HUB_GROUP, str(etc)], check=True)
     out["after_install_d"] = entries(etc)           # an update: install.sh sets the folder's rights, then applies
     run("enable")
     out["updated"] = entries(etc)
@@ -212,7 +213,7 @@ def no_acl(base: Path) -> dict:
     subprocess.run(["mount", "-t", "ramfs", "ramfs", str(held)], check=True)
     held.chmod(0o755)
     etc = held / "etc"
-    os.environ["FK_ETC"] = str(etc)
+    os.environ["SPOOLWARDEN_ETC"] = str(etc)
     make_settings(etc)
     reachable(etc)
     run("enable")
