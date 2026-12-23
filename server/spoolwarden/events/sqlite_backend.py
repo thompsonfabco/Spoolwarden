@@ -933,15 +933,40 @@ class EventStore:
         if not removed:
             return
         prior = self._read_note(d, PRUNE_FILE)
-        before = [e for e in (prior if prior is not None else ())
-                  if e.get("id", "").isdigit() and int(e.get("id")) < first]
+        entries = [e for e in (prior if prior is not None else ()) if e.get("id", "").isdigit()]
+        before = [e for e in entries if e.tag == "removal" and int(e.get("id")) < first]
         el = ET.Element("pruned", {"version": VERSION})
         if before:
             ET.SubElement(el, "removal", max(before, key=lambda e: int(e.get("id"))).attrib)
         for entry in removed:
             ET.SubElement(el, "removal", entry)
+        newest_removed = max(int(entry["id"]) for entry in removed)     # a database head below it links nothing now
+        for head in entries:
+            if head.tag == "database" and int(head.get("id")) >= newest_removed:
+                ET.SubElement(el, "database", head.attrib)
         self._atomic(self.root / PRUNE_FILE, _dump(el) + b"\n", d)
         d.sync()
+
+    def note_database_head(self, head_id: int, head_hash: str) -> None:
+        """Add the database's newest chained event (id, hash) to `pruned.xml`, before the switch off lets a file event
+        follow it: a database made anew does not know that hash, and the files must still say where it came from. A
+        note that is there and cannot be read is left as it is."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root("M11") as d:
+                with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                    el = self._read_note(d, PRUNE_FILE)
+                    if el is None:
+                        if d.has(PRUNE_FILE):
+                            log.warning("%s cannot be read; the database's head is not added to it", PRUNE_FILE)
+                            return
+                        el = ET.Element("pruned", {"version": VERSION})
+                    for old in el.findall("database"):
+                        if old.get("id") == str(int(head_id)):
+                            el.remove(old)
+                    ET.SubElement(el, "database", {"id": str(int(head_id)), "hash": str(head_hash)})
+                    self._atomic(self.root / PRUNE_FILE, _dump(el) + b"\n", d)
+                    d.sync()
 
     def prune(self, keep_days: int = KEEP_DAYS, now: datetime | None = None) -> list[str]:
         """Delete whole month files that ended more than `keep_days` ago (30 to 3650; out of range is clamped),

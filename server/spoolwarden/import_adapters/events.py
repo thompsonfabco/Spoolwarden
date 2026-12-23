@@ -14,7 +14,7 @@ import math
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -183,6 +183,29 @@ class FileTrail:
     high_water: int                             # the high-water mark
     note: tuple[tuple[int, str, int], ...]      # the prune's note: (last chained id removed, its hash, keep_days)
     unchained: tuple[int, ...]                  # the kept events without a hash that are older than `first`
+    heads: frozenset[str] = frozenset()         # the database heads the switch off added to the note
+    had_database: bool = False                  # whether the database has written `db-high.xml` here
+
+    def unexplained_start(self) -> bool:
+        """For a database that holds no trail: the note has removals below the kept files, and neither one of them nor
+        a database head in it is what the first chained event follows. Not so on a Hub that switched off before the
+        switch off added the head: its note cannot say, so it counts as a note that does not speak."""
+        said = {e[1] for e in self.note if e[0] < self.first}
+        if not said or self.after in said or self.after in self.heads:
+            return False
+        return bool(self.heads) or not self.had_database
+
+
+def mark_covers(high: int, first: int, kept: Iterable[int]) -> bool:
+    """Whether the high-water mark `high` reaches the highest id below `first` that is really missing (`kept`: the ids
+    below it that are there without a chain hash). With ids below `first` and none missing, nothing was removed that
+    could account for what `first` follows."""
+    if first <= 1:
+        return True
+    there, missing = set(kept), first - 1
+    while missing in there:
+        missing -= 1
+    return 0 < missing <= high
 
 
 def _prune_note(folder: Path) -> tuple[tuple[int, str, int], ...]:
@@ -196,7 +219,22 @@ def _prune_note(folder: Path) -> tuple[tuple[int, str, int], ...]:
         if not HEX64.fullmatch(entry_hash):
             raise _Bad("a hash is not a hash")
         out.append((_digits(el.get("id", "")), entry_hash, _digits(el.get("keep-days", ""))))
+    _database_heads(folder)     # an entry of either kind that is no entry refuses the note
     return tuple(out)
+
+
+def _database_heads(folder: Path) -> frozenset[str]:
+    """The hashes of the database heads in `pruned.xml`; empty without the file. Raises as `_prune_note` does."""
+    data = core.read_bytes(folder / schema.PRUNE_FILE)
+    if data is None:
+        return frozenset()
+    out = set()
+    for el in _xml(data, "pruned").findall("database"):
+        _digits(el.get("id", ""))
+        if not HEX64.fullmatch(el.get("hash", "")):
+            raise _Bad("a hash is not a hash")
+        out.add(el.get("hash", ""))
+    return frozenset(out)
 
 
 def file_trail(folder: Path) -> FileTrail | None:
@@ -211,12 +249,13 @@ def file_trail(folder: Path) -> FileTrail | None:
     except (core.Unreadable, _Bad):
         high = 0
     try:
-        note = _prune_note(folder)
+        note, heads = _prune_note(folder), _database_heads(folder)
     except (core.Unreadable, _Bad):
         return None     # a note that is there and cannot be read accounts for nothing
     first = chained[0]
     return FileTrail(events[0]["id"], first["id"], first["prev_hash"], first["at"], high, note,
-                     tuple(ev["id"] for ev in events if ev["id"] < first["id"]))
+                     tuple(ev["id"] for ev in events if ev["id"] < first["id"]), heads,
+                     (folder / "db-high.xml").is_file())
 
 
 def _scan_folder(folder: Path) -> tuple[list[dict], list[tuple[str, str]], int]:
@@ -422,7 +461,9 @@ def _read_head(source: core.Source) -> Iterator[core.Row | core.Refused]:
     if not present:
         return
     below, anchor = 0, None
-    if chained and chained[0]["prev_hash"] != schema.ZERO_HASH and high >= chained[0]["id"] - 1:
+    covered = bool(chained) and mark_covers(high, chained[0]["id"],
+                                             (ev["id"] for ev in events if ev["id"] < chained[0]["id"]))
+    if chained and chained[0]["prev_hash"] != schema.ZERO_HASH and covered:
         below, anchor = chained[0]["id"] - 1, bytes.fromhex(chained[0]["prev_hash"])
         if not below:
             anchor = None

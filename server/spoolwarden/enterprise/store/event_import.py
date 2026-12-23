@@ -277,7 +277,8 @@ def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool
 
     The high-water mark covers every missing id, and where the prune's note has an entry older than the first kept
     chained event, that event follows exactly the hash of one. Without a database trail only the start is recorded
-    (partition `events-files`). Behind one (`events-hole`) also: every kept file event is newer than the database's
+    (partition `events-files`), and a database head in the note explains it too (`FileTrail.unexplained_start`).
+    Behind one (`events-hole`) also: every kept file event is newer than the database's
     newest id; the first chained one follows a hash the database does not hold; the database's trail, which holds the
     event before the gap, verifies. A Hub that pruned before the note existed has no such entry: then the month of the
     first kept chained event began more than `keep_days` (at least 30) ago, after the event before the gap. When that
@@ -287,12 +288,16 @@ def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool
     cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head")
     row = cur.fetchone()
     last_id, chain_id, chain_hash = (int(row[0]), int(row[1]), bytes(row[2]).hex()) if row else (0, 0, events.ZERO_HASH)
+    from ...import_adapters.events import mark_covers
+
     after = trail.after
-    if not _HEX64.match(after) or after == events.ZERO_HASH or trail.high_water < trail.first - 1:
+    if not _HEX64.match(after) or after == events.ZERO_HASH:
+        return None
+    if not mark_covers(trail.high_water, trail.first, trail.unchained):
         return None
     speaking = [e for e in trail.note if e[0] < trail.first]       # what the note says lies before the kept files
     noted = next((e for e in speaking if e[1] == after and e[0] > chain_id), None)
-    if speaking and noted is None:
+    if noted is None and (speaking if chain_id else trail.unexplained_start()):
         return None
     if not chain_id:
         if last_id or trail.first <= 1:
@@ -336,7 +341,10 @@ def stop_words(event_id: int, way: list) -> str:
         text = (f"The event trail stops verifying at event {event_id}: the events before it are missing, and they are "
                 "not yet old enough for the file store's retention to account for them.")
         if days >= REMOVED_MIN_DAYS:
-            text += f" Set events.keep_days to {days} or less, as it was before it was raised, or wait."
+            from ... import config
+
+            text += (f" In {config.paths().etc / 'config.xml'}, set keep-days of the events element to {days} or less, "
+                     "as it was before it was raised, or wait.")
         return text + f" It passes from {day:%Y-%m-%d} (UTC)."
     where = f"stops verifying at event {event_id}" if event_id else "does not verify"
     return (f"The event trail {where}: an event is missing with nothing that accounts for it, or the trail was "
@@ -394,7 +402,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             _verify_file_events(to_import, chain_starts)
             _refuse_owner_kinds(cur, to_import)
 
-            from ...import_adapters.events import file_trail
+            from ...import_adapters.events import file_trail, mark_covers
             from .conversion_validate import _database_trail, _verdict
 
             hole = None     # the record of a gap the file store's retention left behind the database's trail
@@ -439,8 +447,9 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             first_prev = str(chained_imported[0].get("prev_hash") or "") if chained_imported else ""
             files_pruned_below = 0
             if db_last_id == 0 and _HEX64.match(first_prev) and first_prev != events.ZERO_HASH:
-                said = [e for e in trail.note if e[0] < trail.first] if trail else []
-                if high_water < int(chained_imported[0]["id"]) - 1 or (said and first_prev not in {e[1] for e in said}):
+                first_id = int(chained_imported[0]["id"])
+                unchained = (int(e["id"]) for e in to_import if int(e["id"]) < first_id)
+                if not mark_covers(high_water, first_id, unchained) or (trail and trail.unexplained_start()):
                     log.warning("the imported file trail starts at event %s after a hash nothing in the file store "
                                 "accounts for; it is not recorded as a prune", chained_imported[0]["id"])
                 else:
@@ -618,6 +627,7 @@ def carry_to_files(*, conn: Any | None = None, events_dir: Path | None = None) -
                 high_id = max(file_last_id, db_last_id)
                 file_store.carry(high_id)
                 if db_chain_id > 0 and _HEX64.match(db_chain_hash_hex) and db_chain_hash_hex != events.ZERO_HASH:
+                    file_store.note_database_head(db_chain_id, db_chain_hash_hex)    # before a file event follows it
                     file_store._put_chain_head_raw(db_chain_id, db_chain_hash_hex)
                 return high_id
         except Exception as exc:  # noqa: BLE001 - fall back to unreachable carry path
@@ -627,5 +637,6 @@ def carry_to_files(*, conn: Any | None = None, events_dir: Path | None = None) -
     high_id = max(file_last_id, db_high_id) + UNREACHABLE_CARRY_MARGIN
     file_store.carry(high_id)
     if _HEX64.match(note_hash) and note_hash != events.ZERO_HASH:
+        file_store.note_database_head(note_chain_id or db_high_id, note_hash)
         file_store._put_chain_head_raw(note_chain_id or db_high_id, note_hash)
     return high_id
