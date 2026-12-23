@@ -5,12 +5,14 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from spoolwarden import config
 from spoolwarden import datastore_mode as dm
 from spoolwarden import pairing, station_client, station_requests
+from spoolwarden.profiles import statexml
 
 pytestmark = pytest.mark.datastore_record   # these tests write their own record
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub reads HOME in code; it has no record")  # mark
@@ -354,13 +356,20 @@ def test_redeem_code_with_devices_sealed_during_lock_wait(rec, monkeypatch):
 
 
 @posix_only
-def test_redeem_code_rolls_back_when_event_sink_refuses(rec, monkeypatch):
+@pytest.mark.parametrize("device_id", [None, "350135189090"], ids=["random-id", "number-like-id"])
+def test_redeem_code_rolls_back_when_event_sink_refuses(rec, monkeypatch, device_id):
     rec(dm.HOME)
     _ensure_cert(config.paths().etc)
-    p = pairing.issue("phone")
+    with monkeypatch.context() as mp:
+        if device_id:  # an id that reads as a number is stored as an element, not an attribute (F66)
+            fixed = SimpleNamespace(hex=device_id + "0" * 20)
+            mp.setattr(pairing, "uuid", SimpleNamespace(uuid4=lambda: fixed))
+        p = pairing.issue("phone")
     state = config.paths().state
     pending_before = (state / "pending.xml").read_bytes()
-    devices_before = (state / "devices.xml").read_bytes()
+    devices_tag = statexml.tag_of(state / "devices.json")
+    devices_before = statexml.loads_list((state / "devices.xml").read_bytes(), devices_tag)
+    assert device_id is None or devices_before[0]["id"] == device_id
     spent_existed = (state / "spent.xml").exists()
     spent_before = (state / "spent.xml").read_bytes() if spent_existed else None
 
@@ -383,7 +392,8 @@ def test_redeem_code_rolls_back_when_event_sink_refuses(rec, monkeypatch):
     else:
         assert pairing._read("spent.json") == []
     assert (state / "pending.xml").read_bytes() == pending_before
-    assert (state / "devices.xml").read_bytes() == devices_before
+    # Parsed, not bytes: taking the redeem back may write the same values in another element order.
+    assert statexml.loads_list((state / "devices.xml").read_bytes(), devices_tag) == devices_before
 
     tok = pairing.redeem_code(p.code)
     assert pairing.authorize(tok) is not None

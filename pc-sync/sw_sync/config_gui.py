@@ -422,6 +422,8 @@ class ConfigWindow:
 
     def refresh_status_banner(self, check_task: bool = False) -> None:
         """Refresh Hub pairing, account session, last sync outcome, and optional schedule status."""
+        from sw_sync import client
+
         try:
             cfg = store.load_config(self.controller.dirs)
         except ValueError:
@@ -430,7 +432,7 @@ class ConfigWindow:
         user_sess = store.load_user_session(self.controller.dirs)
         if tok and cfg.get("host"):
             port = cfg.get("port", "")
-            dev = cfg.get("device") or ""
+            dev = client.hub_text(cfg.get("device") or "")  # an older config or session may hold Hub texts as sent
             self.hub_var.set(f"Hub: Paired to {cfg['host']}:{port}" + (f" ({dev})" if dev else ""))
             self.pair_btn.configure(text="Unpair")
         else:
@@ -438,8 +440,8 @@ class ConfigWindow:
             self.pair_btn.configure(text="Pair...")
 
         if user_sess:
-            uname = user_sess.get("username") or "user"
-            urole = user_sess.get("role") or "user"
+            uname = client.hub_text(user_sess.get("username") or "user")
+            urole = client.hub_text(user_sess.get("role") or "user")
             self.auth_var.set(f"Account: Signed in as {uname} ({urole})")
             self.auth_btn.configure(text="Sign Out")
         else:
@@ -567,7 +569,10 @@ class ConfigWindow:
             return
         sess = store.load_user_session(self.controller.dirs)
         if sess:
-            if self.messagebox.askyesno("Sign Out", f"Sign out {sess.get('username') or 'current user'}?", parent=self.root):
+            from sw_sync import client
+
+            who = client.hub_text(sess.get("username") or "current user")
+            if self.messagebox.askyesno("Sign Out", f"Sign out {who}?", parent=self.root):
                 self.set_busy(True, "Signing out...")
                 threading.Thread(target=self._logout_bg, args=(sess,), daemon=True).start()
             return
