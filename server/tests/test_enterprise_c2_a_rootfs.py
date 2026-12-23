@@ -1968,6 +1968,8 @@ PG_MODULE_REASONS: dict[str, str] = {
                               "then renamed) and its copy in the backup folder (read bounded, unlinked)"),
     "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
                                                "by path only the root-only archive and its journal"),
+    "enterprise/store/purge_proof.py": "resolves the paths a purge removes and the proof's; reads the proof and the "
+                                       "mount table; writes a new audit copy beside the proof, outside them",
     "enterprise/store/reverse_export.py": "writes a new or empty folder that no other user can change (target), "
                                           "each file created exclusively; reads the settings folder and the export",
     "enterprise/store/reverse_export_files.py": "the files of that new export folder, each created exclusively",

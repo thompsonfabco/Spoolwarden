@@ -26,21 +26,26 @@ UDEV_RULE_FILES=(
     /etc/udev/rules.d/99-filament-kit-station.rules
 )
 
+usage() {
+    echo "usage: sudo ./uninstall.sh [--purge [--backup FILE] [--backup-password-file FILE] [--accept-older TIME]]" >&2
+    exit 2
+}
 PURGE=0
+PROOF=()                                                # the proof a purge is given, passed on to its check
 case "${1:-}" in
     "") ;;
     --purge) PURGE=1 ;;
-    *) echo "usage: sudo ./uninstall.sh [--purge]" >&2; exit 2 ;;
+    *) usage ;;
 esac
+[ $# -eq 0 ] || shift
+while [ $# -gt 0 ]; do
+    case "$PURGE:$1" in
+        1:--backup|1:--backup-password-file|1:--accept-older) [ $# -ge 2 ] || usage; PROOF+=("$1=$2"); shift 2 ;;
+        *) usage ;;
+    esac
+done
 
 [ "$(id -u)" -eq 0 ] || { echo "error: run as root: sudo ./uninstall.sh" >&2; exit 1; }
-
-if [ "$PURGE" -eq 1 ]; then
-    echo "--purge deletes ALL spool data, settings, paired phones and backups."
-    answer=""
-    read -r -p "Type 'purge' to confirm: " answer || true
-    [ "$answer" = purge ] || { echo "Cancelled; nothing removed."; exit 1; }
-fi
 
 # BEGIN foreign-spoolman check
 # A Spoolman the kit did not install is someone's, wherever its program is: its program, unit, data and user all stay. The
@@ -50,6 +55,85 @@ if [ ! -f "$SPOOLMAN_OPT/.fk-installed" ] && { [ -d "$SPOOLMAN_OPT" ] || [ -f "$
     KIT_SPOOLMAN=0
 fi
 # END foreign-spoolman check
+
+# BEGIN purge proof
+# A purge of a Hub on PostgreSQL, or of one whose mode record cannot be read, deletes what nothing else holds. Before
+# anything is stopped or removed the installed program asks for a proven backup or export report (purge_proof.py).
+MODE_RECORD="${AUTHORITY_DIR:-/etc/spoolwarden-authority}/datastore-mode.xml"
+EXPORT_TRUST_DIR=${EXPORT_TRUST_DIR:-/etc/spoolwarden-export-trust}  # the export's public key; no purge removes it
+PURGE_NOTE="$EXPORT_TRUST_DIR/purge-started"    # a purge passed the check: run again without the program, it finishes
+PROVER=spoolwarden.enterprise.store.purge_proof             # the installed program's check
+HAS_PROVER=0
+if [ -x "$FK_VENV/bin/python" ] && "$FK_VENV/bin/python" -I -c "import $PROVER" >/dev/null 2>&1; then HAS_PROVER=1; fi
+[ "$PURGE" -eq 1 ] || [ "$HAS_PROVER" -eq 0 ] || rm -f "$PURGE_NOTE"    # in use again: an old purge says nothing now
+SETTINGS_DIR=${SPOOLWARDEN_ETC:-/etc/filament-kit}         # where Enterprise keeps its database settings
+# Every folder a purge removes, under any name; the test compares this with the rm lines below.
+PURGE_TREES=(/etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web
+    /var/lib/filament-kit-station /var/backups/filament-kit "${MODE_RECORD%/*}" /opt/filament-kit
+    /var/lib/spoolwarden-vision /var/lib/filament-kit-vision /opt/spoolwarden-vision /opt/filament-kit-vision
+    /var/lib/spoolwarden-inventory /var/lib/spoolwarden-conversion /var/lib/spoolwarden-authority-archive
+    "$RUN_DB_DIR" "$SYSTEMD_DIR"/filament-kit*.service.d "$SYSTEMD_DIR"/spoolwarden-datastore-check.service.d
+    "$SYSTEMD_DIR"/postgresql@*-spoolwarden.service.d)
+if [ "$KIT_SPOOLMAN" -eq 1 ]; then
+    PURGE_TREES+=(/opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d" /var/lib/spoolman)
+fi
+PURGE_DATA=()                                           # the data folders of Spoolwarden's PostgreSQL clusters
+for d in "$PG_ETC"/*/spoolwarden; do
+    [ -d "$d" ] || continue
+    ver=$(basename "$(dirname "$d")")
+    case "$ver" in *[!0-9]*|"") continue ;; esac
+    PURGE_TREES+=("$d")
+    found=$(pg_conftool -s "$ver" spoolwarden show data_directory 2>/dev/null </dev/null) || found=""
+    noted=""                                            # where an earlier purge saw the data
+    [ -L "$d/.fk-installed" ] || noted=$(sed -n 's/^data_folder=//p' "$d/.fk-installed" 2>/dev/null | head -n 1) || noted=""
+    for folder in "$PG_VAR/$ver/spoolwarden" "$found" "$noted"; do
+        case "$folder" in /?*) PURGE_DATA+=("$folder") ;; esac
+    done
+done
+# Without a mode record and without Enterprise there is nothing only this Hub holds.
+NEEDS_PROOF=0
+if [ -e "$MODE_RECORD" ] || [ -L "$MODE_RECORD" ] || [ "${#PURGE_DATA[@]}" -gt 0 ] \
+        || [ -e "$SETTINGS_DIR/enterprise/database.xml" ]; then
+    NEEDS_PROOF=1
+fi
+if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
+    if [ "$HAS_PROVER" -eq 1 ]; then
+        proof_args=(--record "$MODE_RECORD" --trust "$EXPORT_TRUST_DIR")
+        for d in "${PURGE_TREES[@]}"; do proof_args+=(--tree "$d"); done
+        for d in "${PURGE_DATA[@]}"; do proof_args+=(--data "$d"); done
+        "$FK_VENV/bin/python" -I -m "$PROVER" "${proof_args[@]}" "${PROOF[@]}" || exit 1
+    elif [ -f "$PURGE_NOTE" ]; then
+        echo "An earlier purge passed its check and did not finish; going on with it."
+    else
+        {
+            echo "Nothing was stopped or removed. This Hub's database record or PostgreSQL database is still here, and"
+            echo "the program that checks a backup before a purge is not. Install Spoolwarden again (sudo ./install.sh"
+            echo "from the release file; it binds to the kept record), then export or back up and run the purge with"
+            echo "--backup. Or, only if nothing there is needed, remove these by hand and purge again:"
+            for d in "$PG_ETC"/*/spoolwarden; do
+                [ ! -d "$d" ] || echo "  sudo systemctl stop postgresql@$(basename "$(dirname "$d")")-spoolwarden"
+            done
+            for d in "${MODE_RECORD%/*}" "$SETTINGS_DIR" /var/lib/filament-kit \
+                    "$PG_ETC"/*/spoolwarden $(printf '%s\n' "${PURGE_DATA[@]}" | sort -u); do
+                [ ! -e "$d" ] || echo "  sudo rm -rf $d"
+            done
+        } >&2
+        exit 1
+    fi
+fi
+# END purge proof
+
+if [ "$PURGE" -eq 1 ]; then
+    echo "--purge deletes ALL spool data, settings, paired phones and backups."
+    [ "$NEEDS_PROOF" -eq 0 ] || echo "$EXPORT_TRUST_DIR, the key that checks an export, stays."
+    answer=""
+    read -r -p "Type 'purge' to confirm: " answer || true
+    [ "$answer" = purge ] || { echo "Cancelled; nothing removed."; exit 1; }
+    if [ "$NEEDS_PROOF" -eq 1 ]; then
+        install -d -m 0755 "$EXPORT_TRUST_DIR"
+        : > "$PURGE_NOTE"
+    fi
+fi
 
 # Every unit of every module, from the installed program; the list below if it is already gone.
 UNITS=""
@@ -748,6 +832,10 @@ if [ "$PURGE" -eq 1 ]; then
     if [ -z "$HAD_SETTINGS$GONE_PG$LEFT_PG" ]; then      # an earlier purge removed the record of a database it did not find
         UNSEEN="$UNSEEN No settings or database of it were found here: data that an earlier purge did not find may still be there."
     fi
+    if [ -z "$LEFT_PG" ]; then                          # nothing is left that a later purge would have to check
+        rm -f "${PURGE_NOTE:-}"
+        rmdir "${EXPORT_TRUST_DIR:-/nonexistent}" 2>/dev/null || true
+    fi
     ALL_DATA=", including all data"                     # only where this purge or an earlier one saw the data go
     [ -z "$UNSEEN" ] || ALL_DATA=""
     if [ -n "$LEFT_PG" ]; then
@@ -774,6 +862,10 @@ else
         echo "Kept the files a database conversion replaced: /var/lib/spoolwarden-authority-archive"
     fi
     echo "Run again with --purge to delete them too."
+    if [ -e "${MODE_RECORD:-}" ]; then
+        echo "To install again, run sudo ./install.sh from the release file: it binds to the kept database record"
+        echo "($MODE_RECORD) and uses the same data. A later --purge needs that install, to check a backup."
+    fi
 fi
 if [ -n "$REMOTE_DBA_DROP" ]; then
     printf '\nRemote Enterprise PostgreSQL database was not modified. Ask your DBA to run:\n\n%s\n' "$REMOTE_DBA_DROP"

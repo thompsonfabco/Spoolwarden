@@ -1,0 +1,403 @@
+"""T07-3, second piece: `uninstall.sh --purge` on a Hub on PostgreSQL, or with a mode record that cannot be read, asks
+for a proven backup or export report outside everything it removes (`enterprise.store.purge_proof`), before it stops or
+removes anything. The script's part is run up to its question, on stand-in folders: no removal line is in that part."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from spoolwarden import config, datastore_mode as dm, hostlayout
+from spoolwarden.enterprise.store import audit_spool, purge_proof as pp
+from spoolwarden.enterprise.store import reverse_export as rx
+from moved_store_fixtures import moved_pg  # noqa: F401 - the Hub in ENTERPRISE_PG
+from test_w01_t07_3 import NAMESPACE, _empty_live, _export, connection  # noqa: F401 - the export's fixtures
+
+SCRIPT = Path(__file__).resolve().parents[2] / "install" / "uninstall.sh"       # the script under test
+PASSWORD = "a made-up password"             # the made-up password of the backup of the root test
+posix = pytest.mark.skipif(os.name != "posix", reason="a shell script and Linux paths")     # the Hub is Linux
+
+
+# ---------------------------------------------------------------- the script, up to its question
+
+def _head() -> str:
+    """uninstall.sh up to its first stop or removal: arguments, the proof and the question."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    head = text[:text.index("# Every unit of every module")]
+    assert not [ln for ln in head.splitlines() if ln.strip().startswith(("rm -r", "systemctl", "userdel", "pg_drop"))]
+    return head
+
+
+@pytest.fixture
+def hub(tmp_path):
+    """Stand-in folders for everything the script's first part reads, and a stand-in for the installed program."""
+    for name in ("authority", "trust", "etc", "pgetc", "pgvar", "systemd", "bin", "opt"):
+        (tmp_path / name).mkdir()
+    conftool = tmp_path / "bin" / "pg_conftool"
+    conftool.write_text(f"#!/bin/sh\necho {tmp_path}/pgdata\n", encoding="utf-8")
+    conftool.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}/bin{os.pathsep}{os.environ['PATH']}",
+           "AUTHORITY_DIR": str(tmp_path / "authority"), "EXPORT_TRUST_DIR": str(tmp_path / "trust"),
+           "SPOOLWARDEN_ETC": str(tmp_path / "etc"), "PG_ETC": str(tmp_path / "pgetc"),
+           "PG_VAR": str(tmp_path / "pgvar"), "SYSTEMD_DIR": str(tmp_path / "systemd"),
+           "SPOOLMAN_OPT": str(tmp_path / "spoolman"), "STUB_LOG": str(tmp_path / "asked")}
+
+    def program(answer: int = 0) -> None:
+        """The installed program, whose check answers `answer` and records what it is given."""
+        python = tmp_path / "opt" / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text(f'#!/bin/sh\n[ "$2" != -c ] || exit 0\nprintf "%s\\n" "$@" > "$STUB_LOG"\nexit {answer}\n',
+                          encoding="utf-8")
+        python.chmod(0o755)
+
+    def run(*args: str, typed: str = "purge\n", tail: str = "echo REACHED\n"):
+        head = _head()
+        for old, new in ((f"={hostlayout.OPT_DIR}\n", f"={tmp_path}/opt\n"),       # where the program is
+                         ('[ "$(id -u)" -eq 0 ] ||', "true ||")):
+            assert old in head
+            head = head.replace(old, new)
+        return subprocess.run(["bash", "-c", head + tail, "uninstall.sh", *args], env=env, input=typed,
+                              capture_output=True, text=True, timeout=60)
+
+    def cluster() -> None:
+        (tmp_path / "pgetc" / "16" / "spoolwarden").mkdir(parents=True)
+
+    def record() -> None:
+        (tmp_path / "authority" / dm.RECORD_NAME).write_text("x", encoding="utf-8")
+
+    return SimpleNamespace(path=tmp_path, env=env, run=run, program=program, cluster=cluster, record=record,
+                           asked=tmp_path / "asked", note=tmp_path / "trust" / "purge-started")
+
+
+@posix
+@pytest.mark.parametrize("program", [False, True])
+def test_without_a_record_and_without_enterprise_a_purge_goes_on_as_before(hub, program):
+    if program:
+        hub.program(answer=1)
+    done = hub.run("--purge")
+    assert done.returncode == 0 and "REACHED" in done.stdout, done.stderr
+    assert not hub.asked.exists() and not hub.note.exists()
+
+
+@posix
+@pytest.mark.parametrize("left", ["record", "cluster", "database.xml"])
+def test_what_is_left_without_a_program_to_check_with_refuses(hub, left):
+    if left == "database.xml":
+        (hub.path / "etc" / "enterprise").mkdir()
+        (hub.path / "etc" / "enterprise" / "database.xml").write_text("<x/>", encoding="utf-8")
+    else:
+        getattr(hub, left)()
+    done = hub.run("--purge")
+    assert done.returncode == 1 and "REACHED" not in done.stdout
+    assert "Nothing was stopped or removed." in done.stderr and "Install Spoolwarden again" in done.stderr
+    assert f"sudo rm -rf {hub.path}/authority" in done.stderr
+    for said in ("sudo systemctl stop postgresql@16-spoolwarden", f"sudo rm -rf {hub.path}/pgetc/16/spoolwarden"):
+        assert (said in done.stderr) == (left == "cluster"), done.stderr
+
+
+@posix
+def test_the_installed_check_is_given_every_path_and_its_refusal_ends_the_script(hub):
+    hub.record()
+    hub.cluster()
+    (hub.path / "pgetc" / "16" / "spoolwarden" / ".fk-installed").write_text("data_folder=/seen/before\n",
+                                                                             encoding="utf-8")
+    hub.program(answer=1)
+    done = hub.run("--purge", "--backup", "/a b/export-report.json", "--accept-older", "2026-01-02T03:04:05Z")
+    assert done.returncode == 1 and "REACHED" not in done.stdout and "Type 'purge'" not in done.stderr
+    assert not hub.note.exists()
+    asked = hub.asked.read_text(encoding="utf-8").splitlines()
+    assert asked[:3] == ["-I", "-m", "spoolwarden.enterprise.store.purge_proof"]
+    pairs = list(zip(asked, asked[1:]))
+    assert ("--record", f"{hub.path}/authority/{dm.RECORD_NAME}") in pairs
+    assert ("--trust", f"{hub.path}/trust") in pairs
+    for tree in (f"{hub.path}/authority", hostlayout.ETC_DIR, hostlayout.OPT_DIR, hostlayout.BACKUPS_DIR,
+                 "/var/lib/spoolwarden-authority-archive", f"{hub.path}/pgetc/16/spoolwarden"):
+        assert ("--tree", str(tree)) in pairs
+    for data in (f"{hub.path}/pgdata", f"{hub.path}/pgvar/16/spoolwarden", "/seen/before"):
+        assert ("--data", data) in pairs
+    assert asked[-2:] == ["--backup=/a b/export-report.json", "--accept-older=2026-01-02T03:04:05Z"]
+
+
+@posix
+def test_the_question_comes_after_the_check_and_only_a_yes_is_noted(hub):
+    hub.record()
+    hub.program()
+    done = hub.run("--purge", typed="no\n")
+    assert hub.asked.exists() and done.returncode == 1 and "Cancelled" in done.stdout and not hub.note.exists()
+    done = hub.run("--purge")
+    assert done.returncode == 0 and "REACHED" in done.stdout and hub.note.is_file()
+
+
+@posix
+def test_a_purge_that_did_not_finish_runs_again_without_the_program(hub):
+    hub.cluster()
+    hub.note.touch()
+    done = hub.run("--purge")
+    assert done.returncode == 0 and "did not finish" in done.stdout and "REACHED" in done.stdout
+
+
+@posix
+def test_the_note_is_gone_once_the_program_is_used_again_and_a_plain_uninstall_asks_nothing(hub):
+    hub.record()
+    hub.program(answer=1)
+    hub.note.touch()
+    done = hub.run()
+    assert done.returncode == 0 and "REACHED" in done.stdout and not hub.asked.exists() and not hub.note.exists()
+
+
+@posix
+def test_a_finished_purge_drops_its_note_and_keeps_the_key(hub):
+    text = SCRIPT.read_text(encoding="utf-8")
+    start = text.index('    if [ -z "$LEFT_PG" ]; then                          # nothing is left')
+    block = text[start:text.index("    ALL_DATA=", start)]
+    key = hub.path / "trust" / "export.pub"
+    for left, kept in (("16/spoolwarden", True), ("", False)):
+        hub.note.touch()
+        key.touch()
+        env = {**hub.env, "LEFT_PG": left, "PURGE_NOTE": str(hub.note)}
+        subprocess.run(["bash", "-euc", block], env=env, check=True, timeout=30)
+        assert hub.note.exists() is kept and key.exists()
+
+
+@posix
+def test_a_plain_uninstall_says_how_to_install_again(hub):
+    lines = SCRIPT.read_text(encoding="utf-8").splitlines()
+    start = next(n for n, ln in enumerate(lines) if "Run again with --purge to delete them too." in ln)
+    block = "\n".join(lines[start + 1:lines.index("    fi", start) + 1])
+    record = hub.path / "authority" / dm.RECORD_NAME
+    env = {**hub.env, "MODE_RECORD": str(record)}
+    assert subprocess.run(["bash", "-euc", block], env=env, capture_output=True, text=True).stdout == ""
+    hub.record()
+    out = subprocess.run(["bash", "-euc", block], env=env, capture_output=True, text=True).stdout
+    assert "sudo ./install.sh" in out and f"binds to the kept database record\n({record})" in out
+
+
+@posix
+@pytest.mark.parametrize("args", [("--backup", "f"), ("--purge", "--backup"), ("--purge", "--password", "x")])
+def test_other_arguments_are_refused(hub, args):
+    done = hub.run(*args)
+    assert done.returncode == 2 and "usage:" in done.stderr and "REACHED" not in done.stdout
+
+
+@posix
+def test_the_checked_list_holds_every_folder_the_script_removes(hub):
+    kit = Path(hostlayout.ETC_DIR).name                     # the name the units still carry
+    for name in (f"{kit}-station", f"{kit}-moonraker-inventory", kit, "spoolwarden-datastore-check",
+                 "postgresql@16-spoolwarden", "spoolman"):
+        (hub.path / "systemd" / f"{name}.service.d").mkdir()
+    after = SCRIPT.read_text(encoding="utf-8").split("# END purge proof", 1)[1].splitlines()
+    removed = []
+    for line in (ln.strip() for ln in after):
+        if line.startswith("rm -rf ") and line not in ('rm -rf "$d"', 'rm -rf "$REMOTE_KEPT"'):
+            removed.append(line[len("rm -rf "):].split("  #")[0])
+        elif line.startswith("for d in ") and ".service.d" in line:
+            removed.append(line[len("for d in "):].removesuffix("; do"))
+    assert len(removed) >= 10
+    tail = 'printf "%s\\n" "${PURGE_TREES[@]}"\necho ==\n' + "".join(f'printf "%s\\n" {w}\n' for w in removed)
+    done = hub.run(typed="", tail=tail)
+    listed, words = (part.split() for part in done.stdout.split("==\n"))
+    assert words and not set(words) - set(listed), sorted(set(words) - set(listed))
+
+
+# ---------------------------------------------------------------- the check: modes and places
+
+def _main(record: Path, trust: Path, *more: str) -> int:
+    return pp.main(["--record", str(record), "--trust", str(trust), *more])
+
+
+@posix
+@pytest.mark.parametrize("mode", dm.MODES)
+def test_only_a_hub_on_files_goes_on_without_a_proof(monkeypatch, tmp_path, capsys, mode):
+    state = dm.ModeState(mode, record=SimpleNamespace(cutover_id="c"))
+    monkeypatch.setattr(dm, "read_mode", lambda path: state)
+    files = mode in (dm.HOME, dm.LEGACY_SPLIT)
+    assert _main(tmp_path / "r", tmp_path) == (0 if files else 1)
+    assert (f"the database mode of this Hub is {mode}" in capsys.readouterr().err) is not files
+
+
+@posix
+def test_a_record_that_cannot_be_read_refuses(tmp_path, capsys):
+    assert _main(tmp_path / "none.xml", tmp_path) == 1
+    (tmp_path / "bad.xml").write_text("not a record", encoding="utf-8")
+    assert _main(tmp_path / "bad.xml", tmp_path) == 1
+    err = capsys.readouterr().err
+    assert err.count("unreadable or missing") == 2 and "datastore export-legacy" in err
+
+
+@posix
+def test_a_purged_folder_is_known_by_every_name(tmp_path):
+    for name in ("gone/sub", "kept", "view"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "gone")
+    purged = pp.Purged([str(tmp_path / "gone")], mounts=[(Path("/"), "8:1", Path("/"))])
+    for path in ("gone", "gone/sub/file", "link/file", "kept/../gone/file"):
+        assert purged.holds(tmp_path / path), path
+    assert not purged.holds(tmp_path / "kept" / "file") and not purged.holds(tmp_path / "gone-not")
+    # `view` shows gone/sub by a bind mount, and another disk is mounted inside the purged folder, seen at `other` too
+    mounts = [(Path("/"), "8:1", Path("/")), (tmp_path / "view", "8:1", tmp_path / "gone" / "sub"),
+              (tmp_path / "gone" / "disk", "8:2", Path("/")), (tmp_path / "other", "8:2", Path("/"))]
+    purged = pp.Purged([str(tmp_path / "gone")], mounts=mounts)
+    assert purged.holds(tmp_path / "view" / "file") and purged.holds(tmp_path / "other" / "file")
+    assert not purged.holds(tmp_path / "kept" / "file")
+
+
+@posix
+def test_where_a_data_folder_s_links_lead_counts_too(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "wal").mkdir()
+    (tmp_path / "data" / "pg_wal").symlink_to(tmp_path / "wal")
+    assert pp._data_links([str(tmp_path / "data")]) == [str(tmp_path / "wal")]
+
+
+def test_the_mount_table_is_read(tmp_path):
+    table = tmp_path / "mountinfo"
+    table.write_text("25 1 8:1 /a\\040b /mnt/c\\040d rw shared:1 - ext4 /dev/sda1 rw\n", encoding="utf-8")
+    assert pp._mounts(table) == [(Path("/mnt/c d"), "8:1", Path("/a b"))]
+
+
+def test_a_database_that_does_not_answer_is_none(monkeypatch):
+    from spoolwarden.enterprise.store import admin_ops
+
+    def down(**_):
+        raise OSError("down")
+
+    monkeypatch.setattr(admin_ops, "open_owner_connection", down)
+    assert pp._connect() is None
+
+
+# ---------------------------------------------------------------- the check: an export's report
+
+@pytest.fixture
+def exported(moved_pg, connection, pg_cluster, pg_db, tmp_path, monkeypatch):
+    """An export of a converted Hub, outside what is purged, and how to run the check on it."""
+    import psycopg
+
+    keys = tmp_path / "keys"
+    out = tmp_path / "kept" / "out"
+    out.parent.mkdir(mode=0o700)
+    keys.mkdir()
+    report = _export(connection, _empty_live(tmp_path), out, private=keys / "export.key",
+                     public=keys / "trust" / "export.pub")
+    database = {"up": True}
+    monkeypatch.setattr(pp, "_connect", lambda: psycopg.connect(
+        pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), autocommit=True) if database["up"] else None)
+
+    def run(*more: str, proof: Path = out / rx.REPORT) -> int:
+        return _main(dm.record_path(), keys / "trust", "--backup", str(proof), *more)
+
+    return SimpleNamespace(run=run, out=out, report=report, database=database, path=tmp_path)
+
+
+def _event(kind: str) -> None:
+    from spoolwarden import events
+
+    events.store().write(kind, "hub", "hub")
+
+
+@posix
+def test_a_report_of_this_installation_is_proof_and_the_audit_records_go_beside_it(exported, capsys):
+    spool = audit_spool.spool_dir("root")
+    spool.mkdir(parents=True, exist_ok=True)
+    (spool / "waiting.jsonl").write_bytes(b"not yet in the database\n")
+    _event("backup.finished")        # the backup's own note: no data
+    assert exported.run() == 0, capsys.readouterr().err
+    said = capsys.readouterr().out
+    assert "0 days and 0 hours ago" in said and "Proven:" in said
+    (copy,) = exported.path.glob("kept/spoolwarden-audit-copy-*")
+    assert (copy / "root" / "waiting.jsonl").read_bytes() == b"not yet in the database\n"
+    rows = [json.loads(x) for x in (copy / "audit-events.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and "backup.finished" in {r["kind"] for r in rows}
+    assert os.stat(copy).st_mode & 0o777 == 0o700
+
+
+@posix
+def test_newer_events_and_a_silent_database_need_the_time_typed(exported, capsys):
+    stamp = exported.report["written_at"]
+    _event("auth.denied")
+    assert exported.run() == 1
+    err = capsys.readouterr().err
+    assert "holds 1 events newer than the snapshot" in err and f"--accept-older {stamp}" in err
+    assert exported.run("--accept-older", "2020-01-01T00:00:00Z") == 1
+    assert not list(exported.path.glob("kept/spoolwarden-audit-copy-*"))
+    assert exported.run("--accept-older", stamp) == 0
+    exported.database["up"] = False
+    assert exported.run() == 1
+    assert "cannot be asked" in capsys.readouterr().err
+    assert exported.run("--accept-older", stamp) == 0
+
+
+@posix
+def test_a_report_inside_a_purged_folder_or_with_a_file_in_one_is_refused(exported, capsys):
+    kept = exported.path / "kept"
+    link = exported.path / "link"
+    link.symlink_to(exported.out)
+    assert exported.run("--tree", str(kept)) == 1
+    assert exported.run("--tree", str(exported.out), proof=link / rx.REPORT) == 1
+    assert "the proof" in capsys.readouterr().err
+    assert exported.run("--tree", str(exported.out / "native")) == 1
+    assert "the export's file" in capsys.readouterr().err
+    assert exported.run("--data", str(kept)) == 1
+    os.link(exported.out / rx.REPORT, exported.path / "second-name")
+    assert exported.run() == 0
+    assert "hard links" in capsys.readouterr().out
+
+
+@posix
+def test_a_changed_export_or_another_installation_s_is_refused(exported, monkeypatch, capsys):
+    read = dm.read_mode
+    other = dm.ModeState(dm.ENTERPRISE_PG, record=SimpleNamespace(cutover_id="another"))
+    monkeypatch.setattr(dm, "read_mode", lambda path: other)
+    assert exported.run() == 1
+    assert "another installation" in capsys.readouterr().err
+    monkeypatch.setattr(dm, "read_mode", read)
+    (exported.out / "native" / "audit.event.json").unlink()
+    assert exported.run() == 1
+    assert "missing: native/audit.event.json" in capsys.readouterr().err
+
+
+@posix
+def test_no_file_and_a_password_that_cannot_be_asked_for(exported, monkeypatch, capsys):
+    assert exported.run(proof=exported.path / "none.zip.enc") == 1
+    assert "is not a file" in capsys.readouterr().err
+    plain = exported.path / "kept" / "plain.zip"
+    plain.write_bytes(b"PK")
+    assert exported.run(proof=plain) == 1
+    assert "password cannot be asked for" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- the check: a real backup, as root
+
+@posix
+@pytest.mark.skipif(shutil.which("unshare") is None
+                    or subprocess.run([*NAMESPACE, "true"], capture_output=True).returncode != 0,
+                    reason="needs user namespaces")
+def test_as_root_an_encrypted_backup_is_read_whole_before_it_counts(moved_pg, pg_db, pg_cluster, tmp_path,
+                                                                    monkeypatch):
+    for name in ("state", "web", "inventory", "backups", "opt"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(config.paths().etc))
+    for name in ("STATE", "WEB_STATE", "BACKUPS", "OPT"):
+        monkeypatch.setenv(f"SPOOLWARDEN_{name}", str(tmp_path / name))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    config.save({**config.load(), "inventory_backend": "native"})     # as on a converted Hub
+    (config.paths().etc / "backup_password").write_text(PASSWORD + "\n", encoding="utf-8")
+    here = Path(__file__).resolve().parent
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(here.parent), str(here),
+                                                        os.environ.get("PYTHONPATH", "")])}
+    done = subprocess.run([*NAMESPACE, sys.executable, str(here / "purge_proof_root_driver.py"),
+                           str(dm.record_path()), pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), str(tmp_path),
+                           PASSWORD], env=env, capture_output=True, text=True, timeout=240)
+    assert done.returncode == 0, done.stdout + done.stderr
+    got = json.loads(next(x for x in done.stdout.splitlines() if x.startswith("RESULT "))[7:])
+    assert got["codes"] == {"good": 0, "wrong password": 1, "cut": 1, "password purged": 1, "purged": 1,
+                            "other installation": 1}, done.stdout + done.stderr
+    assert got["copies"] == 1
+    for said in ("cannot be read whole", "the password file", f"the proof {tmp_path / 'purged'}", "another installation"):
+        assert said in done.stderr, done.stderr
+    assert PASSWORD not in done.stdout + done.stderr
