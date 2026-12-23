@@ -8053,6 +8053,8 @@
     <!-- 1=username -->
     <string name="event_auth_step_up">Step-up verification for %1$s</string>
     <string name="event_auth_step_up_anon">Step-up verification</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole">Events %1$s to %2$s (%3$d ids) were removed by the file store\'s retention</string>
     <!-- 1=partition -->
     <string name="event_audit_pruned">Audit partition pruned: %1$s</string>
     <string name="event_audit_pruned_anon">Audit partition pruned</string>

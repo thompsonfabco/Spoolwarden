@@ -168,8 +168,26 @@ def _chain_starts(folder: Path) -> tuple[dict[str, int], list[tuple[str, str]]]:
 def _scan(source: core.Source) -> tuple[list[dict], list[tuple[str, str]], int]:
     """The month files: the events that can be rows, ordered by (id, time); what is refused as (place, reason); and
     the highest id seen. A second event with an id is kept in the list, so `core.run` reports it."""
-    folder = _folder(source)
-    events: list[dict] = []
+    return _scan_folder(_folder(source))
+
+
+def file_trail(folder: Path) -> tuple[tuple[int, str], tuple[int, str], int] | None:
+    """What shows whether the file store's retention left a gap before its events: the oldest kept event as
+    (id, time), the oldest chained one as (id, previous hash) and the high-water mark. None without a chained event, or
+    when anything of the month files is refused: what could not be read may be older."""
+    events, refused, _top = _scan_folder(folder)
+    chained = [ev for ev in events if "entry_hash" in ev]
+    if refused or not chained:
+        return None
+    try:
+        high = _digits((core.read_bytes(folder / "high-water", SMALL_FILE) or b"0").decode("ascii", "replace"))
+    except (core.Unreadable, _Bad):
+        high = 0
+    return (events[0]["id"], events[0]["at"]), (chained[0]["id"], chained[0]["prev_hash"]), high
+
+
+def _scan_folder(folder: Path) -> tuple[list[dict], list[tuple[str, str]], int]:
+    events: list[dict] = []     # the events that can be rows
     refused: list[tuple[str, str]] = []
     top = 0
     try:

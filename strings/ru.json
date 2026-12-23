@@ -6751,6 +6751,7 @@
   "event_auth_factor_revoked_anon": "Фактор отозван",
   "event_auth_step_up": "Дополнительная проверка для {username}",
   "event_auth_step_up_anon": "Дополнительная проверка",
+  "event_audit_hole": "События с {first} по {last} (идентификаторов: {count}) удалены по сроку хранения файлового хранилища",
   "event_audit_pruned": "Раздел аудита очищен: {partition}",
   "event_audit_pruned_anon": "Раздел аудита очищен",
   "event_audit_restored": "База данных Enterprise восстановлена ({mode})",

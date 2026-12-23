@@ -357,6 +357,8 @@ def _handle_migrate(args, **_kw) -> int:
         if done.pruned:
             print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
                   f"{max(done.pruned)}.")
+        for line in done.holes:
+            print(f"Recorded in the event trail: {line}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)

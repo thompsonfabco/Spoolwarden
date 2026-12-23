@@ -17,11 +17,18 @@ from typing import Any
 from ... import __version__, config, datastore_mode as dm, release
 from . import event_import
 from .conversion_freeze import FreezeRefused
-from .conversion_import import _Tx
+from .conversion_import import REMOVAL, _Tx
 from .repos import intake_state_c
 
 SEALED_PHASE = 7                                    # sw_meta.migration_run.phase once every source is sealed
 SETTINGS_FILES = ("config.json", "config.xml")      # in etc: copied to <name>.before-conversion.<ext> once committed
+# the files' head and the database's: the newest id, the newer chained event and the further prune of the two
+HEAD_MERGE = ("ON CONFLICT (singleton) DO UPDATE SET last_id = greatest(chain_head.last_id, excluded.last_id),"
+              " chain_id = greatest(chain_head.chain_id, excluded.chain_id), chain_hash = CASE WHEN excluded.chain_id >"
+              " chain_head.chain_id THEN excluded.chain_hash ELSE chain_head.chain_hash END, pruned_below ="
+              " greatest(chain_head.pruned_below, excluded.pruned_below), pruned_anchor_hash = CASE WHEN"
+              " excluded.pruned_below > chain_head.pruned_below THEN excluded.pruned_anchor_hash ELSE"
+              " chain_head.pruned_anchor_hash END")
 HEAD = "audit.chain_head"                           # seeded: its one row is replaced, not added
 
 
@@ -50,7 +57,7 @@ def _check_seals(run: Any, seals: tuple[dict[str, str], ...], recorded: list) ->
             raise FreezeRefused("seal", f"{store} is not sealed for this run: run `sudo spoolwarden datastore migrate --resume`")
 
 
-def _release_waiting(cur: Any, run_id: str) -> None:
+def _release_waiting(cur: Any, run_id: str, only: str = "") -> None:
     """Insert the waiting rows in the order they were made. A row the table holds already stays as it is: the check
     before the seals passed only identical rows and collisions the owner answered with "existing"."""
     from psycopg import sql
@@ -58,7 +65,8 @@ def _release_waiting(cur: Any, run_id: str) -> None:
 
     kinds: dict[str, set[str]] = {}     # table -> its json columns
     months: set[tuple[int, int]] = set()    # event months whose partition is ensured
-    cur.execute("SELECT target_table, payload FROM sw_meta.import_pending WHERE run_id = %s ORDER BY seq", (run_id,))
+    cur.execute("SELECT target_table, payload FROM sw_meta.import_pending WHERE run_id = %s"
+                " AND starts_with(target_table, %s) ORDER BY seq", (run_id, only))
     for table, payload in cur.fetchall():
         schema, name = table.split(".")
         row = _decode(json.loads(payload))
@@ -74,14 +82,15 @@ def _release_waiting(cur: Any, run_id: str) -> None:
         values = [Jsonb(row[c]) if c in kinds[table] and row[c] is not None else row[c] for c in columns]
         conflict = sql.SQL("ON CONFLICT DO NOTHING")
         if table == HEAD:       # never move the head back
-            conflict = sql.SQL("ON CONFLICT (singleton) DO UPDATE SET {} WHERE excluded.last_id >= chain_head.last_id"
-                               ).format(sql.SQL(", ").join(
-                                   sql.SQL("{0} = excluded.{0}").format(sql.Identifier(c))
-                                   for c in columns if c != "singleton"))
+            conflict = sql.SQL(HEAD_MERGE)
         statement = sql.SQL("INSERT INTO {} ({}) OVERRIDING SYSTEM VALUE VALUES ({}) {}").format(
             sql.Identifier(schema, name), sql.SQL(", ").join(map(sql.Identifier, columns)),
             sql.SQL(", ").join(sql.Placeholder() * len(columns)), conflict)
         cur.execute(statement, values)
+    cur.execute("SELECT domains->%s FROM sw_meta.migration_run WHERE run_id = %s", (REMOVAL, run_id))
+    removed = (cur.fetchone() or [None])[0]
+    if removed:         # what the file store's retention removed, on the head both trails now share
+        event_import.append_pruned(cur, removed, set(), "sw_backup")
     cur.execute("DELETE FROM sw_meta.import_pending WHERE run_id = %s", (run_id,))
 
 

@@ -253,6 +253,7 @@ def test_resume_refuses_a_changed_source_and_stays_frozen(hub, database, tmp_pat
     with pytest.raises(freezer.FreezeRefused) as refused:
         recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
     assert refused.value.code == "changed" and "state/a.xml" in refused.value.message
+    assert refused.value.says_next and "--abandon" in refused.value.message and "--resume" not in refused.value.message
     assert dm.read_mode().mode == dm.MIGRATING and units.running == set() and not database.imported
 
 

@@ -106,11 +106,11 @@ def way_out(probe: Callable[[Path], tuple[str, str]] | None = None) -> str:
 
 # ---------------------------------------------------------------- start, resume and resolve
 
-def _validate(owner, run: freezer.Conversion) -> None:
+def _validate(owner, run: freezer.Conversion):
     """Check the import. A finding stops the run, frozen: the report is kept for `resolve`."""
     report = conversion_validate.validate_frozen(owner, run)
     if report.ok:
-        return
+        return report
     path = run.source.state.parent / REPORT
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
         handle.write(conversion_validate.describe(report))
@@ -137,7 +137,9 @@ def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]],
                                         + "\n  ".join(new))
         run.accepted += tuple(_line_digest(line) for line in new)
         run.set_phase(run.phase)
-    _validate(owner, run)
+    report = _validate(owner, run)
+    if done is not None:
+        done.holes = list(getattr(report, "holes", ()))
     agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
     import_look.check_frozen(owner, run, agreed)
 
@@ -269,8 +271,11 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                         raise freezer.FreezeRefused("snapshot_gone", f"the snapshot in {folder} cannot be read "
                                                     f"({type(exc).__name__}): abandon this run") from exc
                     if moved:
-                        raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run, "
-                                                    "then start again: " + ", ".join(moved))
+                        refusal = freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run "
+                                                        "(`sudo spoolwarden datastore migrate --abandon`), then start "
+                                                        "again: " + ", ".join(moved))
+                        refusal.says_next = True    # its own next command: a resume is not offered beside it
+                        raise refusal
                 done = conversion_import.import_frozen(owner, helper, run)
                 run.lock = lock
                 _finish(owner, helper, live, run, done, confirm, activate)
@@ -443,18 +448,26 @@ def _source_folders_written(folder: Path, live: core.Source) -> list[Path]:
 
 def _drop_pending(folder: Path, live: core.Source) -> list[str]:
     """Remove the pending copies a stopped checkpoint or restore left beside a source; a checkpoint is stopped before
-    there is a manifest, so the sources are walked. Answers what could not be removed."""
+    there is a manifest, so the sources are walked. Only what a run writes is removed: a plain file under the pending
+    name of a file that is there, or that the snapshot lists. Answers what could not be removed."""
     failed: list[str] = []
     places = _source_folders_written(folder, live)
     try:
         places += [path.parent for _name, path, _info in freezer._walk(live)]
     except OSError as exc:
         failed.append(_why(exc))
+    try:
+        listed = [Path(e.get("source")) for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")]
+    except (OSError, ET.ParseError):        # no snapshot yet: only a checkpoint has written, beside a file that is there
+        listed = []
     for place in dict.fromkeys(places):
         try:
             if not os.path.isdir(place):
                 continue
-            names = [n for n in os.listdir(place) if n.endswith(files.PENDING_SUFFIX)]
+            present = os.listdir(place)
+            written = {files.pending_name(n) for n in present if not n.endswith(files.PENDING_SUFFIX)}
+            written |= {files.pending_name(path.name) for path in listed if path.parent == place}
+            names = [n for n in present if n in written and stat.S_ISREG(os.lstat(os.path.join(place, n)).st_mode)]
             if names:
                 with files.folder(live, place) as dfd:
                     for name in names:

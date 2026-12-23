@@ -436,6 +436,19 @@ def _partition_end(part: str) -> datetime:
     return datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
 
 
+def hole_note(first: int, last: int, record: int) -> str:
+    """How a recorded gap is named to the owner."""
+    return (f"events {first} to {last} ({last - first + 1} ids) were removed by the file store's retention, "
+            f"recorded at event {record}")
+
+
+def _broken_at(broken: list[int] | None, row: dict) -> bool:
+    """False, with the id of the row the trail breaks at added to `broken`."""
+    if broken is not None:
+        broken.append(int(row["id"]))
+    return False
+
+
 def _prune_holds(rid: int, body: dict, rows: list[dict]) -> bool:
     """A verified chained `audit.pruned` event is a prune the retention rule allows: a monthly `audit.event` partition
     that had ended at least `keep_days` (>= the Enterprise floor) before the event's own time, the time not in the
@@ -500,8 +513,25 @@ def _restore_erased(head: int, anchors: list[dict], bodies: dict[int, dict],
     return None
 
 
+_HASH_RE = re.compile(r"[0-9a-f]{64}")   # a chain hash as text
+HOLE_PARTITION = "events-hole"  # partition of the audit.pruned record of a gap the file store's retention left
+HOLE_KEEP_FLOOR_DAYS = 30       # the file store never removes a month that ended less than this long ago
+
+
+def _hole(body: dict) -> tuple[int, int, str, str] | None:
+    """The gap an `events-hole` record names as (first id, last id, hash before, hash after), None when it names none."""
+    data = body.get("data") or {}
+    first, last = _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), 0) or 0
+    before, after = str(data.get("before_hash") or ""), str(data.get("anchor_hash") or "")
+    if (not 0 < first <= last or (_int(data.get("removed"), 0) or 0) != last - first + 1
+            or (_int(data.get("keep_days"), 0) or 0) < HOLE_KEEP_FLOOR_DAYS
+            or not _HASH_RE.fullmatch(before) or not _HASH_RE.fullmatch(after)):
+        return None
+    return first, last, before, after
+
+
 def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False,
-                 notes: list[str] | None = None) -> bool:
+                 notes: list[str] | None = None, broken: list[int] | None = None) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
     `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
@@ -522,7 +552,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     for r in rows:
         ok, body = _verify_one_row(r)
         if not ok or body is None:
-            return False
+            return _broken_at(broken, r)
         rid = int(r["id"])
         verified_bodies[rid] = body
         if body.get("kind") == "audit.chain_merge" and _is_db_row(r):
@@ -531,6 +561,18 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     first = int(rows[0]["id"])
     first_prev = rows[0].get("prev_hash", "")
     rows_by_id = {int(r["id"]): r for r in rows}
+    holes: dict[int, tuple[int, int, str, str]] = {}    # record id -> the gap it names
+    all_ids = sorted(set(verified_bodies) | outside_ids)
+    for rid, body in sorted(verified_bodies.items()):
+        if body.get("kind") != "audit.pruned" or str((body.get("data") or {}).get("partition")) != HOLE_PARTITION:
+            continue
+        found = _hole(body) if _is_db_row(rows_by_id[rid]) else None
+        if (found is None or rid <= found[1] or any(found[0] <= i <= found[1] for i in all_ids)
+                or any(found[0] <= h[1] and h[0] <= found[1] for h in holes.values())):
+            return _broken_at(broken, rows_by_id[rid])
+        holes[rid] = found
+    unused = set(holes)         # records that have not accounted for a gap yet
+
     anchor_list = list(anchors or [])
     a_times = usable_anchor_times(anchor_list)
     held = sorted(
@@ -562,8 +604,11 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         pruned_below = max(pruned_below, below)
         if p_data.get("anchor_hash"):
             start_hashes.add(str(p_data["anchor_hash"]))
+    for rid, (_first, last, before, after) in sorted(holes.items(), key=lambda item: item[1]):
+        if last < first and before in start_hashes:     # retention has since removed what came before the gap
+            start_hashes.add(after)
     if whole and first_prev not in start_hashes:
-        return False  # the oldest kept row follows nothing the trail accounts for
+        return _broken_at(broken, rows[0])  # the oldest kept row follows nothing the trail accounts for
     if whole and notes is not None and first_prev != events.ZERO_HASH and not any(
         not files and str((verified_bodies[p_id].get("data") or {}).get("anchor_hash") or "") == first_prev
         for p_id, _below, _keep, _told, files in prunes
@@ -582,9 +627,15 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     for r in rows:
         rid = int(r["id"])
         r_prev = r.get("prev_hash", "")
-        if prev is not None and r_prev != prev["entry_hash"]:
+        gap = None
+        if prev is not None and r_prev != prev["entry_hash"] and pending_merge is None:
+            gap = next((h for h in sorted(unused) if holes[h][2] == prev["entry_hash"] and holes[h][3] == r_prev
+                        and int(prev["id"]) < holes[h][0] and holes[h][1] < rid), None)
+        if gap is not None:
+            unused.discard(gap)
+        elif prev is not None and r_prev != prev["entry_hash"]:
             if pending_merge is not None:
-                return False
+                return _broken_at(broken, r)
             matched = None
             for m_id, m_row, m_body in merges:
                 if m_id <= rid or m_id in consumed_merges:
@@ -600,22 +651,27 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
                         matched = (m_id, m_row, m_body)
                         break
             if matched is None:
-                return False
+                return _broken_at(broken, r)
             pending_merge = matched
             consumed_merges.add(matched[0])
         if pending_merge is not None and rid == pending_merge[0]:
             m_data = pending_merge[2].get("data") or {}
             if prev is None or r_prev != prev["entry_hash"] or m_data.get("file_head_hash") != prev["entry_hash"]:
-                return False
+                return _broken_at(broken, r)
             pending_merge = None
         elif pending_merge is not None and not _is_file_row(r):
-            return False  # a branch of database rows: a merge cannot account for it
+            return _broken_at(broken, r)  # a branch of database rows: a merge cannot account for it
         by_id[rid] = r
         seen_hashes[r["entry_hash"]] = rid
         prev = r
 
     if pending_merge is not None:
-        return False
+        return _broken_at(broken, rows[-1])
+    for rid in unused:      # a record that accounts for nothing is only one whose gap lies before the trail's start
+        if holes[rid][1] >= first:
+            return _broken_at(broken, rows_by_id[rid])
+    if notes is not None:
+        notes.extend(hole_note(holes[rid][0], holes[rid][1], rid) for rid in sorted(holes))
 
     last = int(rows[-1]["id"])
     for a in anchor_list:

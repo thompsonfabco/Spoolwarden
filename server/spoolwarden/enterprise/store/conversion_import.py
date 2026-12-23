@@ -36,6 +36,9 @@ ACTOR = "conversion"                        # updated_by of an imported secret
 SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the copies, beside the source folders
 
 
+REMOVAL = "event_removal"       # the run's journal key of what the activation records as removed by the file store
+
+
 class ImportStopped(Exception):
     """The import cannot go on; what is committed stays for `drop`. The text names no stored value. `done` is what the
     call had done and refused when it stopped."""
@@ -48,6 +51,7 @@ class Imported:
     rows: dict[str, int] = field(default_factory=dict)      # domain -> rows imported or staged
     refused: list[core.Refused] = field(default_factory=list)   # records left out, for the report
     pruned: list[int] = field(default_factory=list)         # event ids below the retention anchor, not imported
+    holes: list[str] = field(default_factory=list)          # recorded gaps of the event trail, to tell the owner
 
 
 @dataclass(frozen=True)
@@ -391,7 +395,7 @@ def drop(connection: Any, helper: Any, run_id: str) -> None:
             for store, name, _domain_name in secrets:
                 helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", (store, name))
     with connection.transaction():
-        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, DROPPING)]
+        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, REMOVAL, DROPPING)]
         for _name, entry in reversed(entries):
             for table, key in entry["shared"]:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)

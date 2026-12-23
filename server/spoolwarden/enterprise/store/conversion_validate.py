@@ -43,6 +43,7 @@ class Report:
     revision: int = 0                                       # of this reading; `resolve` names it
     findings: list[Finding] = field(default_factory=list)     # what does not match
     left_out: list[Finding] = field(default_factory=list)     # records an adapter refuses that the owner accepted
+    holes: list[str] = field(default_factory=list)            # recorded gaps of the trail, to tell the owner
 
     @property
     def ok(self) -> bool:
@@ -156,7 +157,6 @@ class _Check:
         self.staged: dict[str, int] = {}            # table -> waiting rows that the source accounts for
         self.present: dict[tuple, set] = {}         # (table, columns) -> the values the source brings
         self.wanted: list[tuple] = []               # references to look up: (store, key, link values, parent, columns)
-        self.chain: list[tuple] = []                # file-chained events: (id, previous hash, hash)
 
     def find(self, table: str, key: str, kind: str, source: str = "", target: str = "") -> None:
         self.findings.append(Finding(self.store, table, key, kind, source, target))
@@ -164,8 +164,6 @@ class _Check:
     def __call__(self, row: core.Row) -> None:
         key = ci._canonical(row.key)
         self._note_references(row, key)
-        if row.table == "audit.event" and row.values.get("hash") is not None:
-            self.chain.append((int(row.values["id"]), bytes(row.values["prev_hash"]), bytes(row.values["hash"])))
         if core.SECRET_COLUMN in row.values:
             self._secret(row, key)
         elif row.table == ci.IDENTITY_TABLE and "imported_identity" in row.values:
@@ -312,28 +310,10 @@ class _Check:
                 if (last if called else last - 1) < top:
                     self.findings.append(Finding("", table, column, "sequence", str(top), str(last)))
 
-    def file_chain(self, native=(), pruned=(), forks=()) -> None:
-        """Every file event follows the event before it in the one chain that the files and the database make together
-        (`native`: (id, hash) of the events only the database wrote). A file event may also follow the file event before
-        it (a chain that forked), the base a recorded `audit.chain_merge` names (`forks`: (merge id, base hash)), or
-        the newest security event retention removed between the two (`pruned`: (last removed id, its hash))."""
-        joined = sorted([(ident, 0, None, after) for ident, after in native]
-                        + [(ident, 1, before, after) for ident, before, after in self.chain], key=lambda e: e[:2])
-        last = None             # hash of the event before, of either kind
-        filed = None            # (id, hash) of the file event before
-        for ident, _from_file, before, after in joined:
-            if before is not None:
-                if (filed is not None and before not in (last, filed[1])
-                        and not any(merge > ident and base == before for merge, base in forks)
-                        and not any(filed[0] <= below < ident and anchor == before for below, anchor in pruned)):
-                    self.findings.append(Finding("O01", "audit.event", ci._canonical([ident]), "chain"))
-                filed = (ident, after)
-            last = after
 
-
-def _database_trail(connection: Any) -> bool:
-    """The trail already in the database, checked by the Hub's own verifier over this connection: the Hub's stores do
-    not open while the record says MIGRATING."""
+def _verdict(connection: Any) -> Any:
+    """The trail in the database, checked by the Hub's own verifier over this connection: the Hub's stores do not open
+    while the record says MIGRATING."""
     from . import admin_ops
     from .tx import Tx
 
@@ -343,28 +323,45 @@ def _database_trail(connection: Any) -> bool:
             yield Tx(cur, read_only=True, context_kind="helper")
 
     store = SimpleNamespace(read=SimpleNamespace(helper=helper))
-    return bool(admin_ops.audit_verify(helper_store=store).ok)
+    return admin_ops.audit_verify(helper_store=store)
 
 
-def _database_links(connection) -> tuple[list, list, list]:
-    """What `_Check.file_chain` needs from the database: its own chained events, the retention anchors and the bases of
-    the recorded merges."""
-    native = [(int(i), bytes(h)) for i, h in connection.execute(
-        "SELECT id, hash FROM audit.event WHERE hash IS NOT NULL AND chain_version = 2").fetchall()]
-    pruned = [(int(i), bytes(h)) for i, h in connection.execute(
-        "SELECT below_id, anchor_hash FROM audit.prune_log WHERE anchor_hash IS NOT NULL").fetchall()]
-    forks = []
-    for ident, names, values in connection.execute(
-            "SELECT id, value_names, value_values FROM audit.event WHERE kind = 'audit.chain_merge'"
-            " AND chain_version = 2").fetchall():
-        base = dict(zip(names or (), values or ())).get("file_base_hash")
-        if base:
-            forks.append((int(ident), bytes.fromhex(base)))
-    return native, pruned, forks
+def _database_trail(connection: Any) -> bool:
+    """Whether the trail already in the database verifies."""
+    return bool(_verdict(connection).ok)
+
+
+def _as_activated(connection: Any) -> Any:
+    """The verifier's answer for the trail as the activation will leave it: the waiting `audit` rows are put in their
+    tables by the activation's own step, checked, and rolled back."""
+    import psycopg
+
+    from . import activation
+
+    with connection.transaction() as trial:
+        with connection.cursor() as cur:
+            activation._release_waiting(cur, ci.current_run(connection).run_id, "audit.")
+        found = _verdict(connection)
+        raise psycopg.Rollback(trial)
+    return found
+
+
+def _removal(connection: Any, source: core.Source) -> dict | None:
+    """What the activation records of the events the file store's retention removed, if anything."""
+    from ... import config, watch
+    from ...import_adapters.events import file_trail
+    from . import event_import
+
+    trail = file_trail(source.state / "events")
+    if trail is None:
+        return None
+    with connection.transaction(), connection.cursor() as cur:
+        return event_import.removal(cur, trail, watch.keep_days_now(config.load()),
+                                    lambda: _database_trail(connection))
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
-             trail: Callable[[Any], bool] = _database_trail, accepted: Collection[str] = ()) -> Report:
+             trail: Callable[[Any], Any] = _as_activated, accepted: Collection[str] = ()) -> Report:
     """Compare the whole import with the source. Writes only the run's revision and collision list. A record an adapter
     refuses is named: left out when its line's digest is in `accepted` (the owner's yes), else a finding."""
     from psycopg.types.json import Jsonb
@@ -387,9 +384,13 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         check.extra_rows()
         check.extra_waiting()
         check.sequences(source)
-    check.file_chain(*_database_links(connection))
-    if not trail(connection):
-        check.findings.append(Finding("", "audit.event", "", "chain"))
+    connection.execute("UPDATE sw_meta.migration_run SET domains = domains || %s WHERE run_id = %s",
+                       (Jsonb({ci.REMOVAL: _removal(connection, source)}), run_id))
+    verdict = trail(connection)         # the verifier's result, or a test's plain answer
+    if not getattr(verdict, "ok", verdict):
+        broken = getattr(verdict, "broken_id", 0)
+        check.findings.append(Finding("", "audit.event", ci._canonical([broken]) if broken else "", "chain"))
+    holes = [note for note in getattr(verdict, "notes", ()) if "file store's retention" in note]
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
         "SELECT choices FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()[0]}
     findings = [f for f in check.findings
@@ -400,11 +401,11 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
             "UPDATE sw_meta.migration_run SET report_revision = report_revision + 1, domains = domains || %s,"
             " updated_at = clock_timestamp() WHERE run_id = %s RETURNING report_revision",
             (Jsonb({ci.REPORT: collisions}), run_id)).fetchone()[0]
-    return Report(revision, findings, left_out)
+    return Report(revision, findings, left_out, holes)
 
 
 def validate_frozen(connection: Any, run: Any, adapters=import_registry.ADAPTERS,
-                    trail: Callable[[Any], bool] = _database_trail) -> Report:
+                    trail: Callable[[Any], Any] = _as_activated) -> Report:
     """`validate` inside `conversion_freeze.conversion(...)`; the run file is written first."""
     run.set_phase("validate")
     return validate(connection, run.run_id, run.source, adapters, trail, accepted=tuple(run.accepted))

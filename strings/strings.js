@@ -6027,6 +6027,7 @@ window.SW_TEXT = Object.freeze({
   "event_auth_factor_revoked_anon": "Factor revoked",
   "event_auth_step_up": "Step-up verification for {username}",
   "event_auth_step_up_anon": "Step-up verification",
+  "event_audit_hole": "Events {first} to {last} ({count} ids) were removed by the file store's retention",
   "event_audit_pruned": "Audit partition pruned: {partition}",
   "event_audit_pruned_anon": "Audit partition pruned",
   "event_audit_restored": "Enterprise database restored ({mode})",

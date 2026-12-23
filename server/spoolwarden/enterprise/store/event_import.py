@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ... import event_kinds, events, iso_time
 from .repos.events import DB_HIGH_NOTE, _clean_text, _truncate_party
@@ -13,6 +13,7 @@ from .repos.events import DB_HIGH_NOTE, _clean_text, _truncate_party
 log = logging.getLogger("spoolwarden.enterprise.store.event_import")
 
 UNREACHABLE_CARRY_MARGIN = 10000
+REMOVED_MIN_DAYS = 30   # the file store's retention never removes a month that ended less than this long ago
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -252,6 +253,47 @@ def _upsert_condition(cur: Any, ev: dict[str, Any]) -> None:
     )
 
 
+def removal(cur: Any, trail: tuple | None, keep_days: int, trail_holds: Callable[[], bool]) -> dict[str, str] | None:
+    """The values of the `audit.pruned` record for the events the file store's retention removed between the database's
+    trail and the kept files (`trail`: `import_adapters.events.file_trail`), None when nothing is to be recorded or a
+    condition is missing: the verifier then reports the gap. Read before the file events are imported. `trail_holds`
+    verifies the database's own trail.
+
+    Without a database trail only the start is recorded (partition `events-files`). Behind one (`events-hole`) all of
+    this must hold: every kept file event is newer than the database's newest id; the first chained one follows a hash
+    the database does not hold; the high-water mark covers every missing id; at least one whole month lies between, and
+    each such month ended more than `keep_days` (at least 30) ago; the database's trail, which holds the event before
+    the gap, verifies."""
+    if trail is None:
+        return None
+    (oldest, oldest_at), (first_chained, after), high_water = trail
+    cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head")
+    row = cur.fetchone()
+    last_id, chain_id, chain_hash = (int(row[0]), int(row[1]), bytes(row[2]).hex()) if row else (0, 0, events.ZERO_HASH)
+    if not _HEX64.match(after) or after == events.ZERO_HASH:
+        return None
+    if not chain_id:
+        if last_id or first_chained <= 1 or high_water < first_chained - 1:
+            return None
+        return {"anchor_hash": after, "below_id": str(first_chained - 1), "keep_days": "0",
+                "partition": "events-files", "removed": "0"}
+    first, last = last_id + 1, oldest - 1
+    if first > last or high_water < last or after == chain_hash:
+        return None
+    cur.execute("SELECT 1 FROM audit.event WHERE hash = %s", (bytes.fromhex(after),))
+    if cur.fetchone() is not None:
+        return None
+    cur.execute("SELECT at FROM audit.event WHERE id = %s AND hash = %s", (chain_id, bytes.fromhex(chain_hash)))
+    before_row = cur.fetchone()
+    month = _parse_ev_at(oldest_at).replace(day=1, hour=0, minute=0, second=0, microsecond=0)   # the oldest kept month
+    keep = max(int(keep_days), REMOVED_MIN_DAYS)
+    if (before_row is None or before_row[0] >= month or month > datetime.now(timezone.utc) - timedelta(days=keep)
+            or not trail_holds()):
+        return None
+    return {"anchor_hash": after, "before_hash": chain_hash, "below_id": str(last), "first_id": str(first),
+            "keep_days": str(keep), "partition": "events-hole", "removed": str(last - first + 1)}
+
+
 def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
     """Import kept XML file events into PostgreSQL `audit.event` (preserving ids and v1 hashes).
 
@@ -284,6 +326,15 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
             _verify_file_events(to_import, chain_starts)
             _refuse_owner_kinds(cur, to_import)
+
+            hole = None     # the record of a gap the file store's retention left behind the database's trail
+            if db_chain_id and to_import:       # only then: a first switch on reads no settings here
+                from ... import config, watch
+                from ...import_adapters.events import file_trail
+                from .conversion_validate import _database_trail
+
+                hole = removal(cur, file_trail(file_store.root), watch.keep_days_now(config.load()),
+                               lambda: _database_trail(conn))
 
             backup_role = _backup_role_name(cur)
             ensured_months: set[tuple[int, int]] = set()
@@ -337,7 +388,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                 )
 
             needs_merge = bool(
-                db_chain_id > 0
+                hole is None
+                and db_chain_id > 0
                 and chained_imported
                 and str(chained_imported[0].get("prev_hash") or "") != db_chain_hash_hex
             )
@@ -420,16 +472,19 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                 )
 
             if files_pruned_below:
-                _append_files_pruned(cur, files_pruned_below, first_prev, ensured_months, backup_role)
+                hole = {"anchor_hash": first_prev, "below_id": str(files_pruned_below), "keep_days": "0",
+                        "partition": "events-files", "removed": "0"}
+            if hole:
+                append_pruned(cur, hole, ensured_months, backup_role)
 
     return len(to_import)
 
 
-def _append_files_pruned(
-    cur: Any, below_id: int, anchor_hex: str, ensured_months: set, backup_role: str | None
+def append_pruned(
+    cur: Any, values_map: dict[str, str], ensured_months: set, backup_role: str | None
 ) -> None:
-    """Append the chained `audit.pruned` event (partition `events-files`) recording where an imported file trail
-    starts, on the chain head, as the owner's retention job does for a dropped partition."""
+    """Append the chained `audit.pruned` event with these values (what the file store's retention removed: partition
+    `events-files` or `events-hole`) on the chain head, as the owner's retention job does for a dropped partition."""
     # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
     cur.execute("SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) FROM audit.chain_head "
                 "FOR UPDATE")
@@ -439,8 +494,6 @@ def _append_files_pruned(
     stored_at = stored_at or at
     if (stored_at.year, stored_at.month) not in ensured_months:
         _ensure_event_month_partition(cur, stored_at, backup_role)
-    values_map = {"anchor_hash": anchor_hex, "below_id": str(below_id), "keep_days": "0", "partition": "events-files",
-                  "removed": "0"}
     names = sorted(values_map)
     vals = [values_map[k] for k in names]
     subject, actor = ["hub", "audit", "audit"], ["hub", "import", "import"]
