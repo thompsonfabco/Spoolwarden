@@ -129,15 +129,6 @@ def test_a_seal_under_an_old_record_is_not_ready(old_record):
     assert answer["reason"] == "sealed_source" and "datastore migrate --resume" in answer["action"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the Windows Hub is always HOME")
-def test_a_sealed_store_under_an_old_record_names_the_command(old_record):
-    store_file = old_record / "config.xml"
-    dm.seal_path(store_file).write_text("cutover", encoding="utf-8")
-    with pytest.raises(dm.DatastoreRefused) as refused:
-        dm.guard_store("C01", store_file)
-    assert refused.value.reason == "sealed_source" and "datastore migrate --resume" in refused.value.action
-
-
 @pytest.mark.parametrize(("failures", "status", "text"), [(0, "OK", "working"), (1, "INFO", "Network is unreachable")])
 def test_the_checks_row_tells_the_last_delivery_failure(monkeypatch, failures, status, text):
     from spoolwarden import status as checks

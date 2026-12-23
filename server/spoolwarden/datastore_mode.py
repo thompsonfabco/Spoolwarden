@@ -707,10 +707,8 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
         # A seal beside either the configured name or its symlink target closes the store.
         for source in dict.fromkeys(p for named in (absolute, safe_fs.seal_target(path)) for p in _with_parents(named)):
             if is_sealed(source):
-                # Under a record that is not ENTERPRISE_PG the seal says the record is old: name the command for that.
                 raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
-                                       mode=state.mode,
-                                       action=None if state.mode == ENTERPRISE_PG else RECORD_ACTIONS["sealed_source"])
+                                       mode=state.mode)
     return state
 
 
