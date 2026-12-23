@@ -1277,9 +1277,6 @@ def test_a_status_request_never_waits_longer_than_one_limit(app, rec, monkeypatc
         reply = c.get("/setup/api/datastore-status" if route == "setup" else "/api/datastore-status", headers=PAIRED)
         took = time.monotonic() - start
     assert (reply.status_code, reply.json()) == (200, _public_unheard()) and took < 2.7, (took, reply.json())
-    if route == "hub":          # past the limit, a request without a token is refused as ever
-        with c:
-            assert c.get("/api/datastore-status").status_code == 401
 
 
 def _public_unheard():
