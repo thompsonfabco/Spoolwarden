@@ -349,6 +349,14 @@ def _unreadable() -> OrderImportError:
                             code="orders_unreadable", status=409)
 
 
+def _qty(order: dict[str, Any]) -> int | None:
+    """A saved order's quantity (1 when it has none), or None when it is no number."""
+    try:
+        return int(order.get("qty") or 1)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _read_orders() -> tuple[list[dict[str, Any]], bool]:
     """The saved orders that can be read, and True when the file is damaged or cannot be read."""
     path = orders_path()
@@ -366,7 +374,7 @@ def _read_orders() -> tuple[list[dict[str, Any]], bool]:
         data = data.get("orders")
     if not isinstance(data, list):
         return [], True
-    good = [dict(item) for item in data if isinstance(item, dict)]  # the entries that are orders
+    good = [dict(item) for item in data if isinstance(item, dict) and _qty(item) is not None]  # the readable orders
     return good, len(good) != len(data)
 
 
@@ -380,33 +388,59 @@ def orders_damaged() -> bool:
     return _read_orders()[1]
 
 
+def orders_is_folder() -> bool:
+    """True when a folder stands where the history file belongs: nothing can take its place."""
+    path = orders_path()
+    return path.is_dir() and not path.is_symlink()
+
+
+def _second_name(path: Path, name: Path) -> None:
+    """Give the file at `path` the further name `name`, never over an existing one; `path` stays. A link is kept as a
+    link. Where a hard link is refused, a readable file is copied instead."""
+    try:
+        if os.link in os.supports_follow_symlinks:
+            os.link(path, name, follow_symlinks=False)
+        else:
+            os.link(path, name)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        if path.is_symlink() or not path.is_file():
+            raise
+    content = path.read_bytes()  # what the copy holds
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        name.unlink(missing_ok=True)
+        raise
+
+
 def _replace_damaged(orders: list[dict[str, Any]]) -> str:
-    """Put `orders` in place of a damaged history, which keeps another name beside it (returned). The new file is complete
-    on disk before the damaged one is renamed; on any failure the history is what it was."""
+    """Put `orders` in place of a damaged history, which gets a second name beside it (returned). The history's own name
+    is never free: the new file is complete on disk, then takes the name in one step."""
     path = orders_path()
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     fresh = path.with_name(f"{path.name}.new")  # the new history until it takes the old one's name
-    kept: Path | None = None  # the reserved name for the damaged file
+    kept: Path | None = None  # the second name of the damaged file
     try:
         _save_orders_locked(orders, fresh)
         for n in itertools.count(1):
             name = path.with_name(f"{path.name}.damaged-{stamp}-{n}")
             try:
-                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                _second_name(path, name)
             except FileExistsError:
                 continue
             kept = name
             break
-        os.replace(path, kept)
-        try:
-            os.replace(fresh, path)
-        except BaseException:
-            os.replace(kept, path)
-            kept = None
-            raise
+        os.replace(fresh, path)
     except BaseException:
         for left in (fresh, kept):
-            if left is not None and path.exists():
+            if left is not None and os.path.lexists(path):
                 left.unlink(missing_ok=True)
         raise
     return str(kept)
@@ -419,9 +453,11 @@ def _save_orders_locked(orders: list[dict[str, Any]], path: Path | None = None) 
     pairing._write_atomic(path, payload, 0o600, state_owned=True)
 
 
-def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False) -> dict[str, Any]:
+def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False,
+                  only_damaged: bool = False) -> dict[str, Any]:
     """Parse and persist orders to `<state>/orders.json`, deduplicating by order `id`. A damaged history refuses the
-    import; with `replace` it is kept under another name (`kept_as`) and the import goes on."""
+    import; with `replace` it is kept under another name (`kept_as`) and the import goes on. With `only_damaged` a
+    replace of a history that is not damaged when looked at under the lock is refused (`orders_readable`)."""
     parsed = parse_orders(raw, fmt=fmt)
     try:
         os.stat(orders_path())
@@ -433,8 +469,15 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
     kept_as = None  # the other name of a damaged history that a replace kept
     with _STORE_LOCK:
         existing, damaged = _read_orders()
+        if damaged and orders_is_folder():
+            raise OrderImportError(f"{orders_path()} is a folder, not the order history file. Nothing was imported. "
+                                   "Move the folder away or remove it, then import again.",
+                                   code="orders_unreadable", status=409)
         if damaged and not replace:
             raise _unreadable()
+        if replace and only_damaged and not damaged:
+            raise OrderImportError(f"The saved order history {orders_path()} is readable again, so nothing was "
+                                   "replaced.", code="orders_readable", status=409)
         if replace:
             existing = []
         seen = {str(o.get("id")) for o in existing if o.get("id")}
@@ -468,13 +511,13 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
 def summarize_orders(orders: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Return compact order summary metrics for analytics and Hub UI."""
     items = load_orders() if orders is None else orders
-    total_spools = sum(int(o.get("qty") or 1) for o in items)
+    total_spools = sum(_qty(o) or 0 for o in items)
     by_currency: dict[str, float] = {}
     for o in items:
         price = o.get("price")
         if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price > 0:
             curr = str(o.get("currency") or "USD").strip() or "USD"
-            qty = int(o.get("qty") or 1)
+            qty = _qty(o) or 0
             try:
                 total = by_currency.get(curr, 0.0) + float(price) * qty
             except OverflowError:  # a quantity stored before the cap can be beyond float range

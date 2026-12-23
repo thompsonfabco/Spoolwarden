@@ -295,8 +295,8 @@ def _write(kind, subject, actor, data, kw, to=None):
         try:
             from . import webhooks
             webhooks.enqueue(ev)
-        except Exception:
-            log.warning("Webhook queue unavailable for event %s", kind)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Webhook queue unavailable for event %s: %s", kind, e)
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)

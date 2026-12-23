@@ -30,7 +30,8 @@ def _orders_summary(items: list[dict] | None = None) -> dict:
     """The orders summary; a damaged history is flagged and its file named."""
     summary = orders_import.summarize_orders(items)
     if orders_import.orders_damaged():
-        summary.update(damaged=True, damaged_file=str(orders_import.orders_path()))
+        summary.update(damaged=True, damaged_file=str(orders_import.orders_path()),
+                       damaged_folder=orders_import.orders_is_folder())
     return summary
 
 
@@ -186,7 +187,7 @@ def routes(page) -> list[tuple]:
         replace = bool(body.get("replace", False))
         try:
             out = await anyio.to_thread.run_sync(
-                lambda: orders_import.import_orders(body["data"], fmt=fmt, replace=replace)
+                lambda: orders_import.import_orders(body["data"], fmt=fmt, replace=replace, only_damaged=True)
             )
         except orders_import.OrderImportError as e:
             raise Refused(e.status, str(e), reason=e.code, field="order_data") from None

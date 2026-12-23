@@ -51,6 +51,10 @@ const AN_TEXT = {
   analytics_orders_replace_title: "Replace the damaged order history?",
   analytics_orders_replace_body: "The damaged file is kept under another name. The new history holds only the orders pasted here; other orders, shown ones too, are left out of it.",
   analytics_orders_kept: "The damaged file is kept as {file}.",
+  analytics_orders_folder: "{file} is a folder, not the order history file. Imports are refused until the folder is moved away or removed.",
+  analytics_orders_readable: "The order history is readable again, so nothing was replaced. Your pasted orders are still here: choose Import orders to add them.",
+  analytics_orders_refused: "Nothing was imported and the file was left as it is. Replace the damaged file, or repair it.",
+  analytics_orders_nothing: "Nothing was imported.",
   analytics_orders_format: "Format",
   analytics_orders_format_auto: "Detect automatically",
   analytics_orders_format_csv: "CSV",
@@ -287,7 +291,18 @@ export function analyticsTab() {
         }
       } catch (e) {
         if (e.locked) { SW.result(orderResult, null); throw e; }
-        SW.result(orderResult, "bad", hubText(e.message));
+        const reason = e.data && e.data.reason;
+        if (reason !== "orders_readable" && reason !== "orders_unreadable") {
+          SW.result(orderResult, "bad", hubText(e.message));
+          return;
+        }
+        // the page is out of date: show the history as it is now, the pasted orders stay in the box
+        let now = null;
+        try { now = (await api("orders")).summary; } catch (again) { SW.result(orderResult, "bad", hubText(e.message)); return; }
+        if (data) data.orders = now;
+        drawOrders(now);
+        SW.result(orderResult, "bad", anT(reason === "orders_readable" ? "analytics_orders_readable"
+          : now.damaged_folder ? "analytics_orders_nothing" : "analytics_orders_refused"));
       } finally {
         importing = false;
         SW.idle(button);
@@ -345,9 +360,13 @@ export function analyticsTab() {
   };
 
   const drawOrders = (summary) => {
-    const damaged = !!(summary && summary.damaged);
-    ordersDamaged.hidden = replaceBtn.hidden = !damaged;
-    ordersDamaged.textContent = damaged ? anT("analytics_orders_damaged", { file: summary.damaged_file }) : "";
+    const damaged = !!(summary && summary.damaged), folder = damaged && !!summary.damaged_folder;
+    const hadFocus = document.activeElement === replaceBtn;
+    ordersDamaged.hidden = !damaged;
+    replaceBtn.hidden = !damaged || folder;
+    if (hadFocus && replaceBtn.hidden) importBtn.focus();  // a hidden button would leave the focus nowhere
+    ordersDamaged.textContent = damaged ? anT(folder ? "analytics_orders_folder" : "analytics_orders_damaged",
+      { file: summary.damaged_file }) : "";
     if (!summary || !summary.count) {
       ordersSummary.textContent = damaged ? "" : anT("analytics_orders_empty");
       return;

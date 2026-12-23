@@ -138,3 +138,34 @@ def test_eight_processes_importing_at_once_keep_every_order(state_env):
                 proc.kill()
                 proc.wait()
     assert _stored_ids() == {orders_import.parse_orders(_raw(tag), fmt="json")[0]["id"] for tag in tags}
+
+
+# A child that replaces the damaged history, paused between its read and its save like CHILD
+REPLACER = CHILD.replace('weight_g": 1000}]), fmt="json")',
+                         'weight_g": 1000}]), fmt="json", replace=True, only_damaged=True)')
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no fcntl on Windows: the lock covers threads only")
+def test_two_replaces_at_once_replace_only_once(state_env):
+    orders_import.orders_path().write_bytes(b"damaged")
+    env = dict(os.environ)  # carries the Hub folders to the children
+    env["PYTHONPATH"] = str(SERVER_DIR) + os.pathsep + env.get("PYTHONPATH", "")
+    procs = [subprocess.Popen([sys.executable, "-c", REPLACER, str(state_env), tag, other, str(MEET_S)], env=env,
+                              stderr=subprocess.PIPE, text=True) for tag, other in (("A", "B"), ("B", "A"))]
+    try:
+        end = time.monotonic() + 60
+        while not all((state_env / f"ready-{tag}").exists() for tag in ("A", "B")):
+            assert time.monotonic() < end and all(p.poll() is None for p in procs), "a child did not start"
+            time.sleep(0.02)
+        (state_env / "go").touch()
+        errors = [p.communicate(timeout=60)[1] for p in procs]
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    assert sorted(p.returncode for p in procs) == [0, 1]
+    assert "readable again" in "".join(errors)
+    assert len(_stored_ids()) == 1
+    kept = list(orders_import.orders_path().parent.glob("orders.json.damaged-*"))
+    assert [p.read_bytes() for p in kept] == [b"damaged"]

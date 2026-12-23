@@ -154,37 +154,60 @@ _ENQUEUE_TIMEOUT_S = 30  # the child is killed after this
 
 
 def _as_owner(uid, gid):
-    """The `subprocess` arguments that run a child with the rights of the file owner `uid`/`gid` and no others; of the
-    Hub's service account when the owner is root. Empty when this process is not root: the child is itself."""
+    """The `subprocess` arguments that run a child with the file owner's uid, the file's group and no other groups; of
+    the Hub's service account when the owner is root. Empty when this process is not root: the child is itself."""
     if not safe_fs.supported() or not safe_fs.really_root():
         return {}
     if uid == 0:
         import pwd  # not on Windows
 
-        account = pwd.getpwnam(hostlayout.HUB_USER)  # KeyError without it: the event is not queued
+        account = pwd.getpwnam(hostlayout.HUB_USER)  # KeyError without it
         uid, gid = account.pw_uid, account.pw_gid
-    if uid == 0 or gid == 0:
-        raise PermissionError(f"uid {uid} has root's rights or group")
+    if uid == 0:
+        raise PermissionError(f"the account {hostlayout.HUB_USER} has root's rights")
     return {"user": uid, "group": gid, "extra_groups": [],
             "env": {"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}}
+
+
+def _service_account_could_have_made(uid):
+    """True when the Hub's service account can have put a file of owner `uid` at the queue's path: only its own."""
+    if uid == 0:
+        return False
+    import pwd  # not on Windows
+
+    try:
+        return pwd.getpwnam(hostlayout.HUB_USER).pw_uid == uid
+    except KeyError:
+        return True
+
+
+def _failure_reason(exc):
+    """One line that says why the child did not queue the event."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"the queue writer did not finish within {exc.timeout} s"
+    if isinstance(exc, subprocess.CalledProcessError):
+        lines = (exc.stderr or "").strip().splitlines()  # the last one names the error
+        return lines[-1] if lines else f"the queue writer ended with status {exc.returncode}"
+    return str(exc)
 
 
 def _enqueue_as_owner(event, fp):
     path = _path()
     owner = path.stat(follow_symlinks=False)
-    subprocess.run([sys.executable, "-I", "-c", _ENQUEUE, str(path)],
-                   input=json.dumps([event["id"], event["at"], event["kind"], fp]), text=True, capture_output=True,
-                   cwd="/", start_new_session=True, timeout=_ENQUEUE_TIMEOUT_S, check=True,
-                   **_as_owner(owner.st_uid, owner.st_gid))
+    try:
+        subprocess.run([sys.executable, "-I", "-c", _ENQUEUE, str(path)],
+                       input=json.dumps([event["id"], event["at"], event["kind"], fp]), text=True, capture_output=True,
+                       cwd="/", start_new_session=True, timeout=_ENQUEUE_TIMEOUT_S, check=True,
+                       **_as_owner(owner.st_uid, owner.st_gid))
+    except (KeyError, OSError, subprocess.SubprocessError) as exc:
+        # A file the service account cannot have put there is written by this process, so that its event is not lost
+        if _service_account_could_have_made(owner.st_uid):
+            raise RuntimeError(_failure_reason(exc)) from exc
+        _insert(event, fp)
 
 
-def enqueue(event):
-    if demo.is_on() or not _public_event(event) or not _path().is_file():
-        return
-    fp = _signature_facts(event)
-    if safe_fs.really_root():
-        _enqueue_as_owner(event, fp)
-        return
+def _insert(event, fp):
+    """Queue `event` for every enabled rule that wants it, in this process."""
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         for rule in db.execute("SELECT id, version, kinds FROM rules WHERE enabled=1"):
@@ -193,6 +216,16 @@ def enqueue(event):
             key = hashlib.sha256(_json([rule["id"], rule["version"], event["id"], event["at"]])).hexdigest()
             db.execute("INSERT OR IGNORE INTO deliveries VALUES (?,?,?,?,?,?,?,'ready',0,?)",
                        (key, rule["id"], rule["version"], event["id"], event["kind"], event["at"], fp, time.time()))
+
+
+def enqueue(event):
+    if demo.is_on() or not _public_event(event) or not _path().is_file():
+        return
+    fp = _signature_facts(event)
+    if safe_fs.really_root():
+        _enqueue_as_owner(event, fp)
+    else:
+        _insert(event, fp)
 
 
 def _original(rule, eid):

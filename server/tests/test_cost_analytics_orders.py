@@ -233,3 +233,19 @@ def test_the_import_answer_and_audit_line_name_the_kept_copy(env, caplog):
     kept = r.json()["kept_as"]
     assert r.status_code == 200 and ".damaged-" in kept
     assert f"the damaged history is kept as {kept}" in caplog.text
+
+
+def test_the_import_route_never_replaces_a_history_that_is_not_damaged(env):
+    from spoolwarden import modules, setup_code
+    from test_setup_page import CODE, Helper, client, make, post
+
+    cfg = config.load()
+    cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
+    cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
+    config.save(cfg)
+    setup_code.write(CODE)
+    orders_import.orders_path().write_bytes(b'[{"id": "old"}]')
+
+    r = post(client(make(env, Helper())), "orders/import", {"data": "seller,material,price\nA,PLA,20\n", "replace": True})
+    assert r.status_code == 409 and r.json()["reason"] == "orders_readable"
+    assert orders_import.orders_path().read_bytes() == b'[{"id": "old"}]'

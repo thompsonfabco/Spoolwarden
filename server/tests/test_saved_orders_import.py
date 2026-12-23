@@ -5,6 +5,8 @@ import errno
 import json
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -97,35 +99,143 @@ def test_replace_names_the_kept_copy_by_time_and_counter(state_env, monkeypatch)
     assert all(re.fullmatch(r"orders\.json\.damaged-\d{8}T\d{6}Z-\d+", name) for name in names)
 
 
-@pytest.mark.parametrize("step", ["write", "reserve", "aside", "swap"])
+@pytest.mark.parametrize("step", ["write", "name", "swap"])
 def test_a_full_disk_at_any_step_of_a_replace_leaves_the_file_as_it_was(state_env, monkeypatch, step):
     path = orders_import.orders_path()
     path.write_bytes(b"damaged")
     full = OSError(errno.ENOSPC, "No space left on device")
-    real_replace, real_open, moves = os.replace, os.open, []  # moves: the renames of the history so far
+    real_replace, real_open = os.replace, os.open
 
     def failing_replace(src, dst, *args, **kwargs):
-        if str(path) in (str(src), str(dst)) and str(path.name) + ".new." not in str(src):
-            moves.append(src)
-            if len(moves) == (1 if step == "aside" else 2) and step in ("aside", "swap"):
-                raise full
+        if str(dst) == str(path) and step == "swap":
+            raise full
         return real_replace(src, dst, *args, **kwargs)
 
     def failing_open(name, flags, *args, **kwargs):
-        if step == "reserve" and ".damaged-" in str(name):
+        if step == "name" and ".damaged-" in str(name):
             raise full
         return real_open(name, flags, *args, **kwargs)
 
-    def failing_write(*args, **kwargs):
+    def failing(*args, **kwargs):
         raise full
 
     monkeypatch.setattr(os, "replace", failing_replace)
     monkeypatch.setattr(os, "open", failing_open)
+    if step == "name":
+        monkeypatch.setattr(os, "link", failing)
     if step == "write":
-        monkeypatch.setattr(orders_import.pairing, "_write_atomic", failing_write)
+        monkeypatch.setattr(orders_import.pairing, "_write_atomic", failing)
     with pytest.raises(orders_import.OrderImportError) as err:
         orders_import.import_orders(NEW, fmt="json", replace=True)
     monkeypatch.undo()
     assert err.value.code == "orders_not_saved" and "No space left on device" in str(err.value)
     assert path.read_bytes() == b"damaged"
     assert [p.name for p in path.parent.iterdir() if p.name.startswith("orders.json")] == ["orders.json"]
+
+
+def test_a_file_system_without_hard_links_keeps_a_copy(state_env, monkeypatch):
+    path = orders_import.orders_path()
+    path.write_bytes(b"damaged")
+
+    def refused(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", refused)
+    out = orders_import.import_orders(NEW, fmt="json", replace=True)
+    assert Path(out["kept_as"]).read_bytes() == b"damaged" and out["total"] == 1
+
+
+@pytest.mark.parametrize("content", ['[{"id": "old"}]', None])
+def test_a_replace_of_the_damaged_only_refuses_a_history_that_is_not_damaged(state_env, content):
+    path = orders_import.orders_path()
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(orders_import.OrderImportError) as err:
+        orders_import.import_orders(NEW, fmt="json", replace=True, only_damaged=True)
+    assert err.value.code == "orders_readable" and err.value.status == 409
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == content
+
+
+def test_a_second_replace_after_the_first_one_leaves_the_history(state_env):
+    orders_import.orders_path().write_bytes(b"damaged")
+    orders_import.import_orders(NEW, fmt="json", replace=True, only_damaged=True)
+    orders_import.import_orders(json.dumps([{"order_id": "B2", "weight_g": 1000}]), fmt="json")
+    before = orders_import.orders_path().read_bytes()  # two orders by now
+    with pytest.raises(orders_import.OrderImportError) as err:
+        orders_import.import_orders(NEW, fmt="json", replace=True, only_damaged=True)
+    assert err.value.code == "orders_readable" and orders_import.orders_path().read_bytes() == before
+
+
+def test_a_quantity_that_is_no_number_counts_as_unreadable(state_env):
+    content = '[{"id": "g", "qty": "x"}, {"id": "h", "qty": [1]}, {"id": "a", "qty": 2}]'
+    orders_import.orders_path().write_text(content, encoding="utf-8")
+    assert [o["id"] for o in orders_import.load_orders()] == ["a"] and orders_import.orders_damaged() is True
+    assert orders_import.summarize_orders()["total_spools"] == 2
+    assert orders_import.summarize_orders([{"qty": "x", "price": 2.0}])["total_spools"] == 0
+
+
+def test_a_folder_in_the_files_place_is_named_as_that(state_env):
+    orders_import.orders_path().mkdir()
+    assert orders_import.orders_is_folder() is True
+    for replace in (False, True):
+        with pytest.raises(orders_import.OrderImportError) as err:
+            orders_import.import_orders(NEW, fmt="json", replace=replace, only_damaged=True)
+        assert err.value.code == "orders_unreadable" and "is a folder" in str(err.value)
+    assert [p.name for p in orders_import.orders_path().parent.iterdir()
+            if p.name.startswith("orders.json")] == ["orders.json"]
+
+
+# A child that replaces the damaged history and dies at its `stop`th file operation, before or after it
+KILLED = """
+import json, os, sys
+from spoolwarden import orders_import
+
+stop = int(sys.argv[1])
+seen = [0]
+
+def step():
+    seen[0] += 1
+    if seen[0] == stop:
+        os._exit(9)
+
+def wrap(real):
+    def call(*args, **kwargs):
+        step()
+        out = real(*args, **kwargs)
+        step()
+        return out
+    return call
+
+for name in ("open", "write", "fsync", "close", "link", "replace", "rename", "unlink", "chmod", "fchmod", "fchown"):
+    real = getattr(os, name)
+    wrapped = wrap(real)
+    for group in (os.supports_dir_fd, os.supports_follow_symlinks):
+        if real in group:
+            group.add(wrapped)
+    setattr(os, name, wrapped)
+orders_import.import_orders(sys.argv[2], fmt="json", replace=True, only_damaged=True)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os._exit between POSIX file steps")
+def test_a_kill_at_any_step_of_a_replace_leaves_a_whole_history_file(state_env):
+    path = orders_import.orders_path()
+    env = dict(os.environ)  # carries the Hub folders to the children
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + env.get("PYTHONPATH", "")
+    seen = set()  # which of old and new a kill left
+    for stop in range(1, 400):
+        for left in path.parent.glob("orders.json*"):
+            left.unlink()
+        path.write_bytes(b"damaged")
+        code = subprocess.run([sys.executable, "-c", KILLED, str(stop), NEW], env=env, timeout=60).returncode
+        assert path.exists(), f"no orders.json after a kill at step {stop}"
+        content = path.read_bytes()
+        if content == b"damaged":
+            seen.add("old")
+        else:
+            assert [o["id"] for o in json.loads(content)] == [orders_import.parse_orders(NEW)[0]["id"]], stop
+            seen.add("new")
+        if code == 0:
+            break
+        assert code == 9
+    assert code == 0 and seen == {"old", "new"}
