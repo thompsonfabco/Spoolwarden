@@ -32,8 +32,6 @@ class SaveOtherSender(save_replay.SaveError):
 def supported(sm) -> bool:
     """Whether a save with an id can be finished exactly once here and now."""
     try:
-        if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:     # it has no place for the records yet
-            return False
         save_replay._require_marks(sm)
     except (save_replay.SaveError, InventoryError, datastore_mode.DatastoreRefused):
         return False
@@ -42,7 +40,7 @@ def supported(sm) -> bool:
 
 def offer(sm, scope: str | None) -> dict:
     """What a preview tells the client: whether to send an id, and the mark of its sender to send with it."""
-    if scope is None or not (supported(sm) or save_intent.offered(sm, scope)):
+    if scope is None or not supported(sm):
         return {"save_replay_v1": False}
     return {"save_replay_v1": True, "save_sender": save_identity.sender_mark(scope)}
 
@@ -61,8 +59,9 @@ def save(sm, items, rules, uid, *, save: tuple[str, str] | None, history: dict, 
     """Add the spools, link the tag and write the history. `save`: what `asked` gave; without it the Hub makes an id of its
     own, which protects this one request against a stop, and the answer is what such a client always got."""
     if save is not None:
-        if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
-            scope, save_id = save       # only the station's one-spool save is made there
+        scope, save_id = save
+        if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG and (
+                scope.startswith("station:") or save_intent.carried(sm, scope, save_id)):
             return save_intent.save(sm, items, rules, uid, save_id=save_id, scope=scope, keep_sealed=keep_sealed,
                                     history=history, tag_check=tag_check)
         return _once(sm, items, rules, uid, save, history, keep_sealed, tag_check)

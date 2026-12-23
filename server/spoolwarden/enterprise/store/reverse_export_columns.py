@@ -105,6 +105,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
     "intake.pending_read": _c("read_id body created_at"),
     "intake.pending_read_photo": _c("read_id n jpeg"),
     "intake.read_stamp": _c("id taken_at device"),
+    "intake.save_record": _c("key record aside reserved finished"),
     "inventory.field": _c("entity key name order unit field_type default_value choices multi_choice"),
     "inventory.filament": _c("id vendor_id payload payload_json"),
     "inventory.import_report": _c(
