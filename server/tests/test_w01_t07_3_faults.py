@@ -320,6 +320,25 @@ def test_a_folder_changed_between_the_look_and_the_start_is_refused(connection, 
     assert not list((tmp_path / "elsewhere").iterdir())
 
 
+@posix
+def test_a_folder_given_to_another_account_between_the_look_and_the_start_is_refused(connection, tmp_path,
+                                                                                    monkeypatch):
+    if os.geteuid() != 0:
+        pytest.skip("another account's folder can be made only as root (run in a user namespace)")
+    _cutover(connection)
+    (tmp_path / "out").mkdir(mode=0o700)
+    real = rx.needed_bytes
+
+    def given_away(*args):
+        os.chown(tmp_path / "out", 1234, 1234)
+        return real(*args)
+
+    monkeypatch.setattr(rx, "needed_bytes", given_away)
+    with pytest.raises(rx.ExportRefused):
+        _export(connection, _empty_live(tmp_path), tmp_path / "out", owner=0)
+    assert not list((tmp_path / "out").iterdir())
+
+
 # ---------------------------------------------------------------- 7: the Hub comes back
 
 @posix
