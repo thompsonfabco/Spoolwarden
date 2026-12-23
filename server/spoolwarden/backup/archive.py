@@ -77,7 +77,8 @@ class _Writer:
 
     def stream(self, name: str, src, mtime: float, mode: int) -> tuple[str, int]:
         zi = bio.ZipInfo(name, date_time=max(time.localtime(max(mtime, 0))[:6], (1980, 1, 1, 0, 0, 0)))
-        zi.compress_type = bio.ZIP_DEFLATED
+        # the database dump is compressed already: stored, not compressed again
+        zi.compress_type = bio.ZIP_STORED if name == "enterprise/spoolwarden.dump" else bio.ZIP_DEFLATED
         zi.external_attr = (0o100000 | (mode & 0o777)) << 16
         h = hashlib.sha256()
         with bio.member(self.zf, zi, "w", force_zip64=True) as out:
@@ -240,7 +241,9 @@ class _TarWriter:
         self._add(META_MEMBER, src, like)
 
     def enterprise_db(self, src, manifest) -> None:
+        self.tf.fileobj.level(0)       # compressed already: stored in the archive, not compressed again
         self._add("enterprise/spoolwarden.dump", src)
+        self.tf.fileobj.level(9)
         meta = bio.enterprise_dump_manifest_bytes(manifest)
         ti = bio.TarInfo("enterprise/spoolwarden.dump.manifest.xml")
         ti.type = bio.REGTYPE

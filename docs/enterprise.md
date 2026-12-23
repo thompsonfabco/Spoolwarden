@@ -569,7 +569,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 ### Logical snapshot dump
 
 `filament-kit-backup.service` and manual backups (`sudo spoolwarden backup create` or the Backup tab) include
-`enterprise/spoolwarden.dump` created as `sw_backup` using a consistent exported snapshot (`pg_dump --snapshot=<id> --data-only --format=custom --compress=6 --enable-row-security`). The included schemas and excluded tables come from `manifest.xml`:
+`enterprise/spoolwarden.dump` created as `sw_backup` using a consistent exported snapshot (`pg_dump --snapshot=<id> --data-only --format=custom --compress=zstd:1 --enable-row-security`; `--compress=6` with a client without zstd). The included schemas and excluded tables come from `manifest.xml`:
 
 - **Backed up:** accounts, credentials, policy history and derived rows, roles and grants, service accounts, encrypted configuration secrets, SAML/OIDC replay caches, revocations, audit events, conditions and SIEM targets.
 - **Excluded (`schema-only`):** active sessions, seals, seal credentials, pending sign-ins, proofs, PKCE codes, code grants, lockout counters/attempts, known-network markers, enrolment codes, helper attempts, OIDC flows and SAML requests. Every restore therefore signs everyone out.
