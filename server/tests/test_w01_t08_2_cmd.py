@@ -84,6 +84,22 @@ def test_the_loaded_database_opens_only_with_its_own_key(monkeypatch, tmp_path, 
     assert refusal in caught.value.message and not (tmp_path / "master.key").exists()
 
 
+@pytest.mark.parametrize("readable", [(True, False, True), (True, False, False)], ids=["one bad", "one good"])
+def test_one_unreadable_secret_among_others_is_refused(monkeypatch, tmp_path, readable):
+    held, other = "1" * 64, "2" * 64        # the key this Hub has, and one it does not
+    names = {secrets_store.encrypt_secret(f"name{i}", "value", kek=bytes.fromhex(held if good else other)): f"name{i}"
+             for i, good in enumerate(readable)}
+    monkeypatch.setattr(key_check.secrets_repo, "sealed_names", lambda tx: names)
+    monkeypatch.setattr(key_check.secrets_repo, "list_encrypted", lambda tx: list(names))
+    monkeypatch.setattr(secrets_store, "_master_key_path", lambda: tmp_path / "master.key")    # none there
+    monkeypatch.setattr(secrets_store, "credential_configured", lambda: False)
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", held)
+    conn = SimpleNamespace(transaction=contextlib.nullcontext, cursor=contextlib.nullcontext)    # stand-in scratch
+    with pytest.raises(Refused) as caught:
+        key_check.check_key_opens(conn, _manifest())
+    assert "do not open" in caught.value.message
+
+
 def test_the_lost_kinds_follow_the_archive():
     kinds = key_check.lost_kinds(_manifest(ops__acme_account=1, policy__config_secret=0))
     assert len(kinds) == 1 and "ACME" in kinds[0]
