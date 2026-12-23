@@ -4,7 +4,8 @@ extended attributes, read and written directly (format of linux/posix_acl_xattr.
 Used to give the web unit's own user (filament-kit-web, never in the filament-kit group) exactly the files and
 folders it needs from the kit server's state and settings (apply's `web_state`, and every root writer of a file
 the web reads: config.json, web_passphrase, anthropic_key). A grant keeps the entries already there, adds or
-replaces the named users given and recomputes the mask. Everything is a no-op where xattrs or ACLs are not
+replaces the named users given and recomputes the mask, without ever widening what another entry may do in effect (an
+owner's chmod narrows the mask; that stays). An ACL that is already as asked is not written again. Everything is a no-op where xattrs or ACLs are not
 supported (Windows, a file system without ACLs): `supported()` says which."""
 from __future__ import annotations
 
@@ -70,47 +71,69 @@ def _base(mode: int) -> list[tuple[int, int, int]]:
             (OTHER, mode & 7, UNDEFINED)]
 
 
-def _with_users(entries: list[tuple[int, int, int]], users: dict[int, int]) -> list[tuple[int, int, int]]:
-    """`entries` with the named users of `users` set (uid -> perm) and the mask recomputed (the union of the named
-    entries and the owning group, as setfacl does)."""
-    kept = [e for e in entries if e[0] != MASK and not (e[0] == USER and e[2] in users)]
-    kept += [(USER, perm, uid) for uid, perm in users.items()]
+def _with_users(entries: list[tuple[int, int, int]], users: dict[int, int], *,
+                keep_mask: bool = False) -> list[tuple[int, int, int]]:
+    """`entries` with the named users of `users` set (uid -> perm) and the mask computed: what the named entries and
+    the owning group hold, within the mask that was there, plus what `users` are given. An entry the new mask would
+    give more than before is cut to what it had in effect. With `keep_mask` the mask stays as it is (without one, the
+    group's right, which is the mode's), so a user it shuts out stays shut."""
+    old = next((perm for tag, perm, _ in entries if tag == MASK), None)
+    if old is None and keep_mask:
+        old = next(perm for tag, perm, _ in entries if tag == GROUP_OBJ)
+    limit = 7 if old is None else old
+    others = [e for e in entries if e[0] != MASK and not (e[0] == USER and e[2] in users)]
     mask = 0
-    for tag, perm, _ in kept:
+    for tag, perm, _ in others:
         if tag in (USER, GROUP, GROUP_OBJ):
-            mask |= perm
-    if any(t in (USER, GROUP) for t, _, _ in kept):
+            mask |= perm & limit
+    for perm in users.values():
+        mask |= perm
+    if keep_mask:
+        mask = limit
+    named = bool(users) or any(t in (USER, GROUP) for t, _, _ in others)
+    now = mask if named else 7       # without a named entry there is no mask: the group's entry is all it may do
+    kept = [(tag, perm & limit if tag in (USER, GROUP, GROUP_OBJ) and (perm & now) != (perm & limit) else perm, eid)
+            for tag, perm, eid in others]
+    kept += [(USER, perm, uid) for uid, perm in users.items()]
+    if named:
         kept.append((MASK, mask, UNDEFINED))
     return kept
 
 
-def _grant_fd(fd: int, users: dict[int, int], default: dict[int, int] | None) -> None:
+def _write(target, name: str, old: list[tuple[int, int, int]] | None, new: list[tuple[int, int, int]]) -> None:
+    """Set the ACL `name` to `new`, unless it holds exactly that: a read-only mount refuses even an equal write."""
+    if old is None or encode(old) != encode(new):
+        os.setxattr(target, name, encode(new))
+
+
+def _grant_fd(fd: int, users: dict[int, int], default: dict[int, int] | None, keep_mask: bool = False) -> None:
     st = os.fstat(fd)
-    acc = _read(fd, ACCESS) or _base(st.st_mode)
-    os.setxattr(fd, ACCESS, encode(_with_users(acc, users)))
+    held = _read(fd, ACCESS)
+    _write(fd, ACCESS, held, _with_users(held or _base(st.st_mode), users, keep_mask=keep_mask))
     if default and stat.S_ISDIR(st.st_mode):
-        dfl = _read(fd, DEFAULT) or [(USER_OBJ, 7, UNDEFINED), (GROUP_OBJ, 5, UNDEFINED), (OTHER, 5, UNDEFINED)]
-        os.setxattr(fd, DEFAULT, encode(_with_users(dfl, default)))
+        held = _read(fd, DEFAULT)
+        dfl = held or [(USER_OBJ, 7, UNDEFINED), (GROUP_OBJ, 5, UNDEFINED), (OTHER, 5, UNDEFINED)]
+        _write(fd, DEFAULT, held, _with_users(dfl, default))
 
 
-def grant(path, users: dict[int, int], default: dict[int, int] | None = None) -> None:
+def grant(path, users: dict[int, int], default: dict[int, int] | None = None, *, keep_mask: bool = False) -> None:
     """Give each uid in `users` its perm (R/W/X bits) on `path`; on a folder `default` also becomes inherited by
     what is made in it later. Never follows a symbolic link: the file itself is opened with O_NOFOLLOW and changed
     through its descriptor (a link, FIFO or device is left alone). The folders on the way are the caller's to
-    trust; grant_at works below a folder descriptor."""
+    trust; grant_at works below a folder descriptor. `keep_mask`: give no more than the mask there lets through."""
     path = Path(path)
     try:
         dfd = nofollow.open_dir(path.parent)
     except nofollow.LinkRefused:
         return
     try:
-        grant_at(dfd, path.name, users, default, where=path)
+        grant_at(dfd, path.name, users, default, where=path, keep_mask=keep_mask)
     finally:
         os.close(dfd)
 
 
 def grant_at(dir_fd: int, name: str, users: dict[int, int], default: dict[int, int] | None = None, *,
-             tree: bool = False, where=None) -> bool:
+             tree: bool = False, where=None, keep_mask: bool = False) -> bool:
     """`grant` on `name` in the folder `dir_fd`; with `tree`, on everything below it too, X only on folders (like
     setfacl's capital X), never walking into or acting on a link (nofollow.walk / open_node). False when `name`
     is missing or was skipped."""
@@ -119,7 +142,7 @@ def grant_at(dir_fd: int, name: str, users: dict[int, int], default: dict[int, i
     if fd is None:
         return False
     try:
-        _grant_fd(fd, users, default)
+        _grant_fd(fd, users, default, keep_mask)
         if tree and stat.S_ISDIR(os.fstat(fd).st_mode):
             files = {u: p & ~X for u, p in users.items()}
             for parent, child, path in nofollow.walk(fd, where):
@@ -128,7 +151,7 @@ def grant_at(dir_fd: int, name: str, users: dict[int, int], default: dict[int, i
                     continue
                 try:
                     is_dir = stat.S_ISDIR(os.fstat(cfd).st_mode)
-                    _grant_fd(cfd, users if is_dir else files, default if is_dir else None)
+                    _grant_fd(cfd, users if is_dir else files, default if is_dir else None, keep_mask)
                 finally:
                     os.close(cfd)
     finally:
@@ -172,6 +195,14 @@ def grant_tree(path, users: dict[int, int], default: dict[int, int] | None = Non
         grant_at(dfd, path.name, users, default, tree=True, where=path)
     finally:
         os.close(dfd)
+
+
+def mask_of(path) -> int:
+    """What the mask of `path` lets a named entry do; without one, the group bits of its mode."""
+    for tag, perm, _ in _read(Path(path), ACCESS) or []:
+        if tag == MASK:
+            return perm
+    return (os.lstat(path).st_mode >> 3) & 7
 
 
 def users_of(path, name: str = ACCESS) -> dict[int, int]:

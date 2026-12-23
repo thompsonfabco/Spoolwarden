@@ -2,7 +2,9 @@
 (etc/enterprise/restore-pending.xml) is there, or it must take a restore as running: so it may search the two folders
 on the way, by a POSIX ACL entry of its own (acl.py), and do nothing else there. It gets no group and may not list a
 name. Search also opens what every account may read by its name, so each such file in those two folders gets an entry
-that gives this account nothing. It has the search only while the database holds the data or is being moved to (D657):
+that gives this account nothing; a file with a second hard link is the exception: it is left as it is and logged
+(nofollow.open_node), so a world-readable one stays readable to the account. No entry widens a mode: where an owner's
+chmod shuts the folders to the group, they stay shut to this account, and that is said. It has the search only while the database holds the data or is being moved to (D657):
 the writer of the mode record calls `follow` at every change, so the search is there before the service first looks."""
 from __future__ import annotations
 
@@ -19,6 +21,9 @@ DATABASE_MODES = (datastore_mode.MIGRATING, datastore_mode.ENTERPRISE_PG)    # t
 NO_ACL = (                      # what apply prints where the account cannot be given its search
     "The file system of {etc} keeps no access lists, so the inventory service cannot see whether a restore is "
     "running and stays closed while the database holds the data. Keep {etc} on a file system with POSIX ACLs.")
+SHUT = (                        # what is said where the folder's own rights keep the account out
+    "{folder} gives its group no search (its mode was changed), so the inventory service stays shut out of it and "
+    "stays closed while the database holds the data: `sudo chmod g+x {folder}` opens it.")
 
 
 def _uid() -> int | None:
@@ -59,8 +64,10 @@ def grant(etc: Path) -> None:
         for folder in (etc, etc / SUBFOLDER):
             for path, mode in _entries(folder):
                 if mode & stat.S_IRWXO:     # what every account may read or enter
-                    acl.grant(path, {uid: 0})
-            acl.grant(folder, {uid: acl.X})
+                    acl.grant(path, {uid: 0}, keep_mask=True)
+            acl.grant(folder, {uid: acl.X}, keep_mask=True)
+            if folder.is_dir() and not acl.mask_of(folder) & acl.X:
+                print(SHUT.format(folder=folder))
     except OSError as e:
         if e.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
             raise
@@ -88,4 +95,4 @@ def shield(path: Path) -> None:
     folder, this file gives it nothing."""
     uid = _uid()
     if uid is not None and acl.users_of(path.parent).get(uid, 0) & acl.X:
-        acl.grant(path, {uid: 0})
+        acl.grant(path, {uid: 0}, keep_mask=True)

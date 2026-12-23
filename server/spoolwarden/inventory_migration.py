@@ -1506,7 +1506,11 @@ def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stop
         _start("start", SOURCE_UNIT)
     if stopped:
         _start("start", *units)
-    inventory_access.revoke(config.paths().etc)     # the unit this run installed is off again (D657)
+    try:
+        inventory_access.revoke(config.paths().etc)     # the unit this run installed is off again (D657)
+    except (OSError, ValueError) as exc:    # everything else is back: not a failed recovery
+        print(f"warning: the inventory service's access to the settings folder was not taken back ({exc}); "
+              "`sudo spoolwarden modules apply` sets it.", flush=True)
 
 
 def _start(*args: str) -> bool:
