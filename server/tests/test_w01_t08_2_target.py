@@ -26,7 +26,8 @@ class Database:
         return nullcontext(self)
 
     def execute(self, statement, params=None):
-        self.asked = statement.split("FROM ")[1].replace('"', "")
+        text = statement if isinstance(statement, str) else statement.as_string(None)    # a composed statement
+        self.asked = text.split("FROM ")[1].replace('"', "")
 
     def fetchone(self):
         return (self.counts[self.asked],)
