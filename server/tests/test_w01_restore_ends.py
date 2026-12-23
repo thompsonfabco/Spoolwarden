@@ -225,10 +225,11 @@ def test_the_end_of_a_new_machine_restore_hands_its_notes_to_the_system_log(monk
     notes.write_text(f"{LINE} for: amy.\n", encoding="utf-8")
     logged: list[str] = []          # what was handed to the system log
     for module, name in ((files.restore_journal, "hold"), (files.restore_journal, "release"),
-                         (files.bound_run, "_proven_bound"), (files.bound_run, "_forget"), (files, "finish")):
+                         (files.bound_run, "_proven_bound"), (files.bound_run, "_forget"), (files, "finish"), (files.marks, "put")):
         monkeypatch.setattr(module, name, lambda *_a: None)
     monkeypatch.setattr(files, "closing_lines", lambda *_a, **_k: [])
     monkeypatch.setattr(files.bound_run, "_notes", lambda: notes)
     monkeypatch.setattr(lost_key, "log_codes_lost", logged.extend)
-    lines = files._forward_new(None, None, SimpleNamespace(phase="rebound", done=True, kept_db="kept"))
+    journal = SimpleNamespace(phase="rebound", done=True, restore_id="id", live_db="live", kept_db="kept")
+    lines = files._forward_new(None, None, journal)
     assert logged == [f"{LINE} for: amy."] and logged[0] in lines
