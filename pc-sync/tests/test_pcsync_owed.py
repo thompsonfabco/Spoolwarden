@@ -766,7 +766,8 @@ def test_an_unfinished_change_keeps_the_orca_part_of_an_interrupted_install(two,
     monkeypatch.undo()
     sync_io.migrate_primary_records(dirs, sync_io.load_state(dirs), None, None, beta, {}, T0 + HOUR)
     assert sync_io.read_marker(dirs)["trees"] == ["orca"]
-    assert sync_io.read_marker(_sec(dirs, STABLE_KEY))["stamp"] == STAMP
+    there = sync_io.read_marker(_sec(dirs, STABLE_KEY))
+    assert there["stamp"] == STAMP and "trees" not in there     # split once: the old folder's part stays whole
     st = sync_io.load_state(dirs)
     assert st["folder"]["key"] == BETA_KEY and "moving" not in st
     assert installer.read_record(dirs)["stamps"] == {"orca": STAMP}
@@ -840,22 +841,21 @@ def test_a_marker_finished_by_an_orca_slicer_run_is_not_written_again(two, at):
     assert "moving" not in sync_io.load_state(dirs)
 
 
-def test_a_note_whose_backup_is_gone_is_dropped_and_nothing_moves(two):
+def test_a_note_whose_backup_is_gone_is_finished_and_names_it_once(two):
     stable, beta, dirs = two
     c = _both_have_build1(two)
     _backup_at(dirs, "own")
     _stopped_change(dirs, stable, beta, T0 + HOUR, "noted")
     shutil.rmtree(dirs.backups / "20261101-000000")
-    assert not sync_io.move_still_holds(dirs, sync_io.load_state(dirs))
-    _run(c, stable, dirs, [beta], now=T0 + HOUR * 2)
+    _run(c, beta, dirs, [stable], now=T0 + HOUR * 2)
     st = sync_io.load_state(dirs)
-    assert "moving" not in st and st["folder"]["key"] == STABLE_KEY
-    assert "the unfinished change of Bambu Studio folder to BambuStudioBeta" in _log(dirs)
-    assert not _sec(dirs, STABLE_KEY).backups.exists()
+    assert "moving" not in st and st["folder"]["key"] == BETA_KEY
+    assert _log(dirs).count(f"so not moved: 20261101-000000 ({STABLE_KEY})") == 1
+    assert (_sec(dirs, STABLE_KEY).installed / "base").is_dir()
 
 
 @pytest.mark.parametrize("orca", [False, True])
-def test_a_leftover_snapshot_that_cannot_be_removed_is_not_mixed_with_the_old_one(two, orca):
+def test_a_change_waits_for_a_leftover_snapshot_that_cannot_be_removed(two, orca):
     stable, beta, dirs = two
     there = _sec(dirs, STABLE_KEY)
     (dirs.installed / "base").mkdir(parents=True)
@@ -866,17 +866,24 @@ def test_a_leftover_snapshot_that_cannot_be_removed_is_not_mixed_with_the_old_on
     held.parent.mkdir(parents=True)
     held.write_text("{}", encoding="utf-8")
     statexml.write(there.installed / installer.KEPT, {"base": []}, 0o644, old_format={})
+    def change():
+        sync_io.migrate_primary_records(dirs, sync_io.load_state(dirs), STABLE_KEY, stable, beta,
+                                        sync.Run._folder_rec(beta), T0)
     if os.name == "nt":
-        with open(held, "rb"):
-            sync_io.migrate_primary_records(dirs, {}, STABLE_KEY, stable, beta, sync.Run._folder_rec(beta), T0)
+        with open(held, "rb"), pytest.raises(PermissionError):
+            change()
     else:
         os.chmod(held.parent, 0o500)
         try:
-            sync_io.migrate_primary_records(dirs, {}, STABLE_KEY, stable, beta, sync.Run._folder_rec(beta), T0)
+            with pytest.raises(PermissionError):
+                change()
         finally:
             os.chmod(held.parent, 0o700)
     assert [p.name for p in held.parent.iterdir()] == ["old.json"]
-    assert installer._read_kept(there.installed) is None  # nothing in it counts as written by the kit
+    assert (dirs.installed / "base" / "own.json").is_file()     # not given up
+    assert sync_io.load_state(dirs)["moving"]["old_moved"] is False
+    change()
+    assert [p.name for p in held.parent.iterdir()] == ["own.json"]
     assert not (dirs.installed / "base").exists()
 
 
