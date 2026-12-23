@@ -1267,6 +1267,7 @@
   "flash_display_hub": "Schließen Sie das Display an den Computer der Wiegestation an. Die Wiegestation schreibt die Firmware selbstständig darauf.",
   "flash_done_display": "Fertig. Die Firmware {version} des Displays der Wiegestation wurde geschrieben. Schließen Sie es an den Computer der Wiegestation an.",
   "flash_done_reader": "Fertig. Der Tag-Leser ist „{wifi}“ beigetreten und hat den Hub erreicht. Ziehen Sie ihn ab und schließen Sie ihn am Einsatzort an die Stromversorgung an; er behält seine Einstellungen.",
+  "flash_done_station_down": "Der Tag-Leser wurde geflasht und hat den Hub erreicht, aber die Wiegestation auf dem Hub läuft noch nicht wieder. Falls sie nicht startet, starten Sie sie auf dem Hub mit: sudo systemctl start {unit}",
   "flash_empty_text": "Auf diesem Hub ist keine Geräte-Firmware installiert. Ein Update von {product} stellt sie bereit.",
   "flash_empty_title": "Keine Firmware zum Schreiben",
   "flash_error_answer": "Die Platine hat vor den Einstellungen nicht geantwortet. Starten Sie den Vorgang erneut.",

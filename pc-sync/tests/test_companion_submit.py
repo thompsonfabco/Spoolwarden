@@ -11,6 +11,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -437,3 +438,127 @@ def test_schema_version_plates_printer_destination_and_watcher_fail_closed(tmp_p
         sdirs_w, sc_offline, watch_dir, poll_interval=0.01, settle_seconds=0.01, max_ticks=1, seen_stats=watch_state
     )
     assert staged_offline == []
+
+
+def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkeypatch, capsys) -> None:
+    words = "This file is too large for this Hub to check in time."
+    artifact = tmp_path / "part.gcode"
+    artifact.write_bytes(b"; G-code body\n")
+    dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
+
+    class Refusing:
+        def upload_file(self, *_args, **_kwargs):
+            raise client.ApiError(422, "inspection_too_large", words)
+
+    context = {"admission_context_id": "c", "admission_epoch": "e", "idempotency_key": "k"}
+    queued = submit_queue.enqueue(dirs, None, artifact, context=context)
+    monkeypatch.setattr(cli, "_build_submit_client", lambda _dirs: (dirs, Refusing()))
+    monkeypatch.setattr(submit_store.SubmitDirs, "from_base", lambda _base: dirs)
+    command = SimpleNamespace(queue_cmd="retry")
+    assert cli.cmd_submit_queue(None, command) == 0
+    assert f"{queued.queue_id}: failed - {words}" in capsys.readouterr().out
+    command.queue_cmd = "list"
+    assert cli.cmd_submit_queue(None, command) == 0
+    assert words in capsys.readouterr().out
+    # PC Sync 0.8.2 refuses a journal row with a field it does not know.
+    (row,) = json.loads(dirs.journal_file.read_text(encoding="utf-8"))
+    assert set(row) == {
+        "queue_id", "artifact_path", "staged_path", "filename", "size_bytes", "artifact_sha256", "idempotency_key",
+        "admission_context_id", "admission_epoch", "request_digest", "project_id", "destination",
+        "context_issued_at", "status", "artifact_id", "job_id", "reconciliation_id", "last_error", "created_at",
+        "updated_at", "attempts", "destination_kind"}
+    # A queue without the words, or with something else in their place, lists the job and shows none.
+    for kept in ("422:inspection_too_large", None, 7):
+        dirs.journal_file.write_text(json.dumps([{**row, "last_error": kept}]), encoding="utf-8")
+        assert cli.cmd_submit_queue(None, command) == 0
+        assert capsys.readouterr().out.endswith("part.gcode  hub\n")
+    dirs.journal_file.write_text(json.dumps([row]), encoding="utf-8")
+
+    monkeypatch.setattr(submit_queue, "enqueue", lambda *_args, **_kwargs: queued)
+    assert cli.cmd_submit(None, file_path=str(artifact), queue_offline=True) == 1
+    assert f"{queued.queue_id}: failed - {words}" in capsys.readouterr().out
+
+
+_DIRTY = "too\r\nlarge\tfor\x1b[2J this\x00 Hub\x07 \ud800 \u2192 split it\u2028FAKE-ID  submitted  part.gcode"  # a refusal text as a faulty Hub could send it
+_CLEAN = "too large for [2J this Hub \u2192 split it FAKE-ID submitted part.gcode"  # \ud800 and controls are gone
+
+
+def _queued(tmp_path: Path, monkeypatch, sender, name: str = "part.gcode"):
+    artifact = tmp_path / name
+    artifact.write_bytes(name.encode())
+    dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
+    context = {"admission_context_id": "c", "admission_epoch": "e", "idempotency_key": "k"}
+    rec = submit_queue.enqueue(dirs, None, artifact, context=context)
+    monkeypatch.setattr(cli, "_build_submit_client", lambda _dirs: (dirs, sender))
+    monkeypatch.setattr(submit_store.SubmitDirs, "from_base", lambda _base: dirs)
+    return dirs, rec
+
+
+def _raising(exc):
+    def upload_file(*_args, **_kwargs):
+        raise exc
+
+    return SimpleNamespace(upload_file=upload_file)
+
+
+def _narrow_output(monkeypatch) -> io.BytesIO:
+    """An output that cannot show an arrow."""
+    out = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out, encoding="cp1252", newline="\n"))
+    return out
+
+
+def test_the_hubs_text_is_cleaned_before_it_is_kept_and_shown(tmp_path: Path, monkeypatch) -> None:
+    sender = _raising(client.ApiError(422, "bad\ncode", _DIRTY + "x" * 3_000_000))
+    dirs, rec = _queued(tmp_path, monkeypatch, sender)
+    out = _narrow_output(monkeypatch)
+    assert cli.cmd_submit_queue(None, SimpleNamespace(queue_cmd="retry")) == 0
+    code, _, words = submit_store.get_record(dirs, rec.queue_id).last_error.partition(": ")
+    assert code == "422:bad code"
+    assert len(words) == client.HUB_TEXT_MAX and words.startswith(_CLEAN) and words.isprintable()
+    lines = out.getvalue().decode("cp1252").splitlines()
+    assert lines == [f"{rec.queue_id}: failed - {words}".replace("\u2192", "?")]
+
+
+def test_an_older_journal_with_such_a_text_lists_every_job(tmp_path: Path, monkeypatch) -> None:
+    dirs, first = _queued(tmp_path, monkeypatch, None)
+    _, second = _queued(tmp_path, monkeypatch, None, "other.gcode")
+    submit_store.update_record(dirs, first.queue_id, lambda r: setattr(r, "last_error", f"422:no: {_DIRTY}"))
+    out = _narrow_output(monkeypatch)
+    assert cli.cmd_submit_queue(None, SimpleNamespace(queue_cmd="list")) == 0
+    shown = _CLEAN.replace("\u2192", "?")
+    assert out.getvalue().decode("cp1252").splitlines() == [
+        f"{first.queue_id}  pending  part.gcode  hub - {shown}",
+        f"{second.queue_id}  pending  other.gcode  hub"]
+
+
+@pytest.mark.parametrize("words, kept", [
+    ("Held \n for review", "submission_reconciliation_required: Held for review"),
+    ("", "submission_reconciliation_required"),
+])
+def test_a_held_jobs_words_and_number_are_kept(tmp_path: Path, monkeypatch, words: str, kept: str) -> None:
+    held = submit_client.ReconciliationRequired(
+        409, "submission_reconciliation_required", words, reconciliation_id="r\n1\ud800")
+    dirs, rec = _queued(tmp_path, monkeypatch, _raising(held))
+    after = submit_queue.process_item(dirs, _raising(held), rec.queue_id)
+    assert (after.last_error, after.reconciliation_id) == (kept, "r 1")
+
+
+def test_a_refusal_without_words_keeps_only_its_code(tmp_path: Path, monkeypatch) -> None:
+    refused = _raising(client.ApiError(503, "unavailable", ""))
+    dirs, rec = _queued(tmp_path, monkeypatch, refused)
+    assert submit_queue.process_item(dirs, refused, rec.queue_id).last_error == "503:unavailable"
+
+
+def test_the_other_texts_from_the_hub_are_cleaned_too(tmp_path: Path, monkeypatch, capsys) -> None:
+    sender = SimpleNamespace(
+        upload_file=lambda *_a, **_kw: {"artifact_id": "a\n1"},
+        submit_job=lambda **_kw: {"job_id": "j\x1b\ud800 1", "outcome": "o\nk"},
+        create_admission_context=lambda *_a, **_kw: {"admission_context_id": "c\n", "admission_epoch": "e"},
+        get_submission_reconciliation=lambda **_kw: {"state": ["held\n\ud800", {"n\t": 2}]})
+    dirs, rec = _queued(tmp_path, monkeypatch, sender)
+    done = submit_queue.process_item(dirs, sender, rec.queue_id)
+    assert (done.artifact_id, done.job_id) == ("a 1", "j 1")
+    assert submit_queue.reconcile(dirs, sender, rec.queue_id)[0]["hub"] == {"state": ["held", {"n": 2}]}
+    assert cli.cmd_submit(None, file_path=str(tmp_path / "part.gcode")) == 0
+    assert capsys.readouterr().out == "Submitted job j 1 (o k).\n"

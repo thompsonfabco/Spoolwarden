@@ -78,6 +78,8 @@ def test_a_link_swapped_in_after_the_listing_is_refused(source, tmp_path, monkey
 
 def _unwritten(source, tmp_path):
     """A database in the state folder whose row is still in its write-ahead log."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:    # root replays only as the folder's owner, never as root
+        os.chown(source.state, 65534, 65534)
     made = tmp_path / "writer"
     made.mkdir()
     with closing(sqlite3.connect(made / "q.db")) as db:
