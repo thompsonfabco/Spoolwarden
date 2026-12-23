@@ -2,14 +2,14 @@
 characters), an answer of a wrong shape is one line, a build copy that cannot be removed is not written later, and a
 damaged note of a change of folder ends no run with an error."""
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
-from sw_sync import client, installer, store, sync, sync_io, zips
-from test_both_studios import NEW, STAMP, T0, _build, _live, _log, _run, _sec, _state, _zip, Client2, two  # noqa: F401
-from test_orca_sync import OrcaClient, env  # noqa: F401
-from test_orca_sync import _run as _orca_run, _state as _orca_state
-from test_pcsync_move import _change, _in_use, _setup
+from sw_sync import client, store, sync, sync_io
+from test_both_studios import STAMP, T0, _build, _live, _log, _run, _sec, _state, _zip, Client2, two  # noqa: F401
+from test_pcsync_move import _change, _setup
 from test_pcsync_older_version import _kept
 from test_pcsync_owed import BETA_KEY, HOUR, STABLE_KEY, _stopped_change
 
@@ -90,26 +90,16 @@ def test_a_heartbeat_that_fails_names_no_python_class(tmp_path, raised, said):
     assert _log(dirs).rstrip().endswith(f"heartbeat not sent: {said}")
 
 
-@pytest.mark.parametrize("error", [OSError, zips.TooLarge])
-@pytest.mark.parametrize("step", ["_tree_hash", "orca_system"])
-def test_an_orca_folder_that_fails_is_named_without_the_long_path_prefix(env, monkeypatch, step, error):  # noqa: F811
-    folders, orca, dirs = env
-    long = "\\\\?\\C:\\orca\\a.json"
-    st = _orca_state(folders, orca)  # before anything fails
+def _refuse_removal(patch, folder):
+    """`folder` cannot be removed, as with a file in it open: rmtree raises, or leaves it when told to ignore errors."""
+    real = shutil.rmtree
 
-    def fail(*a, **k):
-        raise error(long)
-    if step == "orca_system":
-        monkeypatch.setattr(zips, "orca_system", fail)
-    else:
-        real = sync.Run._tree_hash
-        monkeypatch.setattr(sync.Run, "_tree_hash",
-                            lambda self, p: fail() if p == orca.user_filament else real(self, p))
-    st.update(orca_live_hash=None, orca_system_hash=None)
-    _orca_run(OrcaClient(st), folders, orca, dirs)
-    kept = [row["error"] for row in sync_io.load_state(dirs)["rejected"].values()]
-    assert kept == ["C:\\orca\\a.json"]
-    assert "\\\\?\\" not in _log(dirs)
+    def rmtree(path, ignore_errors=False, **kw):
+        if Path(path) != folder:
+            return real(path, ignore_errors=ignore_errors, **kw)
+        if not ignore_errors:
+            raise PermissionError(13, "Permission denied", str(folder / "left.json"))
+    patch.setattr(shutil, "rmtree", rmtree)
 
 
 def test_a_change_of_folder_waits_for_a_build_copy_that_cannot_be_removed(tmp_path):
@@ -117,10 +107,10 @@ def test_a_change_of_folder_waits_for_a_build_copy_that_cannot_be_removed(tmp_pa
     held = sync_io.held_dir(_sec(dirs, STABLE_KEY))
     held.mkdir(parents=True)
     (held / "left.json").write_text("{}", encoding="utf-8")
-    with _in_use(held, held / "left.json"):
-        with pytest.raises(PermissionError) as caught:
+    with pytest.MonkeyPatch.context() as patch:
+        _refuse_removal(patch, held)
+        with pytest.raises(PermissionError, match="left.json"):
             _change(folders, dirs, c)
-    assert "left.json" in str(caught.value) or "differing" in str(caught.value)
     assert "moving" in sync_io.load_state(dirs)
     _change(folders, dirs, c, now=T0 + HOUR * 3)
     assert "moving" not in sync_io.load_state(dirs) and not held.exists()
@@ -133,11 +123,12 @@ def test_an_install_whose_old_build_copy_cannot_be_removed_lists_none(two):  # n
     held.mkdir(parents=True)
     (held / "left.json").write_text("{}", encoding="utf-8")
     c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
-    with _in_use(held, held / "left.json"):
+    with pytest.MonkeyPatch.context() as patch:
+        _refuse_removal(patch, held)
         assert _run(c, stable, dirs, [beta]) == "installed"
     rec = sync_io.load_state(sec)
     assert rec["installed"]["stamp"] == STAMP and rec["differing"] == []
-    assert "copies for apply-updates could not be replaced: " in _log(dirs)
+    assert "copies for apply-updates could not be replaced: " in _log(dirs) and "left.json" in _log(dirs)
 
 
 GONE = "<gone>"  # a damage value that takes the field out

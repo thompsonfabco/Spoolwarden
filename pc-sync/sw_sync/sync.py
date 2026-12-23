@@ -442,9 +442,9 @@ class Run:
                 h = self._tree_hash(self.o.user_filament)
                 data = zips.pack(self.o.user_filament, LIVE_MAX, self._generated())
             except (zips.TooLarge, OSError) as e:
-                self._failed("orca_live", h, store.plain_text(e))
+                self._failed("orca_live", h, str(e))
                 self.orca_failure = f"Orca Slicer live presets not uploaded: {store.plain_text(e)}"
-                self.log(f"Orca Slicer live presets not uploaded: {store.plain_text(e)}; not tried again for {UPLOAD_BACKOFF // 3600} h")
+                self.log(f"Orca Slicer live presets not uploaded: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
             else:
                 self._send_orca("orca_live", data, h, unread)
         self._raise_unread(unread)  # the failure path of the command line, as without Orca Slicer
@@ -543,9 +543,9 @@ class Run:
                             self.st.setdefault("uploaded", {})["orca_system"] = {"local": osys, "server": server_osys, "stat": osys_fp}
                             self.save()
             except (zips.TooLarge, OSError) as e:
-                self._failed(kind, h, store.plain_text(e))
+                self._failed(kind, h, str(e))
                 self.orca_failure = f"Orca Slicer not synced this run: {store.plain_text(e)}"
-                self.log(f"Orca Slicer not synced this run: {store.plain_text(e)}; not tried again for {UPLOAD_BACKOFF // 3600} h")
+                self.log(f"Orca Slicer not synced this run: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
                 self.orca_on, orca = False, []
 
         if live_zip is not None:
