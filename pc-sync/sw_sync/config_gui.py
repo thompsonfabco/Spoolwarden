@@ -546,8 +546,13 @@ class ConfigWindow:
 
     def on_open_log(self) -> None:
         """Open the sync log file or inform the user if none exists yet."""
-        if not _open_log_file(self.controller.dirs.log_file):
-            self.messagebox.showinfo("Open Log", f"No log file yet at:\n{self.controller.dirs.log_file}", parent=self.root)
+        log_file = self.controller.dirs.log_file  # the plain path, for the messages
+        try:
+            if not _open_log_file(log_file):
+                self.messagebox.showinfo("Open Log", f"No log file yet at:\n{log_file}", parent=self.root)
+        except OSError as e:  # e.g. a path over the Windows limit, which the viewer cannot open
+            self.messagebox.showinfo("Open Log", f"Could not open the log file at:\n{log_file}\n\n{store.plain_text(e)}",
+                                     parent=self.root)
 
     def on_sign_in_or_out(self) -> None:
         """Sign out of the active user session, or open the sign-in dialog."""

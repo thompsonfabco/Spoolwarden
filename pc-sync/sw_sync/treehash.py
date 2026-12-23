@@ -7,7 +7,11 @@ sha256(content).digest()); result h.hexdigest(). A missing root gives sha256(b""
 import hashlib
 from pathlib import Path
 
-from .store import win_long_path
+if __package__:
+    from .store import win_long_path
+else:  # loaded by file path (the server's parity tests): no package, so no long-path prefix
+    def win_long_path(path, tree=False):  # stand-in: the path as given
+        return Path(path)
 
 SUFFIXES = (".json", ".info")
 

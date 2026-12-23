@@ -48,15 +48,12 @@ def win_long_path(path: Path | str, tree: bool = False) -> Path:
     For I/O only: messages and state files keep the plain path (plain_path, plain_text).
     """
     p = path if isinstance(path, Path) else Path(path)
-    if sys.platform != "win32":
+    if os.name != "nt":  # not sys.platform: tests that imitate Windows must keep real POSIX paths
         return p
     raw = str(p)
     if raw.startswith(_LP_PREFIX):
         return p
-    if os.name == "nt":
-        resolved = os.path.abspath(os.path.normpath(raw))
-    else:
-        resolved = raw.replace("/", "\\")
+    resolved = os.path.abspath(os.path.normpath(raw))
     if not tree and len(resolved) < _WIN_LONG_PATH_THRESHOLD:
         return p
     if resolved.startswith("\\\\"):

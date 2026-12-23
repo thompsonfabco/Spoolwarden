@@ -79,7 +79,7 @@ def build_ssl_context(
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     else:
-        cafile = str(ca_cert) if ca_cert else None
+        cafile = str(win_long_path(ca_cert)) if ca_cert else None
         ctx = ssl.create_default_context(cafile=cafile)
         ctx.check_hostname = True
         ctx.verify_mode = ssl.CERT_REQUIRED

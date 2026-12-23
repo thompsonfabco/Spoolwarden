@@ -84,7 +84,16 @@ def load_state(dirs: store.AppDirs) -> dict:
 
 def save_state(dirs: store.AppDirs, st: dict) -> None:
     """Persist sync state atomically to state.xml."""
-    statexml.write(dirs.state, st)
+    statexml.write(dirs.state, _plain(st))
+
+
+def _plain(value):
+    """A copy of `value` without the extended-length path prefix in any string: every stored error passes here."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return store.plain_text(value) if isinstance(value, str) else value
 
 
 def read_bytes(path: Path) -> bytes | None:

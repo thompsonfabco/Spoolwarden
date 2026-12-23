@@ -10,10 +10,13 @@ import shutil
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from sw_sync import export_install, installer, store, sync_diff, sync_io, treehash, zips
+from sw_sync import __main__ as cli
+from sw_sync import (config_gui, export_install, installer, store, submit_client, sync, sync_diff, sync_io, treehash,
+                     zips)
 
 WIN_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows path limit")  # marker of the file tests
 NAME = "P" * 90  # preset file stem that pushes a file in a long folder over the limit
@@ -36,6 +39,53 @@ def test_plain_text_removes_the_prefix_also_from_an_os_error():
     for long, plain in ((drive, "C:\\data\\preset.json"), (unc, "\\\\server\\share\\preset.json")):
         message = store.plain_text(FileNotFoundError(2, "No such file", long))
         assert message == str(FileNotFoundError(2, "No such file", plain))
+
+
+def test_a_failed_write_stores_and_shows_the_plain_path(tmp_path, monkeypatch, capsys):
+    long = DRIVE + "C:\\" + "d" * 250 + "\\preset.json"  # as an OSError of a prefixed file call names it
+
+    def fail(*args, **kwargs):
+        raise PermissionError(13, "Permission denied", long)
+
+    monkeypatch.setattr(zips, "pack", fail)
+    dirs = store.AppDirs(tmp_path / "data")
+    run = sync.Run(None, None, dirs, running=lambda: False, install=None, now=1000.0, echo=cli._out,
+                    orca=SimpleNamespace(user_filament=tmp_path / "live"))
+    run.orca_on = True
+    run.upload_live()
+    written = {"state.json": dirs.state.read_text(encoding="utf-8"),
+               "state.xml": dirs.state.with_suffix(".xml").read_text(encoding="utf-8"),
+               "sync.log": dirs.log_file.read_text(encoding="utf-8"),
+               "console": capsys.readouterr().out}
+    for where, text in written.items():
+        assert "preset.json" in text, where
+        assert "\\?" not in text, where
+    assert run.st["rejected"]["orca_live"]["error"].count("preset.json") == 1
+
+
+def test_open_log_says_so_when_the_viewer_cannot_open_it(tmp_path, monkeypatch):
+    def fail(path):
+        raise FileNotFoundError(2, "No such file", DRIVE + str(path))
+
+    monkeypatch.setattr(config_gui, "_open_log_file", fail)
+    shown = []
+    app = SimpleNamespace(controller=SimpleNamespace(dirs=store.AppDirs(tmp_path)), root=None,
+                          messagebox=SimpleNamespace(showinfo=lambda title, text, **kw: shown.append(text)))
+    config_gui.ConfigWindow.on_open_log(app)
+    assert len(shown) == 1 and shown[0].startswith("Could not open the log file at:") and DRIVE not in shown[0]
+
+
+def test_ca_file_goes_through_the_long_path_helper(monkeypatch):
+    seen = []
+    monkeypatch.setattr(submit_client, "win_long_path", lambda path: f"long:{path}")
+
+    def context(cafile=None):
+        seen.append(cafile)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(submit_client.ssl, "create_default_context", context)
+    submit_client.build_ssl_context(ca_cert="ca.pem")
+    assert seen == ["long:ca.pem"]
 
 
 @WIN_ONLY

@@ -7,7 +7,11 @@ profiles.generate `_fit_variants`: the installer's
 import json
 from pathlib import Path
 
-from .store import win_long_path
+if __package__:
+    from .store import win_long_path
+else:  # loaded by file path (the server's parity tests): no package, so no long-path prefix
+    def win_long_path(path, tree=False):  # stand-in: the path as given
+        return Path(path)
 
 # bookkeeping the apps or the generator own; never treated as an edit
 IGNORE = {"name", "inherits", "from", "version", "filament_settings_id", "filament_id", "updated_time", "setting_id",
