@@ -108,9 +108,8 @@ def _drop_databases(raw, *names: str) -> None:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
-@pytest.fixture
-def same_hub(epg, tmp_path, monkeypatch):
-    """A bound Hub whose restore with the host files stopped at "rebound": the re-bind failed once."""
+def _bound_hub(epg, tmp_path, monkeypatch) -> SimpleNamespace:
+    """A bound Hub with a backup to restore, before the restore begins."""
     raw = _cluster(epg)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     monkeypatch.setattr(admission_anchor, "_trusted_owner", os.geteuid)
@@ -132,9 +131,21 @@ def same_hub(epg, tmp_path, monkeypatch):
     _archive_of(host, (tmp_path / "d.dump").read_bytes())
     _open_words(monkeypatch, raw)
     names = (epg.dbname, f"{epg.dbname}_restore", f"{epg.dbname}_before_restore")
+
+    def start() -> list[str]:
+        return bound_run.start(raw, tmp_path / "d.dump", manifest, host.work, with_host_files=True)
+
+    return SimpleNamespace(host=host, raw=raw, names=names, start=start)
+
+
+@pytest.fixture
+def same_hub(epg, tmp_path, monkeypatch):
+    """A bound Hub whose restore with the host files stopped at "rebound": the re-bind failed once."""
+    hub = _bound_hub(epg, tmp_path, monkeypatch)
+    host, raw, names = hub.host, hub.raw, hub.names
     _raise_once(monkeypatch, datastore_rebind, "bind_above", restore_journal.Refused("binding", "stand-in"))
     with pytest.raises(restore_journal.Refused):
-        bound_run.start(raw, tmp_path / "d.dump", manifest, host.work, with_host_files=True)
+        hub.start()
     assert restore_journal.load().phase == "rebound" and (host.etc / "key.pem").read_bytes() == NEW["key.pem"]
 
     def restored() -> None:
@@ -146,10 +157,9 @@ def same_hub(epg, tmp_path, monkeypatch):
     _drop_databases(raw, names[1], names[2])
 
 
-@pytest.fixture
-def new_machine(epg, tmp_path, monkeypatch):
-    """A new machine whose restore with the host files stopped at "rebound": the first record was not written. The record
-    is a stand-in; the two databases are real and empty."""
+def _clean_install(epg, tmp_path, monkeypatch) -> SimpleNamespace:
+    """A new machine with a backup to restore, before the restore begins. The record is a stand-in; the two databases are
+    real and empty."""
     raw = _cluster(epg)
     live = f"{epg.dbname}_nm"    # the install's own database
     names = (live, f"{live}_restore", f"{live}_before_restore")
@@ -177,15 +187,28 @@ def new_machine(epg, tmp_path, monkeypatch):
         record.cutover_id, record.epoch = CUTOVER, 1
 
     monkeypatch.setattr(restore_files, "_bind_new", bind)
-    _raise_once(monkeypatch, restore_files, "_bind_new", restore_journal.Refused("binding", "stand-in"))
     journal = restore_journal.Journal(hashlib.sha256(DUMP).hexdigest(), CUTOVER, dm.LEGACY_SPLIT, "", 0, *names,
                                       host_files=True)
     _archive_of(host, DUMP)
-    restore_files.prepare(journal, _manifest(), host.work, with_host_files=True)
-    journal = replace(journal, phase="target-verified", done=True)
-    restore_journal.save(journal)
-    with pytest.raises(restore_journal.Refused), contextlib.closing(raw("postgres", True)) as admin:
-        restore_files._forward_new(raw, admin, journal)
+
+    def start() -> list[str]:
+        restore_files.prepare(journal, _manifest(), host.work, with_host_files=True)
+        begun = replace(journal, phase="target-verified", done=True)
+        restore_journal.save(begun)
+        with contextlib.closing(raw("postgres", True)) as admin:
+            return restore_files._forward_new(raw, admin, begun)
+
+    return SimpleNamespace(host=host, raw=raw, names=names, start=start)
+
+
+@pytest.fixture
+def new_machine(epg, tmp_path, monkeypatch):
+    """A new machine whose restore with the host files stopped at "rebound": the first record was not written."""
+    hub = _clean_install(epg, tmp_path, monkeypatch)
+    host, raw, names, token = hub.host, hub.raw, hub.names, hub.host.etc / "github_token"
+    _raise_once(monkeypatch, restore_files, "_bind_new", restore_journal.Refused("binding", "stand-in"))
+    with pytest.raises(restore_journal.Refused):
+        hub.start()
     assert restore_journal.load().phase == "rebound" and not token.exists()
 
     def restored() -> None:

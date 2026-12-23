@@ -128,9 +128,11 @@ def _manifest(found: verifier.Manifest) -> DumpManifest | None:
 
 def _start_services(run: Callable[[list[str]], int], out) -> bool:
     """Start the Hub's services again, unless a restore is left unfinished. False when they did not start."""
-    if restore_journal.load() is not None:
+    journal = restore_journal.load()
+    if journal is not None:
+        way = "--abandon" if journal.abandoning else "--resume (or --abandon)"
         out("The Hub's services stay stopped until the restore is finished or taken back: sudo spoolwarden restore "
-            "--resume (or --abandon).")
+            f"{way}.")
         return True
     was = os.environ.get(executor.NO_FRESH_ACTIVATION)
     os.environ[executor.NO_FRESH_ACTIVATION] = "1"      # a new Hub whose restore failed stays ready for the next one
@@ -367,7 +369,9 @@ def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
         _unfinished_restore()
 
         def back() -> list[str]:
-            bound_run.abandon(connect)
+            newer = bound_run.abandon(connect)
+            if newer:
+                return ["The restore was abandoned: the Hub is as it was before, except for the following.", *newer]
             return ["The restore was abandoned: the Hub is as it was before."]
 
         rc = _with_services_stopped(back, run, out)

@@ -99,10 +99,11 @@ def test_a_file_changed_during_the_restore_is_not_discarded(host):
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     restore_files.apply(_journal())
-    (host.roots[ETC] / "config.xml").write_bytes(b"other")
-    with pytest.raises(restore_journal.Refused) as refused:
-        restore_files.undo(_journal())
-    assert refused.value.code == "foreign" and (host.roots[ETC] / "config.xml").read_bytes() == b"other"
+    live = host.roots[ETC] / "config.xml"
+    live.write_bytes(b"other")
+    restore_files.give_back(_journal())
+    assert str(live) in "".join(restore_files.closing_lines(_journal(), abandoned=True))
+    assert live.read_bytes() == b"other"
 
 
 def test_apply_does_nothing_once_the_re_bind_began(host):
@@ -114,19 +115,19 @@ def test_apply_does_nothing_once_the_re_bind_began(host):
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"the Hub's own since" and host.own.exists()
 
 
-@pytest.mark.parametrize("step, content", [("apply", b"new"), ("undo", b"old")])
-def test_a_changed_file_moved_aside_lets_the_restore_go_on(host, step, content):
+@pytest.mark.parametrize("step, abandoned", [("apply", False), ("give_back", True)])
+def test_a_file_removed_after_it_was_put_in_place_stays_removed(host, step, abandoned):
     live = host.roots[ETC] / "config.xml"
     live.write_bytes(b"old")
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     restore_files.apply(_journal())
-    live.write_bytes(b"other")
-    with pytest.raises(restore_journal.Refused):
-        getattr(restore_files, step)(_journal())
-    live.rename(host.tmp / "aside")
+    if abandoned:
+        restore_files.give_back(_journal())
+    live.unlink()
     getattr(restore_files, step)(_journal())
-    assert live.read_bytes() == content
+    assert not live.exists()
+    assert str(live) in "".join(restore_files.closing_lines(_journal(), abandoned=abandoned))
 
 
 def test_an_abandoned_new_machine_gets_its_archived_stores_back(host, monkeypatch):

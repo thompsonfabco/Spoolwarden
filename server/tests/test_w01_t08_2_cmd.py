@@ -138,7 +138,7 @@ def test_another_hub_leaves_the_backup_to_the_file_restore(closed, monkeypatch, 
 
 
 @posix_only
-@pytest.mark.parametrize("journal", [None, object()])
+@pytest.mark.parametrize("journal", [None, SimpleNamespace(abandoning=False)])
 @pytest.mark.parametrize("kind", ["database", "file", "account", "run file", "timeout"])
 def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
     if kind == "database":

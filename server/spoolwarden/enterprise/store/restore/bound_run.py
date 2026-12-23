@@ -97,6 +97,16 @@ def _unfinished() -> Journal:
     return journal
 
 
+def _none_unfinished() -> None:
+    """Before a new restore: an unfinished one is named with the way that goes on."""
+    journal = restore_journal.load()
+    if journal is None:
+        return
+    if journal.abandoning:
+        raise Refused("journal", "a restore is being abandoned: run `sudo spoolwarden restore --abandon`")
+    raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
+
+
 def _not_abandoning(journal: Journal) -> None:
     if journal.abandoning:
         raise Refused("abandoning", "this restore is being abandoned, so it is not resumed: run `sudo spoolwarden "
@@ -139,8 +149,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
     """Restore `dump_file` (already opened) over this installation's database; the lines are for the owner. A failure
     before the first rename drops the scratch database and leaves the Hub's own untouched."""
     with dm.transition_lock(), _drains_excluded():
-        if restore_journal.load() is not None:
-            raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
+        _none_unfinished()
         record = dm.read_mode().record
         if record is None or record.mode != dm.ENTERPRISE_PG:
             raise Refused("mode", "this restores the database of a Hub on PostgreSQL; nothing was changed")
@@ -215,10 +224,11 @@ def _forward(admin, journal: Journal, connect: Connect | None = None) -> list[st
     bound_live.fence(connect, journal.live_db)
     journal = restore_journal.completed(journal)
     _proven_bound(journal)
+    newer = files.closing_lines(journal, abandoned=False)
     files.finish(journal)
     lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
     _forget()
-    return lines + [f"The database from before the restore is kept as {journal.kept_db}."]
+    return lines + newer + [f"The database from before the restore is kept as {journal.kept_db}."]
 
 
 def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
@@ -242,13 +252,17 @@ def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
 
 def _bound(journal: Journal) -> bool:
     """Whether the re-bind wrote its record: only it raises the record's epoch while a restore is unfinished, and it
-    comes after the journal says "rebound"."""
+    comes after the journal says "rebound". On a new machine it is the first record that has a cutover id."""
+    if journal.phase != "rebound":
+        return False
     record = dm.read_mode().record
-    return journal.phase == "rebound" and record is not None and (record.epoch or 0) > journal.start_epoch
+    return (record is not None and (record.epoch or 0) > journal.start_epoch
+            and bool(journal.start_cutover_id or record.cutover_id))
 
 
-def abandon(connect: Connect) -> None:
-    """Back to the database from before the restore. Refused once the restored one is bound."""
+def abandon(connect: Connect) -> list[str]:
+    """Back to the database from before the restore; the lines are for the owner. Refused once the restored one is
+    bound."""
     with dm.transition_lock(), _drains_excluded():
         journal = _unfinished()
         restore_journal.recheck(journal, None, dm.read_mode())
@@ -260,5 +274,7 @@ def abandon(connect: Connect) -> None:
             files.give_back(journal)
             swap.abandon(admin, journal, bound=bound)
             _proven_abandoned(admin, journal)
-            files.finish(journal)           # the copies stay until both checks have passed
+            newer = files.closing_lines(journal, abandoned=True)
+            files.finish(journal)           # the copies stay until every check has passed
         _forget()
+        return newer

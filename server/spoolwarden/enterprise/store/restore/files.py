@@ -4,7 +4,8 @@ archive, the new machine, and the database kept from before.
 The files are put back one by one, never by swapping a folder, and a seal is never written over or removed by them. The
 caller holds the transition lock and has the services stopped. It calls `prepare` before the swap (nothing live
 changes), `apply` after the swap and before the re-bind, `apply` also checking what it placed, `give_back` in an abandon
-before the databases get their names back, and `finish` once bound or abandoned, before the journal goes. `undo` is
+before the databases get their names back, `closing_lines` and then `finish` once bound or abandoned, before the journal
+goes. What was changed or removed after a file was put in its place is newer and stays. `undo` is
 `give_back` and `finish` in one, for a restore that stops before its swap. Each may be called again after a stop: `prepare` starts its
 folder anew; `apply` keeps a file's prior version, and says so on the disk, before it writes the file, and never takes
 it a second time; `give_back` passes over what is back already; `finish` removes the state file first.
@@ -17,6 +18,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import ssl
 import stat
 import uuid
 import xml.etree.ElementTree as ET
@@ -234,33 +236,18 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
         raise Refused("files", f"the files of the archive cannot be restored, so nothing is changed: {exc}") from exc
 
 
-def _unchanged_by_others(entries: list[dict[str, str]]) -> None:
-    """Every file already begun holds what it held before or what the archive holds, or was moved aside: anything else
-    is not discarded."""
-    for entry in entries:
-        if entry["prior"] not in ("absent", "present"):
-            continue
-        with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
-            found = _current(dir_fd, path)
-            if found is None and entry["prior"] == "present":
-                continue        # moved aside, as the refusal below asks
-            if found not in (entry["sha256"], entry.get("prior_sha256")):
-                raise Refused("foreign", f"{path} was changed during the restore, so no file is written: move it "
-                              "aside, then run this again")
-
-
 def _owner(uid: int, gid: int) -> tuple[int, int] | None:
     return (uid, gid) if _as_root() else None
 
 
 def apply(journal: Journal) -> None:
-    """Put the staged files in place, each with its prior version kept. On a new machine the stores are sealed and the
+    """Put the staged files in place, each with its prior version kept, and note for each that it is in place. On a new machine the stores are sealed and the
     empty ones archived first, so that no restored file is taken along. Nothing once the re-bind began: this had ended
     by then, and the Hub may have run on the restored files since. Either way `check_restored` then passes, or this
     refuses."""
     if journal.phase == "rebound":
         if not journal.done:      # done: it passed before the journal said so
-            check_restored()
+            check_restored(bound=bound_run._bound(journal))
         return
     try:
         entries = _load()
@@ -268,7 +255,6 @@ def apply(journal: Journal) -> None:
             raise Refused("files", "the files of this restore were not staged")
         if is_new_machine(journal):
             _seal_new(journal)
-        _unchanged_by_others(entries)
         folder = _own_folder()
         for number, entry in enumerate(entries):
             target = dict(policy.roots())[entry["root"]] / entry["path"]
@@ -277,8 +263,9 @@ def apply(journal: Journal) -> None:
                 _save(entries)
             if _never(entry["root"], entry["path"]):     # staged by a release that still did: the live one stays
                 _put_back(number, entry)
+                _save(entries)
                 continue
-            if entry["prior"] == "kept":
+            if entry["prior"] == "kept" or entry.get("placed") == "restored":
                 continue
             perm = _perm(entry["root"], entry["path"])
             with _beside(entry["root"], entry["path"], make=True) as (dir_fd, path):
@@ -298,9 +285,14 @@ def apply(journal: Journal) -> None:
                     _save(entries)
                 if entry["prior"] == "kept":
                     continue
-                with open(folder / "staged" / str(number), "rb") as data:
-                    conversion_files.write(dir_fd, path.name, data, path, mode=perm.mode,
-                                           owner=_owner(*perms.ids(perm)))
+                if _current(dir_fd, path) in (None, entry["sha256"], entry.get("prior_sha256")):
+                    with open(folder / "staged" / str(number), "rb") as data:
+                        conversion_files.write(dir_fd, path.name, data, path, mode=perm.mode,
+                                               owner=_owner(*perms.ids(perm)))
+                else:       # changed since its prior copy was taken: newer than both
+                    _drop_pending(dir_fd, path)
+                entry["placed"] = "restored"
+                _save(entries)
         check_restored()
     except OSError as exc:
         raise Refused("files", f"a file could not be restored: {exc}") from exc
@@ -319,67 +311,136 @@ def _as_before(dir_fd: int | None, path: Path, entry: dict[str, str]) -> bool:
             and (not _as_root() or (info.st_uid, info.st_gid) == (int(entry["prior_uid"]), int(entry["prior_gid"]))))
 
 
+def _drop_pending(dir_fd: int, path: Path) -> None:
+    """No half-written copy of the backup's is left beside `path`."""
+    pending = conversion_files.pending_name(path.name)
+    if conversion_files.look(dir_fd, pending, path.with_name(pending)) is not None:     # a planted link is refused
+        safe_fs.unlink_at(dir_fd, pending)
+        conversion_files.sync(dir_fd)
+
+
 def _put_back(number: int, entry: dict[str, str]) -> None:
-    """One begun file as it was, and no half-written copy of the backup's left beside it."""
+    """One begun file as it was, noted as given back. A file changed or removed since it was put in its place, by the
+    restore or by an abandon, is newer and stays."""
     if entry["prior"] not in ("absent", "present"):
         return
-    with _beside(entry["root"], entry["path"], make=entry["prior"] == "present") as (dir_fd, path):
-        if dir_fd is None:
-            return
-        pending = conversion_files.pending_name(path.name)
-        if conversion_files.look(dir_fd, pending, path.with_name(pending)) is not None:     # a planted link is refused
-            safe_fs.unlink_at(dir_fd, pending)
-            conversion_files.sync(dir_fd)
-        if _as_before(dir_fd, path, entry):
-            return
-        if entry["prior"] == "absent":
-            safe_fs.unlink_at(dir_fd, path.name)
-            conversion_files.sync(dir_fd)
-            return
-        with open(_own_folder() / "prior" / str(number), "rb") as data:
-            conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
-                                   owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
+    placed = entry.get("placed", "")     # "restored", "given" (back, by an abandon) or neither yet
+    with _beside(entry["root"], entry["path"], make=entry["prior"] == "present" and not placed) as (dir_fd, path):
+        if dir_fd is not None:
+            _drop_pending(dir_fd, path)
+        if placed != "given":
+            found = _current(dir_fd, path)
+            if placed:
+                newer = found != entry["sha256"]
+            else:       # a stop before the note: gone is put back, other content is not the restore's
+                newer = found not in (None, entry["sha256"], entry.get("prior_sha256"))
+            if not newer and not _as_before(dir_fd, path, entry):
+                if entry["prior"] == "absent":
+                    safe_fs.unlink_at(dir_fd, path.name)
+                    conversion_files.sync(dir_fd)
+                else:
+                    with open(_own_folder() / "prior" / str(number), "rb") as data:
+                        conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
+                                               owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
+                if not _as_before(dir_fd, path, entry):
+                    raise Refused("mixed", f"{path} is not as it was before the restore, so the restore is not "
+                                  "abandoned yet: run `sudo spoolwarden restore --abandon` again")
+    entry["placed"] = "given"
 
 
 def give_back(journal: Journal) -> None:
-    """Every file as it was before the restore, checked, and on a new machine this restore's seals gone. The staged
-    files and the prior copies stay until `finish`."""
+    """Every file as it was before the restore, unless it is newer, and on a new machine this restore's seals gone. The
+    staged files and the prior copies stay until `finish`."""
     try:
         entries = _load()
-        if entries is not None:
-            _unchanged_by_others(entries)
-            for number, entry in enumerate(entries):
-                _put_back(number, entry)
-            for entry in entries:
-                if entry["prior"] not in ("absent", "present"):
-                    continue
-                with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
-                    if not _as_before(dir_fd, path, entry):
-                        raise Refused("mixed", f"{path} is not as it was before the restore, so the restore is not "
-                                      "abandoned yet: run `sudo spoolwarden restore --abandon` again")
+        for number, entry in enumerate(entries or []):
+            _put_back(number, entry)
+            _save(entries)
         if is_new_machine(journal):
             _unseal_new(journal)
     except OSError as exc:
         raise Refused("files", f"a file could not be given back: {exc}") from exc
 
 
-def check_restored() -> None:
-    """Before a restore is bound: no file is still, or again, as it was before. Nothing once `finish` took the state."""
+def _digest_at(root: str, rel: str) -> str | None:
+    with _beside(root, rel, make=False) as (dir_fd, path):
+        return _current(dir_fd, path)
+
+
+def _belongs(cert: Path, key: Path) -> bool:
+    """Whether `key` is the private key of the certificate in `cert`."""
     try:
-        entries = _load()
-        behind = []     # the files that are of the side from before
-        for entry in entries or []:
-            if entry["prior"] == "kept" or _never(entry["root"], entry["path"]):
-                continue
-            with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
-                found = _current(dir_fd, path)
-            if not entry["prior"] or found != entry["sha256"] and found == entry.get("prior_sha256"):
-                behind.append(str(path))
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=lambda: b"")    # never prompts
+    except (OSError, ValueError):      # ssl.SSLError is an OSError; a missing file too
+        return False
+    return True
+
+
+def _judge_pair(entries: list[dict[str, str]], *, abandoned: bool) -> str | None:
+    """The certificate pair as a pair, where the restore touched it. None when it is the pair this side should have; a
+    line for the owner when it is another pair that belongs together; refused when the key is not the certificate's."""
+    pair = {e["path"]: (number, e) for number, e in enumerate(entries)
+            if e["root"] == _ETC and e["path"] in HOST_CERT_FILES}
+    if not any(e["prior"] in ("absent", "present") for _, e in pair.values()):
+        return None
+    side = "prior_sha256" if abandoned else "sha256"     # the digest each file of this side has
+    begun = len(pair) == len(HOST_CERT_FILES) and all(e["prior"] in ("absent", "present") for _, e in pair.values())
+    if begun and all(_digest_at(_ETC, name) == e.get(side) for name, (_, e) in pair.items()):
+        return None
+    cert, key = (dict(policy.roots())[_ETC] / name for name in HOST_CERT_FILES)
+    wanted = "the pair from before the restore" if abandoned else "the backup's pair"
+    if _belongs(cert, key):
+        return f"{cert} and {key} belong together but are not {wanted}: they are kept as they are."
+    copies = _own_folder() / ("prior" if abandoned else "staged")
+    held = [str(copies / str(pair[name][0])) for name in HOST_CERT_FILES if name in pair]
+    where = (f" (copies of {wanted}: {' for the certificate, '.join(held)} for the key)"
+             if len(held) == 2 and all(os.path.isfile(p) for p in held) else "")
+    word = "--abandon" if abandoned else "--resume"
+    raise Refused("mixed", f"the key {key} does not belong to the certificate {cert}, so the restore is not "
+                  f"{'abandoned' if abandoned else 'finished'} yet: put a certificate and its own key at these two "
+                  f"paths{where}, then run `sudo spoolwarden restore {word}`")
+
+
+def check_restored(*, bound: bool = False) -> None:
+    """Every file was put in its place and the certificate pair belongs together. Before the restore is bound a file not
+    noted as restored refuses; once bound only the pair is asked. Nothing once `finish` took the state."""
+    try:
+        entries = _load() or []
+        behind = [str(dict(policy.roots())[e["root"]] / e["path"]) for e in entries      # not of the restored side
+                  if e["prior"] != "kept" and not _never(e["root"], e["path"]) and e.get("placed") != "restored"]
+        if behind and not bound:
+            raise Refused("mixed", f"not restored: {', '.join(behind)}. The restore is not finished: run `sudo "
+                          "spoolwarden restore --abandon`, then restore again")
+        _judge_pair(entries, abandoned=False)
     except OSError as exc:
         raise Refused("files", f"a restored file could not be checked: {exc}") from exc
-    if behind:
-        raise Refused("mixed", f"not restored: {', '.join(behind)}. The restore is not finished: run `sudo spoolwarden "
-                      "restore --abandon`, then restore again")
+
+
+def closing_lines(journal: Journal, *, abandoned: bool) -> list[str]:
+    """What the owner is told at the end, asked before `finish`: every file that is not what the resume (or the abandon)
+    put in its place, and the certificate pair. Refused while the pair does not belong together."""
+    placed, side = ("given", "prior_sha256") if abandoned else ("restored", "sha256")
+    changed: list[str] = []
+    removed: list[str] = []
+    try:
+        entries = _load() or []
+        pair = _judge_pair(entries, abandoned=abandoned)
+        for entry in entries:
+            if entry.get("placed") != placed or _never(entry["root"], entry["path"]):
+                continue
+            found = _digest_at(entry["root"], entry["path"])
+            if found != entry.get(side):
+                target = dict(policy.roots())[entry["root"]] / entry["path"]
+                (removed if found is None else changed).append(str(target))
+        stores = _held_newer(journal) if abandoned and is_new_machine(journal) else []
+    except OSError as exc:
+        raise Refused("files", f"a file could not be checked: {exc}") from exc
+    lines = [pair] if pair else []
+    if changed:
+        lines.append(f"Changed after it was put in place, so kept as it is now: {', '.join(changed)}.")
+    if removed:
+        lines.append(f"Removed after it was put in place, so not brought back: {', '.join(removed)}.")
+    return lines + stores
 
 
 def undo(journal: Journal) -> None:
@@ -447,12 +508,20 @@ def _held(live: core.Source, stores: list[Path]) -> list[dict[str, str]]:
     return held
 
 
+def _save_listing(root: ET.Element) -> None:
+    conversion_seals._write(_own_folder() / conversion_seals.JOURNAL,
+                            ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600)
+
+
 def _give_back(live: core.Source, cutover: str) -> None:
-    """Put back what `move_sources` took away, from the archive folder, as `_held` recorded it. Nothing that is there is
-    written over."""
-    recorded = ET.parse(_own_folder() / conversion_seals.JOURNAL).getroot().findall("held")
+    """Put back what `move_sources` took away, from the archive folder, as `_held` recorded it, and note each. Nothing
+    that is there is written over: a file with other content is newer, and the older one stays in the archive folder.
+    What is noted is not looked at again."""
+    root = ET.parse(_own_folder() / conversion_seals.JOURNAL).getroot()
     archived = activation_archive.ARCHIVE / cutover / "files"
-    for item in sorted(recorded, key=lambda e: Path(e.get("path")).parts):     # a folder before what is in it
+    for item in sorted(root.findall("held"), key=lambda e: Path(e.get("path")).parts):     # a folder before its files
+        if item.get("given"):
+            continue
         path, kind = Path(item.get("path")), item.get("kind")
         owner, mode = _owner(int(item.get("uid")), int(item.get("gid"))), int(item.get("mode"))
         with conversion_files.folder(live, path.parent) as dfd:
@@ -485,9 +554,6 @@ def _give_back(live: core.Source, cutover: str) -> None:
             elif info is not None:
                 if not stat.S_ISREG(info.st_mode):
                     raise foreign
-                with activation_archive._regular(dfd, path) as handle:
-                    if hashlib.file_digest(handle, "sha256").hexdigest() != item.get("sha256"):
-                        raise foreign
             else:
                 copy = archived / path.relative_to(path.anchor)
                 if not copy.is_file() or bio.sha256_file(copy) != item.get("sha256"):
@@ -495,6 +561,28 @@ def _give_back(live: core.Source, cutover: str) -> None:
                 with open(copy, "rb") as data:
                     conversion_files.write(dfd, path.name, data, path, mode=mode, owner=owner)
             conversion_files.sync(dfd)
+        item.set("given", "yes")
+        _save_listing(root)
+
+
+def _held_newer(journal: Journal) -> list[str]:
+    """The closing lines for store files that are no longer what an abandon gave back."""
+    listing = _own_folder() / conversion_seals.JOURNAL
+    if not listing.exists():
+        return []
+    root = ET.parse(listing).getroot()
+    differing: list[str] = []
+    for item in root.findall("held"):
+        if item.get("kind") != "file" or not item.get("given"):
+            continue
+        path = Path(item.get("path"))
+        if not path.is_file() or bio.sha256_file(path) != item.get("sha256"):
+            differing.append(str(path))
+    if not differing:
+        return []
+    archived = activation_archive.ARCHIVE / (root.get("renamed") or _cutover(journal))
+    return [f"Changed or removed after it was given back, so left as it is now: {', '.join(differing)}. What the "
+            f"restore had moved away is still in {archived}."]
 
 
 def _seal_new(journal: Journal) -> None:
@@ -527,15 +615,21 @@ def _seal_new(journal: Journal) -> None:
 
 def _unseal_new(journal: Journal) -> None:
     """Give the install its archived stores back, then remove this restore's seals. The archive folder stays, under a
-    name of its own, so that a later try archives anew."""
+    name of its own, so that a later try archives anew; the name is noted before the rename."""
     if not _sealed_stores():
         return
     cutover, live = _cutover(journal), core.Source.installed()
-    _give_back(live, cutover)
+    listing = _own_folder() / conversion_seals.JOURNAL
+    if not ET.parse(listing).getroot().get("renamed"):
+        _give_back(live, cutover)
     conversion_seals.remove(cutover, live)
+    root = ET.parse(listing).getroot()
+    if not root.get("renamed"):
+        root.set("renamed", f"{cutover}.abandoned-{uuid.uuid4().hex[:8]}")
+        _save_listing(root)
     moved = activation_archive.ARCHIVE / cutover
     if moved.is_dir():
-        os.replace(moved, moved.with_name(f"{cutover}.abandoned-{uuid.uuid4().hex[:8]}"))
+        os.replace(moved, moved.with_name(root.get("renamed")))
 
 
 def _admit_new(manifest: DumpManifest, state: dm.ModeState) -> None:
@@ -558,8 +652,7 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
     """`bound_run.start` for a new machine: the same steps to a proven scratch database, then the swap, the seals, the files
     and the first record of this installation. `bound_run.abandon` takes it back."""
     with dm.transition_lock():
-        if restore_journal.load() is not None:
-            raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
+        bound_run._none_unfinished()
         state = dm.read_mode()
         _admit_new(manifest, state)
         bound_run._services_stopped()
@@ -645,11 +738,12 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
         _bind_new(connect, journal)
         journal = restore_journal.completed(journal)
     bound_run._proven_bound(journal)
+    newer = closing_lines(journal, abandoned=False)
     finish(journal)
     notes = bound_run._notes()
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
     bound_run._forget()
-    return lines + [f"The empty database of the install is kept as {journal.kept_db}."]
+    return lines + newer + [f"The empty database of the install is kept as {journal.kept_db}."]
 
 
 def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
