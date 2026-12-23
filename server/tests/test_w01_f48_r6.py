@@ -16,7 +16,7 @@ import pytest
 import test_w01_f48_abandon as hubs
 import test_w01_f48_r5 as r5
 from spoolwarden import safe_fs
-from spoolwarden.enterprise.store import conversion_seals
+from spoolwarden.enterprise.store import activation_archive, conversion_seals
 from spoolwarden.enterprise.store.restore import command, swap
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
@@ -127,6 +127,34 @@ def test_a_store_file_that_changes_after_a_stop_never_holds_the_abandon(unbegun,
         assert conn.execute("SELECT v FROM t").fetchall() == [("own row",)]
     for path in removed if listed else ():    # the archive gives it back, or it is said by name
         assert path.is_file() or str(path) in said, (path, said)
+
+
+@pytest.mark.parametrize("unbegun", ["new_machine"], indirect=True)
+def test_an_abandon_brings_a_database_back_with_its_log(unbegun, monkeypatch):
+    database = unbegun.host.roots[STATE] / DATABASE
+    _unclean_database(database)
+    _stop_once(monkeypatch, restore_files, "check_restored")    # its store was archived by then
+    with pytest.raises(restore_journal.Refused):
+        unbegun.start()
+    assert not database.exists() and not database.with_name(DATABASE + "-wal").exists()
+    rc, said = hubs._say(command.abandon)
+    assert rc == 0, said
+    with contextlib.closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT v FROM t").fetchall() == [("own row",)]
+
+
+@pytest.mark.parametrize("unbegun", ["new_machine"], indirect=True)
+def test_the_log_and_index_of_a_database_are_not_files_of_their_own(unbegun, monkeypatch):
+    database = unbegun.host.roots[STATE] / DATABASE
+    _unclean_database(database)
+    _stop_once(monkeypatch, activation_archive, "move_sources")    # listed, nothing moved
+    with pytest.raises(restore_journal.Refused):
+        unbegun.start()
+    with contextlib.closing(sqlite3.connect(database)) as conn:    # closing it takes the -wal and -shm away
+        conn.execute("SELECT count(*) FROM t").fetchone()
+    rc, said = hubs._say(command.abandon)
+    assert rc == 0, said
+    assert "-wal" not in said and "-shm" not in said, said
 
 
 # ---------------------------------------------------------------- the certificate and its key, one item

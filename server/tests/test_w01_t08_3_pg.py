@@ -23,6 +23,7 @@ from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.enterprise.store import datastore_rebind
 from spoolwarden.import_adapters import core
 from spoolwarden.plugins.print_management import admission_anchor
+from test_w01_f48_host_files import real_pair
 
 pytestmark = [pytest.mark.datastore_record,     # the epg fixture binds a record of its own
               pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")]
