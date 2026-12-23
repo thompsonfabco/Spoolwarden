@@ -22,9 +22,9 @@ def _section() -> str:
 def _entries(section: str) -> list[dict]:
     out = []
     for block in re.findall(r"```[a-z]*\n(.*?)```", section, flags=re.S):
-        if '"slicer_printers"' not in block:
+        if not block.strip().startswith("[") or '"nozzles"' not in block:      # the list `config set slicer_printers` reads
             continue
-        out += json.loads("{" + block.strip() + "}")["slicer_printers"]
+        out += json.loads(block.strip())
     return out
 
 

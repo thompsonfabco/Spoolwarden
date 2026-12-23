@@ -1851,6 +1851,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "apply/systemd_units.py": SYS,
     "cli/cmd_backup.py": OPERATOR,
     "cli/cmd_catalog_presets.py": OPERATOR,
+    "cli/cmd_config.py": OPERATOR,
     "cli/cmd_certs.py": OPERATOR,
     "cli/cmd_core.py": OPERATOR,
     "cli/cmd_reader.py": OPERATOR,
