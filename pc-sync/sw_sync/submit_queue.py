@@ -183,6 +183,7 @@ def process_item(
         def _mark_expired(r: submit_store.SubmitRecord) -> None:
             r.status = "reconciliation_required"
             r.last_error = "context_expired_30d"
+            r.last_error_text = ""
 
         return submit_store.update_record(dirs, queue_id, _mark_expired, now=now)
 
@@ -191,6 +192,7 @@ def process_item(
         def _mark_missing(r: submit_store.SubmitRecord) -> None:
             r.status = "failed"
             r.last_error = "staged_artifact_missing"
+            r.last_error_text = ""
 
         return submit_store.update_record(dirs, queue_id, _mark_missing, now=now)
 
@@ -223,6 +225,7 @@ def process_item(
             r.status = "submitted"
             r.attempts += 1
             r.last_error = None
+            r.last_error_text = ""
             if resp.get("job_id"):
                 r.job_id = str(resp["job_id"])
 
@@ -234,6 +237,7 @@ def process_item(
             r.attempts += 1
             r.reconciliation_id = exc.reconciliation_id
             r.last_error = exc.code
+            r.last_error_text = exc.message
 
         return submit_store.update_record(dirs, queue_id, _mark_reconcile, now=now)
 
@@ -241,6 +245,7 @@ def process_item(
         def _mark_retryable(r: submit_store.SubmitRecord) -> None:
             r.attempts += 1
             r.last_error = type(exc).__name__
+            r.last_error_text = ""
 
         return submit_store.update_record(dirs, queue_id, _mark_retryable, now=now)
 
@@ -248,6 +253,7 @@ def process_item(
         def _mark_api_err(r: submit_store.SubmitRecord) -> None:
             r.attempts += 1
             r.last_error = f"{exc.status}:{exc.code}"
+            r.last_error_text = exc.message
             if exc.status in (403, 422):
                 r.status = "failed"
 

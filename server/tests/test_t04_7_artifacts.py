@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import stat
 
 import psycopg
@@ -190,3 +191,88 @@ def test_pg_an_unreachable_database_is_not_a_missing_artifact(moved_unreachable,
     with pytest.raises(dispatch.ports.PreSendAborted):
         dispatch._open_artifact(DIGEST, len(DATA))
     assert not (tmp_path / "state" / "production" / "artifacts").exists()
+
+
+class _Killed(BaseException):
+    """The Hub process ending where nothing can catch it."""
+
+
+def _refuse_large(monkeypatch):
+    real = intake.artifact_parser.inspect_file
+
+    def inspect(stream, filename):
+        if os.fstat(stream.fileno()).st_size > len(DATA):
+            raise intake.artifact_parser.InspectionTooLarge("artifact inspection time limit")
+        return real(stream, filename)
+
+    monkeypatch.setattr(intake.artifact_parser, "inspect_file", inspect)
+
+
+def _scratch_files():
+    folder = config.paths().state / "production" / "quarantine"
+    return [p.name for p in folder.iterdir() if not p.name.startswith(".parser-slot-")]
+
+
+@_LINUX_INTAKE
+@pytest.mark.parametrize("killed", [False, True], ids=["answered", "killed-before-clean-up"])
+@pytest.mark.parametrize("mode", ["files", "database"])
+def test_a_file_too_large_to_check_gives_its_place_back(mode, killed, uploaders, monkeypatch, request):
+    owner, alice, _bob = uploaders
+    if mode == "database":
+        request.getfixturevalue("moved_pg")
+    _refuse_large(monkeypatch)
+    large = DATA + b"; one line more\n"
+
+    def cut(*_args, **_kwargs):
+        raise _Killed
+
+    for _ in range(5):  # One more than the four places an owner has.
+        ident = _reserve(alice, large)
+        intake.append(alice, ident, offset=0, data=large)
+        with monkeypatch.context() as patch:
+            if killed:
+                patch.setattr(intake, "_discard" if mode == "database" else "_reap_one", cut)
+            with pytest.raises(_Killed if killed else intake.UploadError) as refused:
+                intake.finalize(alice, ident)
+        if not killed:
+            assert (refused.value.status, refused.value.code) == (422, "inspection_too_large")
+            assert _scratch_files() == []
+    assert intake.finalize(alice, _upload(alice))["state"] == "finalized"  # The next upload sweeps what was left.
+    assert _scratch_files() == []
+    assert owner.execute("SELECT count(*) FROM production.upload_session WHERE state IN ('open','verified')"
+                         ).fetchone() == (0,)
+    assert _count(owner, "upload_chunk") == 0
+
+
+def test_the_publish_time_grows_with_size_up_to_its_ceiling():
+    mib = 1024 * 1024  # Bytes in one MiB.
+    seconds = [intake._publish_seconds(size) for size in (1, 20 * mib, 20 * mib + 1, 256 * mib, 512 * mib)]
+    assert seconds == [6, 6, 7, 18, 30]
+    assert intake._publish_seconds(4096 * mib) == 30
+
+
+@_LINUX_INTAKE
+def test_pg_only_the_publish_transaction_has_the_longer_time(stored, pg_store, monkeypatch):
+    _owner, alice, _bob = stored
+    publish = production_uploads.publish
+    seen = []  # (backend, statement_timeout) as the publish transaction had them.
+
+    def limit(tx):
+        tx.cur.execute("SELECT pg_backend_pid(), current_setting('statement_timeout')")
+        return tx.cur.fetchone()
+
+    def watched(tx, *args):
+        outcome = publish(tx, *args)
+        seen.append(limit(tx))
+        return outcome
+
+    monkeypatch.setattr(production_uploads, "publish", watched)
+    assert intake.finalize(alice, _upload(alice))["state"] == "finalized"
+    [(backend, during)] = seen
+    assert during == f"{intake._publish_seconds(len(DATA))}s"
+    for _ in range(32):  # The pool hands its connections out in turn.
+        with pg_store["service"].write.task("production_artifact_seal") as tx:
+            after = limit(tx)
+        if after[0] == backend:
+            break
+    assert after == (backend, "5s")

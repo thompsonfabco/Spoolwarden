@@ -22,6 +22,9 @@ from .companion import auth as companion_auth
 
 CHUNK_BYTES = 1024 * 1024  # Maximum buffered request chunk and hash read size.
 MAX_BYTES = 512 * CHUNK_BYTES  # Default maximum declared artifact size.
+_PUBLISH_BASE = 5  # Seconds every publish statement gets: the service role's own statement limit.
+_PUBLISH_BYTES_PER_SECOND = 20 * CHUNK_BYTES  # One further second for each this many bytes, or part, to copy.
+_PUBLISH_CEILING = 30  # Most seconds one publish statement gets.
 _SCAN_LOCK = threading.Lock()  # Advance the local scratch sweep once per batch across racing intake requests.
 _scan_path = None  # The scratch directory associated with the current incremental sweep.
 _scan_iter = None  # Bounded directory iterator, closed at end of scan or state-root change.
@@ -397,8 +400,15 @@ def _ready(row, upload_id):
         raise UploadError(409, "upload_incomplete")
 
 
-def _admit(proof, upload_id, row, manifest, release):
-    """Attest the parser verdict and commit the artifact; `release` removes what the upload no longer needs."""
+def _publish_seconds(size):
+    """Statement time for copying an upload into its blob: more for a larger file, never more than the ceiling."""
+    return min(_PUBLISH_CEILING, _PUBLISH_BASE - (-size // _PUBLISH_BYTES_PER_SECOND))
+
+
+def _admit(proof, upload_id, row, manifest, release, refusal):
+    """Attest the parser verdict and commit the artifact; `release` removes what the upload no longer needs.
+
+    Without a manifest the upload is closed for good and `refusal` is the code the sender gets."""
     manifest_hash = None
     if manifest is not None:
         manifest_hash = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -406,7 +416,7 @@ def _admit(proof, upload_id, row, manifest, release):
         attested = uploads.attest(tx, upload_id, row["digest"], manifest, manifest_hash)
     if manifest is None and attested:
         release()
-        raise UploadError(422, "artifact_rejected")
+        raise UploadError(422, refusal)
     # Recheck the session, grant, project membership and activation after parser work and immediately before admission.
 
     def _commit_tx(tx):
@@ -455,13 +465,13 @@ def _finalize_database(proof, upload_id):
         if previous:
             path.unlink(missing_ok=True)
             return previous
-        manifest = None
+        manifest, refusal = None, "artifact_rejected"
         with _stream(path) as stream:
             if os.fstat(stream.fileno()).st_size == row["byte_length"] and _checksum(stream) == row["digest"]:
                 try:
                     manifest = artifact_parser.inspect_file(stream, row["filename"])
-                except artifact_parser.InspectionTooLarge as exc:
-                    raise UploadError(422, "inspection_too_large") from exc
+                except artifact_parser.InspectionTooLarge:
+                    refusal = "inspection_too_large"  # Final: a new try is a new upload.
                 except artifact_parser.ParserUnavailable as exc:
                     raise UploadError(503, "inspection_unavailable") from exc
                 except ValueError:
@@ -471,7 +481,7 @@ def _finalize_database(proof, upload_id):
             done = _ready(_locked(tx, upload_id), upload_id)
             if done or manifest is None:
                 return done
-            outcome = uploads.publish(tx, upload_id)
+            outcome = uploads.publish(tx, upload_id, _publish_seconds(row["byte_length"]))
             if outcome == "damaged":
                 raise PayloadDamaged()
             if outcome != "published":
@@ -481,7 +491,7 @@ def _finalize_database(proof, upload_id):
         previous = _write_tx(proof, _publish_tx)
         if previous:
             return previous
-        return _admit(proof, upload_id, row, manifest, lambda: _discard(upload_id))
+        return _admit(proof, upload_id, row, manifest, lambda: _discard(upload_id), refusal)
 
 
 def finalize(proof, upload_id):
@@ -508,7 +518,7 @@ def finalize(proof, upload_id):
         if previous:
             return previous
         raise UploadError(503, "storage_unavailable")
-    manifest = None
+    manifest, refusal = None, "artifact_rejected"
     lock_cm = artifact_snapshot.snapshot_lock(config.paths().state)
     lock_entered = False
     try:
@@ -517,8 +527,8 @@ def finalize(proof, upload_id):
             if info.st_size == row["byte_length"] and _checksum(stream) == row["digest"]:
                 try:
                     manifest = artifact_parser.inspect_file(stream, row["filename"])
-                except artifact_parser.InspectionTooLarge as exc:
-                    raise UploadError(422, "inspection_too_large") from exc
+                except artifact_parser.InspectionTooLarge:
+                    refusal = "inspection_too_large"  # Final: a new try is a new upload.
                 except artifact_parser.ParserUnavailable as exc:
                     raise UploadError(503, "inspection_unavailable") from exc
                 except ValueError:
@@ -542,7 +552,7 @@ def finalize(proof, upload_id):
             if previous:
                 return previous
         return _admit(proof, upload_id, row, manifest,
-                      lambda: _reap_one(upload_id, quarantine, objects, locked=True))
+                      lambda: _reap_one(upload_id, quarantine, objects, locked=True), refusal)
     finally:
         if lock_entered:
             lock_cm.__exit__(*sys.exc_info())

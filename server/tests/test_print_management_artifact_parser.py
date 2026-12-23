@@ -334,3 +334,68 @@ def test_a_file_past_the_ceiling_has_its_own_refusal_and_leaves_no_process(tmp_p
     assert len(started) == 1 and started[0].returncode == -signal.SIGXCPU
     assert not os.path.exists(f"/proc/{started[0].pid}")
     assert not issubclass(artifact_parser.InspectionTooLarge, (ValueError, artifact_parser.ParserUnavailable))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the constrained worker is Linux-only")
+def test_the_parent_hands_the_worker_its_time_and_waits_that_long(tmp_path, monkeypatch):
+    launched = []  # Each worker's command line and wall time.
+
+    def run(argv, **kwargs):
+        launched.append((argv[-2:], kwargs["timeout"]))
+        return subprocess.CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(artifact_parser.subprocess, "run", run)
+    path = tmp_path / "sized.gcode"
+    with path.open("wb") as out:
+        out.truncate(128 * 1024 * 1024)
+    with path.open("rb") as stream, pytest.raises(ValueError):
+        artifact_parser.inspect_file(stream, "sized.gcode")
+    assert launched == [(["gcode", "8"], 16)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux seccomp fixture")
+def test_the_worker_runs_under_the_time_it_was_given():
+    import os
+
+    # Run the worker as the parent does, and report each limit it asks the kernel for on stderr.
+    probe = """
+import os, resource, runpy, sys
+real = resource.setrlimit
+def record(kind, limits):
+    if kind == resource.RLIMIT_CPU:
+        os.write(2, repr(limits).encode())
+    real(kind, limits)
+resource.setrlimit = record
+path, sys.argv = sys.argv[1], sys.argv[1:]
+runpy.run_path(path, run_name='__main__')
+"""
+    child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, artifact_parser.__file__, "gcode", "7"],
+                           input=b"; fixture\n", capture_output=True, timeout=8,
+                           env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})
+    assert (child.returncode, child.stderr) == (0, b"(7, 8)"), child.stdout
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the constrained worker is Linux-only")
+def test_the_worker_refuses_a_time_outside_its_range():
+    import os
+
+    codes = []  # The worker's exit code for each asked time.
+    for seconds in (0, artifact_parser._CPU_CEILING, artifact_parser._CPU_CEILING + 1):
+        child = subprocess.run([sys.executable, "-I", "-S", "-B", artifact_parser.__file__, "gcode", str(seconds)],
+                               input=b"; fixture\n", capture_output=True, timeout=8,
+                               env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})
+        codes.append(child.returncode)
+    assert codes == [1, 0, 1]
+
+
+def test_a_line_without_an_end_stops_the_check_at_once():
+    reads = []  # One entry for each block the check asked for.
+
+    class Endless:
+        def read(self, size):
+            reads.append(size)
+            return b"a" * size if len(reads) < 8 else b""
+
+    with pytest.raises(ValueError):
+        artifact_parser._gcode(Endless())
+    assert len(reads) == 1

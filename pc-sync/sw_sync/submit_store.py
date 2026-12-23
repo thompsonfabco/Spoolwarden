@@ -124,6 +124,7 @@ class SubmitRecord:
     updated_at: str = ""  # ISO-8601 UTC last-update timestamp
     attempts: int = 0  # number of submission attempts made
     destination_kind: str = "hub"  # target kind ('hub', 'pool', or 'printer') for routing retries
+    last_error_text: str = ""  # the Hub's own words for last_error; empty when it sent none
 
 
 def utc_now_iso(now: float | None = None) -> str:

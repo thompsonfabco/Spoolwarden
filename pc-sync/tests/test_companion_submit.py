@@ -11,6 +11,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -437,3 +438,35 @@ def test_schema_version_plates_printer_destination_and_watcher_fail_closed(tmp_p
         sdirs_w, sc_offline, watch_dir, poll_interval=0.01, settle_seconds=0.01, max_ticks=1, seen_stats=watch_state
     )
     assert staged_offline == []
+
+
+def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkeypatch, capsys) -> None:
+    words = "This file is too large for this Hub to check in time."
+    artifact = tmp_path / "part.gcode"
+    artifact.write_bytes(b"; G-code body\n")
+    dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
+
+    class Refusing:
+        def upload_file(self, *_args, **_kwargs):
+            raise client.ApiError(422, "inspection_too_large", words)
+
+    context = {"admission_context_id": "c", "admission_epoch": "e", "idempotency_key": "k"}
+    queued = submit_queue.enqueue(dirs, None, artifact, context=context)
+    # A queue file written before the text was kept has no such field.
+    rows = json.loads(dirs.journal_file.read_text(encoding="utf-8"))
+    del rows[0]["last_error_text"]
+    dirs.journal_file.write_text(json.dumps(rows), encoding="utf-8")
+    assert submit_store.get_record(dirs, queued.queue_id).last_error_text == ""
+
+    monkeypatch.setattr(cli, "_build_submit_client", lambda _dirs: (dirs, Refusing()))
+    monkeypatch.setattr(submit_store.SubmitDirs, "from_base", lambda _base: dirs)
+    command = SimpleNamespace(queue_cmd="retry")
+    assert cli.cmd_submit_queue(None, command) == 0
+    assert f"{queued.queue_id}: failed - {words}" in capsys.readouterr().out
+    command.queue_cmd = "list"
+    assert cli.cmd_submit_queue(None, command) == 0
+    assert words in capsys.readouterr().out
+
+    monkeypatch.setattr(submit_queue, "enqueue", lambda *_args, **_kwargs: queued)
+    assert cli.cmd_submit(None, file_path=str(artifact), queue_offline=True) == 1
+    assert f"{queued.queue_id}: failed - {words}" in capsys.readouterr().out

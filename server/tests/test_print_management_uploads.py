@@ -244,4 +244,5 @@ def test_a_file_too_large_to_check_in_time_says_so(uploads, monkeypatch):
     response = call(alice, "POST", upload + "/finalize")
     assert response.status_code == 422 and response.json()["error"] == "inspection_too_large"
     assert "too large for this Hub to check in time" in response.json()["message"]
+    assert db.execute("SELECT state FROM production.upload_session").fetchone() == ("rejected",)
     assert db.execute("SELECT count(*) FROM production.artifact").fetchone() == (0,)
