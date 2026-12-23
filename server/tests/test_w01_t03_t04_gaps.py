@@ -64,7 +64,7 @@ LISTENER_OPERATIONS = [
 METHODS = ("GET", "POST", "PATCH", "PUT", "DELETE")     # what the services' catch-all routes take
 # the functions of the service that choose a route from the path of a request: of the 7913 app, then of the listener
 DISPATCHERS = ("dispatch", "route", "usage_route", "meta_operation", "observation")
-LISTENER_DISPATCHERS = ("client_route", "client_dispatch", "client_meta")     # the listener's own route choosers
+LISTENER_DISPATCHERS = ("endpoint", "client_endpoint", "client_route", "client_dispatch", "client_meta")     # the listener's
 # what a printer address may ask of the listener, the printer-edits switch on: every other request is refused
 PRINTER_OPERATIONS = {
     ("GET", "health"), ("GET", "info"), ("GET", "spool"), ("GET", "filament"), ("GET", "vendor"),
@@ -100,13 +100,15 @@ def _route_words(dispatchers):
     """What these functions compare a request's path with: (whole paths, single words, the functions found)."""
     paths, words, seen = set(), set(), set()     # "usage/marker" from `operation == [...]`; "tare" from another one
     for function in ast.walk(ast.parse(inspect.getsource(nis))):
-        if not (isinstance(function, ast.FunctionDef) and function.name in dispatchers):
+        if not (isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name in dispatchers):
             continue
         seen.add(function.name)
         for node in ast.walk(function):
             if isinstance(node, ast.Dict) and function.name == "observation":       # kind -> handler
                 words.update(key.value for key in node.keys)
             if not isinstance(node, ast.Compare):
+                continue
+            if ast.unparse(node.left).startswith("client_route("):    # compares its answer, not the request's path
                 continue
             names = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
             if not {"operation", "kind", "first"} & names:
@@ -166,10 +168,10 @@ def _refused(answer):
     return answer.status_code in (403, 404, 405) or (answer.status_code == 422 and BAD_ID in answer.text)
 
 
-def _stopped_at_the_gate(method, answer):
+def _stopped_at_the_gate(method, path, answer):
     """Whether a printer address was turned away before any route saw its request: a read is answered as an unknown
     path (403 for the tag route), a write is not allowed from there. A 405 means the request went past the gate."""
-    if method == "GET":
+    if method == "GET" and not path.startswith("nfc/"):    # the tag route's 404 is an unknown tag: it was looked up
         return _refused(answer) and answer.status_code != 405
     return answer.status_code == 403
 
@@ -246,7 +248,7 @@ def test_at03_6_the_listener_answers_no_request_outside_its_lists(moved_pg, tmp_
         for bare, path in asked.items():
             for method in METHODS:
                 body = None if method in ("GET", "DELETE") else {}
-                if not _stopped_at_the_gate(method, printer.request(method, inventory_api + path, json=body)):
+                if not _stopped_at_the_gate(method, bare, printer.request(method, inventory_api + path, json=body)):
                     served.add((method, bare))
     finally:
         provider.close()
