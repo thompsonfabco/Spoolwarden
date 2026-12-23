@@ -4,7 +4,8 @@ Inside `once()` one plain question decides whether the database is away: put up 
 write has failed (D661). A server that refuses a new connection in words of its own, other than that it is starting or
 stopping, is there (D697). Without such words it is away, unless this process had an answer within HEARD_WITHIN seconds
 or a connection of a pool answers. Then every later connection in the same context is refused at once, before it
-waits. A failure the database answers around is remembered for what it hit, so the watcher leaves that alone
+waits. So it is when the server refuses the login and no pool connection answers: no read can be had, though the server
+is there (D721). A failure the database answers around is remembered for what it hit, so the watcher leaves that alone
 and compares the rest (D611). Outside it nothing changes: each caller connects and waits as before."""
 from __future__ import annotations
 
@@ -19,12 +20,12 @@ from . import datastore_mode, demo
 # what a StoreUnavailable may say about a database that did answer: it is not remembered
 _ANSWERED = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled", "rollback_failed", "no_write_role",
                        "pool_closed", "pool_exhausted", "restore_incomplete", "schema_incompatible", "schema_unknown",
-                       "policy_missing"})
+                       "policy_missing", "login_refused"})
 # a lock or statement timeout: the server's own answer about one statement, so the question is not put for it
 _TIMEOUTS = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled"})
 # the answers that concern the whole database, as a failed role check and a mode refusal do; every other is one read's
 _WHOLE = frozenset({"no_write_role", "pool_closed", "restore_incomplete", "schema_incompatible", "schema_unknown",
-                    "policy_missing"})
+                    "policy_missing", "login_refused"})
 POOLED_LIMIT = 5.0  # seconds a connection a pool already has may take to answer: the connect timeout of a new one
 HEARD_WITHIN = 15.0  # seconds for which an answer of the server still says that it is there
 _HEARD: list[float] = []  # the monotonic time of the last answer this process had
@@ -47,6 +48,7 @@ class Ask:
         self.uses: bool | None = None  # whether this mode reads rows from the database; None: not known
         self.mode = ""  # the database mode at the up-front question
         self.refusal = ""  # the server's words when it refused a new connection and is there all the same
+        self.shut = False  # it refused one and no pool connection answered: reads are skipped as in an outage
         self.short = False  # the settings could not be read: the short ones over the defaults are in use
         self.clock: tuple[datetime, float] | None = None  # the database's clock as read here, and when (monotonic)
 
@@ -124,6 +126,12 @@ def refusal() -> str:
     return "" if held is None or held.failed else held.refusal
 
 
+def shut() -> bool:
+    """The server refuses the login and no pool connection answered: nothing is read in this scope."""
+    held = _ASK.get()
+    return held is not None and held.shut
+
+
 def settings_short() -> None:
     """The settings could not be read: what is made from them in this scope is made from stand-ins."""
     held = _ASK.get()
@@ -183,6 +191,8 @@ _UNREAD = {
               "Check the database's log and disk and restore what is gone: sudo spoolwarden enterprise db status"),
     "58030": ("a database file cannot be read (58030)",
               "Check the database's log and disk: sudo spoolwarden enterprise db status"),
+    "login_refused": ("the database refuses the Hub's login",
+                      "Check the database: sudo spoolwarden enterprise db status"),
     "one_connection": ("one connection to the database failed",
                        "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
 }
@@ -208,6 +218,9 @@ def check() -> None:
     if away():
         from .enterprise.store.errors import Unreachable
         raise Unreachable("the database does not answer", reason="no_answer")
+    if shut():
+        from .enterprise.store.errors import Unreachable
+        raise Unreachable("the database refuses the Hub's login", reason="login_refused")
 
 
 def missed(exc: BaseException) -> None:
@@ -265,6 +278,10 @@ def _put(held: Ask) -> bool:
             said = str(exc)     # a server that is starting or stopping refuses everybody
             if "FATAL:" in said and "the database system is" not in said:
                 held.answers, held.refusal = True, _server_words(exc)
+                if not _pooled_answers():
+                    held.shut = True
+                    held.why = held.why or "login_refused"
+                    held.whole = held.whole or "login_refused"
                 return True
             if _HEARD and time.monotonic() - _HEARD[-1] <= HEARD_WITHIN or _pooled_answers():
                 held.answers = True
