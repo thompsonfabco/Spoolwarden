@@ -16,6 +16,7 @@ import logging
 import math
 import re
 import secrets
+import signal
 import time
 from pathlib import Path
 import sqlite3
@@ -316,6 +317,18 @@ def _backend():
 
 
 FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
+MOVED_CHECK = 5.0       # seconds between looks at whether the database mode now names the other store
+
+
+def _store_moved(in_database: bool) -> bool:
+    """True when the mode allows writes again and names the other store than the one the service started with. A
+    refusing mode names none: the service stays and answers 503."""
+    if not datastore_mode.read_mode().ok:
+        return False
+    try:
+        return moved_store.in_database("I01") != in_database
+    except datastore_mode.DatastoreRefused:
+        return False
 
 
 def _seed_fields(store, log) -> bool:
@@ -330,7 +343,8 @@ def _seed_fields(store, log) -> bool:
                     db.add_field(entity, key, {"name": key, "order": 0, "unit": None, "field_type": kind,
                                                "default_value": None, "choices": None, "multi_choice": None})
     except (datastore_mode.DatastoreRefused, InventoryError, *store.unavailable) as exc:   # the service still starts
-        log.warning("the inventory's fields were not checked (%s)", type(exc).__name__)
+        why = f": mode {exc.mode}, reason {exc.reason}" if isinstance(exc, datastore_mode.DatastoreRefused) else ""
+        log.warning("the inventory's fields were not checked (%s%s)", type(exc).__name__, why)
         return False
     return True
 
@@ -382,7 +396,7 @@ def _opened(store, method: str):
 
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
-               api_clients=None, provider: StoreProvider | None = None, generation: str = ""):
+               api_clients=None, provider: StoreProvider | None = None, generation: str = "", on_store_moved=None):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -392,17 +406,25 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         while not await run_in_threadpool(_seed_fields, store, log):
             await asyncio.sleep(FIELDS_AGAIN)
 
+    async def watch_store():
+        while not await run_in_threadpool(_store_moved, in_database):
+            await asyncio.sleep(MOVED_CHECK)
+        log.warning("The database mode names another inventory store: the service ends, to be started again on it")
+        on_store_moved()
+
     @asynccontextmanager
     async def lifespan(app):
         seeding = None      # the retry of the Hub's fields, while they cannot be written
         if in_database and not nfc_read_only and not _seed_fields(store, log):
             seeding = asyncio.create_task(seed_later())
+        watching = None if on_store_moved is None else asyncio.create_task(watch_store())
         try:
             async with held():
                 yield
         finally:
-            if seeding is not None:
-                seeding.cancel()
+            for task in (seeding, watching):
+                if task is not None:
+                    task.cancel()
 
     @asynccontextmanager
     async def held():
@@ -1193,7 +1215,19 @@ def main():
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
-    backend = _backend()    # the service's store, chosen once: activation restarts it
+    # The store is chosen once per process. When the mode record names the other one, the service ends as a failure and
+    # systemd (Restart=on-failure) starts it on that store: requests in flight finish on the store they started with.
+    backend = _backend()
+    moved = []    # filled when the service ends for that
+
+    def leave():
+        moved.append(True)
+        signal.raise_signal(signal.SIGINT)    # uvicorn's clean stop: it waits for the requests in flight
+
+    def serve(app, **options):
+        uvicorn.run(app, **options)
+        if moved:
+            sys.exit(1)     # not a clean end, or systemd would leave it stopped
 
     def provider(**options):
         return None if backend is None else backend(**options)
@@ -1224,10 +1258,10 @@ def main():
         bind = takeover.listener_bind(policy, clients)
         if bind is None:
             parser.error("the listener needs a printer address or a listed client")
-        uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
+        serve(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
                                printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
                                generation=takeover.started_generation(),
-                               provider=provider()),
+                               on_store_moved=leave, provider=provider()),
                     host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
                     ws_max_size=4096)
         return
@@ -1235,8 +1269,8 @@ def main():
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
         if args.nfc_read_only:
-            uvicorn.run(create_app(args.database, moonraker_only=False, nfc_read_only=True,
-                                   provider=provider(read_only=True)),
+            serve(create_app(args.database, moonraker_only=False, nfc_read_only=True,
+                                   on_store_moved=leave, provider=provider(read_only=True)),
                         host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                         ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                         ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
@@ -1250,8 +1284,9 @@ def main():
             fingerprint = hashlib.sha256(pem).hexdigest()
             if pem.count(b"-----BEGIN CERTIFICATE-----") == 1:
                 fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
-            uvicorn.run(
-                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta, provider=provider()),
+            serve(
+                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta,
+                           on_store_moved=leave, provider=provider()),
                 host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                 ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                 ssl_ca_certs=str(frozen_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
@@ -1259,7 +1294,8 @@ def main():
         return
     if any(credentials):
         parser.error("TLS files require --moonraker-bind")
-    uvicorn.run(create_app(args.database, meta=args.meta, provider=provider()), host="127.0.0.1", port=args.port,
+    serve(create_app(args.database, meta=args.meta, on_store_moved=leave, provider=provider()),
+          host="127.0.0.1", port=args.port,
                 proxy_headers=False, access_log=False)
 
 

@@ -3,12 +3,20 @@ with the database away (AT03-6), the maintenance window (AT03-11) with a holder 
 lease, an update that brings a new kit field, and requests kept before a restore (D457, AT03-12)."""
 from __future__ import annotations
 
+import _thread
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import dataclasses
+import logging
 from pathlib import Path
+import signal
+import socket
 import sqlite3
+import sys
+import threading
 import time
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -395,3 +403,124 @@ def test_requests_kept_before_a_restore_are_set_aside_counted_and_never_sent(mov
     assert outbox.not_sent_count() == 0
     assert pg_role_conn("postgres", autocommit=True).execute(       # kept as evidence
         "SELECT count(*) FROM ops.inventory_outbox WHERE not_sent_at IS NOT NULL").fetchone()[0] == 2
+
+
+def _write_mode(original, mode):
+    """Write the host's real mode record: `original` moved to `mode`; None puts `original` back."""
+    record = original if mode is None else dataclasses.replace(
+        original, mode=mode, earlier_mode=datastore_mode.ENTERPRISE_PG if mode == datastore_mode.MIGRATING else "",
+        reason="migration_interrupted" if mode == datastore_mode.RECOVERY_REQUIRED else "")
+    with datastore_mode.record_lock():
+        datastore_mode.write_record(record)
+
+
+def _run_service(monkeypatch, tmp_path, drive):
+    """One run of main() under a real uvicorn, `drive(client)` beside it: the exit code, None for a plain stop."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.05)
+    monkeypatch.setattr(sys, "argv", ["native-inventory", str(tmp_path / "inventory.db"), "--port", str(port)])
+    over = threading.Event()    # main() has returned
+    failures = []               # what `drive` raised
+
+    def beside():
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"host": "localhost"}, timeout=20) as client:
+                end = time.monotonic() + 20    # deadline for the listener
+                while True:
+                    try:
+                        client.get("/ready")
+                        break
+                    except httpx.TransportError:
+                        assert time.monotonic() < end, "the service did not start"
+                        time.sleep(0.02)
+                stops = drive(client)
+            if stops or not over.wait(20):
+                _thread.interrupt_main(signal.SIGINT)
+        except BaseException as exc:    # handed to the test's thread
+            failures.append(exc)
+            if not over.is_set():
+                _thread.interrupt_main(signal.SIGINT)
+
+    helper = threading.Thread(target=beside, daemon=True)
+    helper.start()
+    code = None    # the exit code of main()
+    try:
+        nis.main()
+    except SystemExit as exc:
+        code = exc.code
+    finally:
+        over.set()
+        helper.join(30)
+    if failures:
+        raise failures[0]
+    return code
+
+
+def _keys(client, inventory_api):
+    answer = client.get(inventory_api + "/field/spool")
+    assert answer.status_code == 200, answer.text
+    return {field["key"] for field in answer.json()}
+
+
+_SPOOL_KEYS = {key for entity, key, _ in inventory_meta.KIT_FIELDS if entity == "spool"}    # the Hub's own, on a spool
+
+
+@pytest.mark.parametrize("mode", [datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED])
+def test_a_service_started_in_a_refusing_mode_starts_again_on_postgresql(moved_pg, monkeypatch, tmp_path,  # noqa: F811
+                                                                        inventory_api, mode):
+    original = datastore_mode.read_mode().record
+    _write_mode(original, mode)
+
+    def refused_then_allowed(client):
+        time.sleep(0.5)    # several looks at the mode: it stays up and writes nothing
+        answer = client.get(inventory_api + "/field/spool")
+        assert (answer.status_code, answer.json()["mode"]) == (503, mode), answer.text
+        assert list(tmp_path.glob("*.db*")) == []
+        _write_mode(original, None)
+
+    assert _run_service(monkeypatch, tmp_path, refused_then_allowed) == 1
+
+    def seeded(client):
+        assert _SPOOL_KEYS <= _keys(client, inventory_api)
+        return True
+
+    assert _run_service(monkeypatch, tmp_path, seeded) is None    # what systemd starts next
+    assert list(tmp_path.glob("*.db*")) == []
+
+
+def test_a_request_in_flight_finishes_on_its_store_before_the_service_ends(moved_pg, monkeypatch, tmp_path,  # noqa: F811
+                                                                          inventory_api):
+    original = datastore_mode.read_mode().record
+    hold, entered, release = threading.Event(), threading.Event(), threading.Event()
+    listed = inventory_meta.list_fields
+
+    def slow(db, entity):
+        if hold.is_set():
+            entered.set()
+            assert release.wait(20)
+        return listed(db, entity)
+
+    monkeypatch.setattr(inventory_meta, "list_fields", slow)
+
+    def switched_under_a_request(client):
+        hold.set()
+        with ThreadPoolExecutor(1) as pool:
+            request = pool.submit(_keys, client, inventory_api)
+            assert entered.wait(20)
+            _write_mode(original, datastore_mode.HOME)    # names the file store
+            time.sleep(0.5)
+            assert not request.done()
+            release.set()
+            assert _SPOOL_KEYS <= request.result(20)
+
+    assert _run_service(monkeypatch, tmp_path, switched_under_a_request) == 1
+    assert list(tmp_path.glob("*.db*")) == []
+
+
+def test_the_refusal_log_names_the_mode_and_the_reason(moved_pg, caplog):  # noqa: F811
+    _write_mode(datastore_mode.read_mode().record, datastore_mode.MIGRATING)
+    log = logging.getLogger("test_refusal_log")    # a logger of the test's own
+    assert nis._seed_fields(PostgresStoreProvider(), log) is False
+    assert "DatastoreRefused: mode MIGRATING, reason migrating" in caplog.text
