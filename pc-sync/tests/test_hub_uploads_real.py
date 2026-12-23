@@ -220,7 +220,7 @@ def test_a_file_the_hub_cannot_check_keeps_one_upload(world, monkeypatch, error)
 
 def test_after_thirty_tries_the_file_is_named_once_more_and_its_place_freed(world, monkeypatch):
     world.file("b.gcode")
-    _inspection_fails(monkeypatch, "b.gcode", lambda: artifact_parser.ParserUnavailable("busy"))
+    _inspection_fails(monkeypatch, "b.gcode", lambda: artifact_store.UploadError(409, "inspection_conflict"))
     world.watch(TWO_DAYS)
     assert len(world.said) == 2 and "still not queued after 30 tries" in world.said[1], world.said
     assert world.open_uploads() == 0
@@ -263,9 +263,9 @@ def test_an_unknown_printer_gets_one_stored_file_and_no_other(world):
     assert world.stored() == 1
     world.watch(TWO_DAYS, printer=LATE_PRINTER)
     world.watch(8, printer=LATE_PRINTER)
-    assert world.stored() == 1 and world.creates() == 1 and world.contexts() == 0 and world.queued() == []
+    assert world.stored() == 1 and world.creates() == 1 and world.contexts() == 0 and world.queued() == []  # never left
     assert world.open_uploads() == 0 and "no other file is sent" in world.said[0], world.said
-    assert len(world.said) == 4 and all(line.startswith("f000.gcode:") for line in world.said), world.said
+    assert len(world.said) == 3 and all(line.startswith("f000.gcode:") for line in world.said), world.said
     for name in (f"f{i:03}.gcode" for i in range(3, 100)):
         (world.folder / name).unlink()
     world.learns(LATE_PRINTER)
@@ -278,8 +278,8 @@ def test_the_question_is_asked_after_its_file_is_gone(world):
     first, second = world.file("a.gcode"), world.file("b.gcode")
     world.watch(8, printer=LATE_PRINTER)
     (world.folder / "a.gcode").unlink()
-    world.watch(TWO_DAYS, printer=LATE_PRINTER)  # still the only stored file, a day of no file asking for it
-    assert world.copies(first) == 1 and world.copies(second) == 0
+    world.watch(TWO_DAYS, printer=LATE_PRINTER)  # the next file asks in its place
+    assert world.copies(first) == 1 and world.copies(second) == 1
     world.learns(LATE_PRINTER)
     world.watch(4, printer=LATE_PRINTER)
     assert world.queued() == ["b.gcode"] and world.copies(first) == 1 and world.copies(second) == 1
@@ -462,8 +462,10 @@ def test_a_second_watch_of_the_folder_ends(world, monkeypatch):
         if not second:
             said: list[str] = []
             sent = len(world.sender.paths)
-            submit_queue.watch_folder(world.dirs, world.sender, world.folder, printer_id=PRINTER, max_ticks=3,
-                                      say=said.append)
+            with pytest.raises(submit_queue.WatchNotStarted) as ended:
+                submit_queue.watch_folder(world.dirs, world.sender, world.folder, printer_id=PRINTER, max_ticks=3,
+                                          say=said.append)
+            said.append(str(ended.value))
             second.append((said, len(world.sender.paths) - sent))
         return real(**kwargs)
 

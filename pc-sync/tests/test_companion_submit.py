@@ -447,6 +447,9 @@ def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkey
     dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
 
     class Refusing:
+        def account_key(self):
+            return "a"
+
         def upload_file(self, *_args, **_kwargs):
             raise client.ApiError(422, "inspection_too_large", words)
 
@@ -498,7 +501,7 @@ def _raising(exc):
     def upload_file(*_args, **_kwargs):
         raise exc
 
-    return SimpleNamespace(upload_file=upload_file)
+    return SimpleNamespace(upload_file=upload_file, account_key=lambda: "a")
 
 
 def _narrow_output(monkeypatch) -> io.BytesIO:

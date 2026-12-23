@@ -146,8 +146,8 @@ def test_an_answer_that_is_not_http_is_cleaned_in_the_run(tmp_path, paths, monke
         out = _output(monkeypatch, encoding)
         _main(paths, "run")
         _main(paths, "status")
-    assert "BadStatusLine" in _safe_files(dirs)
-    assert "BadStatusLine" in _shown(out, encoding)
+    assert client.NOT_A_HUB in _safe_files(dirs)
+    assert client.NOT_A_HUB in _shown(out, encoding)
 
 
 def test_an_answer_that_is_not_http_is_cleaned_for_submit(tmp_path):
@@ -156,7 +156,7 @@ def test_an_answer_that_is_not_http_is_cleaned_for_submit(tmp_path):
                "ca_cert": str(hub.cert), "fp": hub.fp}
         with pytest.raises(client.Offline) as caught:
             submit_client.SubmitClient(cfg, "fka_token", timeout=5).create_upload(size=1, sha256="0" * 64, filename="a")
-    assert "BadStatusLine" in str(caught.value)
+    assert client.CUT_OFF not in str(caught.value) and client.NOT_A_HUB in str(caught.value)
     _safe(str(caught.value))
 
 
@@ -494,7 +494,7 @@ def _tried_at(tmp_path, monkeypatch, status: int, code: str, *, ticks: int, step
 
 
 def test_the_waits_double_up_to_an_hour_and_end_after_30_tries(tmp_path, monkeypatch):
-    tried, said = _tried_at(tmp_path, monkeypatch, 503, "unavailable", ticks=1600, step=60.0, takes=100.0)
+    tried, said = _tried_at(tmp_path, monkeypatch, 409, "conflict", ticks=1600, step=60.0, takes=100.0)
     gaps = [round(later - earlier - 100.0) for earlier, later in zip(tried, tried[1:])]  # from the end of the try
     assert gaps[:7] == [60, 120, 240, 480, 960, 1920, 3600] and set(gaps[6:]) == {3600}
     assert 86400 <= tried[-1] - tried[0] <= 2 * 86400  # about a day of trying, and none follows
@@ -638,10 +638,10 @@ def test_a_second_watch_of_the_same_folder_and_pairing_says_so_and_ends(tmp_path
         sender = _client_for(hub)
         dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
         with submit_store.watch_lock(dirs, tmp_path, sender.account_key()):
-            assert submit_queue.watch_folder(dirs, sender, tmp_path, max_ticks=1, say=said.append) == []
-        assert len(said) == 1 and "already running" in said[0]
+            with pytest.raises(submit_queue.WatchNotStarted, match="already running"):
+                submit_queue.watch_folder(dirs, sender, tmp_path, max_ticks=1, say=said.append)
         submit_queue.watch_folder(dirs, sender, tmp_path, max_ticks=1, say=said.append)
-    assert len(said) == 1
+    assert said == []
 
 
 def test_retry_with_an_issue_date_that_is_none_ends_in_a_status(tmp_path):
