@@ -562,12 +562,15 @@ def record_removed(backup_name: str, moved_name: str, write: Callable[[str, dict
         return f"it is not known whether the event is stored already, so no second one is written: {unknown}"
     failed = ""    # why the writer refused
     data = {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME}    # the event's
+    broken = False    # a real write error, as against a writer that cannot choose or reach a store
     try:
         write(EVENT_KIND, data)
-    except Exception as exc:  # noqa: BLE001 - reported; the journal stays and the next look writes it
+    except (datastore_mode.DatastoreRefused, events.EventError) as exc:
         failed = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:  # noqa: BLE001 - reported; the journal stays and the next look writes it
+        failed, broken = f"{type(exc).__name__}: {exc}", True
     found, unknown = _stored(moved_name)
-    if not found and not unknown:    # the writer refused, or returned without keeping it
+    if not found and not unknown and not broken:    # the writer refused, or returned without keeping it
         try:
             if _write_to_event_files(data):
                 found, unknown = _stored(moved_name)
