@@ -67,7 +67,7 @@ return {before,label,visible,start,lang:document.documentElement.lang,reads:wind
 @pytest.mark.parametrize("lang",["en","de","ru"])
 @pytest.mark.parametrize("status",[403,503])
 def test_detail(hub,tmp_path,lang,status):
-    cat=json.loads((ROOT/'strings'/f'{lang}.json').read_text())
+    cat=json.loads((ROOT/'strings'/f'{lang}.json').read_text(encoding='utf-8'))
     want=dict(lang=lang,retry=cat['common_try_again'],heading=cat['enterprise_error'].replace('{reason}','').strip())
     detail={"en":"Review reference EN-73.","de":"Prüfvermerk DE-73.","ru":"Запись проверки RU-73."}[lang]
     body={"error":"insufficient permission","message":detail} if status==403 else {"error":"ent_db_unavailable","code":"ent_db_unavailable","message":detail}
