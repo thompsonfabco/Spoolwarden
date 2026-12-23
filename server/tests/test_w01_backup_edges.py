@@ -1,0 +1,403 @@
+"""D694 (F77), the edges around writing a backup: the nightly's name is on the disk before it is called written, a
+load that only says "active" is logged, a lost session is told as lost, a dump without its manifest is not kept, and
+the working folder of a dead backup run is removed."""
+from __future__ import annotations
+
+import errno
+import logging
+import os
+import re
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from test_backup import kit  # noqa: F401 - fixture
+from test_enterprise_pg_backup_restore import _conninfo
+from test_w01_dump_speed import (admin, backup_conn, load, remote, seeded, short_limit,  # noqa: F401 - fixtures
+                                 _slow_load)
+from spoolwarden import backup, backup_io
+from spoolwarden import safe_fs
+from spoolwarden.enterprise.store import migrate, restore
+from spoolwarden.enterprise.store.errors import StoreError
+from spoolwarden.enterprise.store.restore import stall
+
+pytestmark = pytest.mark.datastore_legacy_split  # the PostgreSQL tests read a LEGACY_SPLIT record
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins, flock and POSIX signals")  # not Windows
+_MODULE = restore.pg_dump_restore  # the module that runs pg_dump
+_SCRIPT = Path(__file__).resolve().parents[2] / "install" / "backup.sh"  # the nightly
+
+# ---------------------------------------------------------------- (a) the nightly's name is on the disk
+
+
+def _nightly(tmp_path: Path, *, encrypted: bool, fail: str) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
+    """Run backup.sh itself on a folder of the test's, with stand-ins for Python and `sync`; `fail` is the sync that
+    fails: "", "file" or "folder"."""
+    dest, tools, calls = tmp_path / "dest", tmp_path / "tools", tmp_path / "calls"
+    dest.mkdir()
+    tools.mkdir()
+    (dest / "2000-01-01.tar.gz").write_text("yesterday\n")
+    python = tools / "python"
+    python.write_text(f'''#!/bin/sh
+shift 3
+cmd=$1; shift
+echo "$cmd" >> "{calls}"
+case $cmd in
+keep-days) echo 14;;
+nightly-tar) echo data > "$1";;
+encrypt) {'cp "$1" "$2"; exit 0' if encrypted else 'exit 2'};;
+esac
+''')
+    pattern = {"": "none", "file": "*.tmp|*.tmp.enc", "folder": f'"{dest}"'}[fail]
+    (tools / "sync").write_text(f'#!/bin/sh\necho "sync $2" >> "{calls}"\ncase "$2" in {pattern}) exit 1;; esac\n')
+    for tool in (python, tools / "sync"):
+        tool.chmod(0o700)
+    text = _SCRIPT.read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^DEST=.*$", f"DEST={dest}", text)
+    text = re.sub(r"(?m)^PYTHON=.*$", f"PYTHON={python}", text)
+    script = tools / "backup.sh"
+    script.write_text(text, encoding="utf-8")
+    done = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+    return done, dest, calls.read_text().splitlines()
+
+
+@posix_only
+@pytest.mark.parametrize("encrypted", [False, True], ids=["plain", "encrypted"])
+def test_the_nightly_says_written_after_the_file_and_then_the_folder_are_synced(tmp_path, encrypted):
+    done, dest, calls = _nightly(tmp_path, encrypted=encrypted, fail="")
+    assert done.returncode == 0 and "backup written" in done.stdout, done.stderr
+    syncs = [line.removeprefix("sync ") for line in calls if line.startswith("sync ")]
+    assert syncs[0].endswith(".tmp.enc" if encrypted else ".tmp") and syncs[1:] == [str(dest)]
+    assert calls.index(f"sync {dest}") < calls.index("event-finished")
+
+
+@posix_only
+@pytest.mark.parametrize("fail", ["file", "folder"])
+@pytest.mark.parametrize("encrypted", [False, True], ids=["plain", "encrypted"])
+def test_a_nightly_whose_sync_fails_is_not_called_written(tmp_path, encrypted, fail):
+    done, dest, calls = _nightly(tmp_path, encrypted=encrypted, fail=fail)
+    assert done.returncode != 0 and "backup written" not in done.stdout
+    assert (dest / "2000-01-01.tar.gz").read_text() == "yesterday\n"
+    assert "event-failed" in calls and "event-finished" not in calls
+    new = [p.name for p in dest.iterdir() if p.name != "2000-01-01.tar.gz"]
+    assert new == [] if fail == "file" else len(new) == 1     # an unsynced file never takes the final name
+
+
+# ---------------------------------------------------------------- (b), (g) what counts as a remote server's work
+
+
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == stall.__name__ and r.levelno == logging.WARNING]
+
+
+def test_a_remote_load_that_only_says_active_is_logged_once(load, admin, remote, monkeypatch, caplog):
+    monkeypatch.setattr(stall, "ACTIVE_ONLY_LOG_S", 2.0)
+    _slow_load(admin)
+    load.run()
+    assert load.rows() == 1
+    assert _warnings(caplog) == ["the restore's load: for 2 seconds the only sign of work has been that the server "
+                                 "calls its session active"]
+
+
+def test_copy_progress_alone_counts_as_work_and_is_not_logged(load, admin, remote, monkeypatch, caplog):
+    monkeypatch.setattr(stall, "ACTIVE_ONLY_LOG_S", 2.0)
+    monkeypatch.setattr(stall, "_LOAD_STATE",
+                        "SELECT false, (extract(epoch FROM clock_timestamp()) * 1000)::bigint, 0 WHERE %s > 0")
+    _slow_load(admin)
+    load.run()
+    assert load.rows() == 1 and _warnings(caplog) == []
+
+
+@pytest.mark.parametrize("answer", ["SELECT NULL::boolean, NULL::bigint, NULL::bigint WHERE %s > 0",
+                                    "SELECT true, 0, 0 WHERE %s < 0"], ids=["hidden", "never-seen"])
+def test_a_session_the_server_never_shows_gets_the_long_limit(load, pg_role_conn, remote, monkeypatch, answer):
+    monkeypatch.setattr(stall, "_LOAD_STATE", answer)
+    monkeypatch.setattr(stall, "UNASKED_LIMIT_S", 6.0)
+    holder = pg_role_conn("postgres")
+    holder.execute("LOCK TABLE identity.app_user IN ACCESS EXCLUSIVE MODE")
+    started = time.monotonic()
+    with pytest.raises(StoreError, match=r"for 6 seconds .*it does not show the session to this role"):
+        load.run()
+    assert time.monotonic() - started >= 6
+    holder.rollback()
+
+
+# ---------------------------------------------------------------- (d) a session that is gone
+
+
+class _Proxy:
+    """Forwards to the server; once `silent` is set, the first connection gets nothing more back and stays open."""
+
+    def __init__(self, info) -> None:
+        self._target = (f"{info.host}/.s.PGSQL.{info.port}" if info.host.startswith("/")  # the real server
+                        else (info.host, info.port))
+        self.silent = threading.Event()  # set by the test
+        self._done = threading.Event()  # set by close
+        self._server = socket.create_server(("127.0.0.1", 0))  # the listener
+        self.port = self._server.getsockname()[1]  # where the client connects
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        first = True  # the load's own connection comes first
+        while not self._done.is_set():
+            try:
+                client, _addr = self._server.accept()
+            except OSError:
+                return
+            unix = isinstance(self._target, str)  # the server listens on a socket file
+            server = socket.socket(socket.AF_UNIX if unix else socket.AF_INET)
+            server.connect(self._target)
+            threading.Thread(target=self._pump, args=(client, server, first), daemon=True).start()
+            first = False
+
+    def _pump(self, client: socket.socket, server: socket.socket, first: bool) -> None:
+        watched = [client, server]  # the ends still read
+        with client, server:
+            while not self._done.is_set() and client in watched:
+                for end in select.select(watched, [], [], 0.1)[0]:
+                    try:
+                        data = end.recv(65536)
+                        hushed = first and end is server and self.silent.is_set()  # nothing reaches the client
+                        if data and not hushed:
+                            (server if end is client else client).sendall(data)
+                    except OSError:
+                        data, hushed = b"", False
+                    if not data:
+                        watched.remove(end)
+                        if not (first and self.silent.is_set()):
+                            return
+
+    def close(self) -> None:
+        self._done.set()
+        self._server.close()
+
+
+@posix_only
+def test_a_session_the_server_has_ended_behind_a_silent_link_is_told_as_gone(admin, monkeypatch, remote):
+    import psycopg
+
+    monkeypatch.setattr(stall, "LIMIT_S", 30.0)
+    monkeypatch.setattr(stall, "UNASKED_LIMIT_S", 40.0)     # a session not known as gone ends here, much later
+    proxy = _Proxy(admin.info)
+    try:
+        dsn = psycopg.conninfo.make_conninfo(admin.info.dsn, password=admin.info.password or None, host="127.0.0.1",
+                                             port=proxy.port, sslmode="disable", gssencmode="disable")
+        conn = psycopg.connect(dsn, autocommit=True)
+        pid = conn.info.backend_pid
+
+        def end_it() -> None:
+            time.sleep(2.5)      # the asker has seen the session by now
+            proxy.silent.set()
+            admin.execute("SELECT pg_catalog.pg_terminate_backend(%s)", (pid,))
+
+        ender = threading.Thread(target=end_it)
+        ender.start()
+        started = time.monotonic()
+        with pytest.raises(StoreError, match="the load was ended: the server no longer has its session$"):
+            with stall.watched_load(conn, lambda: 0, "the load"):
+                conn.execute("SELECT pg_catalog.pg_sleep(120)")
+        assert time.monotonic() - started < 20
+        ender.join()
+        conn.close()
+    finally:
+        proxy.close()
+
+
+# ---------------------------------------------------------------- (c) the lost snapshot, whatever the timing
+
+
+def test_a_lost_snapshot_connection_is_named_though_nothing_used_it_since(backup_conn, admin, tmp_path, monkeypatch):
+    pid = backup_conn.info.backend_pid
+    monkeypatch.setattr(stall, "_poll_s", lambda: 60.0)     # the watch asks once and then not again
+
+    def lose(cmd, **kw):
+        time.sleep(0.5)
+        admin.execute("SELECT pg_catalog.pg_terminate_backend(%s, 5000)", (pid,))
+        return 1, "boom"
+
+    monkeypatch.setattr(stall, "run_watched", lose)
+    with pytest.raises(StoreError, match=r"connection that held the dump's snapshot was lost; pg_dump failed .*boom"):
+        restore.dump_to_file(tmp_path / "x.dump", conn=backup_conn)
+
+
+# ---------------------------------------------------------------- (e), (g) no dump without its manifest
+
+
+def _disk_full(monkeypatch) -> None:
+    def full(path, manifest):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(_MODULE, "write_dump_manifest", full)
+
+
+@pytest.fixture
+def own_dumps(pg_cluster, pg_db, seeded, monkeypatch):
+    """Dumps that open their own connection take the test database's backup role."""
+    conninfo = _conninfo(pg_cluster, pg_db, "sw_backup")
+
+    def build(role):
+        return conninfo, _MODULE._params_from_conninfo(conninfo), "sw_backup"
+
+    monkeypatch.setattr(_MODULE, "_build_conninfo_for_role", build)
+
+
+def test_disk_full_after_the_dump_keeps_no_dump(own_dumps, tmp_path, monkeypatch):
+    _disk_full(monkeypatch)
+    with pytest.raises(OSError, match="No space"):
+        restore.dump_to_file(tmp_path / "out" / "x.dump")
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_disk_full_keeps_no_dump_before_a_migration(kit, own_dumps, monkeypatch):  # noqa: F811
+    _disk_full(monkeypatch)
+    with pytest.raises(OSError, match="No space"):
+        migrate._take_pre_migrate_dump(1, 2)
+    assert list(backup.backups_dir().iterdir()) == []
+
+
+def test_disk_full_keeps_no_safety_dump(own_dumps, tmp_path, monkeypatch):
+    _disk_full(monkeypatch)
+    with pytest.raises(OSError, match="No space"):
+        _MODULE._take_pre_restore_dump("", tmp_path / "out" / "pre.dump", from_config=True)
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_disk_full_keeps_nothing_of_a_backup(kit, own_dumps, monkeypatch):  # noqa: F811
+    backup.write_password("a-long-backup-password")
+    _disk_full(monkeypatch)
+    with pytest.raises(backup.BackupError, match="No space"):
+        backup.create(database=True)
+    assert list(backup.backups_dir().iterdir()) == []
+
+
+def test_a_folder_sync_that_fails_says_the_dump_was_not_saved(backup_conn, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    real = safe_fs.fsync_dir
+
+    def fail(path):
+        if Path(path) == out:
+            raise OSError(errno.EIO, "Input/output error")
+        real(path)
+
+    monkeypatch.setattr(safe_fs, "fsync_dir", fail)
+    if not safe_fs.supported():
+        pytest.skip("the folder is synced on Linux only")
+    with pytest.raises(StoreError, match="written but could not be saved to the disk"):
+        restore.dump_to_file(out / "x.dump", conn=backup_conn)
+    assert list(out.iterdir()) == []
+
+
+# ---------------------------------------------------------------- (f) what a dead backup run left
+
+
+_HOLD = """import sys, time
+from pathlib import Path
+from spoolwarden import backup_io
+with backup_io.owned_scratch_dir(Path(sys.argv[1]), ".backup-") as folder:
+    (folder / "plain.zip").write_text("unencrypted")
+    print(folder, flush=True)
+    time.sleep(600)
+"""  # a backup run that stops in the middle
+
+
+@pytest.fixture
+def runs(kit):  # noqa: F811
+    """Start backup runs that hold a working folder; each is killed at the end."""
+    started: list[subprocess.Popen] = []
+
+    def start() -> tuple[subprocess.Popen, Path]:
+        dest = backup.backups_dir()
+        dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+        proc = subprocess.Popen([sys.executable, "-c", _HOLD, str(dest)], stdout=subprocess.PIPE, text=True,
+                                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+        started.append(proc)
+        folder = Path(proc.stdout.readline().strip())
+        assert (folder / "plain.zip").is_file()
+        return proc, folder
+
+    yield start
+    for proc in started:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def _lock(folder: Path) -> Path:
+    return folder.with_name(folder.name + ".lock")
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    proc.send_signal(signal.SIGKILL)
+    proc.wait()
+
+
+@posix_only
+def test_the_next_backup_removes_what_a_killed_run_left_and_leaves_a_living_one(runs):
+    dead_proc, dead = runs()
+    _living_proc, living = runs()
+    _kill(dead_proc)
+    assert dead.is_dir()
+    backup.create()
+    assert not dead.exists() and not _lock(dead).exists()
+    assert (living / "plain.zip").read_text() == "unencrypted" and _lock(living).is_file()
+
+
+@posix_only
+def test_the_nightly_removes_what_a_killed_run_left(runs, tmp_path):
+    proc, dead = runs()
+    _kill(proc)
+    out = tmp_path / "n.tar.gz"
+    out.write_bytes(b"")
+    backup.nightly_tar(out, tmp_path, backup.backups_dir() / "2030-01-01.tar.gz.enc")
+    assert not dead.exists() and not _lock(dead).exists()
+
+
+@posix_only
+def test_a_folder_that_cannot_be_proved_dead_is_left(runs):
+    proc, other_account = runs()
+    _kill(proc)
+    _lock(other_account).chmod(0)      # as a lock of another account: it cannot be opened
+    if os.access(_lock(other_account), os.R_OK):
+        pytest.skip("runs as root")
+    older = backup.backups_dir() / ".backup-older"      # no lock file: made by an earlier release
+    older.mkdir()
+    os.utime(older, (0, 0))
+    backup.create()
+    assert other_account.is_dir() and older.is_dir()
+
+
+@posix_only
+def test_two_backups_at_once_leave_each_others_folder(kit, monkeypatch):  # noqa: F811
+    inside, go = threading.Event(), threading.Event()
+    real = backup.archive._capture_inventory_and_state
+    held: list[Path] = []  # the first run's working folder
+
+    def capture(w, scratch, step, archive_path):
+        if not held:
+            held.append(scratch)
+            inside.set()
+            assert go.wait(60)
+        real(w, scratch, step, archive_path)
+
+    monkeypatch.setattr(backup.archive, "_capture_inventory_and_state", capture)
+    made: list[Path] = []  # the first run's backup
+    first = threading.Thread(target=lambda: made.append(backup.create()))
+    first.start()
+    try:
+        assert inside.wait(60)
+        second = backup.create(now=time.time() + 3600)      # another minute: both would take one file name
+        assert held[0].is_dir()
+    finally:
+        go.set()
+        first.join(60)
+    assert backup.verify(made[0]) and backup.verify(second)
+    assert [p.name for p in backup.backups_dir().iterdir() if p.name.startswith(".")] == []
