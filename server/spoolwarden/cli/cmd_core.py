@@ -25,7 +25,7 @@ def cmd_status(client_factory, station_pairing: str | None = None) -> int:
 def _status(client_factory, station_pairing: str | None) -> int:
     with output.wait("Checking…", programs=True):
         cfg, database_away = status_rows.checks_settings()
-        rows = list(status_rows.rows(cfg, client_factory=client_factory, station_pairing=station_pairing,
+        rows = list(status_rows.rows(cfg=cfg, client_factory=client_factory, station_pairing=station_pairing,
                                      device_names=not output.json_mode() and context._is_root()))
     hub = "server" in modules.enabled(cfg)
     # the start steps are read from what the database holds: none are claimed without it

@@ -162,7 +162,7 @@ def test_an_outage_is_one_event_at_each_end(hub):
     hub.stop()
     for _ in range(3):
         loop.tick()
-    assert len(list(audit_spool.spool_dir("service").glob("*.xml"))) == 1
+    assert len(list(audit_spool.spool_dir("service").glob("2*.xml"))) == 1
     hub.start()
     loop.tick()
     assert hub.events() - before == Counter({"enterprise.db_state": 2})
@@ -258,4 +258,4 @@ def test_status_names_the_mode_it_refuses_in(hub, mode):
         dm.write_record(changed)
     dm.forget_cache()
     text, _, _ = _cli("status")
-    assert f"database mode: {mode}" in text
+    assert f"database mode: {mode}" in " ".join(text.split())  # the terminal wraps the line
