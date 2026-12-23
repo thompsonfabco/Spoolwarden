@@ -383,7 +383,7 @@ COUNT | N1 | server/tests/ | 844
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
 COUNT | N4 | server/tests/ | 1014
-COUNT | N5 | server/tests/ | 47
+COUNT | N5 | server/tests/ | 48
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
