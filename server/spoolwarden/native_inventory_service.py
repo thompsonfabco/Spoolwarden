@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import tempfile
 import ipaddress
@@ -321,6 +322,8 @@ def _backend():
 
 FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
 MOVED_CHECK = 5.0       # seconds between looks at whether the database mode now names the other store
+LOOK_LIMIT = 10.0       # seconds one such look may take before the log says that it has not answered
+_LOOK_THREADS = ("_look_at_mode", "_watch_looks")    # the functions that wait in threads of their own for the looks
 # Seconds a stopping service waits for its requests. Above what a write may take (lock 2 s, statement 5 s, a database
 # transaction left idle 15 s, 2 s for each event sent) and below systemd's own stop limit (90 s). A write that is past it
 # at a requested stop is not promised: it is stored whole or not at all, and its caller got no success.
@@ -339,6 +342,8 @@ def _still_running() -> str:
     for ident, frame in sys._current_frames().items():
         while not str(names.get(ident)).startswith("hard-end") and frame is not None:    # not the hard end itself
             code = frame.f_code
+            if code.co_name in _LOOK_THREADS:    # only waiting for the next look; a look that hangs is further in
+                break
             if code.co_filename.startswith(product):
                 found.append(f"{names.get(ident, ident)} in {Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
                 break
@@ -390,6 +395,53 @@ def _store_moved(in_database: bool) -> bool:
         return moved_store.in_database("I01") != in_database
     except datastore_mode.DatastoreRefused:
         return False
+
+
+def _log_failure(log, failed: dict, error: Exception) -> None:
+    """The log of a look, or an ask for the stop, that raised: the first of its kind in full, then one line with the
+    count at the 2nd, 4th, 8th and so on. Its kind is its class and the line that raised it, not its message."""
+    at = error.__traceback__    # walked to the frame that raised
+    while at.tb_next is not None:
+        at = at.tb_next
+    kind = (type(error), at.tb_frame.f_code.co_filename, at.tb_lineno)    # what counts as the same failure
+    count = failed[kind] = failed.get(kind, 0) + 1
+    if count == 1:
+        log.error("The database mode could not be acted on; it is looked at again", exc_info=error)
+    elif not count & (count - 1):    # a power of two
+        log.error("The database mode could not be acted on %s times now; it is looked at again: %s: %s", count,
+                  type(error).__name__, " ".join(str(error).split()))
+
+
+def _look_at_mode(in_database: bool, act, stop: threading.Event, began: list, log) -> None:
+    """Look at the database mode until it names the other store, then `act` until that returns True. Runs in a thread
+    of its own, so requests that hold every thread of the pool do not hide the change. Once a change was seen the mode
+    is not read again: a disk that stops answering then does not hold the end. `began[0]`: the start of the look under
+    way, None between looks."""
+    seen = False    # a look found the other store
+    failed: dict = {}    # how often each kind of failure was met
+    while not stop.is_set():
+        try:
+            if not seen:
+                began[0] = time.monotonic()
+                seen = _store_moved(in_database)
+                began[0] = None
+            if seen and act():
+                return
+        except Exception as error:
+            began[0] = None
+            _log_failure(log, failed, error)
+        stop.wait(MOVED_CHECK)
+
+
+def _watch_looks(began: list, stop: threading.Event, log) -> None:
+    """Say in the log, once for each, that a look at the database mode has not answered within LOOK_LIMIT."""
+    told = None    # the start of the look that was last reported
+    while not stop.wait(MOVED_CHECK):
+        since = began[0]    # read once: the other thread changes it
+        if since is not None and since != told and time.monotonic() - since >= LOOK_LIMIT:
+            told = since
+            log.error("The look at the database mode has not answered for %s s: a mode change is not seen until it does",
+                      LOOK_LIMIT)
 
 
 def _seed_fields(store, log) -> bool:
@@ -469,33 +521,38 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
 
     ending = None if on_store_moved is None else asyncio.Event()    # set once the service ends for the other store
 
-    async def watch_store():
-        while True:
-            try:
-                if await run_in_threadpool(_store_moved, in_database):
-                    if on_store_moved():    # False: a stop is already under way, and stays as it is
-                        ending.set()        # requests still waiting for their body are answered now
-                        log.warning("The database mode names another inventory store: the service ends, to be started "
-                                    "again on it")
-                    return
-            except Exception:
-                log.exception("The database mode could not be acted on; it is looked at again")
-            await asyncio.sleep(MOVED_CHECK)
+    def watch_store(loop, stop):
+        """Start, with the service, the thread that looks at the mode and the one that reports a look that hangs."""
+        def act():
+            # asked from the look's own thread: an event loop that is held up does not hold the end
+            if on_store_moved():    # False: a stop is already under way, and stays as it is
+                with contextlib.suppress(RuntimeError):    # the loop is already closed
+                    loop.call_soon_threadsafe(ending.set)    # requests still waiting for their body are answered now
+                log.warning("The database mode names another inventory store: the service ends, to be started "
+                            "again on it")
+            return True
+
+        began = [None]    # the start of the look under way
+        threading.Thread(target=_watch_looks, args=(began, stop, log), name="mode-look-watch", daemon=True).start()
+        threading.Thread(target=_look_at_mode, args=(in_database, act, stop, began, log), name="mode-look",
+                         daemon=True).start()
 
     @asynccontextmanager
     async def lifespan(app):
         seeding = None      # the retry of the Hub's fields, while they cannot be written
         # before the first question to the database, so that a start that hangs ends the same way
-        watching = None if on_store_moved is None else asyncio.create_task(watch_store())
+        stop = threading.Event()    # set when the application ends: the two threads of the look leave
+        if on_store_moved is not None:
+            watch_store(asyncio.get_running_loop(), stop)
         try:
             if in_database and not nfc_read_only and not await run_in_threadpool(_seed_fields, store, log):
                 seeding = asyncio.create_task(seed_later())
             async with held():
                 yield
         finally:
-            for task in (seeding, watching):
-                if task is not None:
-                    task.cancel()
+            stop.set()
+            if seeding is not None:
+                seeding.cancel()
 
     @asynccontextmanager
     async def held():
