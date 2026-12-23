@@ -88,10 +88,10 @@ def stage(dirs, target, files, row):
     if trace and trace["manifest_sha256"] != row["manifest_sha256"]:
         raise ValueError("stage manifest changed")
     base = dirs.base / "exports"
-    base.mkdir(mode=0o700, exist_ok=True)
-    if base.is_symlink():
+    store.win_long_path(base).mkdir(mode=0o700, exist_ok=True)
+    if store.win_long_path(base).is_symlink():
         raise ValueError("linked export directory")
-    dest = Path(tempfile.mkdtemp(prefix=target + "-", dir=base))
+    dest = store.plain_path(tempfile.mkdtemp(prefix=target + "-", dir=store.win_long_path(base, tree=True)))
     for name, data in files.items():
         store._write_atomic(dest / name, data)
     store._write_atomic(dest / ".receipt.json", json.dumps({
@@ -117,6 +117,7 @@ class NativeAdapter:
 
 
 def _read_native(path):
+    path = store.win_long_path(path)
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -148,23 +149,23 @@ def _receipt(adapter, state_dir):
             or type(adapter.schema_version) is not int or not 1 <= adapter.schema_version <= 1000):
         raise ValueError("invalid native adapter")
     dest = Path(adapter.destination())
-    if dest.is_absolute() and not dest.exists():
+    if dest.is_absolute() and not store.win_long_path(dest).exists():
         # RTA-X0237: name the folder so the user knows to start the slicer once.
         raise NativeFolderMissing(
             f"The slicer's preset folder {dest} does not exist yet. "
             "Start the slicer once so it creates the folder, then run this again.")
-    if not dest.is_absolute() or dest.resolve() != dest or not dest.is_dir():
+    if not dest.is_absolute() or store.resolved_plain(dest) != dest or not store.win_long_path(dest).is_dir():
         raise ValueError("native directory is not a trusted existing folder")
     state_dir = Path(state_dir).absolute()
-    if state_dir.resolve() != state_dir:
+    if store.resolved_plain(state_dir) != state_dir:
         raise ValueError("linked install state")
     ledger = state_dir / (adapter.key + ".json")
-    if ledger.is_symlink():
+    if store.win_long_path(ledger).is_symlink():
         raise ValueError("linked install receipt")
     record = {"version": 1, "destination": str(dest), "schema_version": adapter.schema_version,
               "owned": {}, "pending": None, "previous": {}}
-    if ledger.exists():
-        with ledger.open("rb") as f:
+    if store.win_long_path(ledger).exists():
+        with store.win_long_path(ledger).open("rb") as f:
             raw = f.read((2 << 20) + 1)
         if len(raw) > 2 << 20:
             raise ValueError("install receipt too large")
@@ -199,8 +200,8 @@ def _save(ledger, record):
 def _backup(state_dir, adapter, data):
     digest = _digest(data)
     folder = state_dir / (adapter.key + "-backups")
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if folder.resolve() != folder:
+    store.win_long_path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if store.resolved_plain(folder) != store.plain_path(folder):
         raise ValueError("linked native backup directory")
     path = folder / digest
     current = _current(path)
@@ -238,8 +239,8 @@ def _finish_update(adapter, ledger, record, pending):
     folder = ledger.parent / (adapter.key + "-backups")
     path = folder / retired
     try:
-        if folder.resolve() == folder and _current(path) == retired:
-            path.unlink()
+        if store.resolved_plain(folder) == store.plain_path(folder) and _current(path) == retired:
+            store.win_long_path(path).unlink()
     except (OSError, ValueError):
         logging.getLogger(__name__).warning("Could not retire an old preset backup")
 
@@ -277,12 +278,13 @@ def local_status(adapter, dirs):
     """Read this PC's receipts offline and verify the bytes still at the reported locations."""
     rows = []
     stages = dirs.base / "exports"
-    if stages.is_dir() and stages.resolve() == stages.absolute():
-        for folder in sorted(stages.glob(adapter.key + "-*")):
+    if store.win_long_path(stages).is_dir() and store.resolved_plain(stages) == stages.absolute():
+        for found in sorted(store.win_long_path(stages, tree=True).glob(adapter.key + "-*")):
+            folder = stages / found.name
             receipt = folder / ".receipt.json"
-            if not receipt.is_file() or receipt.resolve() != receipt.absolute():
+            if not store.win_long_path(receipt).is_file() or store.resolved_plain(receipt) != receipt.absolute():
                 continue
-            with receipt.open("rb") as fh:
+            with store.win_long_path(receipt).open("rb") as fh:
                 raw = fh.read((2 << 20) + 1)
             if len(raw) > 2 << 20:
                 raise ValueError("stage receipt too large")
@@ -295,7 +297,7 @@ def local_status(adapter, dirs):
                 state = "staged" if _current(folder / name) == digest else "stage_changed"
                 rows.append((name, state, (doc.get("lineage") or {}).get("build_id")))
     state_dir = dirs.base / "native-installs"
-    if (state_dir / (adapter.key + ".json")).exists():
+    if store.win_long_path(state_dir / (adapter.key + ".json")).exists():
         dest, _, _, record = _receipt(adapter, state_dir)
         for name, digest in record["owned"].items():
             trace = record.get("lineage", {}).get(name) or {}
@@ -320,7 +322,7 @@ def restore_previous(adapter, state_dir, name, *, apply=False):
     if _current(dest / name) != before:
         return "conflict"
     backup = state_dir / (adapter.key + "-backups") / previous
-    if backup.parent.resolve() != backup.parent:
+    if store.resolved_plain(backup.parent) != store.plain_path(backup.parent):
         raise ValueError("linked native backup directory")
     data = _read_native(backup)
     if data is None or _digest(data) != previous:
@@ -358,7 +360,7 @@ def install(adapter, files, state_dir, *, apply=False):
         raise ValueError("install receipt needs reconciliation")
     owned = record["owned"]
     existing = {}
-    for path in dest.iterdir():
+    for path in store.win_long_path(dest, tree=True).iterdir():
         existing.setdefault(path.name.casefold(), []).append(path.name)
     plan = {}
     for name, data in sorted(files.items()):
@@ -380,8 +382,8 @@ def install(adapter, files, state_dir, *, apply=False):
         return plan
     if adapter.running():
         raise ValueError("close the slicer before installing")
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if state_dir.is_symlink():
+    store.win_long_path(state_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if store.win_long_path(state_dir).is_symlink():
         raise ValueError("linked install state")
     for name, action in plan.items():
         if action not in ("create", "update"):
@@ -403,7 +405,7 @@ def install(adapter, files, state_dir, *, apply=False):
         _save(ledger, record)
         if action == "create":
             # Exclusive creation prevents replacing an untracked local preset.
-            with path.open("xb") as f:
+            with store.win_long_path(path).open("xb") as f:
                 f.write(files[name])
                 f.flush()
                 os.fsync(f.fileno())

@@ -1,12 +1,14 @@
 import hashlib
 import io
 import json
+import os
 import zipfile
 
 import pytest
 
 import studio_fixture
 from sw_sync import statexml
+from sw_sync import __main__ as cli
 from sw_sync import client, installer, store, sync, sync_io, treehash
 
 STAMP = "20261102-010203"
@@ -112,6 +114,43 @@ def _log(dirs):
 
 def _run(c, folders, dirs, now=T0, running=lambda: False, **kw):
     return sync.run_once(c, folders, dirs, running=running, now=now, **kw)
+
+
+def test_a_name_the_hub_refuses_is_left_out_and_named_once(env, capsys):
+    folders, dirs = env
+    odd = folders.user_filament / "base" / "bad .json"  # the stem may end in a space; the folder below may not
+    refused = folders.user_filament / "dir." / "a.json"
+    lp = "\\\\?\\" if os.name == "nt" else ""  # Windows drops a trailing dot without the prefix
+    os.makedirs(lp + str(refused.parent))
+    with open(lp + str(refused), "wb") as f:
+        f.write(b"{}")
+    odd.write_bytes(b"{}")
+    c = FakeClient(_synced_state(folders))
+    c.st["live_hash"] = None
+    uploaded = {}
+    real = c.upload
+
+    def upload(kind, data, **kw):
+        uploaded[kind] = zipfile.ZipFile(io.BytesIO(data)).namelist()
+        return real(kind, data, **kw)
+
+    c.upload = upload
+    _run(c, folders, dirs)
+    assert "base/bad .json" in uploaded["live"] and "base/Acme PLA @BBL H2D.json" in uploaded["live"]
+    assert "dir./a.json" not in uploaded["live"]
+    c.st["live_hash"] = treehash.tree_hash(folders.user_filament)
+    uploaded.clear()
+    _run(c, folders, dirs, now=T0 + 1000)
+    assert "live" not in uploaded  # the hash matches what the Hub was sent
+    assert _log(dirs).count("dir./a.json") == 1
+    assert sync_io.load_state(dirs)["left_out"] == ['live presets: "dir./a.json"']
+    capsys.readouterr()
+    cli.cmd_status(dirs, folders.root.parent)
+    assert capsys.readouterr().out.count("dir./a.json") == 1
+    with open(lp + str(refused), "rb") as f:
+        assert f.read() == b"{}"  # still on this PC
+    os.remove(lp + str(refused))  # a plain delete of the run folder cannot remove "dir." on Windows
+    os.rmdir(lp + str(refused.parent))
 
 
 def test_studio_running_only_the_heartbeat(env):
