@@ -25,6 +25,7 @@ _NOT_RECORD = "not a record of this store"              # the reason of a record
 _UNKNOWN_FIELD = "holds a field that is not known"      # the reason of a record with more than the program writes
 _VERSION = "not a file version this import reads"       # the reason of a file with another version
 _NAMED = "not a file name this store writes"            # the reason of a stray file in a store's folder
+UNNAMED = "nothing on this Hub names whose file this is"  # a scoped file no scope and inventory generation gives
 _MISSING_PAGE = "the page the index names is missing"   # the reason of a dangling page reference
 _NO_INDEX = "no readable index names this page"         # the reason of a page whose index is gone or damaged
 
@@ -446,12 +447,25 @@ def _batteries(source):
             "policy": row.get("policy"), "pending_incident": row.get("pending")})
 
 
+def _user_ids():
+    """The ids of every account in the identity store, disabled ones too; none on a Hub without a database. Read from
+    the database, not the source folders: a signed-in user's files carry only a hash of the id (F86)."""
+    from ..enterprise.store import conninfo
+
+    if not conninfo.database_xml_path().exists():
+        return ()
+    from ..enterprise.store.restore.models import _build_conninfo_for_role, _connect
+
+    with _connect(_build_conninfo_for_role("helper_w")[0], autocommit=True) as connection:
+        return tuple(row[0] for row in connection.execute("SELECT id FROM identity.app_user").fetchall())
+
+
 def _owners(source):
-    """File stem -> (scope, inventory authority), for every pair this source can name.
+    """File stem -> (scope, inventory authority), for every pair the Hub can name.
 
     A scoped file is named by the hash of its pair. The authorities are the stored inventory generations; the scopes
-    are the workshop and every scope a sensor binding names."""
-    scopes, authorities = {"workshop"}, set()
+    are the workshop, every scope a sensor binding names and every account of the identity store."""
+    scopes, authorities = {"workshop", *(f"user:{user_id}" for user_id in _user_ids())}, set()
     data = _bound(source)
     for versions in data.values() if isinstance(data, dict) else ():
         for row in versions if isinstance(versions, list) else ():
@@ -480,7 +494,7 @@ def _scoped(code, source, folder):
         path, match = item
         owners = _owners(source) if owners is None else owners
         if match[1] not in owners:
-            yield core.Refused(code, path.name, "the scope and inventory of this file cannot be recovered")
+            yield core.Refused(code, path.name, UNNAMED, stops=True)    # never left out unsaid (D732)
             continue
         found = _load(code, path)
         if isinstance(found, tuple) and isinstance(found[0], dict):

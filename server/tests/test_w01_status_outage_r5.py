@@ -1,0 +1,214 @@
+"""One question decides whether the database is away (D661): each kind of failure over several rounds, the short
+settings and the row that is made last; no database.
+
+Real states of a test server, the full disk and the missing file among them: at02/outage_cases.py."""
+import contextlib
+import logging
+import time
+from datetime import datetime, timezone
+
+import pytest
+
+from spoolwarden import cli, config, database_ask, datastore_mode as dm, moved_store, status, watch
+from spoolwarden.core import maintenance
+from spoolwarden.enterprise.store import pool
+from spoolwarden.enterprise.store.errors import (RestorePendingError, RoleCheckError, SchemaIncompatibleError,
+                                                 StoreBusy, StoreUnavailable)
+from spoolwarden.inventory_client import InventoryError
+
+
+@pytest.fixture(autouse=True)
+def folders(tmp_path, monkeypatch):
+    for name in ("etc", "state", "backups"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setattr(database_ask, "_HEARD", [])     # what an earlier test left of this process's answers
+    monkeypatch.setattr(database_ask, "_LAST", [])
+    monkeypatch.setattr(pool, "_POOLED_ASK", {})
+
+
+class _Server:
+    """What the question meets: it answers, or raises `down`."""
+
+    def __init__(self, monkeypatch):
+        self.down = None  # the error a new connection gets, None while the server answers
+        self.asked = 0  # how many questions have been put
+        monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
+        monkeypatch.setattr("spoolwarden.events.sink.enterprise_log", lambda: True)
+        monkeypatch.setattr(pool, "ask_database", self.question)
+
+    def question(self, _process):
+        self.asked += 1
+        if self.down is not None:
+            raise self.down
+        return datetime.now(timezone.utc)
+
+
+class _Sink:
+    """The raised check keys and the outage events, in memory."""
+
+    def __init__(self):
+        self.raised: set = set()  # keys of the raised checks
+        self.outage: list = []  # (state, at) of each outage event kept
+        self.room, self.refuses = True, ()  # whether an event can be kept; states that are never kept
+
+    def conditions(self):
+        return [{"condition": {"key": f"check:{key}"}, "subject": {}} for key in sorted(self.raised)]
+
+    def write(self, kind, _subject, _actor, data, **kwargs):
+        if kind == "check.failed":
+            self.raised.add(kwargs["key"])
+        else:
+            self.raised.discard(kwargs.get("key") or data["key"].partition(":")[2])
+
+    def keep(self, _kind, _subject, _actor, data, *, at, **_kwargs):
+        if not self.room or data["state"] in self.refuses:
+            return False
+        self.outage.append((data["state"], at.strftime("%Y-%m-%dT%H:%M:%SZ")))
+        return True
+
+
+def _loop(monkeypatch, sink, rows):
+    loop = watch.Loop(sink, rows=rows, devices=lambda: [])
+    loop._check_devices = loop._check_humidity = loop._prune = lambda: None
+    monkeypatch.setattr(watch, "check_disk", lambda *_a: None)
+    return loop
+
+
+def _failing(error):
+    """The Checks rows: one that reads `error` when there is one, and an unrelated one that needs a look."""
+    def rows():
+        def held():
+            if error:
+                database_ask.missed(error[0])
+            yield status.Row(status.OK, "held", key="a.held")
+
+        def other():
+            yield status.Row(status.FAIL, "unrelated", key="a.other")
+        return [*status._marked(held()), *status._marked(other())]
+    return rows
+
+
+def _lost():
+    return StoreUnavailable("no", reason="connect_failed")
+
+
+# kind of failure -> (what the read gets, the word said of it)
+_THERE = {
+    "pool full": (StoreBusy(), "busy"),
+    "pool timeout": (StoreUnavailable(reason="PoolTimeout"), "PoolTimeout"),
+    "lock held": (StoreUnavailable(reason="55P03"), "session holds"),
+    "statement limit": (StoreUnavailable(reason="57014"), "too long"),
+    "database disk full": (StoreUnavailable(reason="53100"), "disk is full (53100)"),
+    "table file gone": (StoreUnavailable(reason="58P01"), "file is missing (58P01)"),
+    "file unreadable": (StoreUnavailable(reason="58030"), "cannot be read (58030)"),
+    "one session ended": (StoreUnavailable(reason="57P01"), "57P01"),
+    "one connection lost": (_lost(), "one connection"),
+}
+
+
+@pytest.mark.parametrize("kind", list(_THERE))
+def test_a_database_that_answers_hides_only_the_row_it_hit(monkeypatch, caplog, kind):
+    error, word = _THERE[kind]
+    server, sink, held = _Server(monkeypatch), _Sink(), [error]
+    loop = _loop(monkeypatch, sink, _failing(held))
+    with caplog.at_level(logging.WARNING, logger=watch.log.name):
+        for round_ in range(1, 4):
+            sink.raised.clear()     # the unrelated check fails anew in every round
+            loop.tick()
+            assert sink.raised == {"a.other"} and not sink.outage, round_
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("alerts wait")]
+    assert len(said) == 1 and "a.held" in said[0] and word in said[0], said
+    assert server.asked == (3 if kind in ("lock held", "statement limit") else 6)   # up front, and once after
+
+
+@pytest.mark.parametrize("reason", ["connect_failed", "57P03", "53300"])
+def test_a_server_that_does_not_take_the_question_is_away(monkeypatch, reason):
+    """Stopped, starting, refusing or frozen: the up-front question fails and nothing more is asked."""
+    server, sink = _Server(monkeypatch), _Sink()
+    server.down = StoreUnavailable("no", reason=reason)
+    loop = _loop(monkeypatch, sink, _failing([]))
+    for _ in range(3):
+        loop.tick()
+    assert watch._outage_mark().exists() and not sink.outage and not sink.raised and server.asked == 3
+    server.down = None
+    loop.tick()
+    assert [state for state, _at in sink.outage] == ["unreachable", "reachable"] and sink.raised == {"a.other"}
+
+
+def test_a_server_that_goes_in_mid_round_is_asked_once_more_and_is_away(monkeypatch):
+    server, sink = _Server(monkeypatch), _Sink()
+
+    def rows():
+        server.down = _lost()
+        database_ask.missed(StoreUnavailable(reason="OperationalError"))
+        database_ask.missed(StoreUnavailable(reason="OperationalError"))
+        return [status.Row(status.FAIL, "unrelated", key="a.other")]
+    _loop(monkeypatch, sink, rows).tick()
+    assert server.asked == 2 and watch._outage_mark().exists() and not sink.outage and not sink.raised
+
+
+@pytest.mark.parametrize("error, word", [(RestorePendingError(), "restore"), (SchemaIncompatibleError("new"), "schema"),
+                                         (RoleCheckError("role", check="superuser"), "superuser"),
+                                         (StoreUnavailable(reason="policy_missing"), "policy_missing")])
+def test_an_answer_about_the_whole_database_silences_the_round_and_is_no_outage(monkeypatch, caplog, error, word):
+    server, sink = _Server(monkeypatch), _Sink()
+    server.down = error
+    loop = _loop(monkeypatch, sink, _failing([]))
+    with caplog.at_level(logging.WARNING, logger=watch.log.name):
+        for _ in range(3):
+            loop.tick()
+    assert not sink.raised and not sink.outage
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("alerts wait")]
+    assert len(said) == 1 and word in said[0], said
+
+
+def test_the_short_settings_carry_every_field_the_full_ones_do(monkeypatch):
+    full = config.load()
+    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
+
+    def held():
+        raise moved_store.Unreachable("no", reason="55P03")
+    monkeypatch.setattr(config, "load", held)
+    short, away = status.checks_settings()
+    assert away and set(full) - set(short) <= {"server_name"}
+    for key, value in full.items():
+        if isinstance(value, dict):
+            assert set(value) <= set(short[key]), key
+
+
+def test_the_row_that_alerts_wait_is_made_last(monkeypatch):
+    def unread(_cfg):
+        database_ask.missed(StoreUnavailable(reason="55P03"))
+        return []
+    monkeypatch.setattr(maintenance, "health_rows", unread)
+    monkeypatch.setattr(cli, "_no_systemd", lambda: True)
+    monkeypatch.setattr(status, "inventory_rows", lambda *_a: iter(()))
+    monkeypatch.setattr(database_ask, "ask", lambda: None)
+    found = status.collect(config.load())
+    assert [r.key for r in found].count("hub.alerts-waiting") == 1 and found[-1].key == "hub.alerts-waiting"
+
+
+def _note(loop, *, away):
+    held = database_ask.Ask()
+    held.failed, held.answered, held.uses = away, not away, True
+    held.clock = (datetime.now(timezone.utc), time.monotonic())
+    loop._note_database(held)
+
+
+def test_no_end_is_written_without_a_kept_start():
+    sink = _Sink()
+    sink.refuses = ("unreachable",)
+    loop = watch.Loop(sink)
+    _note(loop, away=True)
+    for _ in range(3):
+        _note(loop, away=False)
+    assert not sink.outage
+
+
+@pytest.mark.parametrize("error", [InventoryError("no answer"), InventoryError("down", status=503)])
+def test_an_inventory_service_that_is_down_is_named(error):
+    with contextlib.suppress(Exception), database_ask.once():
+        reason, fix, kind = status._why_unknown(error)
+    assert "inventory service" in reason and "inventory service" in fix and kind is status.Row

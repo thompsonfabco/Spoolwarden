@@ -506,7 +506,11 @@ def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
     if not _require_root():
         return output.NEEDS_SUDO
-    from .. import datastore_mode
+    from .. import datastore_mode, enterprise_removal
+    unsettled = enterprise_removal.settle()    # first: nothing is planned over an unfinished Enterprise removal
+    if unsettled:
+        _err_line(unsettled)
+        return 1
     try:
         cfg, actions = _plan_after_migration()
     except (modules.ModuleError, apply.ApplyError) as e:

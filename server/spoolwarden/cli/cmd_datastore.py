@@ -9,6 +9,7 @@ confirmation; `migrate --resume` does so too for a `migration_interrupted` recor
 from __future__ import annotations
 
 import os
+import signal
 
 from .. import datastore_mode, demo, output
 from .common import _err_line
@@ -315,6 +316,7 @@ def _left_out(lines) -> list[str]:
 
 def _handle_migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
+    from .. import enterprise_removal
     from ..enterprise.store import activation_archive, conversion_recovery
     from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
@@ -331,6 +333,10 @@ def _handle_migrate(args, **_kw) -> int:
     if sum(map(bool, (args.resume, args.abandon, args.resolve))) > 1 or bool(args.resolve) != bool(args.keep):
         _err_line("use one of --resume, --abandon or --resolve <report> --keep existing|source")
         return 2
+    unsettled = enterprise_removal.settle()    # first: nothing is converted over an unfinished Enterprise removal
+    if unsettled:
+        _err_line(unsettled)
+        return 1
     try:
         if args.resolve:
             chosen = conversion_recovery.resolve(args.resolve, args.keep, args.row)
@@ -397,6 +403,128 @@ def _handle_migrate(args, **_kw) -> int:
     return 0
 
 
+def _export_backup(folder):
+    """A verified encrypted backup with the database, in `folder`."""
+    from .. import backup_io as bio
+    from ..backup import archive, policy, verifier
+
+    made = archive.create(folder, database=True, actor="cli")
+    with bio.scratch_dir(folder, ".verify-") as scratch:
+        plain = scratch / "plain.zip"
+        bio.decrypt_file(made, plain, policy.read_password())
+        verifier.verify(plain, with_host_files=True)
+    return made
+
+
+def _came_up(unit: str) -> bool:
+    """Whether `unit` runs again; a service manager that does not answer in time counts as no, so the unit is named."""
+    import subprocess
+
+    from ..enterprise.store import conversion_freeze
+
+    try:
+        return conversion_freeze._is_active(unit)
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def _handle_export_legacy(args, **_kw) -> int:
+    """Write a converted Hub's data out as local files, or check such a folder; the mode and the data stay."""
+    demo.stop()  # first: the export is of the host's data, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    from pathlib import Path
+
+    from ..backup import policy
+    from ..enterprise.store import admin_ops, conversion_freeze, reverse_export
+    from ..import_adapters import core
+
+    state = datastore_mode.read_mode()
+    cutover = state.record.cutover_id if state.record is not None else ""
+    folder = Path(os.path.abspath(args.DIR))
+    try:
+        if args.check:
+            connection = None
+            if state.mode == datastore_mode.ENTERPRISE_PG and state.ok:
+                try:
+                    connection = admin_ops.open_owner_connection()
+                    connection.autocommit = True
+                except Exception:  # noqa: BLE001 - the folder is checked without the database too
+                    connection = None
+            try:
+                report = reverse_export.check(folder, cutover_id=cutover or None, connection=connection)
+            finally:
+                if connection is not None:
+                    connection.close()
+            print(f"The export is as its report says: {len(report['files'])} files, written {report['written_at']} "
+                  f"({report['age_seconds'] // 3600} hours ago).")
+            changed = report.get("written_since")
+            if changed is None:
+                print("Whether the database was written since could not be checked: it was not reached.")
+            elif changed:
+                print("The database was written since. Changed tables: " + ", ".join(changed))
+            else:
+                print("The database is as the export has it.")
+            return 0
+        if state.mode != datastore_mode.ENTERPRISE_PG or not state.ok:
+            _err_line("only a Hub on PostgreSQL has data to export; see `sudo spoolwarden datastore verify`")
+            return 1
+        reverse_export.target(folder)
+        if policy.read_password() is None:      # said before the Hub is stopped, not after
+            _err_line("set a backup password first: the export starts with an encrypted backup")
+            return 1
+        print(f"Passwords, keys and tokens are written in clear files into {folder}, which only root can read. "
+              "The Hub's database mode and data are not changed; the Hub stops until the export ends.")
+        down: list = []     # units that ran before and did not start again
+        with datastore_mode.transition_lock():
+            busy = [unit for unit in conversion_freeze._JOBS if conversion_freeze._is_active(unit)]
+            if busy:
+                raise reverse_export.ExportRefused("a job is running, try again when it has ended: " + ", ".join(busy))
+            units = datastore_mode.freeze_units()
+            active = [unit for unit in units if conversion_freeze._is_active(unit)]
+            # a lost terminal or a kill ends the export, never the Hub's start after it
+            with conversion_freeze._handled(conversion_freeze._interrupt):
+                try:
+                    still = datastore_mode.stop_units(units, conversion_freeze._systemctl, conversion_freeze._is_active)
+                    if still:
+                        raise reverse_export.ExportRefused("still running after the stop: " + ", ".join(still))
+                    connection = admin_ops.open_owner_connection()
+                    try:
+                        connection.autocommit = True
+                        report = reverse_export.export(
+                            folder, connection, core.Source.installed(), backup=_export_backup,
+                            private=datastore_mode.record_path().parent / reverse_export.SIGNING_KEY,
+                            public=reverse_export.public_path())
+                    finally:
+                        connection.close()
+                finally:
+                    with conversion_freeze._handled(signal.SIG_IGN):
+                        for unit in active:
+                            conversion_freeze._systemctl(["systemctl", "start", unit])
+                        down = [unit for unit in active if not _came_up(unit)]
+                        if down:
+                            _err_line("these units did not start again, start them by hand: " + ", ".join(down))
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+        return 1
+    except reverse_export.ExportRefused as e:
+        _err_line(str(e))
+        return 1
+    except conversion_freeze.Interrupted as e:
+        state_of = ("the folder says unfinished: remove it, then run this again"
+                    if os.path.lexists(Path(folder) / reverse_export.MARKER) else "nothing was written: run this again")
+        _err_line(f"the export was stopped by {e}; {state_of}")
+        return 1
+    except Exception as e:  # noqa: BLE001 - a full disk or a stopped database: say what, the folder says unfinished
+        _err_line(f"the export failed: {type(e).__name__}: {e}")
+        return 1
+    print(f"Exported {len(report['files'])} files to {folder}. Check them at any time with "
+          "`sudo spoolwarden datastore export-legacy --check` and the folder.")
+    for note in report["notes"]:
+        print(note)
+    return 1 if down else 0
+
+
 COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module registers
     CommandSpec(path=("datastore",), help="the database mode: which store is the authority (root)"),
     CommandSpec(path=("datastore", "show"), help="the database mode the record states", handler=_handle_show),
@@ -435,4 +563,9 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
                                            "help": "only this numbered finding (repeatable)"}),
                       ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"})),
                 requires_root=True, handler=_handle_migrate),
+    CommandSpec(path=("datastore", "export-legacy"), help="write a PostgreSQL Hub's data out as local files (root)",
+                args=(ArgSpec(("DIR",), {"help": "a new or empty folder that is root's alone"}),
+                      ArgSpec(("--check",), {"action": "store_true",
+                                             "help": "only check an export against its signed report"})),
+                requires_root=True, handler=_handle_export_legacy),
 )

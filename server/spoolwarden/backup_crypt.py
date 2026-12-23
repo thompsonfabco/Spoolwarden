@@ -25,7 +25,7 @@ import os
 import struct
 import tempfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -212,8 +212,9 @@ def encrypt_file(
     n_log2: int = DEFAULT_N_LOG2,
     r: int = DEFAULT_R,
     p: int = DEFAULT_P,
+    on_written: Callable[[int], None] | None = None,
 ) -> int:
-    """Encrypt `src_path` atomically to `dst_path` (0o600)."""
+    """Encrypt `src_path` atomically to `dst_path` (0o600). `on_written` gets the descriptor of the file written."""
     dst_path = Path(dst_path)
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=dst_path.parent, prefix=f".{dst_path.name}.")
@@ -224,6 +225,8 @@ def encrypt_file(
             written = encrypt_stream(in_fh, out_fh, password, chunk_size=chunk_size, n_log2=n_log2, r=r, p=p)
             out_fh.flush()
             os.fsync(out_fh.fileno())
+            if on_written is not None:
+                on_written(out_fh.fileno())
         os.replace(tmp, dst_path)
         return written
     except BaseException:

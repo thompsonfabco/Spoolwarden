@@ -320,21 +320,22 @@ def _report_row(report, finished: datetime) -> core.Row:
 
 
 def _read_reports(source: core.Source):
+    """One report: the newest pending one, as `write_missing_report` puts it over the final one; else the final one."""
     final, final_time = None, None      # the report the program wrote, and its file's time
     try:
         path = source.state / _REPORT
         found = _report(path)
         if found:
-            final, final_time = found[0], core.mtime(path)
-            yield _report_row(*found)
+            final, final_time = found, core.mtime(path)
     except core.Unreadable as exc:
         yield core.Refused("I16", _REPORT, str(exc))
+    pending = []    # (file time, place, report) of every pending report newer than the final one
     try:
         folders = [p for p in core.entries(source.inventory.parent)
                    if p.name.startswith(_STAGE) and not p.name.endswith(_SEALED)]
     except core.Unreadable as exc:
         yield core.Refused("I15", source.inventory.parent.name, str(exc))
-        return
+        folders = []
     for folder in folders:
         place = f"{folder.name}/{_PENDING_REPORT}"
         try:
@@ -345,14 +346,24 @@ def _read_reports(source: core.Source):
                 continue
             if core.exists(folder / _DATABASE):     # a finished import has moved the store out
                 yield core.Refused("I15", place, "the import it belongs to was not finished")
-            elif final is not None and found[0].canonical_json() == final.canonical_json():
+            elif final is not None and found[0].canonical_json() == final[0].canonical_json():
                 yield core.Refused("I15", place, "the same import as the final report, which is imported")
             elif final_time is not None and core.mtime(folder / _PENDING_REPORT) <= final_time:
                 yield core.Refused("I15", place, "older than the final report")
             else:
-                yield _report_row(*found)
+                pending.append((core.mtime(folder / _PENDING_REPORT), place, found))
         except core.Unreadable as exc:
             yield core.Refused("I15", place, str(exc))
+    if not pending:
+        if final is not None:
+            yield _report_row(*final)
+        return
+    pending.sort(key=lambda item: item[:2])
+    for _time, place, _found in pending[:-1]:
+        yield core.Refused("I15", place, "older than another pending report, which is imported")
+    if final is not None:
+        yield core.Refused("I16", _REPORT, "older than a pending report, which is imported")
+    yield _report_row(*pending[-1][2])
 
 
 # ---------------------------------------------------------------- the Bambu usage log

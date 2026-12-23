@@ -117,6 +117,7 @@ _WAY_OUT_NAME = "datastore-way-out"        # beside the record: which command en
 TRANSITION_LOCK_NAME = "transition.lock"   # the mode-transition lock's file name (root-only, 0600)
 _RESTORE_FILES_NAME = "restore-files"    # restore/files.FOLDER: what a restore staged, beside the record
 _RESTORE_JOURNAL_NAME = "restore-journal.xml"   # restore/journal.NAME: beside the record while a database restore is open
+_REMOVE_JOURNAL_NAME = "enterprise-remove-journal.xml"   # enterprise_removal: beside the record while one is open
 RECORD_LOCK_NAME = "record.lock"           # the innermost record lock's file name (root-only, 0600)
 FORMAT_VERSION = 1                         # the record format this code reads and writes
 MAX_RECORD_BYTES = 64 * 1024               # a larger file is not a record
@@ -1571,6 +1572,8 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
     """The boot oneshot's work (`spoolwarden datastore check-start`). Returns (exit status, one line); the status is
     always 0, the boot is never failed: on any error of its own the record is left as it is and the error logged.
 
+    - an unfinished Enterprise removal comes first, before any record is written: finished, undone, set aside or
+      reported (enterprise_removal.resolve), under the transition lock. It never keeps the MIGRATING recovery back.
     - MIGRATING: take the transition lock without waiting; when it is free (the migration tool is gone), go back to
       the earlier mode, or to RECOVERY_REQUIRED when data was touched past the point of no return. When it is held,
       leave the record.
@@ -1583,36 +1586,51 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
         if demo.is_on():
             return 0, "the demo is on: the installation's mode is not checked or written during the demo"
         p = Path(path) if path is not None else record_path()
+        removal = ""    # what was done about an unfinished Enterprise removal
+        journal = p.parent / _REMOVE_JOURNAL_NAME
+        if os.path.lexists(journal):
+            from . import enterprise_removal
+            try:
+                lock = take_transition_lock() if path is None else _take_lock_at(p)
+            except TransitionBusy:
+                return 0, "an Enterprise removal holds the transition lock; the record is left as it is"
+            try:
+                may_write, note = enterprise_removal.resolve(p, journal)
+            finally:
+                lock.release()
+            if not may_write:
+                log.warning("datastore check-start: %s", note)
+                if _current(p).mode != MIGRATING:
+                    return 0, note
+            removal = f"{note}; "
         cur = _current(p)
         if cur.mode == MIGRATING and cur.record is not None:
             try:
                 lock = take_transition_lock() if path is None else _take_lock_at(p)
             except TransitionBusy:
-                return 0, "MIGRATING: the migration holds the transition lock; the record is left as it is"
+                return 0, f"{removal}MIGRATING: the migration holds the transition lock; the record is left as it is"
             try:
                 with _record_lock_at(p):
                     again = _current(p)
                     rec = again.record
                     if rec is None or rec.mode != MIGRATING:
-                        return 0, f"the record changed meanwhile ({again.mode}); left as it is"
+                        return 0, f"{removal}the record changed meanwhile ({again.mode}); left as it is"
                     frozen = past_point_of_no_return(rec) if probe is None else past_point_of_no_return(rec, probe)
                     if frozen is None:
-                        return 0, "MIGRATING: no run file and the database does not answer; the record is left as it is"
+                        return 0, f"{removal}MIGRATING: no run file and the database does not answer; the record is left as it is"
                     back = RECOVERY_REQUIRED if frozen else rec.earlier_mode
                     why = "migration_interrupted" if back == RECOVERY_REQUIRED else ""    # revalidate refuses it
                     new = transition(rec, back, reason=why)
                     if why:
                         _note_way_out(p, new.generation, probe)
                     write_record(new, p)
-                    return 0, f"MIGRATING with no migration running: mode {back} restored"
+                    return 0, f"{removal}MIGRATING with no migration running: mode {back} restored"
             finally:
                 lock.release()
         out = establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
-        if out.state.reason == RESTORE_INTERRUPTED:
-            return 0, f"{out.message}; {restore_held_text()}" + _restore_leftovers()
-        if _restore_journal_there(p):
-            return 0, f"{out.message}; {restore_held_text()}" + _restore_leftovers()
-        return 0, out.message + _restore_leftovers()
+        if out.state.reason == RESTORE_INTERRUPTED or _restore_journal_there(p):
+            return 0, f"{removal}{out.message}; {restore_held_text()}" + _restore_leftovers()
+        return 0, removal + out.message + _restore_leftovers()
     except Exception as e:  # noqa: BLE001 - the boot is never failed by this check
         log.error("datastore check-start: %s: %s", type(e).__name__, e)
         return 0, f"check-start did not finish ({type(e).__name__}: {e}); the record was left as it is"

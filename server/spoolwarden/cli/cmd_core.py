@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .. import address_cli, config, getting_started, history_cli, hostlayout, modules, output, secret_input
+from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, output, secret_input
 from .. import status as status_rows
 from . import cmd_features, context
 from .common import GroupMissing, _err_line, _input_ended
@@ -17,21 +17,30 @@ from .registry import ArgSpec, CommandSpec
 
 def cmd_status(client_factory, station_pairing: str | None = None) -> int:
     """Check services, inventory, key, certificate, and hardware."""
+    with database_ask.once():
+        database_ask.ask()
+        return _status(client_factory, station_pairing)
+
+
+def _status(client_factory, station_pairing: str | None) -> int:
     with output.wait("Checking…", programs=True):
-        rows = list(status_rows.rows(client_factory=client_factory, station_pairing=station_pairing,
+        cfg, database_away = status_rows.checks_settings()
+        rows = list(status_rows.rows(cfg=cfg, client_factory=client_factory, station_pairing=station_pairing,
                                      device_names=not output.json_mode() and context._is_root()))
-    hub = "server" in modules.enabled(config.load())
+    hub = "server" in modules.enabled(cfg)
+    # the start steps are read from what the database holds: none are claimed without it
+    steps_known = hub and not database_away
     backup_done: bool | None = None
-    if hub and not context._is_root() and not context._no_systemd():
+    if steps_known and not context._is_root() and not context._no_systemd():
         from .. import setup_page
 
         try:
             backup_done = bool(setup_page.HelperClient()({"op": "backup_last"}).get("last"))
         except (OSError, setup_page.Refused):
             backup_done = None
-    started = getting_started.view(backup_done=backup_done) if hub else None
+    started = getting_started.view(backup_done=backup_done) if steps_known else None
     if not (output.json_mode() or output.quiet()):
-        output.out(status_rows.header_line())
+        output.out(status_rows.header_line(cfg))
         output.out()
         if started:
             block = address_cli.started_lines(started)
@@ -40,7 +49,7 @@ def cmd_status(client_factory, station_pairing: str | None = None) -> int:
                 block = block + ["  " + o["line"] + ": " + output.fill(o["command"], command=address_cli.COMMAND) for o in first["options"]]
             if block:
                 output.out_lines(block + [""])
-    extra = {**status_rows.numbers(), "getting_started": started} if output.json_mode() and hub else None
+    extra = {**status_rows.numbers(cfg), "getting_started": started} if output.json_mode() and hub else None
     return 0 if status_rows.print_rows(rows, summary=True, extra=extra) else output.FAILED
 
 

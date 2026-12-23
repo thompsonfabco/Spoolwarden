@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ... import config, hostlayout, storage
 from ... import datastore_mode as dm
-from ...import_adapters import core, events
+from ...import_adapters import core, events, state
 from ...inventory import save_records
 from . import conversion_files
 from . import damaged_records, import_registry
@@ -224,6 +224,14 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded:
     return user_data, tuple(stopping), tuple(listed)
 
 
+def _unnamed(item: core.Refused, source: core.Source) -> tuple[str, str]:
+    """(what was found, what to do) for a drying or policy file whose owner nothing on this Hub names."""
+    kind, folder = ("drying history", "drying") if item.code == "O12" else ("environment policy", "policies")
+    path = source.state / "environment" / folder / item.place
+    return (f"The {kind} file {path} cannot be imported: {item.reason}.",
+            f"move {path} to a folder outside {source.state} to keep it, then check again")
+
+
 def _census(source: core.Source, adapters, seeded: import_registry.Seeded):
     """The pass of `read_sources` over the adapters."""
     user_data, stopping, listed = False, [], []
@@ -244,6 +252,8 @@ def _census(source: core.Source, adapters, seeded: import_registry.Seeded):
                     stopping.append(Refusal("record", *damaged_records.refusal(item, source)))
                 elif item.reason == devices.LINE_ID:
                     stopping.append(Refusal("record", *damaged_records.line_id_refusal(item, source)))
+                elif item.reason == state.UNNAMED:
+                    stopping.append(Refusal("record", *_unnamed(item, source)))
                 elif item.stops or stopped_print or item.code == INVENTORY_CODE:
                     restore = ", or restore it from a backup, then check again"
                     action = ("delete that record in the Hub and enter it again" + restore if item.code == INVENTORY_CODE

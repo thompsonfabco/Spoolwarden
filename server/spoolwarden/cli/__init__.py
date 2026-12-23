@@ -23,6 +23,7 @@ from .. import (
     address_cli,
     alerts_cli,
     config,
+    database_ask,
     datastore_mode,
     demo,
     event_sink,
@@ -469,15 +470,21 @@ def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
     """Keep the recovery action in both CLI formats without exposing local paths."""
     fields = datastore_mode.refusal_fields(exc)
     message = f"{fields['message']} ({exc.reason})"
-    output.error(message, exc.action)
+    mode = f"; database mode: {exc.mode}" if context._invoked[:1] == ["status"] else ""
+    output.error(message + mode, exc.action)
     output.emit({"ok": False, "error": message, "fix": exc.action, **fields})
     return output.FAILED
 
 
-def _database_unreachable() -> int:
-    """A command needed something the Hub keeps in its database, and the database does not answer (D465)."""
+def _database_unreachable(exc: BaseException) -> int:
+    """A command needed something the Hub keeps in its database, and it was not read (D465). "Start PostgreSQL" is
+    said only of a database that does not answer; a restore, a schema or a full pool is named with its own advice."""
     message = catalogue_text("cli_database_unreachable", "database unreachable: what the Hub keeps in it was not read")
     fix = catalogue_text("cli_database_unreachable_fix", "start PostgreSQL, then run the command again")
+    reason = str(getattr(exc, "reason", "") or "")
+    if reason not in ("", "connect_failed", "no_answer"):
+        why, fix = database_ask.say_unread(reason)
+        message = f"{why}: what the Hub keeps in the database was not read"
     output.error(message, fix)
     output.emit({"ok": False, "error": message, "fix": fix})
     return output.FAILED
@@ -519,8 +526,8 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
         except KeyboardInterrupt:
             output.out("Stopped.")
             return output.INTERRUPTED
-        except moved_store.Unreachable:     # last: the name is looked up only when nothing above matched
-            return _database_unreachable()
+        except moved_store.Unreachable as exc:     # last: the name is looked up only when nothing above matched
+            return _database_unreachable(exc)
 
     with output.children_to_stderr():
         follow = args[:1] == ["events"] and "--follow" in args
