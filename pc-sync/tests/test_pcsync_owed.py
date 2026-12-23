@@ -898,7 +898,9 @@ def test_a_marker_keeps_the_names_that_are_still_valid(two):
     c = _both_have_build1(two)
     _build3(c, stable, [])
     sd = _sec(dirs)
-    sync_io.save_state(sd, {**sync_io.load_state(sd), "owed_accept": [A], "owed_build": {A: STAMP2}})
+    rec = sync_io.load_state(sd)
+    sync_io.save_state(sd, {**rec, "owed_accept": [A], "owed_build": {A: STAMP2},
+                            "owed_seen": {"installed": rec.get("installed"), "error_stamp": rec.get("error_stamp")}})
     sync_io.write_marker(sd, STAMP3, sd.backups / "20261104-000000", False, T0, {"base": [A, NEW]})
     handed = []  # the accepted names each install into Beta was given
 

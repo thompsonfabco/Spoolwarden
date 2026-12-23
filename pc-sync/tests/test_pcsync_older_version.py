@@ -87,6 +87,13 @@ def _world(root):
     return stable, beta, dirs, c
 
 
+def _two_labelled(*folders):
+    """Leave two labelled backups per folder, so that an install does not prune one that a stopped change recorded."""
+    for sd in folders:
+        for i in range(1, 4):
+            shutil.rmtree(sd.backups / f"20250101-00000{i}")
+
+
 def _kept(dirs):
     """Every labelled backup under the Sync's folder: {directory: [(name, content)]}."""
     found = {}
@@ -232,6 +239,7 @@ def test_a_killed_change_then_an_older_version_keeps_every_backup_in_its_folder(
 
 def test_a_change_an_older_version_finished_takes_nothing_from_the_new_folder(old_sync, tmp_path):
     stable, beta, dirs, c = _world(tmp_path)
+    _two_labelled(dirs)
     shutil.rmtree(_sec(dirs).backups)  # no kept backup of the new folder could show that the change was made
     stable_rows = _kept(dirs)["backups"]
     _stopped_change(dirs, stable, beta, T0 + HOUR * 2, "noted")
@@ -251,6 +259,7 @@ def test_a_change_an_older_version_finished_takes_nothing_from_the_new_folder(ol
 
 def test_a_change_an_older_version_undid_is_not_finished(old_sync, tmp_path):
     stable, beta, dirs, c = _world(tmp_path)
+    _two_labelled(dirs, _sec(dirs))
     before = _kept(dirs)
     _stopped_change(dirs, stable, beta, T0 + HOUR * 2, "end")  # all moved, the note still there
     c.st["live_hash"] = _live(stable)
