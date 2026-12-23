@@ -160,7 +160,7 @@ def test_all_12_enterprise_db_check_states_match_contract_strings(
     }
     assert health._row_from_snapshot(_base_snapshot(**missing))["notes"] == [note]
     for other in ({"disk_percent": 99.0, "bloat_percent": 99.0}, {"connected": False, "unreachable_since": "x"}):
-        alone = health._row_from_snapshot(_base_snapshot(**other))
+        alone = health._row_from_snapshot(_base_snapshot(mode="remote", **other))       # the same machine layout as below
         assert "notes" not in alone
         assert health._row_from_snapshot(_base_snapshot(**other, **missing)) == {**alone, "notes": [note]}
 
