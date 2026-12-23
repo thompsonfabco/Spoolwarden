@@ -2,25 +2,33 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import re
 import shutil
 import signal
+import socket
+import ssl
 import stat
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import psycopg
 import pytest
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
+from fakes import serving
 from test_console_core import app, helper  # noqa: F401 - the setup page's fixtures
 from test_datastore_ready import bound_database  # noqa: F401 - a real database of its own
 from test_setup_page import client, env  # noqa: F401
@@ -38,6 +46,8 @@ from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_preflight, conversion_seals, conversion_validate
 from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.setup_page import proxy
+from spoolwarden.setup_page.proxy import BAD_HOST, HOME_ONLY
 from spoolwarden.web.intake.routes import IntakeRoutesMixin
 from spoolwarden.web.slots import SlotError
 
@@ -957,8 +967,10 @@ def test_a_database_that_goes_silent_under_a_kept_readiness_answer(three, pg_clu
             code, body = ask()
             took = time.monotonic() - start
             print(f"kept answer, frozen: {name} {took:.2f} s {body.get('reason')}")
-            assert code == 200 and took < 3.0, (name, code, took, body)
-            assert set(body) == PUBLIC and body["reason"] == "database_unreachable", (name, body)
+            assert code == 200 and took < 2.5, (name, code, took, body)
+            assert set(body) == PUBLIC and body["reason"] == ds.UNANSWERED, (name, body)    # no check has said more
+        readiness._cache = None                 # the kept answer runs out, and the next check says it
+        assert ask()[1]["reason"] == "database_unreachable", name
     readiness._cache = None
     until = time.monotonic() + 15
     while ask()[1].get("reason") and time.monotonic() < until:     # the waiting lookup ends by itself
@@ -975,7 +987,7 @@ def test_phones_at_once_on_a_healthy_hub_all_get_the_status(rec, monkeypatch, sl
 
     def authorize(token, client=None):
         with lock:
-            time.sleep(0.05 if slow == "lookup" else 0)     # 60 of them take longer than one waits for a stuck one
+            time.sleep(0.02 if slow == "lookup" else 0)     # one after another, all inside the whole wait
         return ("phone", None)
 
     def last_backup():
@@ -1007,7 +1019,7 @@ def test_no_worker_waits_its_turn_without_a_limit_on_a_slow_database(rec, monkey
             return reply.status_code, time.monotonic() - start
 
         answers = list(pool.map(ask, range(8)))
-    assert {code for code, _t in answers} == {200} and max(took for _c, took in answers) < 4.5
+    assert {code for code, _t in answers} == {200} and max(took for _c, took in answers) < 2.7
 
 
 @posix_only
@@ -1040,7 +1052,7 @@ def _another_command(seconds: float | None = None):
     """The run lock as another process holds it, for `seconds` or until the block ends."""
     import fcntl
 
-    fd = os.open(ds.path().parent, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(ds.path().with_name(ds.RUN_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     timer = threading.Timer(seconds or 3600, fcntl.flock, (fd, fcntl.LOCK_UN))
     timer.start()
@@ -1064,3 +1076,273 @@ def test_a_second_command_never_carries_a_run_on_without_the_lock(rec, tmp_path)
             assert refused.value.code == "running"
     with _another_command(0.3), ds.running():      # one that ends is waited for
         assert ds._alive()
+
+
+# ---- fourth round: the web unit itself ----
+
+WEB_UNIT = """
+import sys
+from pathlib import Path
+from spoolwarden import datastore_mode as dm
+record = Path(sys.argv[1])
+dm.record_path = lambda: record
+from spoolwarden.web import __main__ as unit
+sys.exit(unit.main())
+"""      # the web unit's own start code, with only the record's place set
+
+
+@pytest.fixture
+def real(bound_database, app, monkeypatch, tmp_path):  # noqa: F811
+    """The Hub behind real HTTPS, and the web unit with its real route table as a process of its own."""
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", os.urandom(32).hex())
+    etc = config.paths().etc
+    pairing.make_cert("localhost", [], etc)
+    monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)
+    sock, web_port = serving.bind(), serving.free_port()
+    port = sock.getsockname()[1]
+    cfg = config.load()
+    cfg["port"] = port
+    cfg["web"] = {**cfg["web"], "port": web_port, "public_url": "https://mcp.example.test", "lan": ["192.0.2.0/24"]}
+    config.save(cfg)
+    from spoolwarden import api as hub_api
+
+    server = serving.start(hub_api.create_app(sm=object()), sock, ssl_certfile=str(etc / "cert.pem"),
+                           ssl_keyfile=str(etc / "key.pem"), proxy_headers=False, access_log=False)
+    phone = pairing.redeem_code(pairing.issue("phone").code)
+    token = pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)
+    config.paths().web.mkdir(parents=True, exist_ok=True)
+    (config.paths().web / "kit_token").write_text(token)
+    log = (tmp_path / "web-unit.log").open("w")
+    unit = subprocess.Popen([sys.executable, "-c", WEB_UNIT, str(dm.record_path())], stdout=log, stderr=log)
+
+    trusted = ssl.create_default_context(cafile=str(etc / "cert.pem"))     # the test Hub's own certificate
+    def get(url, headers):
+        reply = httpx.get(url, headers=headers, verify=trusted, trust_env=False, timeout=20)
+        return reply.status_code, reply.json()
+
+    try:
+        end = time.monotonic() + 60
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", web_port), 0.2).close()
+                break
+            except OSError:
+                assert unit.poll() is None and time.monotonic() < end, (tmp_path / "web-unit.log").read_text()
+                time.sleep(0.1)
+        yield SimpleNamespace(
+            server=server, name=bound_database.database_name, record=bound_database,
+            hub=lambda: get(f"https://localhost:{port}/api/datastore-status", {"Authorization": f"Bearer {phone}"}),
+            web=lambda: get(f"http://127.0.0.1:{web_port}/intake/api/datastore-status",
+                            {"Host": "mcp.example.test", "X-Forwarded-For": "192.0.2.20"}))
+    finally:
+        unit.terminate()
+        unit.wait(20)
+        log.close()
+        server.stop()
+
+
+@posix_only
+@pytest.mark.datastore_record
+@pytest.mark.parametrize("state", ["healthy", "migrating", "recovery", "stale_dataset", "missing", "damaged",
+                                   "refusing", "stopped", "frozen", "hub silent"])
+def test_the_web_unit_gives_the_hub_s_status_in_every_state(real, pg_cluster, state):
+    assert real.web() == real.hub() and real.web()[1]["available"] is True
+    away = contextlib.nullcontext()
+    if state in ("refusing", "stopped", "frozen"):
+        away = _away(state, pg_cluster, real.name)
+    elif state == "missing":
+        dm.record_path().unlink()
+    elif state == "damaged":
+        dm.record_path().write_text("<x")
+    elif state != "healthy" and state != "hub silent":
+        written = {"migrating": lambda: dm.Record(dm.MIGRATING, generation=real.record.generation + 1,
+                                                  earlier_mode=dm.LEGACY_SPLIT),
+                   "recovery": lambda: dm.transition(real.record, dm.RECOVERY_REQUIRED, reason="cutover_unreadable"),
+                   "stale_dataset": lambda: dataclasses.replace(real.record, epoch=9)}[state]()
+        with dm.record_lock():
+            dm.write_record(written)
+    dm.forget_cache()
+    with away:
+        time.sleep(2.2)             # the kept readiness answer runs out
+        readiness._cache = None
+        if state == "hub silent":
+            real.server.stop()
+            code, body = real.web()
+            assert (code, body["reason"]) == (200, ds.UNANSWERED), body
+            return
+        (hub_code, hub_body), (code, body) = real.hub(), real.web()
+    assert (hub_code, code) == (200, 200), (state, hub_body, body)
+    expected = {"healthy": "", "migrating": "migrating", "recovery": "cutover_unreadable",
+                "stale_dataset": "stale_dataset", "missing": "record_missing", "damaged": "record_unreadable"}
+    assert body["reason"] == hub_body["reason"] == expected.get(state, "database_unreachable"), (hub_body, body)
+    assert body["available"] is hub_body["available"] is (state == "healthy")
+
+
+# ---- fourth round: the two locks ----
+
+HOLD = "import fcntl,os,sys; fd=os.open(sys.argv[1],os.O_RDONLY); fcntl.flock(fd,int(sys.argv[2])); " \
+       "print('held',flush=True); sys.stdin.read()"      # what any account can do to the record's folder
+
+
+@contextlib.contextmanager
+def _foreign_lock(how: str):
+    """Another process holds the lock on the record's folder, opened for reading only."""
+    import fcntl
+
+    kind = fcntl.LOCK_SH if how == "shared" else fcntl.LOCK_EX
+    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(ds.path().parent), str(int(kind))],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "held\n"
+        yield
+    finally:
+        holder.communicate(timeout=20)
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["shared", "exclusive"])
+def test_the_folder_s_lock_refuses_no_command_and_the_run_lock_is_root_s(rec, how):
+    rec(dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT)
+    with _foreign_lock(how), ds.running():
+        held = ds.path().with_name(ds.RUN_LOCK_NAME)
+        assert stat.S_IMODE(held.stat().st_mode) == 0o600
+        if os.fork() == 0:          # a second command
+            ds._holding.clear()
+            try:
+                with ds.running():
+                    os._exit(1)
+            except freezer.FreezeRefused as refused:
+                os._exit(0 if refused.code == "running" else 2)
+        assert os.waitstatus_to_exitcode(os.wait()[1]) == 0
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["shared", "exclusive"])
+def test_a_whole_start_goes_through_under_a_foreign_lock(hub, database, checked, tmp_path, seen, how):
+    with _foreign_lock(how):
+        _start(hub, tmp_path, Units(hostlayout.HUB_UNIT))
+    assert "activate" in _phases(seen)
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["shared", "exclusive"])
+def test_finish_after_a_kill_goes_through_under_a_foreign_lock(hub, sources, activated, tmp_path, how):
+    """Activated and not finished, with a command that died holding the run lock: `finish` is what starts the units."""
+    child = os.fork()
+    if child == 0:
+        with ds.running():
+            os._exit(7)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
+    with _foreign_lock(how):
+        _finish(hub, activated, tmp_path)
+    assert ds.view()["phase"] == "finished"
+
+
+# ---- fourth round: a late lookup, one limit, the console's checks ----
+
+@posix_only
+def test_a_late_lookup_says_only_what_a_readiness_check_has_said(rec, monkeypatch):
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    record = dm.read_mode().record
+    unheard = {"ready": False, "reason": ds.UNANSWERED}
+    monkeypatch.setattr(readiness, "_cache", None)
+    assert ds.silent() == unheard
+    monkeypatch.setattr(readiness, "_cache", (record, 0.0, {"ready": True, "mode": dm.ENTERPRISE_PG}))
+    assert ds.silent() == unheard
+    refused = {"ready": False, "reason": "database_unreachable"}
+    monkeypatch.setattr(readiness, "_cache", (record, 0.0, refused))        # the last one, however old
+    assert ds.silent() == refused
+    monkeypatch.setattr(readiness, "_cache", None)
+    monkeypatch.setattr(readiness, "_probe_database", lambda: (time.sleep(0.5), dict(refused))[1])
+    monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)
+    running = threading.Thread(target=readiness.probe)
+    running.start()
+    time.sleep(0.1)
+    assert ds.silent(wait=False) == unheard and ds.silent() == refused      # the running one is waited for
+    running.join()
+
+
+@posix_only
+@pytest.mark.parametrize("route", ["hub", "setup"])
+def test_a_status_request_never_waits_longer_than_one_limit(app, rec, monkeypatch, route):  # noqa: F811
+    rec(dm.LEGACY_SPLIT)
+    monkeypatch.setattr(pairing, "authorize", lambda token, client=None: ("phone", None))
+    monkeypatch.setattr(ds, "blocked", lambda ready: time.sleep(4))     # before any lookup has a limit of its own
+    c = (client(app) if route == "setup"
+         else TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES))))
+    assert ds.WAIT_SECONDS < ds.ASK_SECONDS
+    with c:
+        start = time.monotonic()
+        reply = c.get("/setup/api/datastore-status" if route == "setup" else "/api/datastore-status", headers=PAIRED)
+        took = time.monotonic() - start
+    assert (reply.status_code, reply.json()) == (200, _public_unheard()) and took < 2.7, (took, reply.json())
+
+
+def _public_unheard():
+    return _public(dm.LEGACY_SPLIT) | {"reason": "", "action": "", "action_id": ""}
+
+
+@posix_only
+def test_the_console_checks_address_and_host_before_it_asks_anything(app, rec, monkeypatch):  # noqa: F811
+    rec(dm.LEGACY_SPLIT)
+    asked = []
+    real_probe = readiness.probe
+    monkeypatch.setattr(readiness, "probe", lambda: (asked.append("probe"), real_probe())[1])
+    monkeypatch.setattr(ds, "blocked", lambda ready: asked.append("blocked"))
+    monkeypatch.setattr(ds, "ask_hub", lambda: pytest.fail("the console asked itself over HTTPS"))
+    outside = client(app, who=("203.0.113.9", 5000)).get("/setup/api/datastore-status")
+    assert (outside.status_code, outside.json()) == (403, {"error": HOME_ONLY})
+    wrong = client(app).get("/setup/api/datastore-status", headers={"Host": "evil.example.com"})
+    assert (wrong.status_code, wrong.json()) == (403, {"error": BAD_HOST}) and asked == []
+    assert client(app).get("/setup/api/datastore-status").status_code == 200 and asked
+
+
+@posix_only
+@pytest.mark.parametrize("state", ["migrating", "recovery", "damaged"])
+def test_the_owner_s_own_host_name_works_while_the_settings_cannot_be_read(app, rec, monkeypatch, state):  # noqa: F811
+    cfg = config.load()
+    cfg["setup"] = {**(cfg.get("setup") or {}), "hosts": ["hub.owner.example"]}
+    config.save(cfg)
+    if state == "damaged":
+        rec(dm.LEGACY_SPLIT)
+        dm.record_path().write_text("<x")
+        dm.forget_cache()
+    else:
+        rec(dm.MIGRATING if state == "migrating" else dm.RECOVERY_REQUIRED, earlier_mode=dm.LEGACY_SPLIT)
+    monkeypatch.setattr(proxy, "extra_hosts", lambda: pytest.fail("the settings were asked for the host name"))
+    reply = client(app).get("/setup/api/datastore-status", headers={"Host": "hub.owner.example"})
+    assert reply.status_code == 200 and reply.json()["reason"], reply.text
+
+
+def test_no_route_of_the_console_asks_the_address_on_the_event_loop():
+    asks = {"_lan", "_host_ok", "_admin_ip_allowed", "plain_display", "admin_login_denied"}    # they may read a database
+    found = []
+    for folder in ("setup_page", "setup_console"):
+        for source in sorted((ROOT / "server" / "spoolwarden" / folder).rglob("*.py")):
+            for outer in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if not isinstance(outer, ast.AsyncFunctionDef):
+                    continue
+                todo = list(outer.body)
+                while todo:
+                    node = todo.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.Lambda)):
+                        continue        # run elsewhere, as far as this one is concerned
+                    if isinstance(node, ast.Call):
+                        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                        if name in asks:
+                            found.append(f"{source.name}:{node.lineno} {name}")
+                    todo.extend(ast.iter_child_nodes(node))
+    assert found == []
+
+
+@posix_only
+def test_a_taken_run_lock_ends_an_apply_with_an_error_and_frees_the_transition_lock(rec):
+    from spoolwarden.apply import executor
+
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    released = []
+    lock = SimpleNamespace(release=lambda: released.append(True))
+    with _another_command(), pytest.raises(executor.ApplyError, match="another command"):
+        with executor._activating(SimpleNamespace(root=Path("/")), [executor.Action("datastore_activate_fresh")], lock):
+            pytest.fail("a step ran")
+    assert released == [True]

@@ -257,6 +257,7 @@ SPLIT_MARKER = ".settings-in-database"                                # in etc: 
 START_COPY = "settings-last-known.json"   # its file name in those folders
 START_KEYS = ("server_name",)             # top-level database keys a start needs
 START_WEB_KEYS = ("public_url", "lan")    # and the names in `web`
+START_SETUP_KEYS = ("hosts",)           # the owner's own names for the setup page, in `setup`
 
 
 def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
@@ -345,11 +346,12 @@ def load_bootstrap() -> dict:
 def _start_part(cfg: dict) -> dict:
     """The settings of `cfg` that the last known copy holds (START_KEYS, START_WEB_KEYS), and nothing else."""
     part = {k: cfg[k] for k in START_KEYS if k in cfg}
-    web = cfg.get("web")
-    if isinstance(web, dict):
-        kept = {k: web[k] for k in START_WEB_KEYS if k in web}
-        if kept:
-            part["web"] = kept
+    for section, keys in (("web", START_WEB_KEYS), ("setup", START_SETUP_KEYS)):
+        held = cfg.get(section)
+        if isinstance(held, dict):
+            kept = {k: held[k] for k in keys if k in held}
+            if kept:
+                part[section] = kept
     return part
 
 

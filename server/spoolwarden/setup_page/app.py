@@ -922,12 +922,12 @@ class SetupPage:
 
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
-            lan_ok = self._lan(request)
+            lan_ok = await anyio.to_thread.run_sync(self._lan, request)
             if not lan_ok:
                 return refused_page(f"{HOME_ONLY}.", 403, "outside_home_network")
-            if not self._host_ok(request):
+            if not await anyio.to_thread.run_sync(self._host_ok, request):
                 return refused_page(bad_host_text(), 403, "wrong_host")
-            cfg = auth_settings()
+            cfg = await anyio.to_thread.run_sync(auth_settings)
             lang = await anyio.to_thread.run_sync(languages.language_for, request)
         except Exception as exc:  # noqa: BLE001
             refused = datastore_mode.refusal_from(exc)
@@ -945,9 +945,9 @@ class SetupPage:
     async def asset(self, request: Request):
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
-            lan_ok = self._lan(request)
+            lan_ok = await anyio.to_thread.run_sync(self._lan, request)
             if lan_ok:
-                auth_settings()     # a file needs no session, so damaged settings refuse here
+                await anyio.to_thread.run_sync(auth_settings)   # a file needs no session: damaged settings refuse
         except Exception as exc:  # noqa: BLE001
             if datastore_mode.refusal_from(exc) is not None:
                 return _store_error_json(exc)
@@ -967,9 +967,9 @@ class SetupPage:
     async def shared_asset(self, request: Request):
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
-            lan_ok = self._lan(request)
+            lan_ok = await anyio.to_thread.run_sync(self._lan, request)
             if lan_ok:
-                auth_settings()     # a file needs no session, so damaged settings refuse here
+                await anyio.to_thread.run_sync(auth_settings)   # a file needs no session: damaged settings refuse
         except Exception as exc:  # noqa: BLE001
             if datastore_mode.refusal_from(exc) is not None:
                 return _store_error_json(exc)
@@ -984,16 +984,16 @@ class SetupPage:
     async def strings_asset(self, request: Request):
         try:
             await anyio.to_thread.run_sync(trusted_proxy_nets)
-            lan_ok = self._lan(request)
+            lan_ok = await anyio.to_thread.run_sync(self._lan, request)
             if lan_ok:
-                auth_settings()     # a file needs no session, so damaged settings refuse here
+                await anyio.to_thread.run_sync(auth_settings)   # a file needs no session: damaged settings refuse
         except Exception as exc:  # noqa: BLE001
             if datastore_mode.refusal_from(exc) is not None:
                 return _store_error_json(exc)
             if _is_store_unavailable(exc):
                 return asset_unavailable(exc)
             raise
-        if not lan_ok or not self._host_ok(request):
+        if not lan_ok or not await anyio.to_thread.run_sync(self._host_ok, request):
             return Response(status_code=403)
         try:
             return await serve_strings_asset(request)

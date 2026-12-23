@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import functools
 
 import anyio
 from starlette.responses import JSONResponse
 
-from .. import __version__, config, datastore_mode, datastore_status, hub_view, lan, redact, status, updates
-from ..setup_page.proxy import HOME_ONLY, host_ok
+from .. import __version__, config, datastore_mode, datastore_status, hub_view, lan, readiness, redact, status, updates
+from ..setup_page.proxy import BAD_HOST, HOME_ONLY, host_ok, last_known_hosts
 from . import jobs
 
 
@@ -104,30 +105,47 @@ def answer(page, whole: bool, station_pairing: str | None = None, state=None, ve
 
 
 def _status_route(page, guarded):
-    """The status, or what /api/ready tells anyone when no sign-in can be read (D741): a home caller never waits for
-    the database longer than the Hub's readiness check."""
+    """The status, or what /api/ready tells anyone when no sign-in can be read (D741). The caller's address and the
+    host name are checked first, from files alone, before anything is asked; the readiness check is this process's own.
+    A home caller never waits longer than datastore_status.WAIT_SECONDS."""
     lookups = datastore_status.Lookups()        # the console's sign-in lookups for this route, one at a time
 
-    def public(ready=None):
-        return JSONResponse(datastore_status.withheld(ready or datastore_status.ask_hub),
-                            headers={"Cache-Control": "no-store"})
+    def told(body):
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
-    def home(request) -> bool:
-        nets = lan.parse_lan((config.load_last_known().get("web") or {}).get("lan") or ())    # files only
-        return lan.is_lan(page._ip(request), nets) and host_ok(request, page.hosts)
+    def public(ready=None):
+        return told(datastore_status.withheld(ready or readiness.probe))
+
+    def at_home(request) -> bool:
+        nets = lan.parse_lan((config.load_last_known().get("web") or {}).get("lan") or ())
+        return lan.is_lan(page._ip(request), nets)
+
+    def named(request) -> bool:     # may ask the name service
+        return host_ok(request, page.hosts, last_known_hosts())
 
     async def route(request):
-        body = await anyio.to_thread.run_sync(datastore_status.blocked, datastore_status.ask_hub)
-        if body is None:
+        if not at_home(request):
+            return JSONResponse({"error": HOME_ONLY}, 403)
+        request.state.named = False
+
+        async def answer():
+            if not await anyio.to_thread.run_sync(named, request):
+                return JSONResponse({"error": BAD_HOST}, 403)
+            request.state.named = True
+            body = await anyio.to_thread.run_sync(datastore_status.blocked, readiness.probe)
+            if body is not None:
+                return told(body)
             said, response = await lookups.look(request, guarded)
             if said == "answer" and response.status_code != 503:
                 return response
-            if said != "silent":
-                return await anyio.to_thread.run_sync(public)
-            body = await anyio.to_thread.run_sync(datastore_status.withheld, datastore_status.silent)
-        if not await anyio.to_thread.run_sync(home, request):
-            return JSONResponse({"error": HOME_ONLY}, 403)
-        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+            return await anyio.to_thread.run_sync(public, datastore_status.silent if said == "silent" else None)
+
+        def late():
+            if not request.state.named:     # the name was not confirmed in time
+                return JSONResponse({"error": BAD_HOST}, 403)
+            return public(functools.partial(datastore_status.silent, wait=False))
+
+        return await datastore_status.limited(request, answer(), late)
 
     return route
 
@@ -146,8 +164,8 @@ def routes(page) -> list[tuple]:
             if not getattr(state, "rights_read", lambda: True)():
                 return {}                   # answered already: the lookup was too late
             if restricted:
-                return datastore_status.withheld(datastore_status.ask_hub)
-            return datastore_status.view(ready=datastore_status.ask_hub, last_backup=hub_view.last_backup)
+                return datastore_status.withheld(readiness.probe)
+            return datastore_status.view(ready=readiness.probe, last_backup=hub_view.last_backup)
 
         return await anyio.to_thread.run_sync(view)
 

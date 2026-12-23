@@ -29,6 +29,8 @@ FILE_NAME = "datastore-status.json"         # beside the mode record
 MAX_BYTES = 4096                            # a larger file is not a status
 ASK_SECONDS = 2.5                           # a Hub that answers takes at most its database's 2 s and the way
 LOOKUP_SECONDS = 2.0                        # a status request's sign-in lookup: the readiness check's own limit
+WAIT_SECONDS = 2.2                          # a status request's whole wait: below the web unit's ASK_SECONDS
+RUN_LOCK_NAME = "datastore-run.lock"        # root's own lock file (0600) by which the commands exclude each other
 LOOKUPS_PER_SECOND = 4                      # a queue of lookups slower than this is a database too slow to wait for
 PHASES = ("", "freeze", "snapshot", "import", "check", "seal", "activate", "archive", "finished",
           "abandoning", "abandoned")        # "" holds only the last backup's time: no run has published yet
@@ -65,6 +67,7 @@ _STOPPABLE = ("", "migrating", UNANSWERED, "listener_pending", "inventory_unavai
 _BLOCKING = (UNANSWERED, "database_unreachable", "database_binding_mismatch", "cutover_unreadable",
              "stale_dataset")               # readiness reasons with which no sign-in can be read
 _holding: set[str] = set()                  # the folders whose run lock this process holds
+_dropped: set = set()                       # status answers past their limit, held until they end
 
 
 def path(record: Path | None = None) -> Path:
@@ -204,38 +207,45 @@ def settle(record: Path | None = None, *, abandon: bool = False) -> None:
 
 @contextlib.contextmanager
 def running(record: Path | None = None):
-    """Held by the process that is carrying a run on: a lock on the record's folder, which the kernel drops with the
-    process. A second command that carries a run on is refused (FreezeRefused "running"). Where the folder cannot be
-    locked at all, the run goes on and readers only see a stopped one."""
-    folder, fd = str(path(record).parent), -1
+    """Held by the process that is carrying a run on. Two locks, both dropped by the kernel with the process. The
+    commands exclude each other with a lock file that only root can open: a second one is refused (FreezeRefused
+    "running"). A lock on the record's folder is the readers' sign that the run is alive. Any account can take that
+    one, so it never refuses a command; where it cannot be had, readers only see a stopped run."""
+    folder, own, sign = str(path(record).parent), -1, -1
     if os.name != "posix" or folder in _holding:
         yield
         return
     import fcntl
 
     try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        own = dm._open_lock_file(Path(folder) / RUN_LOCK_NAME)
+        try:
+            fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            from .enterprise.store.conversion_freeze import FreezeRefused
+
+            os.close(own)
+            raise FreezeRefused("running", "another command is carrying the move to PostgreSQL on: wait for it to "
+                                "end, then look at `sudo spoolwarden datastore show`")
+        _holding.add(folder)
+        sign = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         for _ in range(20):         # a reader holds its shared lock for an instant
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                _holding.add(folder)
+                fcntl.flock(sign, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 time.sleep(0.05)
         else:
-            from .enterprise.store.conversion_freeze import FreezeRefused
-
-            os.close(fd)
-            raise FreezeRefused("running", "another command is carrying the move to PostgreSQL on: wait for it to "
-                                "end, then look at `sudo spoolwarden datastore show`")
+            log.warning("the run could not be marked as running: another process holds the folder's lock")
     except OSError as e:
         log.warning("the run could not be marked as running: %s", type(e).__name__)
     try:
         yield
     finally:
         _holding.discard(folder)
-        if fd >= 0:
-            os.close(fd)
+        for fd in (sign, own):
+            if fd >= 0:
+                os.close(fd)
 
 
 def _alive(record: Path | None = None) -> bool:
@@ -321,7 +331,7 @@ class Lookups:
         def rights_read() -> bool:
             release()
             read.set()
-            return not late
+            return not late and not getattr(request.state, "status_late", False)
 
         def ended(task) -> None:
             release()
@@ -344,9 +354,32 @@ class Lookups:
         return "silent", None
 
 
-def silent() -> dict:
-    """What `ready` would say of a database that does not answer: no second check is made to learn it."""
-    return {"ready": False, "reason": "database_unreachable"}
+def silent(*, wait: bool = True) -> dict:
+    """What a late lookup is told: the running readiness check's refusal (waited for when `wait`), else the last
+    one's; where neither refuses, only that the Hub did not answer in time. No check is started for it."""
+    from . import readiness
+
+    known = readiness.probe() if wait and readiness.checking() else readiness.last()
+    return known if known and not known.get("ready") else {"ready": False, "reason": UNANSWERED}
+
+
+def _drop(task) -> None:
+    _dropped.discard(task)
+    if not task.cancelled():
+        task.exception()                # a late one's error has no caller left
+
+
+async def limited(request, answer, late: Callable[[], object]):
+    """What `answer` gives within WAIT_SECONDS; after that `late()`, which must not block, and `answer` is dropped."""
+    task = asyncio.ensure_future(answer)
+    done, _pending = await asyncio.wait({task}, timeout=WAIT_SECONDS)
+    if done:
+        return task.result()
+    request.state.status_late = True
+    _dropped.add(task)
+    task.add_done_callback(_drop)
+    task.cancel()
+    return late()
 
 
 # ---- the projection ----

@@ -101,7 +101,8 @@ class IntakeRoutesMixin:
             ("/intake/api/library/local", self.library_add, ["POST"]),
             ("/intake/api/library/local/{id}/remove", self.library_remove, ["POST"]),
         )
-        return [Route(p, self.api(fn), methods=m) for p, fn, m in table]
+        # the status checks the address itself and signs in only for a full answer: none may be readable (D741)
+        return [Route(p, fn if p == "/intake/api/datastore-status" else self.api(fn), methods=m) for p, fn, m in table]
 
     def _routes(self) -> list[Route]:
         routes = self._asset_routes() + self._api_routes()

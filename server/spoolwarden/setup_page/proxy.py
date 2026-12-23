@@ -329,6 +329,13 @@ def extra_hosts() -> set[str]:
     return {n.lower() for n in names if isinstance(n, str)}
 
 
+def last_known_hosts() -> set[str]:
+    """`setup.hosts` from the last known copy: files only, for a check that must answer while the settings cannot be
+    read."""
+    names = (config.load_last_known().get("setup") or {}).get("hosts") or []
+    return {n.lower() for n in names if isinstance(n, str)}
+
+
 def bad_host_text() -> str:
     return (
         f"{BAD_HOST}. A name of your own DNS that points at this server works too if it is a local one (one word, "
@@ -344,10 +351,11 @@ def _host_of(host_header: str) -> str:
         return ""
 
 
-def host_ok(request, hosts=None) -> bool:
+def host_ok(request, hosts=None, extra: set[str] | None = None) -> bool:
+    """Whether the Host header names this server; `extra` stands for the owner's own names instead of the settings."""
     name = _host_of(request.headers.get("host", ""))
     if not name:
         return False
-    if name in (hosts or allowed_hosts)() or name in extra_hosts():
+    if name in (hosts or allowed_hosts)() or name in (extra_hosts() if extra is None else extra):
         return True
     return local_name(name) and resolves_here(name)

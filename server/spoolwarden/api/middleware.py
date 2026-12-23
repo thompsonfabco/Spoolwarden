@@ -1543,24 +1543,30 @@ async def _status_answer(request: Request, sign_in):
     from .. import readiness
     from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
 
-    async def public(ready=readiness.probe):
-        body = await run_in_threadpool(datastore_status.withheld, ready)
+    def told(body):
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
-    body = await run_in_threadpool(datastore_status.blocked, readiness.probe)
-    if body:
-        return JSONResponse(body, headers={"Cache-Control": "no-store"})
-    try:
-        said, response = await _status_lookups.look(request, sign_in)
-        if said == "silent":
-            return await public(datastore_status.silent)
-        if said == "answer" and response.status_code != 503:
-            return response
-    except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError, datastore_mode.DatastoreRefused):
-        said = "answer"
-    if said == "answer":
-        _status_lookups.failed = time.monotonic()
-    return await public()
+    async def public(ready=readiness.probe):
+        return told(await run_in_threadpool(datastore_status.withheld, ready))
+
+    async def answer():
+        body = await run_in_threadpool(datastore_status.blocked, readiness.probe)
+        if body:
+            return told(body)
+        try:
+            said, response = await _status_lookups.look(request, sign_in)
+            if said == "silent":
+                return await public(datastore_status.silent)
+            if said == "answer" and response.status_code != 503:
+                return response
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError, datastore_mode.DatastoreRefused):
+            said = "answer"
+        if said == "answer":
+            _status_lookups.failed = time.monotonic()
+        return await public()
+
+    return await datastore_status.limited(request, answer(), lambda: told(
+        datastore_status.withheld(functools.partial(datastore_status.silent, wait=False))))
 
 
 def _authed(handler):

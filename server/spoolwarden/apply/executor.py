@@ -1216,12 +1216,22 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
         os.umask(umask)
 
 
+@contextlib.contextmanager
 def _activating(ex: _Exec, actions: list[Action], lock):
-    """A fresh activation's run goes on from this apply's Phase 1 through the end of Phase 2."""
+    """A fresh activation's run goes on from this apply's Phase 1 through the end of Phase 2. A run lock that another
+    command holds ends the apply before its first step, with the transition lock freed."""
     from .. import datastore_mode, datastore_status
+    from ..enterprise.store.conversion_freeze import FreezeRefused
     if lock is None or not any(a.kind == "datastore_activate_fresh" for a in actions):
-        return contextlib.nullcontext()
-    return datastore_status.running(_under(ex.root, str(datastore_mode.record_path())))
+        yield
+        return
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(datastore_status.running(_under(ex.root, str(datastore_mode.record_path()))))
+        except FreezeRefused as e:
+            lock.release()
+            raise ApplyError(e.message) from e
+        yield
 
 
 def datastore_mode_windows() -> bool:

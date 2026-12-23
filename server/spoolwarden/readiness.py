@@ -66,6 +66,17 @@ def probe() -> dict[str, str | bool]:
         return result
 
 
+def checking() -> bool:
+    """A check is running now: `probe` then waits for it and gives its answer."""
+    return _probe_lock.locked()
+
+
+def last() -> dict[str, str | bool] | None:
+    """The answer of the last check of this record, however old; None before one. Never waits."""
+    kept = _cache
+    return kept[2].copy() if kept is not None and kept[0] is dm.read_mode().record else None
+
+
 def _listener_pending() -> bool:
     """The printer listener (7912) has not yet reported the policy generation its installed drop-in names. A stale
     policy is its own reason, never an unavailable inventory. No store is opened."""
