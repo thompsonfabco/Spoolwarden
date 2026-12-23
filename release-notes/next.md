@@ -11,9 +11,10 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release.
 - When one folder, or one slicer, cannot be read, the others are still synced, and the message names the one that failed. A further Bambu Studio folder that cannot be written no longer holds up the others either.
 - Preset files with names the Hub does not accept stay on your PC. The log and `spoolwarden-sync status` name them.
 - More error messages say what happened in plain words.
-- With only Orca Slicer on the PC, presets are synced again. The Hub cannot record these installs yet: it still shows Slicer Sync as failed, and accepted updates stay listed after they are written.
+- With only Orca Slicer on the PC, presets are synced again if Bambu Studio's system presets were uploaded once before and the Hub records the install: Slicer Sync no longer shows as failed, and accepted updates leave the list once they are written. This needs the Hub updated too.
+- The updated Hub also takes the install report of a very large preset library.
 - If PC Sync says a change of the Bambu Studio folder is unfinished, let it run once more before you go back to 0.8.2.
-- With only Orca Slicer: if you go back to 0.8.2, presets you deleted can come back with the next build.
+- With only Orca Slicer: if you go back to 0.8.2, presets you deleted can come back with the next build. Changes you made in Orca Slicer can then be listed as updates: do not accept those, or your change is replaced.
 
 ## Hub
 
