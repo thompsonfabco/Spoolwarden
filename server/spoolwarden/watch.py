@@ -733,11 +733,11 @@ def _outage_mark():
     return config.paths().state / OUTAGE_MARK
 
 
-def _read_mark() -> dict | None:
+def _read_mark(keep: bool = False) -> dict | None:
     """The open outage the mark holds: the id of its start event; when it was first seen, on the wall clock ("at") and as
     seconds of this boot ("boot", "run"); the database's clock at its last answer before ("seen"); and the times of the
     two events once they were worked out ("began", "closing"). None when there is no mark. A link, an empty or a damaged
-    file is removed."""
+    file is removed, unless `keep`: a reader that is not the watcher changes nothing."""
     path = _outage_mark()
     try:
         st = safe_fs.lstat(path)
@@ -751,6 +751,8 @@ def _read_mark() -> dict | None:
                         **{key: held.get(key) or "" for key in ("boot", "seen", "began", "closing")}}
     except Exception:  # noqa: BLE001 - whatever it holds, it is not a mark
         log.warning("%s is not a note of an open outage", path, exc_info=True)
+    if keep:
+        return None
     try:
         safe_fs.unlink(path, missing_ok=True)
     except OSError as e:
@@ -786,6 +788,21 @@ def _began(held: dict, now: datetime) -> datetime:
     at = iso_time.parse_utc(held["at"])     # rebooted since: the wall clock, between the last answer and now
     seen = iso_time.parse_utc(held["seen"]) if held["seen"] else None
     return min(max(at, seen or (at if at.year >= 2000 else now)), now)
+
+
+def outage_began() -> datetime | None:
+    """When the open outage began, from the note the watcher keeps: the time of its start event, or until that is worked
+    out the same reckoning on the Hub's clock. None without a note that can be read."""
+    try:
+        held = _read_mark(keep=True)
+        if held is None:
+            return None
+        if held["began"]:
+            return iso_time.parse_utc(held["began"])
+        return _began(held, datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - a note that says no time: the reader has its own
+        log.warning("the note of the open database outage says no time", exc_info=True)
+        return None
 
 
 class Loop:

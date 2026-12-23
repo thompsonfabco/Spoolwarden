@@ -69,6 +69,15 @@ def _note_unreachable(now: datetime | None = None) -> str:
     return _fmt_utc(since)
 
 
+def _unreachable_since(own: object = None) -> str:
+    """Since when the database has not answered: the start of the outage the watcher noted, so that the page says what
+    the events will; until there is a note, `own`, else the time this process first found it so."""
+    from .... import watch
+    first = _note_unreachable()     # kept also while the note is used
+    began = watch.outage_began()
+    return _fmt_utc(began) if began else str(own or first)
+
+
 def _clear_unreachable() -> None:
     global _UNREACHABLE_SINCE
     with _STATE_LOCK:
@@ -346,7 +355,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
                                             or database_ask.answers()):
                 store_refusal = _unread_refusal(reason)      # busy, or one read failed: not unreachable
             else:
-                unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
+                unreachable_since = _unreachable_since(info.get("unreachable_since"))
     except datastore_mode.DatastoreRefused as exc:
         connected = False
         store_refusal = datastore_mode.refusal_fields(exc)
@@ -372,10 +381,11 @@ def _collect_health_snapshot() -> dict[str, Any]:
         log.debug("enterprise DB health check unreachable: %s", exc)
         connected = False
         reason = str(getattr(exc, "reason", ""))
-        if database_ask.timed_out(reason):      # a lock while the store opens: the server answered
+        # a lock while the store opens: the server answered; a refused login is no outage either
+        if database_ask.timed_out(reason) or database_ask.shut():
             store_refusal = _unread_refusal(reason)
         else:
-            unreachable_since = _note_unreachable()
+            unreachable_since = _unreachable_since()
 
     if unreachable_since is not None:
         try:
