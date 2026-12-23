@@ -53,6 +53,21 @@ def _also(e: Exception) -> str:
     return f"; also, {also}" if also else ""
 
 
+def _unread_words(e: PermissionError) -> str:
+    """The words for a preset file that could not be read."""
+    return (f"could not open {_locked_file(e)}: another program has it open or it is read-only. "
+            f"Close that program; the next run tries again")
+
+
+def _beside(e: Exception) -> str:
+    """The words for Bambu Studio's failure, when Orca Slicer's ends the run (sync.Run._send_orca), or nothing."""
+    unread = getattr(e, "beside", None)
+    if unread is None:
+        return ""
+    words = _unread_words(unread) if isinstance(unread, PermissionError) else f"{type(unread).__name__}: {unread}"
+    return f"; also, {words}"
+
+
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
         print(store.plain_text(msg), end=end, flush=True)
@@ -350,14 +365,14 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             except client.ApiError as e:
                 if e.status == 401:
                     if e.code == "pc_login_required":
-                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'", "refused", role=role)
+                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'{_beside(e)}", "refused", role=role)
                     if e.code == "pc_repair_required":
-                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'", "refused", role=role)
+                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'{_beside(e)}", "refused", role=role)
                     if e.code == "session_expired":
                         store.clear_user_session(dirs)
-                        return _fail(dirs, echo, f"your session has expired; run '{APP} login'",
+                        return _fail(dirs, echo, f"your session has expired; run '{APP} login'{_beside(e)}",
                                      "refused", role=role)
-                    return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'",
+                    return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'{_beside(e)}",
                                  "refused", role=role)
                 if e.is_db_unavailable:
                     return _fail(dirs, echo, e.message or client.ENT_DB_UNAVAILABLE_MSG, "unavailable", role=role)
@@ -369,11 +384,9 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     echo(f"warning: {e}")
                 return 0
             except client.CertChanged as e:
-                return _fail(dirs, echo, str(e), "certificate", role=role)
+                return _fail(dirs, echo, f"{e}{_beside(e)}", "certificate", role=role)
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
-                where = _locked_file(e)
-                return _fail(dirs, echo, f"could not open {where}: another program has it open or it is read-only. "
-                             f"Close that program; the next run tries again{_also(e)}", "crash", cfg, token, role=role)
+                return _fail(dirs, echo, f"{_unread_words(e)}{_also(e)}", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
                 return _fail(dirs, echo, f"{type(e).__name__}: {e}{_also(e)}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:

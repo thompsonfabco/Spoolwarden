@@ -2,8 +2,10 @@ import hashlib
 import io
 import zipfile
 
+import pytest
+
 from sw_sync import zips
-from sw_sync.treehash import left_out, preset_files, tree_hash
+from sw_sync.treehash import left_out, left_out_for, preset_files, tree_hash
 
 FILES = {"a.json": b"{}", "base/b.info": b"x", "c.txt": b"y"}
 # sha256 of the contract formula over {"a.json": b"{}", "base/b.info": b"x"} (c.txt is not .json/.info)
@@ -60,3 +62,35 @@ def test_of_two_names_equal_when_casefolded_the_first_is_sent(tmp_path):
     assert left_out(root) == ["base/Stra\u00dfe.json"]
     assert tree_hash(root) == _formula({"base/Strasse.json": b"2", "base/other.json": b"3"})
     assert zipfile.ZipFile(io.BytesIO(zips.pack(root))).namelist() == ["base/Strasse.json", "base/other.json"]
+
+
+@pytest.mark.parametrize("generated,sent", [
+    ((), "Strasse"),                                     # neither: the first in sorted order
+    (("base/Strasse", "base/Stra\u00dfe"), "Strasse"),    # both: the same
+    (("base/Strasse",), "Strasse"),
+    (("base/Stra\u00dfe",), "Stra\u00dfe"),
+])
+def test_of_two_presets_the_generated_one_is_sent(tmp_path, generated, sent):
+    other = "Stra\u00dfe" if sent == "Strasse" else "Strasse"
+    root = tmp_path / "tree"
+    _write(root, {"base/Strasse.json": b"Strasse", "base/Stra\u00dfe.json": "Stra\u00dfe".encode()})
+    assert [rel for rel, _ in preset_files(root, generated=generated)] == [f"base/{sent}.json"]
+    assert left_out_for(root, generated=generated) == [(f"base/{other}.json", f"base/{sent}.json")]
+    assert tree_hash(root, generated) == _formula({f"base/{sent}.json": sent.encode()})
+    assert zipfile.ZipFile(io.BytesIO(zips.pack(root, generated=generated))).namelist() == [f"base/{sent}.json"]
+
+
+@pytest.mark.parametrize("files,sent,left", [
+    # the preset is chosen once: its info does not come from the other one
+    (["Strasse.json", "Stra\u00dfe.json", "Stra\u00dfe.info"], ["Strasse.json"],
+     [("Stra\u00dfe.info", "Strasse.json"), ("Stra\u00dfe.json", "Strasse.json")]),
+    (["Strasse.json", "Strasse.info", "Stra\u00dfe.info"], ["Strasse.info", "Strasse.json"],
+     [("Stra\u00dfe.info", "Strasse.info")]),
+    # names of json and info that differ, with nothing else like them: one preset, the first of each kind
+    (["Strasse.info", "Stra\u00dfe.json"], ["Strasse.info"], [("Stra\u00dfe.json", "Strasse.info")]),
+])
+def test_json_and_info_are_chosen_together(tmp_path, files, sent, left):
+    root = tmp_path / "tree"
+    _write(root, {name: b"x" for name in files})
+    assert [rel for rel, _ in preset_files(root)] == sent
+    assert left_out_for(root) == left

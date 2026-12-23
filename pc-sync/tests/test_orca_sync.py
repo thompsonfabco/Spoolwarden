@@ -217,7 +217,7 @@ def test_server_without_orca_target_skips_orca_entirely(env, monkeypatch, target
     c = OrcaClient(st)
     packed = []
     real_pack, real_sys = sync.zips.pack, sync.zips.orca_system
-    monkeypatch.setattr(sync.zips, "pack", lambda root, m=None: packed.append(root) or real_pack(root, m))
+    monkeypatch.setattr(sync.zips, "pack", lambda root, *a: packed.append(root) or real_pack(root, *a))
     monkeypatch.setattr(sync.zips, "orca_system", lambda *a, **k: packed.append("orca_system") or real_sys(*a, **k))
     assert _run(c, folders, orca, dirs, orca_running=lambda: True) == "uploaded"
     assert _uploads(c) == ["live"]
@@ -325,7 +325,7 @@ def test_orca_too_large_does_not_stop_the_bambu_sync(env, monkeypatch):
     c = OrcaClient(st)
     real = sync.zips.pack
 
-    def pack(root, max_bytes=None):
+    def pack(root, max_bytes=None, generated=frozenset()):
         if root == orca.user_filament:
             raise sync.zips.TooLarge(f"{root} is too large to upload")
         return real(root, max_bytes)
@@ -377,7 +377,7 @@ def test_orca_pack_failure_skips_the_orca_install_and_backs_off(env, monkeypatch
     c = OrcaClient(st, _zip(live_hash=live, orca_live_hash=olive))
     real, tries = sync.zips.pack, []
 
-    def pack(root, max_bytes=None):
+    def pack(root, max_bytes=None, generated=frozenset()):
         if root == orca.user_filament:
             tries.append(root)
             raise sync.zips.TooLarge(f"{root} is too large to upload")
@@ -530,7 +530,7 @@ def test_installed_build_whose_orca_tree_did_not_go_in_installs_it_once_orca_syn
     c.st["accepted_updates"] = _all(STAMP)          # written over the existing presets
     real = sync.zips.pack
 
-    def pack(root, max_bytes=None):
+    def pack(root, max_bytes=None, generated=frozenset()):
         if root == orca.user_filament:
             raise sync.zips.TooLarge(f"{root} is too large to upload")
         return real(root, max_bytes)
@@ -560,7 +560,7 @@ def test_catch_up_of_a_build_without_an_orca_tree_happens_once(env, monkeypatch)
     c = OrcaClient(st, _zip(live_hash=live, orca_live_hash=olive, orca={}))
     real = sync.zips.pack
 
-    def pack(root, max_bytes=None):
+    def pack(root, max_bytes=None, generated=frozenset()):
         if root == orca.user_filament:
             raise sync.zips.TooLarge(f"{root} is too large to upload")
         return real(root, max_bytes)
@@ -744,3 +744,120 @@ def test_left_out_names_of_a_slicer_that_is_gone_are_cleared(env, gone):
     _run(c, None if gone == "bambu" else folders, None if gone == "orca" else orca, dirs, now=T0 + 60)
     kept = "Bambu Studio" if gone == "orca" else "Orca Slicer"
     assert not [n for n in sync_io.load_state(dirs).get("left_out") or [] if not n.startswith(kept)]
+
+
+def _cli_run(env, monkeypatch, c):
+    """Set `env` up for cmd_run against the fake Hub `c`, with a sync PC's pairing and no secondary folder."""
+    folders, orca, dirs = env
+    store.save_config(dirs, {"host": "127.0.0.1", "port": 9, "fp": "ab" * 32})
+    store.save_token(dirs, "test-token")
+    monkeypatch.setattr(cli, "_settle_pair", lambda d, cfg, tok, echo: (cfg, tok))
+    monkeypatch.setattr(cli.studio, "primary", lambda *a, **k: (folders, None))
+    monkeypatch.setattr(cli, "_secondaries", lambda *a, **k: ([], False))
+    monkeypatch.setattr(cli, "_locate_orca", lambda *a, **k: orca)
+    monkeypatch.setattr(cli, "_sync_client", lambda *a, **k: c)
+    monkeypatch.setattr(cli.studio, "running", lambda: False)
+    monkeypatch.setattr(cli.studio, "orca_running", lambda: False)
+    return lambda: cli.cmd_run(dirs, folders.root.parent, False)
+
+
+def _unsynced(folders, orca):
+    """The Hub's state before any upload of these folders."""
+    st = _state(folders, orca)
+    st.update(live_hash=None, system_hash=None, orca_live_hash=None, orca_system_hash=None)
+    return st
+
+
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root opens a file of any mode")
+@pytest.mark.parametrize("failure,words", [
+    (client.ApiError(401, "unauthorized", "no"), "no longer accepts this PC (unpaired?); run 'spoolwarden-sync pair'"),
+    (client.ApiError(401, "session_expired", "no"), "your session has expired; run 'spoolwarden-sync login'"),
+    (client.ApiError(401, "pc_login_required", "no"), "requires a user sign-in; run 'spoolwarden-sync login'"),
+    (client.ApiError(401, "pc_repair_required", "no"), "cannot verify this PC; run 'spoolwarden-sync pair'"),
+    (client.CertChanged("aa", "bb"), "certificate changed"),
+])
+def test_a_refused_pc_or_changed_certificate_beside_a_locked_bambu_preset(env, monkeypatch, capsys, failure, words):
+    folders, orca, dirs = env
+    c = OrcaClient(_unsynced(folders, orca))
+    c.fail_kind["orca_live"] = failure
+    told, cleared = [], []  # what the Hub is told; the sign-ins that were cleared
+    monkeypatch.setattr(c, "heartbeat", lambda outcome, *a: told.append(outcome))
+    monkeypatch.setattr(store, "clear_user_session", lambda d: cleared.append(d))
+    run = _cli_run(env, monkeypatch, c)
+    preset = folders.user_filament / "base" / "Acme PLA @BBL H2D.json"
+    release = _hold(preset)
+    try:
+        code = run()
+    finally:
+        release()
+    said = sync_io.load_state(dirs)["last_error"]["detail"]
+    assert code == 1 and told == []
+    assert words in said and f"; also, could not open {preset}: another program" in said
+    assert f"error: {said}" in capsys.readouterr().out
+    assert len(cleared) == (1 if getattr(failure, "code", "") == "session_expired" else 0)
+
+
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root opens a file of any mode")
+@pytest.mark.parametrize("kind", ["locked", "too large"])
+def test_a_pack_failure_of_orca_is_named_with_the_locked_bambu_preset(env, monkeypatch, kind):
+    folders, orca, dirs = env
+    run = _cli_run(env, monkeypatch, OrcaClient(_unsynced(folders, orca)))
+    releases = [_hold(folders.user_filament / "base" / "Acme PLA @BBL H2D.json")]
+    if kind == "locked":
+        releases.append(_hold(orca.user_filament / f"{N}.json"))
+    else:
+        real = sync.zips.pack
+
+        def pack(root, max_bytes=None, generated=frozenset()):
+            if root == orca.user_filament:
+                raise sync.zips.TooLarge("over the limit")
+            return real(root, max_bytes, generated)
+
+        monkeypatch.setattr(sync.zips, "pack", pack)
+    try:
+        assert run() == 1
+    finally:
+        for release in releases:
+            release()
+    said = sync_io.load_state(dirs)["last_error"]["detail"]
+    assert said.startswith("could not open ") and "; also, Orca Slicer" in said
+    assert (f"{N}.json" if kind == "locked" else "over the limit") in said
+
+
+def _listing(data, names):
+    """Build zip `data` with BUILD.json listing the presets `names`."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            body = src.read(info)
+            if info.filename == "BUILD.json":
+                body = json.dumps(dict(json.loads(body), presets=[{"name": n} for n in names]))
+            dst.writestr(info.filename, body)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("generated,mine", [("Stra\u00dfe", "Strasse"), ("Strasse", "Stra\u00dfe")])
+def test_the_generated_preset_is_sent_over_the_owners_of_a_like_name(env, capsys, generated, mine):
+    folders, orca, dirs = env
+    st = _state(folders, orca)
+    live, olive = st["live_hash"], st["orca_live_hash"]
+    st["build"] = {"stamp": STAMP, "live_hash": live, "orca_live_hash": olive}
+    data = _zip(live_hash=live, orca_live_hash=olive, base={generated: PRESET}, orca={generated + " O": OPRESET})
+    c = OrcaClient(st, _listing(data, [generated, generated + " O"]))
+    assert _run(c, folders, orca, dirs) == "installed"
+    owners = [folders.user_filament / "base" / f"{mine}.json", orca.user_filament / f"{mine} O.json"]
+    for p in owners:
+        p.write_text(json.dumps(PRESET), encoding="utf-8")
+    _run(c, folders, orca, dirs, now=T0 + 1000)
+    c.st.update(live_hash=None, orca_live_hash=None)  # the Hub asks again: what goes up now?
+    c.uploaded.clear()
+    _run(c, folders, orca, dirs, now=T0 + 2000)
+    for kind, prefix, tail in (("live", "base/", ""), ("orca_live", "", " O")):
+        assert f"{prefix}{generated}{tail}.json" in c.uploaded[kind]
+        assert f"{prefix}{mine}{tail}.json" not in c.uploaded[kind]
+    line = f'live presets: "base/{mine}.json" ("base/{generated}.json" was sent in its place)'
+    assert line in sync_io.load_state(dirs)["left_out"]
+    assert line in _log(dirs)
+    capsys.readouterr()
+    cli.cmd_status(dirs, folders.root.parent)
+    assert f'("base/{generated}.json" was sent in its place)' in capsys.readouterr().out

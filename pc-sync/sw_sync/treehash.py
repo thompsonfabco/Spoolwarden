@@ -1,7 +1,7 @@
 """Tree hash of a preset folder. Must match the server's builds.tree_hash byte for byte.
 
 Contract: every file under root whose suffix casefolds to .json or .info and whose name the Hub
-accepts (hub_refuses; of names equal when casefolded, the first), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
+accepts (hub_refuses; of presets whose names are equal when casefolded, one: see _split), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
 sha256(content).digest()); result h.hexdigest(). A missing root gives sha256(b"").hexdigest().
 """
 import hashlib
@@ -44,35 +44,60 @@ def _all_files(root: Path) -> list[tuple[str, Path]]:
     return sorted(out, key=lambda t: t[0])
 
 
-def _split(root: Path, prefix: str) -> tuple[list[tuple[str, Path]], list[str]]:
-    """(files that are sent, names that are left out). The Hub refuses a whole zip for a name _safe_rel does not
-    take, and for two names equal when casefolded: of those the first in sorted order is sent."""
+def _stem(rel: str) -> str:
+    """The preset a file belongs to: its name without the suffix (its json and its info share it)."""
+    return rel.rsplit(".", 1)[0]
+
+
+def _split(root: Path, prefix: str, generated) -> tuple[list[tuple[str, Path]], list[tuple[str, str | None]]]:
+    """(files that are sent, (name left out, name sent in its place or None)). The Hub refuses a whole zip for a
+    name _safe_rel does not take, and for two names equal when casefolded. Of two presets with such names, the one
+    in `generated` (names without suffix) is sent; if neither or both are, the first in sorted order."""
+    files = _all_files(root)
+    chosen: dict[str, str] = {}  # casefolded preset name inside the zip (the Hub's comparison) -> the one sent
+    for stem in sorted((_stem(rel) for rel, _ in files if not hub_refuses(prefix + rel)),
+                       key=lambda s: (s not in generated, s)):
+        chosen.setdefault((prefix + stem).casefold(), stem)
     sent: list[tuple[str, Path]] = []
-    out: list[str] = []
-    seen: set[str] = set()  # casefolded entry names already sent, the Hub's own comparison
-    for rel, p in _all_files(root):
+    names: dict[str, str] = {}  # casefolded entry name -> the file sent under it
+    lost: list[str] = []
+    for rel, p in files:
         key = (prefix + rel).casefold()
-        if key in seen or hub_refuses(prefix + rel):
-            out.append(rel)
+        if hub_refuses(prefix + rel) or chosen[(prefix + _stem(rel)).casefold()] != _stem(rel) or key in names:
+            lost.append(rel)
         else:
-            seen.add(key)
+            names[key] = rel
             sent.append((rel, p))
+    out: list[tuple[str, str | None]] = []
+    for rel in lost:
+        other = None
+        if not hub_refuses(prefix + rel):
+            stem = (prefix + chosen[(prefix + _stem(rel)).casefold()]).casefold()
+            # the file of the same kind, else whichever that preset has
+            other = next(filter(None, (names.get(stem + s) for s in (rel[len(_stem(rel)):].casefold(), *SUFFIXES))), None)
+        out.append((rel, other))
     return sent, out
 
 
-def preset_files(root: Path, prefix: str = "") -> list[tuple[str, Path]]:
+def preset_files(root: Path, prefix: str = "", generated=frozenset()) -> list[tuple[str, Path]]:
     """The files that are uploaded and hashed: _all_files without the names the Hub does not accept.
-    `prefix`: the folder the names get inside the upload zip, which counts towards the Hub's limit."""
-    return _split(root, prefix)[0]
+    `prefix`: the folder the names get inside the upload zip, which counts towards the Hub's limit.
+    `generated`: the preset names (no suffix) the installed build lists, which win over a name like theirs."""
+    return _split(root, prefix, generated)[0]
 
 
-def left_out(root: Path, prefix: str = "") -> list[str]:
+def left_out(root: Path, prefix: str = "", generated=frozenset()) -> list[str]:
     """The names under root that preset_files leaves out; the files stay on this PC."""
-    return _split(root, prefix)[1]
+    return [rel for rel, _ in _split(root, prefix, generated)[1]]
 
 
-def tree_hash(root: Path) -> str:
+def left_out_for(root: Path, prefix: str = "", generated=frozenset()) -> list[tuple[str, str | None]]:
+    """left_out, each with the file sent in its place (None: the Hub does not take the name at all)."""
+    return _split(root, prefix, generated)[1]
+
+
+def tree_hash(root: Path, generated=frozenset()) -> str:
     h = hashlib.sha256()
-    for rel, path in preset_files(root):
+    for rel, path in preset_files(root, generated=generated):
         h.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     return h.hexdigest()
