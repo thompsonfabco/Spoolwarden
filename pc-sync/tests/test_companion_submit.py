@@ -386,6 +386,7 @@ def test_schema_version_plates_printer_destination_and_watcher_fail_closed(tmp_p
         assert done.status == "submitted"
 
         ctx_reqs = [json.loads(r["body"]) for r in hub.requests if r["path"] == "/api/production/v1/admission-contexts"]
+        ctx_reqs = [c for c in ctx_reqs if c["artifact_id"] != submit_client.PROBE_ARTIFACT_ID]  # the check before
         job_reqs = [json.loads(r["body"]) for r in hub.requests if r["path"] == "/api/production/v1/jobs"]
         assert len(ctx_reqs) == 1
         assert len(job_reqs) == 1
@@ -480,7 +481,7 @@ def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkey
 
 
 _DIRTY = "too\r\nlarge\tfor\x1b[2J this\x00 Hub\x07 \ud800 \u2192 split it\u2028FAKE-ID  submitted  part.gcode"  # a refusal text as a faulty Hub could send it
-_CLEAN = "too large for [2J this Hub \u2192 split it FAKE-ID submitted part.gcode"  # \ud800 and controls are gone
+_CLEAN = "too large for[2J this Hub  \u2192 split it FAKE-ID  submitted  part.gcode"  # \ud800 and controls are gone
 
 
 def _queued(tmp_path: Path, monkeypatch, sender, name: str = "part.gcode"):
@@ -533,7 +534,7 @@ def test_an_older_journal_with_such_a_text_lists_every_job(tmp_path: Path, monke
 
 
 @pytest.mark.parametrize("words, kept", [
-    ("Held \n for review", "submission_reconciliation_required: Held for review"),
+    ("Held \n for review", "submission_reconciliation_required: Held   for review"),
     ("", "submission_reconciliation_required"),
 ])
 def test_a_held_jobs_words_and_number_are_kept(tmp_path: Path, monkeypatch, words: str, kept: str) -> None:

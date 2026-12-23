@@ -9,6 +9,7 @@ import socket
 import ssl
 import sys
 import threading
+import unicodedata
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,11 +28,13 @@ CLEAN = client.hub_text(HOSTILE)  # what may be kept and shown of it
 NOT_HTTP = b"\x1b]0;own\x07\x00 NOT\tHTTP \xe2\x80\xae\xed\xa0\x80 " + b"x" * 65_000 + b"\r\n"  # an answer that is no HTTP
 ENCODINGS = ("cp1252", "cp437", "utf-8")  # the outputs a console or a redirected run can have
 LINE_MAX = 2000  # no line shown or logged comes near this when the Hub's texts are capped
+SESSION = "_".join(("fk", "usr", "u" * 32))  # a sign-in token of the Hub's form
 
 
 def _safe(text: str) -> None:
     for line in text.split("\n"):
-        assert line.isprintable() and len(line) < LINE_MAX, ascii(line[:200])
+        assert not any(ch in client._DIRECTION_MARKS or unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp")
+                       for ch in line) and len(line) < LINE_MAX, ascii(line[:200])
 
 
 def _strings(value: object):
@@ -232,7 +235,7 @@ def test_a_sign_in_keeps_and_shows_cleaned_texts(tmp_path, monkeypatch, encoding
         if p == "/api/info":
             return 200, "application/json", {"name": "Hub", "api": 1,
                                              "enterprise": {"enabled": True, "methods": ["local"]}}
-        return 200, "application/json", {"token": "fk_usr_" + "u" * 32, "user": {"username": HOSTILE},
+        return 200, "application/json", {"token": SESSION, "user": {"username": HOSTILE},
                                          "role": "role" + HOSTILE, "permissions": [HOSTILE]}
 
     cert, key, fp = make_cert(tmp_path / "cert")
@@ -263,7 +266,7 @@ def test_the_settings_window_shows_an_older_pairing_and_session_cleaned(tmp_path
 
     dirs = store.data_dirs(tmp_path / "local")
     _paired(dirs, 8710, "ab" * 32, device="dev" + HOSTILE)
-    store.save_user_session(dirs, {"token": "fk_usr_" + "u" * 32, "username": "name" + HOSTILE.replace("\ud800", ""),
+    store.save_user_session(dirs, {"token": SESSION, "username": "name" + HOSTILE.replace("\ud800", ""),
                                    "role": "role" + HOSTILE.replace("\ud800", ""), "permissions": []})
     button = SimpleNamespace(configure=lambda **_kw: None)
     asked = []
@@ -316,7 +319,7 @@ def test_the_ids_and_context_the_queue_keeps_are_cleaned(tmp_path):
         return {name: name + HOSTILE for name in fields}
 
     sender = SimpleNamespace(upload_file=lambda *_a, **_kw: {"artifact_id": "art" + HOSTILE},
-                             create_admission_context=context)
+                             create_admission_context=context, check_destination=lambda **_kw: None)
     wanted = client.hub_text("art" + HOSTILE)
     queued = submit_queue.enqueue(dirs, sender, artifact)
     submit_store.update_record(dirs, queued.queue_id, lambda r: setattr(r, "artifact_id", None))
@@ -380,11 +383,12 @@ def _queued_names(dirs: submit_store.SubmitDirs) -> list[str]:
     return sorted(r.filename for r in submit_store.list_records(dirs))
 
 
+@pytest.mark.parametrize("status,code", [(422, "artifact_rejected"), (400, "bad_file"), (413, "request_too_large")])
 @pytest.mark.parametrize("encoding", ENCODINGS)
-def test_the_watch_goes_on_after_one_refused_file_and_says_so_once(tmp_path, monkeypatch, encoding):
+def test_the_watch_goes_on_after_one_refused_file_and_says_so_once(tmp_path, monkeypatch, encoding, status, code):
     with MockSubmitHub(tmp_path) as hub:
         dirs, folder, command = _watch_setup(tmp_path, monkeypatch, _client_for(hub))
-        started = _refusing(hub, "b.gcode", 422, {"error": "inspection_too_large", "message": HOSTILE})
+        started = _refusing(hub, "b.gcode", status, {"error": code, "message": HOSTILE})
         _ticks(monkeypatch, count=12, step=100.0,
                at={3: lambda: (folder / "d.gcode").write_bytes(f"; {uuid.uuid4()}\n".encode())})
         out = _output(monkeypatch, encoding)
@@ -392,7 +396,7 @@ def test_the_watch_goes_on_after_one_refused_file_and_says_so_once(tmp_path, mon
             cli.cmd_submit_queue(None, command)
     assert _queued_names(dirs) == ["a.gcode", "c.gcode", "d.gcode"]
     assert started.count("b.gcode") == 1  # what the Hub refuses for its content is not sent again
-    assert _shown(out, encoding).count("b.gcode: not queued: server said 422 inspection_too_large: Hub") == 1
+    assert _shown(out, encoding).count(f"b.gcode: not queued: server said {status} {code}: Hub") == 1
 
 
 def test_the_watch_tries_a_full_quota_again_later_and_says_so_once(tmp_path, monkeypatch):
@@ -447,8 +451,165 @@ def test_the_watch_ends_when_the_certificate_changes(tmp_path, monkeypatch):
     def upload_file(*_args, **_kwargs):
         raise client.CertChanged("a" * 64, "b" * 64)
 
-    _dirs_, _folder, command = _watch_setup(tmp_path, monkeypatch, SimpleNamespace(upload_file=upload_file))
+    sender = SimpleNamespace(upload_file=upload_file, check_destination=lambda **_kw: None,
+                             discard_upload=lambda *_a: None)
+    _dirs_, _folder, command = _watch_setup(tmp_path, monkeypatch, sender)
     _ticks(monkeypatch, count=5)
     out = _output(monkeypatch, "utf-8")
     assert cli.cmd_submit_queue(None, command) == 1
     assert "Watch stopped: the Hub's certificate changed" in _shown(out, "utf-8")
+
+
+# ---------- waits between tries ----------
+
+def _tried_at(tmp_path, monkeypatch, status: int, code: str, *, ticks: int, step: float, takes: float = 0.0):
+    """When b.gcode was tried, and what the watch said, for a Hub that always answers it with this refusal."""
+    said, tried, now = [], [], [0.0]
+    with MockSubmitHub(tmp_path) as hub:
+        sender = _client_for(hub)
+        dirs, folder, _command = _watch_setup(tmp_path, monkeypatch, sender)
+        for name in ("a", "c"):
+            (folder / f"{name}.gcode").unlink()
+        real = hub.dispatch
+
+        def dispatch(method, path, headers, body):
+            if path == "/api/production/v1/uploads":
+                tried.append(now[0])
+                now[0] += takes
+                return status, {"error": code}
+            return real(method, path, headers, body)
+
+        hub.dispatch = dispatch
+        left = [ticks]
+
+        def sleep(_seconds):
+            now[0] += step
+            left[0] -= 1
+            if not left[0]:
+                raise _Watched
+
+        monkeypatch.setattr(submit_queue, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+        with pytest.raises(_Watched):
+            submit_queue.watch_folder(dirs, sender, folder, say=said.append)
+    return tried, said
+
+
+def test_the_waits_double_up_to_an_hour_and_end_after_a_day(tmp_path, monkeypatch):
+    tried, said = _tried_at(tmp_path, monkeypatch, 503, "unavailable", ticks=1600, step=60.0, takes=100.0)
+    gaps = [round(later - earlier - 100.0) for earlier, later in zip(tried, tried[1:])]  # from the end of the try
+    assert gaps[:7] == [60, 120, 240, 480, 960, 1920, 3600] and set(gaps[6:]) == {3600}
+    assert 86400 <= tried[-1] - tried[0] <= 86400 + 3700  # the last try is the first past a day, and none follows
+    assert len(said) == 2 and said[1].startswith("b.gcode: still not queued after a day")
+
+
+def test_a_file_too_large_to_check_in_time_is_tried_again(tmp_path, monkeypatch):
+    tried, _said = _tried_at(tmp_path, monkeypatch, 422, "inspection_too_large", ticks=40, step=10.0)
+    assert len(tried) > 1
+
+
+@pytest.mark.parametrize("status,code", [(429, "inspection_busy"), (429, "slow_down"), (422, "invalid_declaration"),
+                                         (422, "artifact_rejected"), (409, "upload_closed"),
+                                         (503, "inspection_unavailable"), (500, "something_new")])
+def test_a_refusal_without_words_gets_pc_syncs_own(tmp_path, status, code):
+    with MockSubmitHub(tmp_path) as hub:
+        hub.dispatch = lambda *_a: (status, {"error": code})
+        with pytest.raises(client.ApiError) as caught:
+            _client_for(hub).create_upload(size=1, sha256="0" * 64, filename="a.gcode")
+    words = caught.value.message
+    assert words == submit_client.REFUSAL_WORDS.get(code, submit_client.NO_WORDS) and words
+    assert words != submit_client.UPLOAD_QUOTA_MSG
+
+
+# ---------- names, and answers of a wrong shape ----------
+
+@pytest.mark.parametrize("name", ["\U0001f468\u200d\U0001f469\u200d\U0001f467 shop", "A\u00a0B", "two  spaces",
+                                  "Werk\u00adstatt"])
+def test_an_honest_name_is_kept(name):
+    assert client.hub_text(name) == client.shown_name(name) == name
+
+
+@pytest.mark.parametrize("name", ["", "\u200b", " \u00a0 ", "\x07\u202e"])
+def test_a_name_with_nothing_to_see_is_said_to_be_none(name):
+    assert client.shown_name(name) == client.NO_NAME
+
+
+def _answers(tmp_path, paths_, monkeypatch, replace: dict):  # noqa: F811
+    """`pair` against a Hub that answers some paths with something else."""
+    def respond(m, p, b):
+        return (200, "application/json", json.dumps(replace[p]).encode()) if p in replace else _respond(m, p, b)
+
+    cert, key, fp = make_cert(tmp_path / "cert")
+    out = _output(monkeypatch, "utf-8")
+    with TlsServer(cert, key, respond=respond) as server:
+        server.fp = fp
+        code = _main(paths_, "pair", stdin=_link(server) + "\n")
+    return code, _shown(out, "utf-8")
+
+
+@pytest.mark.parametrize("path,answer", [("/api/info", [1]), ("/api/info", "text"), ("/api/sync/state", [1]),
+                                         ("/api/sync/state", 5)])
+def test_pairing_with_an_answer_of_a_wrong_shape_ends_in_a_line(tmp_path, paths, monkeypatch, path, answer):  # noqa: F811
+    code, text = _answers(tmp_path, paths, monkeypatch, {path: answer})
+    assert code == 1 and "the Hub's answer is not an object" in text and "Traceback" not in text
+
+
+@pytest.mark.parametrize("enterprise", ["yes", 5, ["a"]])
+def test_an_enterprise_entry_that_is_no_object_is_ignored(tmp_path, paths, monkeypatch, enterprise):  # noqa: F811
+    code, _text = _answers(tmp_path, paths, monkeypatch,
+                           {"/api/info": {"name": "Hub", "api": 1, "enterprise": enterprise}})
+    assert code == 0
+
+
+def test_sign_in_methods_that_are_no_list_are_none(tmp_path):
+    cert, key, fp = make_cert(tmp_path / "cert")
+    answer = {"name": "Hub", "api": 1, "enterprise": {"enabled": True, "methods": 5}}
+    with TlsServer(cert, key, respond=lambda m, p, b: (200, "application/json", answer)) as s:
+        assert client.Client({"host": s.host, "port": s.port, "fp": fp}, None, timeout=20).enterprise_info()["methods"] == []
+
+
+@pytest.mark.parametrize("token", ["a\r\nb", "a b", "x" * 600, "abc\n"])
+def test_a_sign_in_token_no_request_can_carry_is_refused(tmp_path, token):
+    with pytest.raises(client.ApiError) as caught:
+        client._complete_session({"token": token})
+    assert "cannot be used" in caught.value.message
+    dirs = store.data_dirs(tmp_path / "local")
+    dirs.ensure()
+    store.save_user_session(dirs, {"token": token})  # as an older version kept it
+    assert store.load_user_session(dirs) is None
+
+
+@pytest.mark.parametrize("offset", ["x", [1], {"a": 1}, -5, 10**9, None, True])
+def test_an_upload_position_of_a_wrong_shape_does_not_end_the_watch(tmp_path, monkeypatch, offset):
+    with MockSubmitHub(tmp_path) as hub:
+        sender = _client_for(hub)
+        dirs, folder, _command = _watch_setup(tmp_path, monkeypatch, sender)
+        real, said = hub.dispatch, []
+
+        def dispatch(method, path, headers, body):
+            answer = real(method, path, headers, body)
+            if path == "/api/production/v1/uploads" and json.loads(body)["filename"] == "b.gcode":
+                return 201, {"upload_id": "abc", "offset": offset}
+            return answer
+
+        hub.dispatch = dispatch
+        _ticks(monkeypatch, count=4)
+        with pytest.raises(_Watched):
+            submit_queue.watch_folder(dirs, sender, folder, say=said.append)
+    assert _queued_names(dirs) == ["a.gcode", "c.gcode"]
+    assert len(said) == 1 and "upload position that cannot be used" in said[0]
+
+
+def test_retry_with_an_issue_date_that_is_none_ends_in_a_status(tmp_path):
+    artifact = tmp_path / "part.gcode"
+    artifact.write_bytes(b"G28\n")
+    dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
+    queued = submit_queue.enqueue(dirs, None, artifact, context={
+        "admission_context_id": "c", "admission_epoch": "e", "idempotency_key": "k", "context_issued_at": "soon"})
+    done = submit_queue.process_item(dirs, None, queued.queue_id)
+    assert (done.status, done.last_error) == ("reconciliation_required", "context_date_unreadable")
+
+
+def test_no_word_of_another_pairing_when_this_one_owns_the_sync(tmp_path, paths, monkeypatch):  # noqa: F811
+    state = {**_respond("GET", "/api/sync/state", b"")[2], "you": "dev" + HOSTILE, "owner": "dev" + HOSTILE}
+    code, text = _answers(tmp_path, paths, monkeypatch, {"/api/sync/state": state})
+    assert code == 0 and "Another pairing owns" not in text
