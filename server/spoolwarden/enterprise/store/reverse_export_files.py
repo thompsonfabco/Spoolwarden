@@ -87,6 +87,8 @@ class Out:
         self.unchained: list[int] = []      # events since the move that the event files hold, without a chain hash
         self.only_native = 0                # events since the move that only native/ holds
         self.rebuilt: set = set()           # (printer, print id) of the plans told by the ledger: the database holds none
+        self.caught_up: set = set()         # (printer, print id) of the held plans written as the ledger has them
+        self.unnamed = 0                    # environment files whose scope a later conversion could not name
 
     def _own(self, path: Path) -> None:
         owner = self.owners.get(path.relative_to(self.top).parts[0])

@@ -138,6 +138,23 @@ def _credit_identity(row: dict) -> dict:
     return {k: record.get(k) for k in ("inventory_authority", "spool_registered", "spool_id", "grams")}
 
 
+def _caught_up(body: str, printer: str, ledger: dict) -> str:
+    """A kept settlement plan with the deductions the ledger already holds as confirmed (a resend delivered them, the
+    Hub has not taken the plan up since), as `settlement.recover` would mark them. Else `body` as it is."""
+    from ...bridge import settlement
+
+    try:
+        plan = json.loads(body)
+        late = [row for row in plan["rows"]
+                if row["state"] not in settlement.FINAL and (printer, row["id"]) in ledger]
+    except (ValueError, KeyError, TypeError):
+        return body         # not a plan this release reads: kept as it is
+    for row in late:
+        row.update(state=settlement.CONFIRMED, logged=True,
+                   published=ledger[(printer, row["id"])]["event_published"])
+    return js(plan).decode("utf-8") if late else body
+
+
 def _w_usage(data: Data, out: Out) -> None:
     months: dict = {}       # (printer, month) -> the month file's content
     klipper: dict = {}      # printer -> its usage.xml root
@@ -186,8 +203,13 @@ def _w_usage(data: Data, out: Out) -> None:
             kept[(row["printer"], row["name"])] = row["body"]
         elif row["kind"] == "last_print":
             out.file(f"state/printers/{row['printer']}/usage/{last_print.FILE}", row["body"].encode("utf-8"))
+    ledger = {(r["printer_id"], r["id"]): r for r in data.rows("inventory.usage_entry", "printer_id, id")
+              if r["source_kind"] == "bambu" and r["state"] == settlement.CONFIRMED}
     for (printer, print_id), body in kept.items():
-        out.file(f"state/printers/{printer}/usage/settle-{print_id}.json", body.encode("utf-8"))
+        caught = _caught_up(body, printer, ledger)
+        if caught != body:
+            out.caught_up.add((printer, print_id))  # says what the ledger says: counted, its text not compared
+        out.file(f"state/printers/{printer}/usage/settle-{print_id}.json", caught.encode("utf-8"))
     for (printer, print_id), plan in plans.items():
         if (printer, print_id) not in kept:     # a finished print: the plan the ledger rows still tell
             if all(r["state"] in settlement.FINAL for r in plan["rows"]):

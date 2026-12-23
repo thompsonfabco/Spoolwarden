@@ -25,13 +25,15 @@ from typing import Any
 from ... import config, hostlayout
 from ... import datastore_mode as dm
 from ...import_adapters import core
+from ...import_adapters import state as adapter_state
 from . import conversion_import as ci
 from . import conversion_validate as cv
 from . import import_registry
-from .reverse_export_native import NATIVE, native, table_digests
+from .reverse_export_columns import ALLOWED, WITHHELD
+from .reverse_export_native import NATIVE, columns as columns_of_data, native, table_digests
 from .reverse_export_writers import (
     HUB_DOCUMENTS, NOT_CARRIED, ORDER_FIRST, ROOTS, SECRET_STORES, WRITERS, Data, ExportRefused, Out, _nothing,
-    iso, js, source_of, xml,
+    _scoped_name, iso, js, source_of, xml,
 )
 
 REPORT = "export-report.json"                   # written last: a folder without it is unfinished
@@ -69,10 +71,17 @@ AFTER_A_REFUSAL = ("Nothing on this Hub was changed and it stays on PostgreSQL. 
                    "record is what to report or repair before trying again")     # ends every refusal that names a record
 
 
+# what the command and report say a HOME Hub does not get
 ONLY_IN_NATIVE = ("Only in native/, which a HOME Hub does not read: saves made after the move, users and roles, the "
                   "sign-in policy, production records and inventory receipts.")
+# what the command and report say leaves in no file at all
 IN_NO_FILE = ("In no file: password hashes, second-factor seeds, session keys, the hashes of codes and tokens, the sealed "
               "Enterprise settings (set them again in a later move), pairing codes and unfinished uploads.")
+
+
+def columns_of(connection: Any) -> dict[str, tuple[str, ...]]:
+    """Every table of the database and its columns: what `ALLOWED` and `WITHHELD` classify."""
+    return columns_of_data(Data(connection))
 
 
 def _step(name: str) -> None:
@@ -108,10 +117,15 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
     shortened = set(out.shortened) if out else set()    # named in the report, so their refusal is expected
     unchained = set(out.unchained) if out else set()    # written without what only the database keeps of them
     rebuilt = out.rebuilt if out else set()             # plans of finished prints: the database keeps none
+    caught_up = out.caught_up if out else set()         # held plans written as the ledger has them
     seen: set[int] = set()                              # the unchained events the adapter gave back
     targets = tuple(r["target"] for r in data.rows("audit.siem_target", "target"))     # one is enough to have a cursor
     source = source_of(folder, targets)
     requests = [r["row_id"] for r in data.rows("devices.station_request", "row_id")]
+
+    unnamed = _unnamed(data, source, faults)     # environment files the import cannot name: compared here
+    if out is not None:
+        out.unnamed = len(unnamed)
 
     def look(name: str, counts: dict, row: core.Row) -> None:
         if row.table == "audit.event" and row.key[0] in unchained:
@@ -123,6 +137,8 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
         if row.table == "ops.hub_usage_state" and row.key[0] == "plan" and row.key[1:] in rebuilt:
             return
         counts[row.table] += 1
+        if row.table == "ops.hub_usage_state" and row.key[0] == "plan" and row.key[1:] in caught_up:
+            return
         if row.table == ci.IDENTITY_TABLE:
             return
         if core.SECRET_COLUMN in row.values:
@@ -146,10 +162,12 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
         else:
             result = core.run(adapter, source, functools.partial(look, name, counts))
         for refused in result.refused:
-            if refused.code not in NOT_CARRIED and not _expected(refused) and not _is_shortened(refused, shortened):
+            if refused.code not in NOT_CARRIED and not _expected(refused) and not _is_shortened(refused, shortened) \
+                    and not ((refused.code, refused.place) in unnamed):
                 faults.append(f"{name}: {refused.place}: {refused.reason}")
         for table, n in counts.items():
             left = len(shortened) if table == "audit.event" else 0
+            left += sum(n_rows for t, n_rows in unnamed.values() if t == table)
             if adapter.codes != ("O40",) and table not in NO_COUNT \
                     and (there := _count(data, table, adapter) - left) != n:
                 faults.append(f"{name}: {table} holds {there} rows, the export {n}")
@@ -165,6 +183,27 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
     if faults:
         raise ExportRefused("the export does not match the database: " + "; ".join(sorted(set(faults))[:20])
                             + ". " + AFTER_A_REFUSAL)
+    return found
+
+
+def _unnamed(data: Data, source: core.Source, faults: list) -> dict[tuple[str, str], tuple[str, int]]:
+    """The drying and policy files of a scope the import cannot name from the files (a signed-in user with no sensor of
+    their own, or an earlier inventory): the Hub reads them, the import does not. {(store, file name): (table, rows)}, each
+    file's content looked up in the database here."""
+    owners, found = adapter_state._owners(source), {}
+    for folder, table in (("drying", "monitoring.drying_session"), ("policies", "monitoring.environment_policy")):
+        files: dict = {}
+        for row in data.rows(table, "scope, authority"):
+            name = Path(_scoped_name(folder, row["scope"], row["authority"])).name
+            if name.removesuffix(".json") not in owners:
+                files.setdefault(name, []).append(row)
+        for name, rows in files.items():
+            written = json.loads((source.state / "environment" / folder / name).read_bytes())
+            same = (set(written) == {r["id"] for r in rows} if folder == "drying"
+                    else written == rows[0]["document"])
+            if not same:
+                faults.append(f"{table}: {name} is not what the database holds")
+            found[("O12" if folder == "drying" else "O13", name)] = (table, len(rows))
     return found
 
 
@@ -450,7 +489,8 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
     _step("check")
     stores = compare(data, out.top, adapters, out, settings)
     _step("native")
-    events = {"old_chain_unproven": out.shortened, "unchained": len(out.unchained), "only_in_native": out.only_native}
+    events = {"old_chain_unproven": out.shortened, "unchained": len(out.unchained), "only_in_native": out.only_native,
+              "unnamed_scope_files": out.unnamed}
     return {"stores": stores, "tables": native(data, out), "events": events,
             "notes": [*_notes(events), ONLY_IN_NATIVE, IN_NO_FILE],
             "table_digests": table_digests(data)}
@@ -469,6 +509,9 @@ def _notes(events: dict) -> list[str]:
     if events["only_in_native"]:
         notes.append(f"{events['only_in_native']} events since the move (security records among them) are only in "
                      "native/audit.event.json: the local event files cannot show them.")
+    if events["unnamed_scope_files"]:
+        notes.append(f"{events['unnamed_scope_files']} drying or environment policy files belong to a signed-in user "
+                     "or an earlier inventory. The local Hub reads them; a later move to PostgreSQL refuses them.")
     return notes
 
 

@@ -1965,7 +1965,8 @@ PG_MODULE_REASONS: dict[str, str] = {
                                                "by path only the root-only archive and its journal"),
     "enterprise/store/reverse_export.py": "writes a new or empty folder that no other user can change (target), "
                                           "each file created exclusively; reads the settings folder and the export",
-    "enterprise/store/reverse_export_writers.py": "the files of that new export folder, each created exclusively",
+    "enterprise/store/reverse_export_files.py": "the files of that new export folder, each created exclusively",
+    "enterprise/store/reverse_export_hub.py": "reads the print files back and writes into that new export folder",
     "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",
     "inventory/import_look.py": "the root-only snapshot, its private copy and the report beside it",
 }
