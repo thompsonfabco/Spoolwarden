@@ -20,7 +20,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, datastore_mode
+from .... import config, database_ask, datastore_mode
 from .. import audit_spool, break_glass
 from ..types import DrillResult
 
@@ -334,7 +334,13 @@ def _collect_health_snapshot() -> dict[str, Any]:
                 elif compatible_from is not None and compatible_from > req_ver:
                     schema_new = (schema_version, compatible_from)
         elif role_failed is None and not info.get("restore_incomplete"):     # a refusal is not an outage
-            unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
+            reason = str(info.get("reason") or "")
+            if not database_ask.away() and (reason == "pool_exhausted" or database_ask.answers()):
+                why, fix = database_ask.say_unread(reason)      # busy, or one read failed: not unreachable
+                store_refusal = {"reason": reason or database_ask.unread(), "message": why[:1].upper() + why[1:],
+                                 "action": fix}
+            else:
+                unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
     except datastore_mode.DatastoreRefused as exc:
         connected = False
         store_refusal = datastore_mode.refusal_fields(exc)

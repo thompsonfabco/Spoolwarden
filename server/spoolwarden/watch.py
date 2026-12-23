@@ -25,7 +25,7 @@ import math
 import stat
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid5
 
 from . import alerts, config, database_ask, datastore_mode, event_sink, iso_time, safe_fs
@@ -768,6 +768,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _impossible(at: str) -> bool:
+    """A time the database refuses for an event: before 2000, or more than a day ahead."""
+    when = iso_time.parse_utc(at)
+    return when.year < 2000 or when > datetime.now(timezone.utc) + timedelta(days=1)
+
+
 class Loop:
     """Every 5 minutes: the disk, low spools, the Weigh Station, the Checks rows, the printers' raised conditions
     against the present state, and once a day the deletion of old month files. A step that fails is logged and the
@@ -889,6 +895,11 @@ class Loop:
     def _keep_start(self) -> bool:
         """Whether the start of the open outage is kept, after trying once more when it is not."""
         if not self._outage["kept"]:
+            now = _now()
+            if _impossible(self._outage["at"]) and not _impossible(now):    # the database would refuse it for ever
+                log.warning("the database outage began at %s, which cannot be true (the clock was wrong): it is "
+                            "stored as %s", self._outage["at"], now)
+                self._outage["at"] = now
             self._mark()        # its id is on disk before the event, so a restart asks for the same one
             self._outage["kept"] = self._keep_db_state({"state": "unreachable"}, "bad", UUID(self._outage["id"]),
                                                        self._outage["at"])

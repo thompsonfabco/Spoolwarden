@@ -84,11 +84,12 @@ def _fours(text: str) -> str:
 
 def checks_settings() -> tuple[dict, bool]:
     """The settings the Checks are read with, and whether the database did not answer (a missing database.xml
-    included): then these are the settings a service starts on, so that the rows still come."""
+    included): then these are the settings a service starts on over the defaults, so that the rows still come."""
     try:
         return config.load(), False
-    except moved_store.Unreachable:
-        return config.load_short(), True
+    except moved_store.Unreachable:     # no default name: an unknown one stays unknown
+        defaults = {k: v for k, v in config.DEFAULTS.items() if k != "server_name"}
+        return config._merge(defaults, config.load_short()), True
 
 
 def _unread_row(what: str, key: str, group: str) -> Row:
@@ -664,10 +665,11 @@ def device_warning(*, paired: bool = False, readers: bool = False) -> Row | None
 
 
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
-         station_pairing: str | None = None, device_names: bool = False) -> Iterator[Row]:
+         station_pairing: str | None = None, device_names: bool = False, waiting: bool = True) -> Iterator[Row]:
     """`spoolwarden status`, row by row, each filed under its group (the Overview's headings).
     `live_key` False: the Anthropic key is only looked at, not tried.
-    `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing."""
+    `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing.
+    `waiting` False: the caller adds `waiting_rows` after the rows of its own."""
     from . import cli
     cfg = cfg if cfg is not None else checks_settings()[0]
     p = config.paths()
@@ -771,6 +773,12 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from _marked(profile_rows())
     elif "library" in on:
         yield from _marked(_library_safe())
+    if waiting:
+        yield from waiting_rows()
+
+
+def waiting_rows() -> Iterator[Row]:
+    """The one row that says alerts wait; asked for after every row whose reading could make them wait."""
     if reason := database_ask.unread():     # said once, so whoever looks sees that alerts are waiting
         why = database_ask.say_unread(database_ask.whole() or reason)[0]
         held = "All alerts from the Checks wait" if database_ask.whole() else "Alerts for what was not read wait"
@@ -857,11 +865,15 @@ NOT_SENT_ACTION = "inventory_not_sent_seen"     # the Overview's button for it: 
 def _why_unknown(exc: Exception) -> tuple[str, str, type[Row]]:
     """(reason, fix, the kind of row) of a count the database did not give: the true reason with its own advice. Only a
     database that does not answer is said not to answer."""
+    from .inventory_client import InventoryError
     reason = str(getattr(exc, "reason", "") or "")
+    if isinstance(exc, InventoryError) and not database_ask.away():
+        return ("the inventory service could not be asked",
+                "check the inventory service, then look again: sudo spoolwarden status", Row)
     if not reason:      # not a refusal of the store: whatever it is, the database is not said to be away
         return (type(exc).__name__, "check the database: sudo spoolwarden enterprise db status", Row)
     why, fix = database_ask.say_unread(reason)
-    if reason in ("connect_failed", "no_answer"):
+    if reason in ("connect_failed", "no_answer") and not database_ask.answers():
         fix = catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers")
     return why, fix, UnreadRow
 
@@ -1350,10 +1362,11 @@ def collect(cfg: dict | None = None, client_factory=None, station_pairing: str |
 def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> list[Row]:
     cfg = cfg if cfg is not None else checks_settings()[0]
     on = modules.enabled(cfg)
-    out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing))
+    out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing, waiting=False))
     if "web" in on:
         out += hub_web_rows(cfg)
     from .core.maintenance import health_rows
 
     out += health_rows(cfg)
+    out += waiting_rows()
     return out

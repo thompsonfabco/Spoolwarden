@@ -880,7 +880,9 @@ class Store:
 def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     """What `Store.health()` adds when the database answered and refused, so its readers tell that apart from an
     outage: a restore that has not finished, a start-up role check that failed, or a schema this release cannot use.
-    Nothing for any other error (the database did not answer)."""
+    Nothing for any other error (the database did not answer). A full pool says that it is busy."""
+    if isinstance(exc, StoreBusy):
+        return {"reason": exc.reason}
     if isinstance(exc, RestorePendingError):
         return {"reason": exc.reason, "restore_incomplete": True, "restore_step": exc.step or "unknown"}
     if isinstance(exc, RoleCheckError):

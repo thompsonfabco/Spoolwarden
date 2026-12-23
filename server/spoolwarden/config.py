@@ -255,7 +255,7 @@ SPLIT_MARKER = ".settings-in-database"                                # in etc: 
 # The last known copy of the database settings a service needs to start: in etc (written by a save) and in each
 # service's own state folder (written by its start). Never a secret, never saved from.
 START_COPY = "settings-last-known.json"   # its file name in those folders
-START_KEYS = ("server_name",)             # top-level database keys a start needs
+START_KEYS = ("server_name", "reads_per_day")    # top-level database keys a start or the Checks need
 START_WEB_KEYS = ("public_url", "lan")    # and the names in `web`
 
 
