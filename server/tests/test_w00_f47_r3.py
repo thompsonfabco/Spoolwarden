@@ -12,12 +12,13 @@ from contextlib import closing
 
 import pytest
 
-from spoolwarden import inventory_meta
+from spoolwarden import hostlayout, inventory_meta
 from spoolwarden.enterprise.store import conversion_freeze, damaged_discard as dd
 from spoolwarden.import_adapters import core
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="folder descriptors and record locks are POSIX")   # every test here
 
+AS_ROOT = os.name != "nt" and os.geteuid() == 0     # root's listing runs in a process of its own
 SECRET = "outside-secret"       # a key only the database outside the source folders holds
 HOLD = ("import fcntl, sys, time\n"
         "f = open(sys.argv[1], 'r+b')\n"
@@ -35,6 +36,8 @@ def source(tmp_path, monkeypatch) -> core.Source:
     (tmp_path / "outside").mkdir()
     monkeypatch.setattr(dd, "KEEP", tmp_path / "kept")
     monkeypatch.setattr(conversion_freeze, "_is_active", lambda unit: False)
+    if os.name != "nt" and os.geteuid() == 0:       # who reads below a folder of root's: the Hub's account
+        monkeypatch.setattr(hostlayout, "HUB_USER", "nobody")
     return core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory",
                        tmp_path / "backups")
 
@@ -87,6 +90,12 @@ PLANTS = pytest.mark.parametrize("plant", [_link, _second_name], ids=["link", "s
 STORES = pytest.mark.parametrize("code", ["M19", "I02"])   # the two SQLite stores
 
 
+def _list_here(source, code: str) -> None:
+    """The list of one store in this process, where a test's hooks are: as root, what the process root starts runs."""
+    path = dd._file(source, code)
+    dd._plans_here(source, code, path, dd._copy_image if AS_ROOT else None)
+
+
 def _refused(call, path) -> None:
     with pytest.raises(dd.Refused) as refused:
         call()
@@ -109,15 +118,15 @@ def test_the_list_reads_no_outside_database(source, tmp_path, code, plant):
 @PLANTS
 def test_a_store_swapped_between_its_check_and_its_read_is_not_followed(source, tmp_path, monkeypatch, code, plant):
     path, outside = _stores(source, tmp_path, code)
-    real = dd._image
+    name = "_copy_image" if AS_ROOT else "_image"       # root's listing reads in its process, the Hub's here
+    real = getattr(dd, name)
 
     def swapped(*args):
         plant(path, outside)
         return real(*args)
 
-    monkeypatch.setattr(dd, "_image", swapped)
-    monkeypatch.setattr(dd, "_apart", lambda path: False)     # the hook is in this process, not the one root starts
-    _refused(lambda: dd.survey(source), path)
+    monkeypatch.setattr(dd, name, swapped)
+    _refused(lambda: _list_here(source, code), path)
 
 
 @STORES
@@ -212,8 +221,7 @@ def test_the_copy_the_reader_reads_lies_with_the_backups(source, tmp_path, monke
         return read(given, code, **kwargs)
 
     monkeypatch.setattr(dd, "_read", seen)
-    monkeypatch.setattr(dd, "_apart", lambda path: False)     # the hook is in this process, not the one root starts
-    dd.survey(source)
+    _list_here(source, "M19")
     copies = [f for f in folders if f.name.startswith(core.SCRATCH)]
     assert copies and all(f.parent == source.backups for f in copies)
     assert not list(source.backups.iterdir())

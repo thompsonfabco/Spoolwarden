@@ -38,6 +38,8 @@ def source(tmp_path, monkeypatch) -> core.Source:
     (tmp_path / "inventory").mkdir()
     monkeypatch.setattr(dd, "KEEP", tmp_path / "kept")
     monkeypatch.setattr(conversion_freeze, "_is_active", lambda unit: False)
+    if os.name != "nt" and os.geteuid() == 0:       # who reads below a folder of root's: the Hub's account
+        monkeypatch.setattr(hostlayout, "HUB_USER", "nobody")
     return core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "inventory",
                        tmp_path / "backups")
 
@@ -358,7 +360,7 @@ def test_a_copy_from_a_process_that_holds_no_lock_is_not_taken(source, monkeypat
     path = _store(source, "M19")
     plan, = dd.survey(source)
     before = path.read_bytes()
-    monkeypatch.setattr(dd, "CHILD", "import sys; sys.stdin.readline(); print('{\"size\": 0}', flush=True)")
+    monkeypatch.setattr(dd, "CHILD", "import sys; sys.stdin.readline(); print('{\"copy\": true, \"size\": 0}', flush=True)")
     _apart(monkeypatch)
     with pytest.raises(dd.Refused, match="replaced while it was read"):
         dd.discard(plan, source)

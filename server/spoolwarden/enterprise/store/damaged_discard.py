@@ -14,13 +14,15 @@ the bytes through the checked folder (F47), holding SQLite's shared lock, and SQ
 any plain descriptor of the file drops every lock the process holds on it, so a process that lists its own store (the
 Hub's Checks) lets SQLite alone open it. The removal holds the file it checked and the write lock from its read to the
 commit, goes on only when SQLite reads that file's bytes, and reports success only when the name still is that file and
-it holds what was committed."""
+it holds what was committed. What that process answers is not root's own: an answer of another form is refused, and its
+texts are escaped before they are shown."""
 from __future__ import annotations
 
 import errno
 import json
 import os
 import re
+import shlex
 import sqlite3
 import stat
 import subprocess
@@ -53,6 +55,7 @@ CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); "
 MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
 MAP_WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)  # hold no shared lock
 LINK_NOTE = "a link stands here, not a printer folder"     # the words for a link among the printer folders
+NOT_WRITABLE = "not removed until this has been run:"      # the words before the command that corrects a store's owner
 TABLES = {          # SQLite stores: code -> (table, its rows in the reader's order, the place's words, key columns)
     "M19": (("preferences", "SELECT rowid, scope, authority FROM preferences ORDER BY scope, authority", "row",
              ("scope", "authority")),),
@@ -101,6 +104,9 @@ class Plan:
             return f"remove the link itself (never what it points to) in {self.path}"
         if self.unfinished:
             return f"this file is not changed: {SETTLES.format(path=self.path)}"
+        if any(NOT_WRITABLE in b for b in self.blocked):
+            return ("this file is not changed: run the command shown above, then `sudo spoolwarden datastore "
+                    "discard-damaged` again")
         remap = "map that printer's slots again in the Hub, or " if self.code == SLOT_MAP else ""
         return (f"this file is not changed: {remap}restore {self.path} from a backup "
                 "(`sudo spoolwarden restore` brings back the whole Hub)")
@@ -113,6 +119,16 @@ def _shown(value) -> str:
         value = value.decode("utf-8", "replace")
     text = repr(value)
     return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _clean(text: str) -> str:
+    """A text of the reading process as the owner reads it: every character that does not print is escaped."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def _cleaned(shown) -> list:
+    """`Plan.shown`, escaped: what root was shown and what the removal's process reads are compared so."""
+    return [[_clean(text) for text in part] for part in shown]
 
 
 def _file(source: core.Source, code: str) -> Path:
@@ -405,15 +421,34 @@ def _plain(source: core.Source, path: Path) -> bool:
 
 
 def _apart(path: Path) -> bool:
-    """Whether a process of its own has to read the SQLite store `path`: always as root (D594), and for a file of
-    another user. A process that is not root reads its own file itself."""
+    """Whether a process of its own has to read the SQLite store `path`: always as root (D594), whether or not the file
+    is there at this moment, and for a file of another user. A process that is not root reads its own file itself."""
     if not safe_fs.supported():
         return False
+    if safe_fs.really_root():
+        return True
     try:
         info = os.lstat(path)
     except OSError:
         return False            # nothing to open: the reader says what is wrong
-    return safe_fs.really_root() or info.st_uid != os.geteuid()
+    return info.st_uid != os.geteuid()
+
+
+def _unwritable(path: Path) -> str:
+    """The commands that let this process, which has the folder owner's rights, remove from the SQLite store `path`: ""
+    when it may write both the folder, where SQLite makes its journal, and the file."""
+    if not safe_fs.supported():
+        return ""
+    uid, gid, commands = os.geteuid(), os.getegid(), []
+    for target in (path.parent, path):
+        if not os.access(target, os.W_OK):
+            try:
+                owner = os.stat(target).st_uid
+            except OSError:
+                return ""       # gone: the next step of the caller says so
+            change = f"chown {uid}:{gid}" if owner != uid else "chmod u+w"
+            commands.append(f"sudo {change} -- {shlex.quote(str(target))}")
+    return " && ".join(commands)
 
 
 def _plans(source: core.Source, code: str) -> list[Plan]:
@@ -423,14 +458,16 @@ def _plans(source: core.Source, code: str) -> list[Plan]:
     try:
         if not _apart(path):
             return _plans_here(source, code, path)
+        if not os.path.lexists(path.parent):
+            return []           # no folder: no store, and nobody to read it as
         with _process(_as_owner(source, path), path) as (proc, stopped):
             with suppress(BrokenPipeError):
                 _send(proc.stdin, {"plans": code, "source": _folders(source)})
-            found = _answer(proc, None, path, stopped)[0]["plans"]
+            found = _answer(proc, None, path, stopped, "plans")[0]["plans"]
     except OSError as e:
         raise Refused(f"{path} could not be read ({e.strerror or e}); nothing was removed") from None
-    return [Plan(code, path, [Record(r["line"], tuple(r["key"])) for r in p["records"]], p["blocked"], p["unfinished"])
-            for p in found]
+    return [Plan(code, path, [Record(_clean(r["line"]), tuple(r["key"])) for r in p["records"]],
+                 [_clean(text) for text in p["blocked"]], p["unfinished"]) for p in found]
 
 
 def _plans_here(source: core.Source, code: str, path: Path, image_of=None) -> list[Plan]:
@@ -444,7 +481,12 @@ def _plans_here(source: core.Source, code: str, path: Path, image_of=None) -> li
         if not found:
             return []
         with closing(_memory(image)) as db:
-            return [_sqlite_plan(code, path, found, db)]
+            plan = _sqlite_plan(code, path, found, db)
+        command = _unwritable(path) if plan.records else ""
+        if command:
+            plan.blocked += [f"{r.line} ({NOT_WRITABLE} `{command}`)" for r in plan.records]
+            plan.records = []
+        return [plan]
     found, _rows = _read(source, code)
     if not found:
         return []
@@ -692,11 +734,16 @@ def _process(as_user: dict, path: Path) -> Iterator[tuple[subprocess.Popen, thre
 def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
     """Root keeps the copy and holds the file it checked; the folder's owner does the rest in its own process
     (`_child`), which holds SQLite's write lock from its read until its commit. SQLite never opens the file as root."""
-    with files.folder(source, plan.path.parent) as dfd:
-        info = files.look(dfd, plan.path.name, plan.path)      # a link or a second name is refused
-        if info is None or not stat.S_ISREG(info.st_mode):
-            raise Refused(f"{plan.path} is not a plain file; nothing was removed")
-        held = files.read(dfd, plan.path.name, plan.path)
+    try:
+        with files.folder(source, plan.path.parent) as dfd:
+            info = files.look(dfd, plan.path.name, plan.path)      # a link or a second name is refused
+            if info is None or not stat.S_ISREG(info.st_mode):
+                raise Refused(f"{plan.path} is not a plain file; nothing was removed: run the command again to see "
+                              "what stands there")
+            held = files.read(dfd, plan.path.name, plan.path)
+    except OSError as e:
+        raise Refused(f"{plan.path} could not be opened ({e.strerror or e}); nothing was removed: run the command "
+                      "again to see what stands there") from None
     kept = None
     with held, _process(_as_owner(source, plan.path), plan.path) as (proc, stopped):
         checked = os.fstat(held.fileno())
@@ -704,12 +751,12 @@ def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
         with suppress(BrokenPipeError):     # a process that has gone is named by `_answer`
             _send(proc.stdin, {"code": plan.code, "path": str(plan.path), "shown": plan.shown,
                                "source": _folders(source), "file": checked})
-        image = _answer(proc, kept, plan.path, stopped)[1]
+        image = _answer(proc, kept, plan.path, stopped, "copy")[1]
         _written(held, plan.path)
         kept = _keep(plan, {plan.path.name: image})             # whole, root's alone and on disk before any removal
         with suppress(BrokenPipeError):
             _send(proc.stdin, {"kept": str(kept)})
-        _answer(proc, kept, plan.path, stopped)
+        _answer(proc, kept, plan.path, stopped, "done")
         if not _still(source, plan.path, checked):
             raise Refused(f"{plan.path} was replaced during the removal, which is not done for the file that stands "
                           f"there now. The whole file as it was is kept in {kept}")
@@ -733,20 +780,45 @@ def _written(held: BinaryIO, path: Path) -> None:
     raise Refused(f"{path} was replaced while it was read; nothing was removed: run the command again")
 
 
-def _answer(proc: subprocess.Popen, kept: Path | None, path: Path,
-            stopped: threading.Event) -> tuple[dict, bytes]:
+def _is_plan(plan) -> bool:
+    """Whether `plan` is one plan of a listing as `_child` sends it."""
+    return (isinstance(plan, dict) and set(plan) == {"code", "path", "records", "blocked", "unfinished"}
+            and isinstance(plan["records"], list) and isinstance(plan["blocked"], list)
+            and all(isinstance(text, str) for text in plan["blocked"]) and isinstance(plan["unfinished"], bool)
+            and all(isinstance(r, dict) and set(r) == {"line", "key"} and isinstance(r["line"], str)
+                    and isinstance(r["key"], list) for r in plan["records"]))
+
+
+ANSWERS = {         # what `_child` was asked for -> whether its value has the agreed form
+    "plans": lambda value: isinstance(value, list) and all(map(_is_plan, value)),
+    "copy": lambda value: value is True,
+    "done": lambda value: value is True,
+}
+
+
+def _answer(proc: subprocess.Popen, kept: Path | None, path: Path, stopped: threading.Event,
+            want: str) -> tuple[dict, bytes]:
+    """The next message of the process, which is `want` (only "copy" comes with bytes) or a refusal."""
     try:
         message, data = _receive(proc.stdout)
-    except (EOFError, ValueError, KeyError, TypeError, OSError):
-        why = (f"did not finish within {conversion_replay.CHILD_TIMEOUT_S} seconds and was stopped" if stopped.is_set()
-               else "ended before it answered")
+        refused = set(message) == {"refused", "size"} and isinstance(message["refused"], str) and not data
+        if not refused and not (set(message) == {want, "size"} and ANSWERS[want](message[want])
+                                and (want == "copy" or not data)):
+            raise ValueError
+    except Exception as error:  # noqa: BLE001 - whatever its bytes make the reading raise, it is one line for the owner
+        if stopped.is_set():
+            why = f"did not finish within {conversion_replay.CHILD_TIMEOUT_S} seconds and was stopped"
+        elif isinstance(error, (EOFError, OSError)):
+            why = "ended before it answered"
+        else:
+            why = "gave an answer that cannot be used"
         if kept is None:
             raise Refused(f"the process for {path} {why}; nothing was removed: try again") from None
         raise Refused(f"the process for {path} {why}: run the command again to see what is left. The whole file as it "
                       f"was is kept in {kept}") from None
-    if "refused" in message:
+    if refused:
         copy = "" if kept is None else f". A copy of the file as it was is kept in {kept}"
-        raise Refused(message["refused"] + copy)
+        raise Refused(_clean(message["refused"]) + copy)
     return message, data
 
 
@@ -769,7 +841,8 @@ def _child() -> None:
     except Refused as refused:
         text = str(refused)
     except BaseException as error:  # noqa: BLE001 - every end is answered; the transaction was rolled back
-        text = f"{stopped} ({type(error).__name__}: {error}); nothing was removed"
+        text = (f"{stopped} ({type(error).__name__}: {error}); nothing was removed: run the command again to see what "
+                "stands there")
     else:
         return
     with suppress(OSError):
@@ -796,9 +869,10 @@ def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
         checked = seen.st_dev, seen.st_ino
         if "file" in request and list(checked) != request["file"]:
             raise Refused(changed)
-        if not os.access(path, os.W_OK):
+        command = _unwritable(path)
+        if command:
             raise Refused(f"{path} may not be written by uid {os.geteuid()}, which removes from it for the owner of its "
-                          "folder; nothing was removed")
+                          f"folder; nothing was removed: run `{command}`, then run this command again")
         with closing(_sqlite(path, write=True)) as db:
             try:
                 db.execute("PRAGMA locking_mode=EXCLUSIVE")     # no writer between the commit and the look after it
@@ -814,7 +888,7 @@ def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
                     raise Refused(changed)
                 found, rows = _read_copy(source, code, image)
                 fresh = _sqlite_plan(code, path, found, db) if found else Plan(code, path)
-                if json.loads(json.dumps(fresh.shown)) != request["shown"]:
+                if _cleaned(fresh.shown) != _cleaned(request["shown"]):
                     raise Refused(f"the damaged records of {path} changed since they were listed; run the command "
                                   "again")
                 _send(writer, {"copy": True}, image)
