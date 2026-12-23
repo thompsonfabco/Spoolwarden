@@ -770,3 +770,135 @@ def test_an_unfinished_change_keeps_the_orca_part_of_an_interrupted_install(two,
     st = sync_io.load_state(dirs)
     assert st["folder"]["key"] == BETA_KEY and "moving" not in st
     assert installer.read_record(dirs)["stamps"] == {"orca": STAMP}
+
+
+def _stopped_change(dirs, old, new, now, at):
+    """Begin a change of the first folder that is killed: `at` "noted" before anything is moved, "old moved" at the
+    state write that says so, "end" at the last one."""
+    st = sync_io.load_state(dirs)
+    save = sync_io.save_state
+
+    def stop(sd, state):
+        job = state.get("moving")
+        if sd.base == dirs.base and (job is None if at == "end" else job and job["old_moved"]):
+            raise Killed()
+        save(sd, state)
+
+    def killed(*args):
+        raise Killed()
+    with pytest.MonkeyPatch.context() as patch:
+        if at == "noted":
+            patch.setattr(sync_io, "_move_snapshot", killed)
+        else:
+            patch.setattr(sync_io, "save_state", stop)
+        with pytest.raises(Killed):
+            sync_io.migrate_primary_records(dirs, st, studio.folder_key(old) if old else None, old, new,
+                                            sync.Run._folder_rec(new), now)
+
+
+def test_the_new_first_folders_old_directory_is_removed(two):
+    stable, beta, dirs = two
+    _backup_at(_sec(dirs), "beta")
+    sync_io.migrate_primary_records(dirs, {}, STABLE_KEY, stable, beta, sync.Run._folder_rec(beta), T0)
+    assert not _sec(dirs).base.exists()
+
+
+def test_an_unknown_old_folders_change_is_finished_in_the_directory_it_began(two):
+    stable, beta, dirs = two
+    (dirs.installed / "base").mkdir(parents=True)
+    _stopped_change(dirs, None, beta, T0, "noted")
+    sync_io.migrate_primary_records(dirs, sync_io.load_state(dirs), None, None, beta, {}, T0 + HOUR * 30)
+    unknown = sorted(p.name for p in (dirs.base / "folders").glob("unknown-*"))
+    assert unknown == [f"unknown-{sync_io.format_backup_stamp(T0)}"]
+    assert (dirs.base / "folders" / unknown[0] / "installed" / "base").is_dir()
+
+
+def test_a_change_finished_by_a_later_run_is_logged_and_blames_a_locked_record(two):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _stopped_change(dirs, stable, beta, T0 + HOUR, "noted")
+    release = _lock(dirs)
+    try:
+        with pytest.raises(PermissionError):
+            _run(c, beta, dirs, [stable], now=T0 + HOUR * 2)
+        assert f"BambuStudioBeta user {UID}: its record could not be written" in _log(dirs)
+    finally:
+        release()
+    _run(c, beta, dirs, [stable], now=T0 + HOUR * 3)
+    assert f"changed to BambuStudioBeta user {UID} (begun by an earlier run)" in _log(dirs)
+
+
+@pytest.mark.parametrize("at", ["noted", "old moved", "end"])
+def test_a_marker_finished_by_an_orca_slicer_run_is_not_written_again(two, at):
+    stable, beta, dirs = two
+    (dirs.installed / "base").mkdir(parents=True)
+    sync_io.write_marker(dirs, STAMP, dirs.backups / "20261101-000000", True, T0)
+    _stopped_change(dirs, stable, beta, T0, at)
+    sync_io.clear_marker(dirs)  # as a run with Orca Slicer only does once it has finished the install
+    sync_io.migrate_primary_records(dirs, sync_io.load_state(dirs), None, None, beta, {}, T0 + HOUR)
+    assert sync_io.read_marker(dirs) is None
+    assert "moving" not in sync_io.load_state(dirs)
+
+
+def test_a_note_whose_backup_is_gone_is_dropped_and_nothing_moves(two):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _backup_at(dirs, "own")
+    _stopped_change(dirs, stable, beta, T0 + HOUR, "noted")
+    shutil.rmtree(dirs.backups / "20261101-000000")
+    assert not sync_io.move_still_holds(dirs, sync_io.load_state(dirs))
+    _run(c, stable, dirs, [beta], now=T0 + HOUR * 2)
+    st = sync_io.load_state(dirs)
+    assert "moving" not in st and st["folder"]["key"] == STABLE_KEY
+    assert "the unfinished change of Bambu Studio folder to BambuStudioBeta" in _log(dirs)
+    assert not _sec(dirs, STABLE_KEY).backups.exists()
+
+
+@pytest.mark.parametrize("orca", [False, True])
+def test_a_leftover_snapshot_that_cannot_be_removed_is_not_mixed_with_the_old_one(two, orca):
+    stable, beta, dirs = two
+    there = _sec(dirs, STABLE_KEY)
+    (dirs.installed / "base").mkdir(parents=True)
+    (dirs.installed / "base" / "own.json").write_text("{}", encoding="utf-8")
+    if orca:
+        (dirs.installed / "orca").mkdir()
+    held = there.installed / "base" / "old.json"
+    held.parent.mkdir(parents=True)
+    held.write_text("{}", encoding="utf-8")
+    statexml.write(there.installed / installer.KEPT, {"base": []}, 0o644, old_format={})
+    if os.name == "nt":
+        with open(held, "rb"):
+            sync_io.migrate_primary_records(dirs, {}, STABLE_KEY, stable, beta, sync.Run._folder_rec(beta), T0)
+    else:
+        os.chmod(held.parent, 0o500)
+        try:
+            sync_io.migrate_primary_records(dirs, {}, STABLE_KEY, stable, beta, sync.Run._folder_rec(beta), T0)
+        finally:
+            os.chmod(held.parent, 0o700)
+    assert [p.name for p in held.parent.iterdir()] == ["old.json"]
+    assert installer._read_kept(there.installed) is None  # nothing in it counts as written by the kit
+    assert not (dirs.installed / "base").exists()
+
+
+@pytest.mark.parametrize("orca", [False, True])
+def test_a_leftover_snapshot_is_removed_before_the_old_one_is_put_there(two, orca):
+    stable, beta, dirs = two
+    there = _sec(dirs, STABLE_KEY)
+    for sd, name in ((dirs, "own"), (there, "old")):
+        (sd.installed / "base").mkdir(parents=True)
+        (sd.installed / "base" / f"{name}.json").write_text("{}", encoding="utf-8")
+    if orca:
+        (dirs.installed / "orca").mkdir()
+    sync_io.migrate_primary_records(dirs, {}, STABLE_KEY, stable, beta, sync.Run._folder_rec(beta), T0)
+    assert [p.name for p in (there.installed / "base").iterdir()] == ["own.json"]
+
+
+def test_a_marker_keeps_the_names_that_are_still_valid(two):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _build3(c, stable, [])
+    sd = _sec(dirs)
+    sync_io.save_state(sd, {**sync_io.load_state(sd), "owed_accept": [A], "owed_build": {A: STAMP2}})
+    sync_io.write_marker(sd, STAMP3, sd.backups / "20261104-000000", False, T0, {"base": [A, NEW]})
+    _run(c, stable, dirs, [beta], now=T0 + HOUR)
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["260"]
