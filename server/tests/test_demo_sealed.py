@@ -1262,3 +1262,12 @@ def test_every_command_of_the_command_line_stays_inside_in_the_demo(tmp_path, mo
     print("DPROOF-CLI", json.dumps({k: str(v) for k, v in results.items()}), file=sys.__stderr__, flush=True)
     report = "\n".join(f"    {k!r}: {sorted(v)[:6]}" for k, v in sorted(leaks.items()))
     assert {k: sorted(v) for k, v in leaks.items()} == {k: sorted(v) for k, v in TEMPORARY_HELD_CLI_LEAKS.items()}, "\n" + report
+
+
+@pytest.mark.parametrize("name", ["migrate", "discard_rename", "discard_damaged", "prepare_backup"])
+def test_datastore_command_stops_in_the_demo_before_the_root_check(monkeypatch, name):
+    from spoolwarden.cli import cmd_datastore
+    monkeypatch.setattr(demo, "is_on", lambda: True)
+    monkeypatch.setattr(cmd_datastore, "_require_root", lambda: pytest.fail("the demo stop comes first"))
+    with pytest.raises(demo.NotInDemo):
+        getattr(cmd_datastore, "_handle_" + name)(SimpleNamespace(yes=True))

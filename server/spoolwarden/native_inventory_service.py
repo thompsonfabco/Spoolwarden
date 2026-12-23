@@ -320,15 +320,16 @@ FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
 
 def _seed_fields(store, log) -> bool:
     """The Hub's fields, which the file store gets when its meta file is made; False when they could not be checked
-    now (no database, or an update's maintenance window), to be tried again."""
+    now (no database, an update's maintenance window, or a database mode that refuses writes), to be tried again."""
     try:
+        datastore_mode.guard_store("I02", backend="postgresql")    # before any open: only a database store is seeded
         with store.open_meta(write=True) as db, db.transaction():
             have = {entity: {f["key"] for f in inventory_meta.list_fields(db, entity)} for entity in inventory_meta.ENTITIES}
             for entity, key, kind in inventory_meta.KIT_FIELDS:
                 if key not in have[entity]:
                     db.add_field(entity, key, {"name": key, "order": 0, "unit": None, "field_type": kind,
                                                "default_value": None, "choices": None, "multi_choice": None})
-    except (InventoryError, *store.unavailable) as exc:   # also an update's maintenance window: the service still starts
+    except (datastore_mode.DatastoreRefused, InventoryError, *store.unavailable) as exc:   # the service still starts
         log.warning("the inventory's fields were not checked (%s)", type(exc).__name__)
         return False
     return True

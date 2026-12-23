@@ -33,6 +33,8 @@ def prove(conn, manifest: DumpManifest, loaded: set[str]) -> None:
     absent = sorted(name for name in restore_data_tables() - loaded if manifest.row_counts.get(name))
     if absent:
         raise Refused("contents", "the dump has no data for tables the archive records rows of: " + ", ".join(absent))
+    from psycopg import sql
+
     with conn.transaction(), conn.cursor() as cur:
         migrations = _query_dump_origin(cur)[0]
         if migrations != manifest.migrations:
@@ -41,7 +43,7 @@ def prove(conn, manifest: DumpManifest, loaded: set[str]) -> None:
         for name in sorted(loaded):
             schema, table = name.split(".", 1)
             digest = table_digest(cur, schema, table)     # also pins the settings the count is read under
-            cur.execute(f'SELECT count(*) FROM "{schema}"."{table}"')
+            cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(schema, table)))
             if (cur.fetchone()[0], digest) != (manifest.row_counts[name], manifest.table_digests[name]):
                 differing.append(name)
     if differing:

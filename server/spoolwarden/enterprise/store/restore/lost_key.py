@@ -120,12 +120,14 @@ def _switch_off(cur, secrets: set[str]) -> list[str]:
 def remove(cur, tables: Iterable[str]) -> None:
     """Empty `tables`, switch off the providers that lost their secret and write one audit event, all in the caller's
     transaction on the scratch database."""
+    from psycopg import sql
+
     cur.execute("SELECT name FROM policy.config_secret")
     secrets = {str(row[0]) for row in cur.fetchall()}
     cur.execute(_TOTP_SEEDS)
     broken = _unreadable((str(u), str(c), str(seed)) for u, c, seed in cur.fetchall())
     for table in tables:        # as the superuser: row security would hide rows from the owner
-        cur.execute(f"DELETE FROM {table}")     # noqa: S608 - names from key_check's tuples
+        cur.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(*table.split("."))))
     _as_owner(cur)
     off = _switch_off(cur, secrets)
     steps._append_owner_security_event(
