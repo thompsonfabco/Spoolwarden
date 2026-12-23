@@ -983,31 +983,37 @@ class Run:
     def secondaries(self, stamp: str, build_dir: Path | None = None) -> None:
         if not self.sec:
             return
-        work = None
+        work, failed = None, None  # failed: the first folder that could not be written; raised at the end
         try:
             for f in self.sec:
                 where = f"{f.variant} user {f.user_id}"
-                sd, rec = self._write_secondary(f)
-                marker = sync_io.read_marker(sd)
-                if (rec.get("installed") or {}).get("stamp") == stamp and not rec.get("owed_accept") and not marker:
-                    continue
-                if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
-                    continue
-                if build_dir is None:
-                    work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
-                    try:
-                        build_dir, meta = self._download(stamp, work)
-                    except Exception as e:  # noqa: BLE001
-                        build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
+                try:
+                    sd, rec = self._write_secondary(f)
+                    marker = sync_io.read_marker(sd)
+                    if (rec.get("installed") or {}).get("stamp") == stamp and not rec.get("owed_accept") and not marker:
+                        continue
+                    if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
+                        continue
                     if build_dir is None:
-                        rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
-                        sync_io.save_state(sd, rec)
-                        self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
-                        return
-                self._secondary(f, sd, rec, stamp, build_dir, marker)
+                        work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
+                        try:
+                            build_dir, meta = self._download(stamp, work)
+                        except Exception as e:  # noqa: BLE001
+                            build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
+                        if build_dir is None:
+                            rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
+                            sync_io.save_state(sd, rec)
+                            self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
+                            break
+                    self._secondary(f, sd, rec, stamp, build_dir, marker)
+                except OSError as e:  # one folder's record does not hold up the ones after it
+                    failed = failed or e
+                    self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
         finally:
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
+        if failed is not None:
+            raise failed
 
     def _secondary(self, f: StudioFolders, sd: store.AppDirs, rec: dict, stamp: str, build_dir: Path, marker: dict | None) -> None:
         where = f"{f.variant} user {f.user_id}"

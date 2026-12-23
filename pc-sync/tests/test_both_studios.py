@@ -873,6 +873,46 @@ def test_accepted_updates_survive_a_fault_at_each_step(two, tmp_path, monkeypatc
     assert not sync_io.load_state(dirs).get("owed_secondaries")
 
 
+def test_a_locked_folder_does_not_hold_up_the_ones_after_it(two, tmp_path, monkeypatch):
+    from sw_sync import __main__ as cli
+    stable, beta, dirs = two
+    third = studio_fixture.make(tmp_path / "appdata", variant="BambuStudioBeta", user_id="2222222222",
+                                base={A: (_p(A), INFO)})
+    others, folders = [beta, third], [stable, beta, third]  # beta's state is the locked one
+    secs = [_sec(dirs, studio.folder_key(f)) for f in others]
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs, others) == "installed"
+    _build2(c, stable, [NEW])
+    c.calls.clear()
+    before = [len(list(d.backups.iterdir())) for d in [dirs, *secs]]
+    store.save_config(dirs, {"host": "127.0.0.1", "port": 9, "fp": "ab" * 32})
+    store.save_token(dirs, "dummy")
+    monkeypatch.setattr(cli, "_settle_pair", lambda d, cfg, tok, echo: (cfg, tok))
+    monkeypatch.setattr(cli.studio, "primary", lambda *a, **kw: (stable, None))
+    monkeypatch.setattr(cli, "_secondaries", lambda *a, **kw: (others, True))
+    monkeypatch.setattr(cli, "_locate_orca", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "_sync_client", lambda *a, **kw: c)
+    monkeypatch.setattr(cli.studio, "running", lambda: False)
+    monkeypatch.setattr(cli.studio, "orca_running", lambda: False)
+    real_save, locked = sync_io.save_state, [True]
+
+    def save_state(d, st):
+        if locked and d.base == secs[0].base:
+            raise PermissionError(13, "Permission denied", str(d.state))
+        return real_save(d, st)
+    monkeypatch.setattr(sync_io, "save_state", save_state)
+    assert cli.cmd_run(dirs, stable.root.parent, quiet=True) == 1
+    assert str(secs[0].base) in sync_io.load_state(dirs)["last_error"]["detail"]
+    assert [_bs(f, NEW)["nozzle_temperature"] for f in folders] == [["240"], _p(NEW)["nozzle_temperature"], ["240"]]
+    locked.clear()
+    assert cli.cmd_run(dirs, stable.root.parent, quiet=True) == 0
+    assert cli.cmd_run(dirs, stable.root.parent, quiet=True) == 0
+    assert [_bs(f, NEW)["nozzle_temperature"] for f in folders] == [["240"]] * 3
+    assert [len(list(d.backups.iterdir())) - n for d, n in zip([dirs, *secs], before)] == [1, 1, 1]
+    assert len([x for x in c.calls if x[0] == "installed"]) == 1
+    assert not sync_io.load_state(dirs).get("owed_secondaries")
+
+
 def test_an_owed_update_of_an_older_state_file_is_written(two):
     stable, beta, dirs = two
     c = _both_have_build1(two)
