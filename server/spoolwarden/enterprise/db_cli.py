@@ -802,8 +802,9 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
     )
     span = f"ids {res.first_id} to {res.last_id}" if res.count else "no chained events"
     if not res.ok:
-        where = f"The trail does not verify at event {res.broken_id}: an" if res.broken_id else "An"
-        why = (f"{where} event before it is missing with nothing that accounts for it, an event was changed or added "
+        where = (f"The trail does not verify at event {res.broken_id}: an event before it" if res.broken_id
+                 else "An event")
+        why = (f"{where} is missing with nothing that accounts for it, an event was changed or added "
                "outside the chain, or an anchor does not match.")
         if res.prune_log_unmatched:
             why += f" {res.prune_log_unmatched} prune record(s) have no chained audit.pruned event."

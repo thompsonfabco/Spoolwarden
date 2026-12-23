@@ -201,7 +201,7 @@ def _prune_note(folder: Path) -> tuple[tuple[int, str, int], ...]:
 
 def file_trail(folder: Path) -> FileTrail | None:
     """The kept files' start beside the high-water mark and the prune's note. None without a chained event, or when
-    anything of the month files is refused: what could not be read may be older."""
+    anything of the month files or the note is refused: what could not be read may be older."""
     events, refused, _top = _scan_folder(folder)
     chained = [ev for ev in events if "entry_hash" in ev]
     if refused or not chained:
@@ -213,7 +213,7 @@ def file_trail(folder: Path) -> FileTrail | None:
     try:
         note = _prune_note(folder)
     except (core.Unreadable, _Bad):
-        note = ()       # as without a note; the conversion names the file (_read_head)
+        return None     # a note that is there and cannot be read accounts for nothing
     first = chained[0]
     return FileTrail(events[0]["id"], first["id"], first["prev_hash"], first["at"], high, note,
                      tuple(ev["id"] for ev in events if ev["id"] < first["id"]))

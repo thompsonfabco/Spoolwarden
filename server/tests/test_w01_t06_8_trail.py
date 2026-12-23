@@ -483,6 +483,8 @@ def test_a_note_that_cannot_be_read_stops_the_conversion_by_name(history):
     (history.folder / "pruned.xml").write_text("<pruned", encoding="utf-8")
     done, _report = history.convert()
     assert [r for r in done.refused if (r.code, r.place) == ("M11", "pruned.xml")], done.refused
+    with pytest.raises(event_import.SwitchOnStopped):     # and it does not count as no note
+        history.on()
 
 
 def test_the_switch_on_stops_before_the_sessions_end(history, monkeypatch, connection):
