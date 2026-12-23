@@ -1391,7 +1391,7 @@ def test_install_restore_prints_once_only_rename_notice_and_uses_features_wordin
     mods = (ROOT / "server" / "spoolwarden" / "modules.py").read_text(encoding="utf-8")
     assert "module names" not in sh and "module names" not in mods
     fns = "\n".join(re.findall(r"^(?:from_old_name|renamed_note)\(\) \{.*\}$", sh, re.M))
-    restore_block = re.search(r"# ---------- restore:.*?^fi$", sh, re.M | re.S).group(0)
+    restore_block = sh[sh.index("# ---------- restore:"):sh.index("# ---------- 4. install mode")]
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "filament-kit").write_text("#!/bin/sh\n", encoding="utf-8")

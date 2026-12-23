@@ -18,8 +18,8 @@ What lives here:
   - `DatastoreRefused`, the refusal every guard raises (outside `spoolwarden.enterprise.store` on purpose: the event
     sink silently logs exceptions from that package).
 
-Nothing here moves an installation to MIGRATING or ENTERPRISE_PG: `enter_migrating` exists for the migration tool
-and no command calls it. The Windows Hub has no record and no writer: its mode is HOME, fixed in code.
+The conversion (`datastore migrate`) is what moves an installation to MIGRATING (`enter_migrating`) and then to
+ENTERPRISE_PG (`enterprise/store/activation.py`). The Windows Hub has no record and no writer: its mode is HOME, fixed in code.
 """
 from __future__ import annotations
 
@@ -1331,6 +1331,7 @@ def freeze_units() -> tuple[str, ...]:
     from . import hostlayout as h
     return (h.HUB_UNIT, h.WEB_UNIT, h.INVENTORY_UNIT, h.MOONRAKER_INVENTORY_UNIT, h.STATION_UNIT,
             h.BACKUP_TIMER, h.DB_MAINT_TIMER, h.EGRESS_TIMER, h.LDAP_SYNC_TIMER, h.LIBRARY_TIMER, h.UPDATE_TIMER,
+            h.ARCHIVE_EXPIRE_TIMER,
             h.BUILD_PATH, h.STATION_PAIR_PATH, h.STATION_OTA_PATH, h.SETUP_SOCKET_UNIT)
 
 

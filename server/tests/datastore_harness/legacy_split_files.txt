@@ -355,3 +355,7 @@ test_w4l_srv_a_x0009_policy_version.py
 test_w4l_srv_a_x0009_policy_version_r1.py
 test_x0351_overview_grant.py
 test_w01_t04_10.py
+test_w01_linked_debit_rollback.py
+test_w01_linked_return_attempts.py
+test_w01_undo_commit_fault.py
+test_w01_t08_2_sql.py

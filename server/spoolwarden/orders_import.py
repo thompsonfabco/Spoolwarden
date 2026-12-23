@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, datastore_mode, moved_store, pairing
+from . import config, datastore_mode, locks, moved_store, pairing
 
 FILE = "orders.json"
 LOCK = "orders.lock"
@@ -57,6 +57,9 @@ def orders_path() -> Path:
 
 def _lock_path() -> Path:
     return config.paths().state / LOCK
+
+
+_STORE_LOCK = locks.ProcessLock(_lock_path)  # one read-merge-save of the orders file at a time, across threads and processes
 
 
 def _norm_key(key: Any) -> str:
@@ -399,7 +402,7 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
     datastore_mode.guard_store("S12", orders_path())
     orders_path().parent.mkdir(parents=True, exist_ok=True)
     datastore_mode.guard_store("S12", orders_path())
-    with pairing.open_lock(_lock_path()):
+    with _STORE_LOCK:
         datastore_mode.guard_store("S12", orders_path())
         existing = [] if replace else load_orders()
         merged, added, skipped = _merge(existing, parsed)

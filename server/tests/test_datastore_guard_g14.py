@@ -15,6 +15,7 @@ import pytest
 from spoolwarden import config
 from spoolwarden import datastore_mode as dm
 from spoolwarden.api import middleware
+from spoolwarden.enterprise.store.errors import Unreachable
 from spoolwarden.plugins.print_management import (
     artifact_store,
     dispatch,
@@ -171,6 +172,14 @@ def test_webhooks_refused_creates_nothing_and_keeps_reason(rec, mode, reason, mo
     for call in (
         webhooks._load_state,
         lambda: webhooks._save_state(webhooks._default_state()),
+    ):
+        with pytest.raises(dm.DatastoreRefused) as exc_info:
+            call()
+        assert exc_info.value.reason == reason
+        assert exc_info.value.action
+        assert "O42" in exc_info.value.detail
+
+    for call in (
         lambda: webhooks.list_subscriptions("owner-1"),
         lambda: webhooks.create_subscription(
             owner_id="owner-1",
@@ -178,11 +187,16 @@ def test_webhooks_refused_creates_nothing_and_keeps_reason(rec, mode, reason, mo
             event_kinds=["job.held"],
         ),
     ):
-        with pytest.raises(dm.DatastoreRefused) as exc_info:
-            call()
-        assert exc_info.value.reason == reason
-        assert exc_info.value.action
-        assert "O42" in exc_info.value.detail
+        if mode == dm.ENTERPRISE_PG:
+            # O42 subscription read/write APIs moved to PostgreSQL and fail closed without database.xml.
+            with pytest.raises(Unreachable):
+                call()
+        else:
+            with pytest.raises(dm.DatastoreRefused) as exc_info:
+                call()
+            assert exc_info.value.reason == reason
+            assert exc_info.value.action
+            assert "O42" in exc_info.value.detail
 
     with pytest.raises(dm.DatastoreRefused) as exc_key:
         webhooks._load_or_create_key()

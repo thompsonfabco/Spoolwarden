@@ -13,7 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401  (fixtures)
-from spoolwarden import inventory_identity, inventory_meta, moved_store, update_preflight
+from spoolwarden import datastore_mode, inventory_identity, inventory_meta, moved_store, update_preflight
 from spoolwarden import native_inventory_service as nis
 from spoolwarden.apply.plan import Action, bound_actions
 from spoolwarden.enterprise.store.errors import StoreUnavailable
@@ -35,7 +35,7 @@ class Away:
     def open(self):
         raise StoreUnavailable("no database", reason="test")
 
-    open_reads = open_read_only = open
+    open_reads = open_read_only = open    # the other openers answer the same
 
     def open_meta(self, *, write):
         return self.open()
@@ -62,6 +62,68 @@ def test_a_database_that_is_away_answers_503_with_a_reason(moved_pg, no_files, t
     assert answer.status_code == 503 and answer.json()["reason"], answer.text
     assert (ready.status_code, ready.json()["reason"]) == (503, "inventory_unavailable")
     assert list(tmp_path.glob("*.db*")) == []
+
+
+class Seeded(Away):
+    """A PostgreSQL store with no fields yet that keeps what startup opens and adds."""
+
+    def __init__(self):
+        self.opens: list[bool] = []                  # the `write` of each metadata open
+        self.added: list[tuple[str, str]] = []       # (entity, key) of each field added
+
+    @contextlib.contextmanager
+    def open_meta(self, *, write):
+        self.opens.append(write)
+        yield self
+
+    def transaction(self):
+        return contextlib.nullcontext()
+
+    def add_field(self, entity, key, definition):
+        self.added.append((entity, key))
+
+
+@pytest.fixture
+def mode_now(monkeypatch):
+    """The database mode the service reads, as a one-item list the test may change."""
+    now = [datastore_mode.ENTERPRISE_PG]    # the mode of the next read
+    monkeypatch.setattr(datastore_mode, "windows", lambda: False)
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode.ModeState(now[0]))
+    monkeypatch.setattr(inventory_meta, "list_fields", lambda db, entity: [])
+    return now
+
+
+@pytest.mark.parametrize("mode", [datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED, datastore_mode.HOME])
+def test_startup_writes_no_metadata_in_a_refusing_mode(mode_now, tmp_path, inventory_api, mode):
+    mode_now[0] = mode    # HOME refuses a PostgreSQL store
+    store = Seeded()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", provider=store), base_url="http://localhost") as client:
+        answer = client.get(inventory_api + "field/spool")
+    assert (answer.status_code, answer.json()["mode"]) == (503, mode), answer.text
+    assert (store.opens, store.added) == ([], [])
+
+
+def test_startup_seeds_the_fields_in_the_database_mode(mode_now, tmp_path):
+    store = Seeded()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", provider=store), base_url="http://localhost"):
+        pass
+    assert store.opens == [True]
+    assert store.added == [(entity, key) for entity, key, _ in inventory_meta.KIT_FIELDS]
+
+
+def test_the_fields_are_seeded_once_the_mode_allows_writes_again(mode_now, monkeypatch, tmp_path):
+    mode_now[0] = datastore_mode.MIGRATING
+    monkeypatch.setattr(nis, "FIELDS_AGAIN", 0.01)
+    store = Seeded()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", provider=store), base_url="http://localhost"):
+        time.sleep(0.1)    # several retries, all refused
+        assert store.opens == []
+        mode_now[0] = datastore_mode.ENTERPRISE_PG
+        end = time.monotonic() + 10    # deadline for the retry
+        while not store.added and time.monotonic() < end:
+            time.sleep(0.01)
+    assert store.opens == [True]
+    assert store.added == [(entity, key) for entity, key, _ in inventory_meta.KIT_FIELDS]
 
 
 def test_the_service_serves_postgresql_in_the_database_mode(moved_pg, no_files, tmp_path, inventory_api):  # noqa: F811

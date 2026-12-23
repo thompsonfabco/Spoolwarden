@@ -12,6 +12,7 @@ import pytest
 from spoolwarden import datastore_mode as dm, event_sink, events, inventory_identity, inventory_port, work_admission
 from spoolwarden.bridge import ams, calib3mf, manual, mapping, registry, slottest, snapshot
 from spoolwarden.bridge.klipper import manager, manual as kmanual
+from spoolwarden.enterprise.store.errors import Unreachable
 
 pytestmark = pytest.mark.datastore_record  # These tests control the installation record.
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows always uses HOME without seals")  # Linux authority.
@@ -98,9 +99,18 @@ def test_refused_mode_does_not_create_state(state, monkeypatch, mode, fields, re
     for code, path, write in _writers(root, monkeypatch):
         if mode == dm.ENTERPRISE_PG and code == "S04":     # the registry is in PostgreSQL there (test_t04_6_c.py)
             continue
-        with pytest.raises(dm.DatastoreRefused) as caught:
-            write()
-        assert caught.value.reason == reason and caught.value.action, (code, path)
+        if mode == dm.ENTERPRISE_PG:
+            # M03/M04/M05/M08/M26/M27 moved to PostgreSQL and fail closed when database.xml is absent.
+            # M05 (mapping._save_status) and M26 (manager._Conn._setup) catch OSError/Unreachable and log instead of raising.
+            if code in ("M05", "M26"):
+                write()
+            else:
+                with pytest.raises(Unreachable):
+                    write()
+        else:
+            with pytest.raises(dm.DatastoreRefused) as caught:
+                write()
+            assert caught.value.reason == reason and caught.value.action, (code, path)
         assert not root.exists(), code
 
 

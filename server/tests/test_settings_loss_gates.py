@@ -72,7 +72,36 @@ def policy(monkeypatch):
         row()
         yield None, "viewer"
 
-    handle = SimpleNamespace(read=SimpleNamespace(public_policy=row, user=no_session, device=device_role), write=None)
+    class _SettingsCursor:
+        """Minimal cursor returning the database half of `_SETTINGS` from `ops.hub_document`."""
+
+        description = (("name",), ("doc",), ("version",), ("unreadable",))  # columns read by intake_state_c.DOCUMENTS
+
+        def __init__(self, doc):
+            self._doc = doc  # settings document payload stored in the database
+            self._rows = []  # rows matched by the most recent execute() call
+
+        def execute(self, stmt, params=None):
+            text = str(stmt)  # psycopg sql.Composed str() is its repr, so match schema and table names without a dot
+            if "ops" in text and "hub_document" in text and params and params[0] == "settings":
+                self._rows = [] if self._doc is None else [("settings", self._doc, 1, False)]
+            else:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    @contextmanager
+    def plain():
+        if state.signin is None:
+            raise StoreUnavailable("down")
+        yield SimpleNamespace(cur=_SettingsCursor(config.split_bootstrap(_SETTINGS)[1]))
+
+    handle = SimpleNamespace(
+        read=SimpleNamespace(public_policy=row, user=no_session, device=device_role, plain=plain), write=None)
     monkeypatch.setattr(store, "get", lambda process="service": handle)
     monkeypatch.setattr(enterprise.policy, "load_policy", document)
     return state
@@ -100,7 +129,9 @@ def install(tmp_path, monkeypatch, provision_audit_parent):
         (etc / "config.xml").write_bytes(statexml.dumps("config", _SETTINGS))
         if installed:
             (etc / "enterprise").mkdir()
-            (etc / "enterprise" / "database.xml").write_text("<database/>", encoding="utf-8")
+            (etc / "enterprise" / "database.xml").write_text(
+                '<enterprise-database><server mode="local" dbname="spoolwarden"/></enterprise-database>',
+                encoding="utf-8")
         provision_audit_parent()
         return etc
     yield write
@@ -295,7 +326,14 @@ def test_hub_with_sign_in_off(install, policy, mode, fault):
         for path in (*paths, "/setup/api/devices", "/setup/api/enterprise/users", "/setup/display", *ASSETS):
             _recovery(hub.get(path), mode)
     else:
-        assert [(hub.get(path).status_code, "reason" in hub.get(path).text) for path in paths] == before
+        after = [(hub.get(path).status_code, "reason" in hub.get(path).text) for path in paths]
+        if mode == dm.ENTERPRISE_PG and before[0] == (503, False):
+            # Without a write role, pairing.devices() raises Unreachable -> 503 ent_db_unavailable; once settings
+            # are lost, db_unavailable_fields() adds the recovery reason, mode and action to that 503.
+            _unavailable(hub.get(paths[0]), mode)
+            assert after[1:] == before[1:]
+        else:
+            assert after == before
         assert before[1][0] == before[2][0] == 200
 
 
@@ -390,7 +428,12 @@ def test_damaged_settings_do_not_guess_the_home_network_or_the_names(install, po
     etc = install(mode)
     home, far = _hub("192.168.7.7"), _hub("198.51.100.9")
     _fault(etc, "damaged")
-    assert home.get("/setup/api/devices").status_code == 401
+    if mode == dm.ENTERPRISE_PG:
+        # In ENTERPRISE_PG, load_for_start() writes the owner's web.lan (192.0.2.0/24) to the start copy, so 192.168.7.7
+        # is outside the last-known range and gets recovery_required instead of a guessed home network.
+        _recovery(home.get("/setup/api/devices"), mode)
+    else:
+        assert home.get("/setup/api/devices").status_code == 401
     for path in ("/setup/api/devices", "/setup/api/auth/me", "/setup", "/setup/setup.css"):
         _recovery(far.get(path), mode)
     for path in ("/setup/api/devices", "/setup/api/auth/me", "/setup"):
@@ -632,12 +675,15 @@ ADMITTED = {
     (dm.LEGACY_SPLIT, "down"): (
         ".+..................+..", ".+..................+..", ".+..................+..",
         ".+..................+..", "...................++..", "+........+++.++++..++++",),
+    # In ENTERPRISE_PG with readable settings from the DB policy fixture, `state` (restricted sign-in metadata) on
+    # `on` and `intake` (sign-in off) on `off` now return 200 for None/missing/no_modules/null, matching HOME and
+    # LEGACY_SPLIT; damaged, wrong_type and down rows stay unchanged.
     (dm.ENTERPRISE_PG, "on"): (
-        ".....++....+++++++.++..", ".....++....++++++++++..", ".....++....+++++++.++..",
-        "...................++..", "...................++..", ".....++....+++++++.++..",),
+        ".....++..+.+++++++.++..", ".....++..+.++++++++++..", ".....++..+.+++++++.++..",
+        "...................++..", "...................++..", ".....++..+.+++++++.++..",),
     (dm.ENTERPRISE_PG, "off"): (
-        ".....++...++++++++.++.+", ".....++...+++++++++++.+", ".....++...++++++++.++.+",
-        "...................++..", "...................++..", ".....++...++++++++.++.+",),
+        ".....++...++++++++.++++", ".....++...+++++++++++++", ".....++...++++++++.++++",
+        "...................++..", "...................++..", ".....++...++++++++.++++",),
     (dm.ENTERPRISE_PG, "down"): ("....................+..",) * len(ALL_FAULTS),
     (dm.MIGRATING, "on"): ("...................++..",) * len(ALL_FAULTS),
     (dm.MIGRATING, "off"): ("...................++..",) * len(ALL_FAULTS),
@@ -851,7 +897,7 @@ def test_another_threads_reads_do_not_use_up_the_requests_fault(ask, policy, acc
             other.join(5)
 
 
-def test_a_task_of_an_ended_request_reads_for_itself(install):
+def test_a_task_of_an_ended_request_reads_for_itself(install, policy):
     import anyio
 
     etc = install(dm.ENTERPRISE_PG)
