@@ -736,7 +736,8 @@ def _outage_mark():
 def _read_mark(keep: bool = False) -> dict | None:
     """The open outage the mark holds: the id of its start event; when it was first seen, on the wall clock ("at") and as
     seconds of this boot ("boot", "run"); the database's clock at its last answer before ("seen"); and the times of the
-    two events once they were worked out ("began", "closing"). None when there is no mark. A link, an empty or a damaged
+    two events once they were worked out ("began", "closing"); and, when it began as a refused login, the reason's
+    code ("refused"). None when there is no mark. A link, an empty or a damaged
     file is removed, unless `keep`: a reader that is not the watcher changes nothing."""
     path = _outage_mark()
     try:
@@ -748,7 +749,7 @@ def _read_mark(keep: bool = False) -> dict | None:
             UUID(held["id"])
             if iso_time.parse_utc(held["at"]) and isinstance(held["run"], float):
                 return {"id": held["id"], "at": held["at"], "run": held["run"],
-                        **{key: held.get(key) or "" for key in ("boot", "seen", "began", "closing")}}
+                        **{key: held.get(key) or "" for key in ("boot", "seen", "began", "closing", "refused")}}
     except Exception:  # noqa: BLE001 - whatever it holds, it is not a mark
         log.warning("%s is not a note of an open outage", path, exc_info=True)
     if keep:
@@ -902,16 +903,19 @@ class Loop:
             log.warning("the database outage event is not written; tried again in the next round", exc_info=True)
 
     def _record_outage(self, asked) -> None:
-        """While the database is away only the mark is written; both events are, once it is back (D697)."""
+        """While the database is away only the mark is written; both events are, once it is back (D697). A database that
+        refuses the Hub's login while no pool connection answers is the same (D733): one mark, so a refusal that turns
+        into an outage or back is one story, told with the reason of its start."""
         if not self._mark_read:
             self._outage = _read_mark()
             self._marked = dict(self._outage) if self._outage else None
             self._mark_read = True
-        if asked.failed:
+        if asked.failed or asked.shut:
             if self._outage is None:
                 seen = database_ask.last_answer()
                 self._outage = {"id": str(uuid4()), "at": _utc(datetime.now(timezone.utc)), "boot": _boot(),
-                                "run": elapsed.seconds(), "seen": _utc(seen) if seen else ""}
+                                "run": elapsed.seconds(), "seen": _utc(seen) if seen else "",
+                                "refused": "" if asked.failed else database_ask.refusal_code(asked.refusal)}
             self._outage["began"] = self._outage["closing"] = ""    # an end that was not kept did not happen
         elif self._outage is not None:
             if asked.uses is False:     # the mode reads nothing from it: closed for that reason, not as reachable
@@ -933,7 +937,8 @@ class Loop:
             held["began"], held["closing"] = _utc(_began(held, now)), _utc(now)
             self._mark()    # the file store knows an event sent again by its time, so a restart keeps these
         start = UUID(held["id"])
-        if (self._keep_db_state({"state": "unreachable"}, "bad", start, held["began"])
+        began = {"state": "refused", "reason": held["refused"]} if held.get("refused") else {"state": "unreachable"}
+        if (self._keep_db_state(began, "bad", start, held["began"])
                 and self._keep_db_state(data, severity, uuid5(start, "end"), held["closing"])):
             self._outage = None
 

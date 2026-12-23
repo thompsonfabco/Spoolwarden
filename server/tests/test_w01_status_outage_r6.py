@@ -47,7 +47,7 @@ def test_away_is_no_word_of_the_server_and_no_answer_lately(monkeypatch, case):
         if ago is not None:
             database_ask._HEARD[:] = [time.monotonic() - ago]
         loop.tick()
-    assert watch._outage_mark().exists() is away and not sink.outage
+    assert watch._outage_mark().exists() is (away or bool(words and "the database system is" not in words)) and not sink.outage
     refused = words is not None and "the database system is" not in words
     # nothing is read from a server that is away, nor from one that refuses the login with no pool to ask (D721)
     assert sink.raised == (set() if away or refused else {"a.other"})
