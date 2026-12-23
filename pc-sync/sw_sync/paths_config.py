@@ -70,7 +70,7 @@ def default_program_files() -> tuple[Path, ...]:
     seen: set[str] = set()
     for p in candidates:
         norm = normalize_path(p)
-        if norm not in seen and p.is_dir():
+        if norm not in seen and store.win_long_path(p).is_dir():
             seen.add(norm)
             out.append(p)
     return tuple(out)
@@ -93,7 +93,7 @@ def detect_slicer_paths(
         else ([(v, Path(appdata) / v) for v in studio.VARIANTS] if appdata is not None else [])
     )
     for variant, root in bambu_roots:
-        if root.is_dir() or studio._user_filament_dirs(root):
+        if store.win_long_path(root).is_dir() or studio._user_filament_dirs(root):
             detected.append(SlicerEntry(kind="bambu", label=variant, path=str(root), enabled=True, custom=False))
 
     orca_roots = (
@@ -102,7 +102,7 @@ def detect_slicer_paths(
         else ([(studio.ORCA, Path(appdata) / studio.ORCA, None)] if appdata is not None else [])
     )
     for name, root, _fid in orca_roots:
-        if root.is_dir():
+        if store.win_long_path(root).is_dir():
             detected.append(SlicerEntry(kind="orca", label=name, path=str(root), enabled=True, custom=False))
 
     if layout is None:
@@ -115,7 +115,7 @@ def detect_slicer_paths(
             )
     else:
         for cand in layout.orca_installs(None):
-            if (cand / "profiles").is_dir():
+            if store.win_long_path(cand / "profiles").is_dir():
                 detected.append(
                     SlicerEntry(kind="orca_install", label="Orca Slicer Install", path=str(cand), enabled=True, custom=False)
                 )
@@ -179,7 +179,7 @@ def resolve_bambu_entry(entry: SlicerEntry, preferred_user_id: str | None = None
     from . import studio
 
     p = Path(entry.path)
-    if not p.is_dir():
+    if not store.win_long_path(p).is_dir():
         return None
     dirs = studio._user_filament_dirs(p)
     if dirs:
@@ -202,7 +202,7 @@ def resolve_bambu_entry(entry: SlicerEntry, preferred_user_id: str | None = None
             user_filament=p,
             system_filament=root / "system" / "BBL" / "filament",
         )
-    if entry.custom and p.is_dir():
+    if entry.custom and store.win_long_path(p).is_dir():
         return studio.StudioFolders(
             root=p,
             variant=entry.label or p.name,
@@ -224,7 +224,7 @@ def resolve_orca_entry(
     from . import studio
 
     p = Path(entry.path)
-    if not p.is_dir():
+    if not store.win_long_path(p).is_dir():
         return None
     dirs = studio._user_filament_dirs(p)
     if dirs:
@@ -236,7 +236,7 @@ def resolve_orca_entry(
         user_id = p.parent.name
         root = p.parent.parent.parent
         user_filament = p
-    elif entry.custom and p.is_dir():
+    elif entry.custom and store.win_long_path(p).is_dir():
         root = p
         user_id = "custom"
         user_filament = p
@@ -247,18 +247,18 @@ def resolve_orca_entry(
     packed: Path | None = None
     if install_path is not None:
         if layout is None:
-            if studio._is_install(install_path) or install_path.is_dir():
+            if studio._is_install(install_path) or store.win_long_path(install_path).is_dir():
                 install = install_path
                 for cand in (
                     install / "resources" / "profiles" / studio.LIBRARY_OPC,
                     install / "profiles" / studio.LIBRARY_OPC,
                 ):
-                    if cand.is_file():
+                    if store.win_long_path(cand).is_file():
                         packed = cand
                         break
         else:
             for cand in (install_path, install_path / "resources", install_path / "Contents" / "Resources"):
-                if (cand / "profiles").is_dir():
+                if store.win_long_path(cand / "profiles").is_dir():
                     install = cand
                     packed = cand / "profiles" / studio.LIBRARY_OPC
                     break
@@ -277,7 +277,7 @@ def resolve_orca_entry(
 
     opc = None
     for cand in (packed, root / "system" / studio.LIBRARY_OPC):
-        if cand is not None and cand.is_file():
+        if cand is not None and store.win_long_path(cand).is_file():
             opc = cand
             break
 

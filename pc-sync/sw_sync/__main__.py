@@ -41,15 +41,38 @@ def _locked_file(e: PermissionError) -> str:
     name = e.filename2 or e.filename
     if not name:
         return "a preset file"
-    p = Path(str(name))
+    p = store.plain_path(str(name))
     if p.name.startswith(".") and p.name.endswith(installer.TMP_SUFFIX):
         p = p.with_name(p.name[1:-len(installer.TMP_SUFFIX)])
     return str(p)
 
 
+def _also(e: Exception) -> str:
+    """The words for a second failure of the same run (sync.Run._raise_unread), or nothing."""
+    also = getattr(e, "also", "")
+    return f"; also, {also}" if also else ""
+
+
+def _unread_words(e: PermissionError) -> str:
+    """The words for a preset file that could not be read."""
+    return (f"could not open {_locked_file(e)}: another program has it open or it is read-only. "
+            f"Close that program; the next run tries again")
+
+
+def _beside(e: Exception) -> str:
+    """The words for Bambu Studio's failure, when Orca Slicer's ends the run (sync.Run._send_orca), or nothing."""
+    unread = getattr(e, "beside", None)
+    if unread is None:
+        return ""
+    words = _unread_words(unread) if isinstance(unread, PermissionError) else f"{type(unread).__name__}: {unread}"
+    return f"; also, {words}"
+
+
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
-        print(msg, end=end, flush=True)
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        text = store.plain_text(msg).encode(encoding, "replace").decode(encoding)  # what it cannot show becomes "?"
+        print(text, end=end, flush=True)
 
 
 def _ask(prompt: str) -> str:
@@ -172,7 +195,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
         old = store.load_config(dirs)
     except ValueError:
         pass
-    had_old = store.pair_waiting(dirs) or (bool(old.get("host")) and dirs.token.exists())
+    had_old = store.pair_waiting(dirs) or (bool(old.get("host")) and store.win_long_path(dirs.token).exists())
     for key in ("variant", "user_id", "orca_user_id", "orca_install", "secondaries", "role", "slicer_paths"):  # survive re-pairing
         if key in old and key not in cfg:
             cfg[key] = old[key]
@@ -344,14 +367,14 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             except client.ApiError as e:
                 if e.status == 401:
                     if e.code == "pc_login_required":
-                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'", "refused", role=role)
+                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'{_beside(e)}", "refused", role=role)
                     if e.code == "pc_repair_required":
-                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'", "refused", role=role)
+                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'{_beside(e)}", "refused", role=role)
                     if e.code == "session_expired":
                         store.clear_user_session(dirs)
-                        return _fail(dirs, echo, f"your session has expired; run '{APP} login'",
+                        return _fail(dirs, echo, f"your session has expired; run '{APP} login'{_beside(e)}",
                                      "refused", role=role)
-                    return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'",
+                    return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'{_beside(e)}",
                                  "refused", role=role)
                 if e.is_db_unavailable:
                     return _fail(dirs, echo, e.message or client.ENT_DB_UNAVAILABLE_MSG, "unavailable", role=role)
@@ -363,26 +386,29 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     echo(f"warning: {e}")
                 return 0
             except client.CertChanged as e:
-                return _fail(dirs, echo, str(e), "certificate", role=role)
+                return _fail(dirs, echo, f"{e}{_beside(e)}", "certificate", role=role)
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
-                where = _locked_file(e)
-                return _fail(dirs, echo, f"could not open {where}: another program has it open or it is read-only. "
-                             "Close that program; the next run tries again", "crash", cfg, token, role=role)
+                return _fail(dirs, echo, f"{_unread_words(e)}{_also(e)}", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
-                return _fail(dirs, echo, f"{type(e).__name__}: {e}", "crash", cfg, token, role=role)
+                why = client.hub_text(store.plain_text(e))  # one clean line, whatever the error holds
+                return _fail(dirs, echo, f"{type(e).__name__}: {why}{_also(e)}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:
         if echo:
             echo("Another sync run is in progress.")
         return 0
-    return _exit_code(dirs, outcome)
+    return _exit_code(dirs, outcome, role)
 
 
-def _exit_code(dirs: store.AppDirs, outcome: str) -> int:
+def _exit_code(dirs: store.AppDirs, outcome: str, role: str = "auto") -> int:
     """0 for an outcome that heals itself (`refused` includes a stale build); 1 when someone has to act:
-    another sync PC (`other_pc`), or a build with no presets for this PC (RTA-X0158)."""
+    another sync PC (`other_pc`), a build with no presets for this PC (RTA-X0158), or an install report the Hub
+    refuses (a secondary sends none)."""
     if outcome not in sync.OUTCOMES or outcome == "other_pc":
         return 1
-    last = sync_io.load_state(dirs).get("last") or {}
+    st = sync_io.load_state(dirs)
+    if role != "secondary" and sync_io.held_reports(st):
+        return 1
+    last = st.get("last") or {}
     return 1 if outcome == "refused" and last.get("code") == "empty_build" else 0
 
 
@@ -425,7 +451,7 @@ def _differ_line(variant: str, names, key: str | None = None) -> None:
     names = [n for n in names or [] if isinstance(n, str)]
     if names:
         more = f", and {len(names) - 20} more" if len(names) > 20 else ""
-        how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name <preset>)" if key
+        how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name=\"<preset>\")" if key
                else "; to take the generated ones: sudo spoolwarden presets accept-updates")
         _out(f"Kept, differ:    {variant}: {len(names)} ({', '.join(names[:20])}{more}){how}")
 
@@ -472,6 +498,7 @@ def _fail(dirs: store.AppDirs, echo, msg: str, kind: str, cfg: dict | None = Non
           role: str = "auto") -> int:
     """Log it, keep it for `status`, and when the Hub can be told, tell it the class: never `msg`, which can hold a
     path with the Bambu Studio user folder. `cfg`/`token` are left out for a failure that means it can't be told."""
+    msg = store.plain_text(msg)
     store.log(dirs, f"error: {msg}")
     if echo:
         echo(f"error: {msg}")
@@ -586,6 +613,8 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         note = (st.get("orca") or {}).get("note")
         if note:
             _out(f"Orca Slicer:     {note}")
+    for name in st.get("left_out") or []:
+        _out(f"Not uploaded:    {name} (the Hub does not accept this name; the file stays on this PC)")
     failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
     if failed:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(failed.get("at") or 0)))
@@ -596,15 +625,34 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     for kind, rec in (st.get("rejected") or {}).items():
         if isinstance(rec, dict):
             _out(f"Upload refused:  the Hub refused the {kind} upload: {rec.get('error')}. It is tried again later.")
+    for row in sync_io.held_reports(st):
+        _out(f"Report refused:  build {row['stamp']} is installed here, but the Hub refused its install report: "
+             f"{row.get('error')}. It is sent again for {sync.HELD_REPORT_DAYS} days; update Spoolwarden on the Hub if it is older than this PC's.")
+    for tree, rec in (installer.read_record(dirs) or {"edits": {}})["edits"].items():
+        doubt = rec.get("unproven") or {}
+        if doubt:
+            _out(f"Not sure:        {len(doubt)} presets in {sync.ORCA if tree == 'orca' else sync.BAMBU} may hold your changes or "
+                 f"older generated values; they stay as they are until you accept their updates on the Hub: {', '.join(sorted(doubt))}")
+        names = sorted({n for n, keys in rec["edited"].items() if set(keys) - set((doubt.get(n) or {}).get("keys", []))}
+                       | set(rec["deleted"]))
+        if not names:
+            continue
+        _out(f"Your changes:    the installed build lacks {len(names)} of your changes in "
+             f"{sync.ORCA if tree == 'orca' else sync.BAMBU}; they stay as you have them: {', '.join(names)}")
     partial = st.get("partial") if isinstance(st.get("partial"), dict) else None
     if partial:
         _out(f"Install stopped: build {partial.get('stamp')} was not fully installed; the next run finishes it.")
     last = st.get("last") or {}
     if last:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(last.get("at") or 0)))
-        # RTA-X0158 / X0215: a refusal or another sync PC is not a success.
-        label = "Last run:       " if last.get("outcome") in ("refused", "other_pc") else "Last succeeded: "
-        _out(f"{label} {last.get('outcome')} at {when}: {last.get('detail', '')}")
+        outcome = last.get("outcome")
+        if outcome == "studio_running":
+            app = (w.get("app") if isinstance(w, dict) else None) or "the slicer"
+            _out(f"Last run:        Installation deferred at {when}. {last.get('detail', '')}")
+            _out(f"                 Close {app} to resume sync on the next run.")
+        else:
+            label = "Last run:       " if outcome in ("refused", "other_pc") else "Last succeeded: "
+            _out(f"{label} {outcome} at {when}: {last.get('detail', '')}")
     elif not failed:
         _out("Last run:        none yet")
     if _task_registered() is False:
@@ -655,7 +703,7 @@ def cmd_unpair(dirs: store.AppDirs, yes: bool = False) -> int:
                 cfg = store.load_config(dirs)
             except ValueError:
                 cfg = {}
-            dirs.token.unlink(missing_ok=True)
+            store.win_long_path(dirs.token).unlink(missing_ok=True)
             store.clear_user_session(dirs)
             slicer_paths = cfg.get("slicer_paths")
             if slicer_paths:
@@ -994,6 +1042,12 @@ def cmd_submit_enroll(
     return 0
 
 
+def _hub_words(rec) -> str:
+    """The Hub's words for a queued item's last refusal, ready to follow its status line."""
+    words = client.hub_text(str(rec.last_error or "").partition(": ")[2])  # an older journal may hold it as sent
+    return f" - {words}" if words else ""
+
+
 def cmd_submit(
     dirs: store.AppDirs,
     *,
@@ -1015,7 +1069,7 @@ def cmd_submit(
         if queue_offline:
             rec = submit_queue.enqueue(sdirs, sc, path, project_id=project, pool_id=pool, printer_id=printer)
             rec = submit_queue.process_item(sdirs, sc, rec.queue_id)
-            _out(f"{rec.queue_id}: {rec.status}")
+            _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
             return 0 if rec.status in ("submitted", "pending", "uploaded") else 1
         fin = sc.upload_file(path, project=project)
         artifact_id = str(fin.get("artifact_id") or "")
@@ -1029,7 +1083,7 @@ def cmd_submit(
             pool_id=pool,
             printer_id=printer,
         )
-        _out(f"Submitted job {res.get('job_id', '')} ({res.get('outcome', 'ok')}).")
+        _out(f"Submitted job {client.hub_text(res.get('job_id', ''))} ({client.hub_text(res.get('outcome', 'ok'))}).")
         return 0
     except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
             client.Offline, client.CertChanged) as exc:
@@ -1045,7 +1099,7 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     if args.queue_cmd == "list":
         records = submit_store.list_records(sdirs)
         for rec in records:
-            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}")
+            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}{_hub_words(rec)}")
         if not records:
             _out("Submit queue is empty.")
         return 0
@@ -1057,7 +1111,7 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     if args.queue_cmd == "retry":
         results = submit_queue.retry_all(sdirs, sc)
         for rec in results:
-            _out(f"{rec.queue_id}: {rec.status}")
+            _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
         return 0
     if args.queue_cmd == "reconcile":
         try:
@@ -1184,7 +1238,7 @@ def _old_program(exe_dir: Path | None) -> Path | None:
     if exe_dir is None:
         return None
     old = exe_dir / f"{OLD_APP}.exe" if sys.platform == "win32" else exe_dir.parent / OLD_APP / OLD_APP
-    return old if old.is_file() else None
+    return old if store.win_long_path(old).is_file() else None
 
 
 def _retire_old_program() -> None:
@@ -1212,7 +1266,7 @@ def _retire_locked(exe_dir: Path, data_parent: Path) -> None:
             link.unlink()
             link.symlink_to(_self_exe())
         shutil.rmtree(gone, ignore_errors=True)
-    (data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
+    store.win_long_path(data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -1262,18 +1316,18 @@ def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bo
     mark = data_parent / store.DATA_NAME / store.ROLLED_BACK
     old = _old_program(exe_dir)
     if old is not None:
-        if mark.parent.is_dir():                # no copy, nothing for a later uninstall to leave behind
+        if store.win_long_path(mark.parent).is_dir():                # no copy, nothing for a later uninstall to leave behind
             with contextlib.suppress(OSError):
-                mark.touch()
+                store.win_long_path(mark).touch()
         if _old_program(exe_dir) is None:       # install-timer retired the old program meanwhile: not rolled back
-            mark.unlink(missing_ok=True)
+            store.win_long_path(mark).unlink(missing_ok=True)
         if not quiet:
             _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
         return True
-    if not mark.exists():
+    if not store.win_long_path(mark).exists():
         return False
-    if not (data_parent / store.OLD_DATA_NAME).exists():
-        shutil.rmtree(data_parent / store.DATA_NAME, ignore_errors=True)
+    if not store.win_long_path(data_parent / store.OLD_DATA_NAME).exists():
+        shutil.rmtree(store.win_long_path(data_parent / store.DATA_NAME, tree=True), ignore_errors=True)
     _drop_schedule()
     if not quiet:
         _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing, "

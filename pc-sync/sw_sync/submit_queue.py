@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import client, submit_client, submit_store
+from .store import win_long_path
 
 DEFAULT_WATCH_EXTENSIONS = frozenset({".gcode", ".bgcode", ".3mf"})  # supported printable artifact suffixes
 TEMP_SUFFIXES = frozenset({".tmp", ".part", ".crdownload", ".swp"})  # in-progress export suffixes skipped by watcher
@@ -50,13 +51,14 @@ def _destination_args(
 
 
 def _extract_context_fields(ctx_resp: dict, *, now: float | None = None) -> tuple[str, str, str, str]:
-    context_id = str(ctx_resp.get("admission_context_id") or ctx_resp.get("context_id") or "")
-    epoch = str(ctx_resp.get("admission_epoch") or ctx_resp.get("epoch") or "")
-    key = str(ctx_resp.get("idempotency_key") or uuid.uuid4())
+    context_id = client.hub_text(ctx_resp.get("admission_context_id") or ctx_resp.get("context_id") or "")
+    epoch = client.hub_text(ctx_resp.get("admission_epoch") or ctx_resp.get("epoch") or "")
+    key = client.hub_text(ctx_resp.get("idempotency_key") or uuid.uuid4())
     issued_at = (
         submit_store.utc_now_iso(now)
         if now is not None
-        else str(ctx_resp.get("context_issued_at") or ctx_resp.get("issued_at") or submit_store.utc_now_iso())
+        else client.hub_text(ctx_resp.get("context_issued_at") or ctx_resp.get("issued_at")
+                             or submit_store.utc_now_iso())
     )
     if not context_id or not epoch:
         raise client.ApiError(200, "bad_response", "missing admission_context_id or admission_epoch")
@@ -105,7 +107,7 @@ def enqueue(
 ) -> submit_store.SubmitRecord:
     """Stage an artifact for offline-resilient submission with duplicate suppression and change confirmation."""
     src = Path(file_path)
-    if not src.is_file():
+    if not win_long_path(src).is_file():
         raise FileNotFoundError(f"artifact not found: {src}")
     dest, dest_kind = _resolve_destination(destination, pool_id=pool_id, printer_id=printer_id)
     sha256_hex, size_bytes = submit_store.sha256_file(src)
@@ -132,7 +134,7 @@ def enqueue(
             raise ValueError("either a SubmitClient or pre-issued admission context is required")
         p_id, pr_id = _destination_args(dest, pool_id=pool_id, printer_id=printer_id)
         fin = sc.upload_file(src, sha256=sha256_hex, project=project_id)
-        artifact_id = str(fin.get("artifact_id") or "")
+        artifact_id = client.hub_text(fin.get("artifact_id") or "")
         if not artifact_id:
             raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
         ctx_resp = sc.create_admission_context(artifact_id, project_id=project_id, pool_id=p_id, printer_id=pr_id)
@@ -164,6 +166,11 @@ def enqueue(
     return rec
 
 
+def _refusal(code: str, exc: client.ApiError) -> str:
+    """A refusal as the journal keeps it. The Hub's words go inside last_error: released clients reject new fields."""
+    return f"{code}: {exc.message}" if exc.message else code
+
+
 def process_item(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -186,7 +193,7 @@ def process_item(
         return submit_store.update_record(dirs, queue_id, _mark_expired, now=now)
 
     staged = Path(rec.staged_path)
-    if not staged.is_file():
+    if not win_long_path(staged).is_file():
         def _mark_missing(r: submit_store.SubmitRecord) -> None:
             r.status = "failed"
             r.last_error = "staged_artifact_missing"
@@ -197,7 +204,7 @@ def process_item(
         artifact_id = rec.artifact_id
         if not artifact_id:
             fin = sc.upload_file(staged, sha256=rec.artifact_sha256, project=rec.project_id)
-            artifact_id = str(fin.get("artifact_id") or "")
+            artifact_id = client.hub_text(fin.get("artifact_id") or "")
             if not artifact_id:
                 raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
 
@@ -223,7 +230,7 @@ def process_item(
             r.attempts += 1
             r.last_error = None
             if resp.get("job_id"):
-                r.job_id = str(resp["job_id"])
+                r.job_id = client.hub_text(resp["job_id"])
 
         return submit_store.update_record(dirs, queue_id, _mark_submitted, now=now)
 
@@ -231,8 +238,8 @@ def process_item(
         def _mark_reconcile(r: submit_store.SubmitRecord) -> None:
             r.status = "reconciliation_required"
             r.attempts += 1
-            r.reconciliation_id = exc.reconciliation_id
-            r.last_error = exc.code
+            r.reconciliation_id = None if exc.reconciliation_id is None else client.hub_text(exc.reconciliation_id)
+            r.last_error = _refusal(exc.code, exc)
 
         return submit_store.update_record(dirs, queue_id, _mark_reconcile, now=now)
 
@@ -246,7 +253,7 @@ def process_item(
     except client.ApiError as exc:
         def _mark_api_err(r: submit_store.SubmitRecord) -> None:
             r.attempts += 1
-            r.last_error = f"{exc.status}:{exc.code}"
+            r.last_error = _refusal(f"{exc.status}:{exc.code}", exc)
             if exc.status in (403, 422):
                 r.status = "failed"
 
@@ -267,6 +274,15 @@ def retry_all(
     return out
 
 
+def _cleaned(value: object) -> object:
+    """A Hub answer with every text in it cleaned."""
+    if isinstance(value, dict):
+        return {client.hub_text(k): _cleaned(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_cleaned(v) for v in value]
+    return client.hub_text(value) if isinstance(value, str) else value
+
+
 def reconcile(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -281,7 +297,7 @@ def reconcile(
             key=rec.idempotency_key,
             project=rec.project_id or None,
         )
-        results.append({"queue_id": rec.queue_id, "idempotency_key": rec.idempotency_key, "hub": resp})
+        results.append({"queue_id": rec.queue_id, "idempotency_key": rec.idempotency_key, "hub": _cleaned(resp)})
     return results
 
 
@@ -300,14 +316,14 @@ def new_order(
     if old is None:
         raise KeyError(f"unknown queue_id {queue_id}")
     staged = Path(old.staged_path)
-    if not staged.is_file():
+    if not win_long_path(staged).is_file():
         raise FileNotFoundError(f"staged artifact missing for {queue_id}")
 
     p_id, pr_id = _destination_args(old.destination, destination_kind=old.destination_kind)
     artifact_id = old.artifact_id
     if not artifact_id:
         fin = sc.upload_file(staged, sha256=old.artifact_sha256, project=old.project_id)
-        artifact_id = str(fin.get("artifact_id") or "")
+        artifact_id = client.hub_text(fin.get("artifact_id") or "")
     ctx_resp = sc.create_admission_context(artifact_id, project_id=old.project_id, pool_id=p_id, printer_id=pr_id)
     context_id, epoch, key, issued_at = _extract_context_fields(ctx_resp, now=now)
 
@@ -365,14 +381,14 @@ def watch_folder(
 
     while max_ticks is None or ticks < max_ticks:
         now_mono = time.monotonic()
-        if watch_dir.is_dir():
-            for entry in sorted(watch_dir.iterdir()):
-                if not entry.is_file():
+        if win_long_path(watch_dir).is_dir():
+            for entry in sorted(watch_dir / found.name for found in win_long_path(watch_dir, tree=True).iterdir()):
+                if not win_long_path(entry).is_file():
                     continue
                 suffix = entry.suffix.lower()
                 if suffix in TEMP_SUFFIXES or suffix not in extensions:
                     continue
-                st = entry.stat()
+                st = win_long_path(entry).stat()
                 sig = (st.st_size, st.st_mtime_ns)
                 prev = seen_stats.get(entry)
                 if prev is None or prev[:2] != sig:
