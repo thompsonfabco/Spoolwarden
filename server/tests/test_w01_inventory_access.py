@@ -237,6 +237,25 @@ def test_a_shut_path_is_told_once_a_day(folder):
     assert got["first"].count("warning:") == 1 and "needs 2750" in got["first"]
     assert got["second"] == ""
     assert got["next_day"] == got["first"]
+    told = [line for line in got["person"].splitlines() if line.startswith("warning:")]
+    assert "warning:" in got["web"] and len(told) == 1 and "enterprise has mode 700" in told[0]   # once in the run
+    assert "warning:" not in got["timer"] and got["hourly"] == ""
+
+
+def test_the_update_timers_run_is_marked_as_automatic():
+    unit = Path(__file__).resolve().parents[2] / "install" / "systemd" / "filament-kit-update.service"
+    assert f"\nEnvironment={acl.AUTOMATIC}=1\n" in unit.read_text(encoding="utf-8")
+
+
+@needs_accounts
+def test_a_partly_shut_path_costs_nothing_after_the_chmod_back(folder):
+    got, _ = _drive("partly_shut", folder)
+    assert len(got) == 14
+    for name, row in got.items():
+        assert row["mode"][0] == row["mode"][1], name
+        for who in ("hub", "stranger"):
+            assert row["granted"][who] == row["shut"][who], (name, who)     # while shut nobody gains
+        assert row["after"]["hub"] == row["before"]["hub"], name
 
 
 @pytest.fixture

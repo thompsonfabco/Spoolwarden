@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from spoolwarden import apply, datastore_mode, inventory_access, inventory_api_clients
+from spoolwarden import apply, config, datastore_mode, inventory_access, inventory_api_clients
 from spoolwarden.enterprise.store import conninfo, pool
 from spoolwarden.hostlayout import HUB_GROUP
 from spoolwarden.inventory_backends import NATIVE_UNIT
@@ -19,9 +19,9 @@ UID = GID = 999       # the inventory service's account in the namespace
 KIT = 998             # the Hub's group there
 PASSWD = (f"root:x:0:0::/root:/bin/sh\n{HUB_GROUP}:x:998:998::/nonexistent:/usr/sbin/nologin\n"
           "spoolwarden-inventory:x:999:999::/nonexistent:/usr/sbin/nologin\n"
-          "filament-kit-web:x:997:997::/nonexistent:/usr/sbin/nologin\n")    # the namespace's accounts
+          f"{config.WEB_USER}:x:997:997::/nonexistent:/usr/sbin/nologin\n")    # the namespace's accounts
 GROUPS = (f"root:x:0:\n{HUB_GROUP}:x:998:\nspoolwarden-inventory:x:999:\n"
-          "filament-kit-web:x:997:\n")                                    # and their groups
+          f"{config.WEB_USER}:x:997:\n")                                    # and their groups
 MARKER = '<?xml version="1.0"?><restore-pending restore_id="r1" step="loaded"/>'    # a restore's own marker
 # The settings folder as install and apply leave it: name -> (mode, group).
 FILES = {"config.xml": (0o640, KIT), "config.json": (0o640, KIT), "key.pem": (0o640, KIT), "cert.pem": (0o644, KIT),
@@ -386,11 +386,11 @@ def where(base: Path, name: str) -> Path:
     return base / "state" / name[2:] if name.startswith("s:") else base / "etc" / name
 
 
-def rights(base: Path) -> dict:
+def rights(base: Path, names=PROBED, accounts=ACCOUNTS) -> dict:
     """Account -> path -> what it can do there (R_OK | W_OK | X_OK, as the kernel answers it)."""
-    paths = {name: where(base, name) for name in PROBED}
+    paths = {name: where(base, name) for name in names}
     out = {}
-    for account, (uid, gid) in ACCOUNTS.items():
+    for account, (uid, gid) in accounts.items():
         read, write = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -486,6 +486,37 @@ def chmod_back(base: Path) -> dict:
     return out
 
 
+# The paths the owner shuts only partly: name -> (the shut modes, the usual mode).
+PARTLY = {"": ((0o2710, 0o710), 0o2750), "enterprise": ((0o2710, 0o710), 0o750), "cert.pem": ((0o604,), 0o644),
+          "cert.pem.bak": ((0o604,), 0o644), "enterprise/mtls_ca.pem": ((0o604,), 0o644)}
+
+
+def partly_shut(base: Path) -> dict:
+    """Each path partly shut before its first entry, one grant, the usual mode back."""
+    own_record(base)
+    everyone = {**ACCOUNTS, "stranger": (996, 996)}    # and an account in no group of the product
+    rows = {}
+    for name, (shuts, usual) in PARTLY.items():
+        for shut in shuts:
+            for caller in ("web", "inventory"):
+                settings_and_state(base)
+                bak = base / "etc" / "cert.pem.bak"
+                bak.write_text("x")
+                os.chown(bak, 0, KIT)
+                bak.chmod(0o644)
+                path = where(base, name)
+                row = {"before": rights(base, PARTLY, everyone)}
+                os.chmod(path, shut)
+                row["shut"] = rights(base, PARTLY, everyone)
+                callers(base)[caller]()
+                row["granted"] = rights(base, PARTLY, everyone)
+                row["mode"] = [shut, mode_of(path)]
+                os.chmod(path, usual)
+                row["after"] = rights(base, PARTLY, everyone)
+                rows[f"{name or 'etc'} {shut:o} {caller}"] = row
+    return rows
+
+
 def new_files(base: Path) -> dict:
     """Files the product writes after the grants, next to files that were there."""
     from spoolwarden import config, pairing
@@ -544,6 +575,30 @@ def told(base: Path) -> dict:
     out = {"first": said(grant), "second": said(grant)}
     os.setxattr(base / "etc", acl.SAID, b"2000-01-01")
     out["next_day"] = said(grant)
+    out.update(_persons_day(base))
+    return out
+
+
+def _persons_day(base: Path) -> dict:
+    """On one day: the web's grant, a person's apply, the update timer's apply and an hourly run."""
+    from spoolwarden import acl, apply, modules, web_access
+    from spoolwarden.cli import context
+    settings_and_state(base)
+    os.chmod(base / "etc" / "enterprise", 0o700)
+    modules.enabled = lambda cfg: set()
+    context._plan_after_migration = lambda: ({}, [])
+    apply.finish = lambda cfg, **kw: None
+
+    def work(actions, **kw) -> None:
+        for _ in range(2):              # one run meets a path more than once
+            inventory_access.grant(base / "etc")
+
+    apply.execute = work
+    out = {"web": said(lambda: web_access.grant(WEB, KIT)), "person": said(context._run_apply)}
+    os.environ[acl.AUTOMATIC] = "1"
+    out["timer"] = said(context._run_apply)
+    del os.environ[acl.AUTOMATIC]
+    out["hourly"] = said(lambda: inventory_access.grant(base / "etc"))
     return out
 
 
@@ -649,6 +704,7 @@ if __name__ == "__main__":
     accounts(folder)
     result = {"access": access, "no_acl": no_acl, "ready": ready, "modes": each_mode,
               "tightened": tightened, "read_only": read_only, "chmod_back": chmod_back, "new_files": new_files,
-              "short_group": short_group, "told": told}[case](folder)
+              "short_group": short_group, "told": told,
+              "partly_shut": partly_shut}[case](folder)
     shutil.rmtree(folder / "state", ignore_errors=True)    # the Hub's own: the calling test cannot remove it
     print("RESULT " + json.dumps(result))
