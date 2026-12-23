@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import installer, statexml, store, studio, sync_diff, sync_io, sync_slicers, zips
-from .client import ApiError, CertChanged, Offline
+from .client import ApiError, CertChanged, Offline, hub_text
 from .studio import OrcaFolders, StudioFolders
 from .treehash import left_out_for, tree_hash
 
@@ -66,7 +66,8 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
     try:
         c.heartbeat(outcome)
     except Exception as e:  # noqa: BLE001 - it failed already; this is only the news
-        store.log(dirs, f"heartbeat not sent: {type(e).__name__}")
+        hubs = isinstance(e, (ApiError, Offline, CertChanged))  # their words are clean; another error's may not be
+        store.log(dirs, f"heartbeat not sent: {e if hubs else 'PC Sync could not make the request'}")
     else:
         if st["heartbeat"].pop("empty_build_pending", None):
             st["heartbeat"].pop("recovery_retry_at", None)
@@ -76,6 +77,33 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
 def _shown(name: str) -> str:
     """`name` with its unprintable characters escaped, for the log, the state file and `status`."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
+
+
+def _readable(server: dict) -> dict:
+    """The Hub's state as a run reads it. A value the run reads by name that has a shape it cannot read counts as
+    missing; a key it does not read is left as it is. `owner` and `you` are only compared, so they stay. A build needs
+    a stamp that is a clean line, since the stamp is printed and kept."""
+    def text(value: object) -> bool:
+        return value is None or isinstance(value, str)
+
+    out = dict(server)
+    for key in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash"):
+        if key in out and not text(out[key]):
+            out[key] = None             # the key stays: a Hub with no `orca_live_hash` does not know Orca Slicer
+    if "installed" in out and not isinstance(out["installed"], dict):
+        out["installed"] = None
+    rows = out.get("installed_trees")
+    if isinstance(rows, dict):          # a row of one slicer says nothing about the other's
+        out["installed_trees"] = {t: r for t, r in rows.items() if t not in sync_io.TREES or isinstance(r, dict)}
+    elif "installed_trees" in out:
+        out["installed_trees"] = None   # the key stays: a Hub with no `installed_trees` is an older one
+    build = out.get("build")
+    if build:
+        stamp = build.get("stamp") if isinstance(build, dict) else None
+        usable = isinstance(stamp, str) and stamp and stamp == hub_text(stamp)
+        out["build"] = {k: v for k, v in build.items()
+                        if k not in ("live_hash", "orca_live_hash") or text(v)} if usable else None
+    return out
 
 
 def _owed_seen(rec: dict) -> dict:
@@ -141,6 +169,7 @@ class Run:
         self.fresh_sent = False
         self.orca_on = False
         self.server: dict = {}              # the Hub's last answer to a state request
+        self.build_unread = False           # the log says that the Hub's build cannot be read
         self.old_hub = False                # the Hub keeps no install record per slicer (an older release)
         self._tree_cache: dict[Path, str] = {}
         self._orca_system_fp: str | None = None
@@ -262,6 +291,15 @@ class Run:
                 self.st["heartbeat"].pop("recovery_retry_at", None)
                 self.save()
 
+    def _state(self) -> dict:
+        """The Hub's state as this run reads it (`_readable`)."""
+        sent = self.c.state()
+        server = _readable(sent)
+        if sent.get("build") and not server["build"] and not self.build_unread:
+            self.build_unread = True
+            self.log("the Hub names a build in a form PC Sync cannot read; it is not installed")
+        return server
+
     def _needs_upload(self, kind: str, here: str, server_hash) -> bool:
         if server_hash == here:
             return False
@@ -330,6 +368,7 @@ class Run:
         # key), not orca_live_hash / orca_system_hash; read the prefixed key first, then the route's.
         plain = "live_hash" if kind.endswith("live") else "system_hash"
         returned = (res.get(f"{kind}_hash") or res.get(plain)) if isinstance(res, dict) else None
+        returned = returned if isinstance(returned, str) else None
         prev = (self.st.get("uploaded") or {}).get(kind) or {}
         entry = {"local": here, "server": returned}
         if kind == "orca_system" and self._orca_system_fp is not None:
@@ -339,7 +378,7 @@ class Run:
         extra = f"{self.f.variant} user {self.f.user_id}" if kind == "live" else ""
         self.log(f"uploaded the {label} ({len(data)} bytes{', ' + extra if extra else ''})")
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
-            self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
+            self.log(f"the server's hash of the {label} differs from this PC's")
 
     def _send_orca(self, kind: str, data: bytes, here: str, unread: OSError | None) -> None:
         """_send for Orca Slicer. With Bambu Studio already failed, a failure here is kept to be named with that
@@ -876,12 +915,13 @@ class Run:
             return self.finish("studio_running", "Bambu Studio is open; trying again next run")
         if self.f is not None:
             self.check_folder()
-        server = self.server = self.c.state()
+        server = self.server = self._state()
         if self.role == "secondary":
             return self._run_secondary(server)
         owner, you = server.get("owner"), server.get("you")
         if owner not in (None, you):
-            return self._other_pc(f"the server's sync PC is device {owner}")
+            device = hub_text(owner) if isinstance(owner, str) else "that PC Sync cannot read"
+            return self._other_pc(f"the server's sync PC is device {device}")
         if self._orca_wanted(server) and self.orca_running():
             return self.finish("studio_running", "Orca Slicer is open; trying again next run", ORCA)
 
@@ -890,7 +930,7 @@ class Run:
             done = self.resume(marker)
             if done is not None:
                 return done
-            server = self.server = self.c.state()
+            server = self.server = self._state()
 
         self.old_hub = "installed_trees" not in server
         taken = self._retry_held()
@@ -898,11 +938,11 @@ class Run:
         if pending:
             self.report(*(self.st.get(key) for key in REPORT_KEYS))
         if taken or pending:
-            server = self.server = self.c.state()
+            server = self.server = self._state()
 
         here = self.uploads(server)
         if self.fresh_sent:
-            server = self.server = self.c.state()
+            server = self.server = self._state()
 
         build = server.get("build")
         if not build:
@@ -963,7 +1003,7 @@ class Run:
             done = self.resume(marker)
             if done is not None:
                 return done
-            server = self.c.state()
+            server = self._state()
 
         self.orca_on = self._orca_wanted(server)
         build = server.get("build")
@@ -1090,6 +1130,7 @@ class Run:
         if not lost:
             return
         one = len(lost) == 1
+        lost = [_shown(n) for n in lost]    # names the Hub sent: printed from here on
         commands = [c for n in lost for c in _apply_commands(studio.folder_key(f), n)]
         self.log(
             f"{f.variant} user {f.user_id}: {len(lost)} update{'' if one else 's'} you accepted for an earlier build "
@@ -1174,7 +1215,12 @@ class Run:
             rec.pop(key, None)
         detail = f"installed build {stamp} into {where} ({len(res.installed)} presets written, {len(getattr(res, 'kept', []) or [])} kept, backup {res.backup.name})"
         rec["last"] = {"outcome": "installed", "at": self.now, "detail": detail}
-        sync_io.keep_build_copies(sd, build_dir, differing)
+        try:
+            sync_io.keep_build_copies(sd, build_dir, differing)
+        except OSError as e:  # the install is in: it is recorded, and no copy of an older build is left listed
+            rec["differing"] = []
+            self.log(f"{where}: the build's copies for apply-updates could not be replaced: {store.plain_text(e)}; "
+                     "none is listed until the next build")
         _save_secondary(sd, rec)
         self.log(detail)
         self._log_differing(f, stamp, differing)
@@ -1187,7 +1233,7 @@ class Run:
 
     def check_folder(self) -> None:
         cur = studio.folder_key(self.f)
-        if self.st.get("moving"):  # a change of folder that an earlier run began is finished before anything else
+        if "moving" in self.st:  # a change of folder that an earlier run began is finished before anything else
             self._finish_move()
         rec = self.st.get("folder")
         if isinstance(rec, dict) and rec.get("key"):
@@ -1223,6 +1269,11 @@ class Run:
         if gone:
             self.save()
             self.log(f"gone since the change of Bambu Studio folder began, so not moved: {', '.join(gone)}")
+        if not job["old_moved"] and not job["old_key"]:
+            left = sync_io._backup_names(self.d.backups)
+            if left:
+                self.log(f"the note of the change of Bambu Studio folder does not say for certain whose the kept backups "
+                         f"are; they stay in {store.plain_path(self.d.backups)}: {', '.join(left)}")
         sync_io.migrate_primary_records(self.d, self.st, None, None, self.f, to, self.now)
         self.log(
             f"Bambu Studio folder changed to {to.get('variant')} user {to.get('user_id')} (begun by an earlier run): this "

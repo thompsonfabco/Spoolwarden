@@ -154,7 +154,7 @@ def _download_stored(proof, artifact_id):
     digest, size = row
     try:
         # A second transaction: the access record above stays, as it does when the file is unavailable.
-        with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
+        with artifact_store.large_turn(size), store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
             stream = artifact_store.open_stored(tx, digest, size)
     except artifact_store.PayloadDamaged:
         return _reply({"error": "artifact_unavailable"}, 503)

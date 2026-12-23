@@ -252,6 +252,7 @@ ENTERPRISE_PER_FILE = {
     "enterprise/sessions.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},    # the root helper's unix socket
     "enterprise/auth/helper_client.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},  # the root helper's unix socket
     "enterprise/store/drill.py": {"socket": {"socket", "AF_INET"}},            # binds 127.0.0.1:0 to pick a free port
+    "enterprise/store/restore/stall.py": {"socket": {"socket", "SHUT_RDWR"}},  # shuts a stalled database socket
     "enterprise/siem/formatters.py": {"socket": {"gethostname"}},              # the syslog HOSTNAME field
     "enterprise/store/inventory_repo/window.py": {"socket": {"gethostname"}},  # names the maintenance window's holder
     "enterprise/siem/transport.py": {"socket": {"create_connection"},          # the test seam (compared, never
@@ -518,6 +519,10 @@ def test_outbound_network_access_is_only_in_the_egress_wrapper():
 LOOPBACK_PORT_SEAMS = {("enterprise/store/drill.py", "_loopback_port")}
 
 
+# functions that may wrap an already open database socket only to shut it down (a stalled server never answers)
+SHUTDOWN_SEAMS = {("enterprise/store/restore/stall.py", "cut")}
+
+
 def test_the_allowed_seams_hold():
     """The names ENTERPRISE_ALLOWED lets through are harmless only as used: socket.socket with AF_UNIX (the root
     helper) or, in LOOPBACK_PORT_SEAMS only, AF_INET bound to 127.0.0.1 port 0, socket.create_connection never called, urlopen only beside the _ORIG_URLOPEN seam, every wrap_socket and
@@ -540,6 +545,11 @@ def test_the_allowed_seams_hold():
                     assert binds and all(ast.unparse(b.args[0]) == "('127.0.0.1', 0)" for b in binds), (rel, fn.name)
                     assert not any(ast.unparse(b.func).split(".")[-1] in {"connect", "connect_ex", "send",
                                                                           "sendto", "sendall", "listen"}
+                                   for b in calls), (rel, fn.name)
+                elif text == "socket.socket" and (rel, fn.name) in SHUTDOWN_SEAMS:
+                    assert not c.args and [k.arg for k in c.keywords] == ["fileno"], (rel, fn.name)
+                    assert not any(ast.unparse(b.func).split(".")[-1] in {"connect", "connect_ex", "send", "sendto",
+                                                                          "sendall", "recv", "bind", "listen"}
                                    for b in calls), (rel, fn.name)
                 elif text == "socket.socket":
                     assert c.args and ast.unparse(c.args[0]) == "socket.AF_UNIX", (rel, fn.name)

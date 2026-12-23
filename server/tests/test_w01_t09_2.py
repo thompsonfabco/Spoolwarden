@@ -1,5 +1,6 @@
 """Consistency checks for operator documentation and datastore mode contracts."""
 import argparse
+import ast
 import ipaddress
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ import re
 
 import pytest
 
-from spoolwarden import config, datastore_mode, modules, output, status
+from spoolwarden import config, datastore_mode, hostlayout, modules, output, status
 from spoolwarden.cli import _build_parser, cmd_datastore, cmd_enterprise, context, enterprise_ops
 from spoolwarden.enterprise import sessions, users
 from spoolwarden.enterprise import policy as enterprise_policy
@@ -373,3 +374,16 @@ def test_readme_links_enterprise_and_datastore_docs():
     readme = _read(README_DOC)
     assert "(docs/enterprise.md)" in readme
     assert "(docs/architecture/datastore-mode.md)" in readme
+
+
+def test_the_preflight_names_only_commands_the_program_takes():
+    """F75: every `sudo spoolwarden ...` written in the check before a conversion."""
+    source = Path(conversion_preflight.__file__).read_text(encoding="utf-8")
+    words = r"(?:--)?[A-Za-z][\w-]*"  # one word of a written command; punctuation ends the command
+    written = {found for node in ast.walk(ast.parse(source))
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)
+               for found in re.findall(rf"sudo spoolwarden ({words}(?: {words})*)", node.value)}
+    assert {"backup create", "restore ZIP"} <= written
+    assert not {c: _unknown_in(c) for c in written if _unknown_in(c)}
+    assert conversion_preflight.BACKUP_ACTION == "sudo spoolwarden backup create"
+    assert f"restore {hostlayout.ETC_DIR}/enterprise/database.xml " in conversion_preflight.DATABASE_ACTIONS["settings"]

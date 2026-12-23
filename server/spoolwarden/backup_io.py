@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import getpass
+import gzip
 import hashlib
 import io
 import os
@@ -44,6 +45,7 @@ BadZip = zipfile.BadZipFile
 ZipFile = zipfile.ZipFile
 ZipInfo = zipfile.ZipInfo
 ZIP_DEFLATED = zipfile.ZIP_DEFLATED
+ZIP_STORED = zipfile.ZIP_STORED  # for a member that is compressed already
 TarInfo = tarfile.TarInfo
 DIRTYPE, REGTYPE = tarfile.DIRTYPE, tarfile.REGTYPE
 # What a damaged or crafted zip may raise while it is read: each one is a BackupError (F-112), never a crash.
@@ -886,8 +888,46 @@ def open_tar(path: Path) -> Iterator[tarfile.TarFile]:
         yield tf
 
 
+class Gzip:
+    """A gzip stream whose level can change on the way: each change starts a new gzip member, which every gzip
+    reader takes as one stream."""
+
+    def __init__(self, fh) -> None:
+        self._fh = fh  # where the compressed bytes go; the caller closes it
+        self._written = 0  # uncompressed bytes so far (what tarfile asks of tell)
+        self._member = gzip.GzipFile(filename="", mode="wb", fileobj=fh)  # the member being written
+
+    def write(self, data) -> int:
+        self._member.write(data)
+        self._written += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self._written
+
+    @property
+    def closed(self) -> bool:
+        return self._member.closed
+
+    def level(self, level: int) -> None:
+        self._member.close()
+        self._member = gzip.GzipFile(filename="", mode="wb", fileobj=self._fh, compresslevel=level)
+
+    def close(self) -> None:
+        self._member.close()
+
+
+class _GzTar(tarfile.TarFile):
+    def close(self) -> None:
+        was_closed = self.closed
+        super().close()
+        if not was_closed:
+            self.fileobj.close()      # the gzip trailer; tarfile leaves a caller's stream open
+
+
 def tar_writer(fh) -> tarfile.TarFile:
-    return tarfile.open(fileobj=fh, mode="w:gz", format=tarfile.PAX_FORMAT)
+    """A .tar.gz written to ``fh``; the returned file's ``fileobj`` is a ``Gzip``."""
+    return _GzTar.open(fileobj=Gzip(fh), mode="w", format=tarfile.PAX_FORMAT)
 
 
 def sqlite_ro(path: Path) -> sqlite3.Connection:

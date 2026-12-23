@@ -40,7 +40,7 @@ def _review_from_claim(claim):
 def _open_artifact(artifact_digest, byte_count):
     if artifact_store.in_database():
         try:
-            with store.get("service").write.task(_TASK_DISPATCH) as tx:
+            with artifact_store.large_turn(byte_count), store.get("service").write.task(_TASK_DISPATCH) as tx:
                 return artifact_store.open_stored(tx, artifact_digest, byte_count)
         except (store.StoreError, artifact_store.PayloadDamaged, OSError) as exc:
             raise ports.PreSendAborted("approved artifact unavailable") from exc

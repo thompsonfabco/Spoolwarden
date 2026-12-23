@@ -25,6 +25,7 @@ from .station.page import catalogue_text
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
 BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has finished nothing for this long
 BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
+BACKUP_FIRST_DAY = timedelta(days=1)  # after the database is bound, no backup result yet is a note, not a fault
 _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks other than the state words
 
 
@@ -322,7 +323,8 @@ def rename_rows() -> Iterator[Row]:
 
 def _not_changed(plans) -> str:
     """Each store of `plans` with what keeps it from being looked into or used."""
-    return "; ".join(f"{p.shown_path}: {' '.join([*p.blocked, p.advice])}" for p in plans)
+    from .enterprise.store.damaged_discard import _safe
+    return "; ".join(f"{p.shown_path}: {' '.join([*map(_safe, p.blocked), p.advice])}" for p in plans)
 
 
 def damaged_rows() -> Iterator[Row]:
@@ -336,7 +338,8 @@ def damaged_rows() -> Iterator[Row]:
         return
     except Exception as e:  # noqa: BLE001 - the check says it could not look
         yield Row(FAIL, catalogue_text("check_damaged_unread", "Damaged records could not be looked for ({reason})",
-                                       reason=f"{type(e).__name__}: {e}"), group="Hub", key="hub.damaged-records")
+                                       reason=damaged_discard._safe(f"{type(e).__name__}: {e}")), group="Hub",
+                  key="hub.damaged-records")
         return
     plans = plans or []
     unread = [p for p in plans if p.unread]                 # stores that could not be looked into
@@ -368,7 +371,7 @@ def damaged_rows() -> Iterator[Row]:
                              "stays. Otherwise {fix}", path=", ".join(waiting), fix=fix)
     yield Row(FAIL, catalogue_text("check_damaged_records", "{count} damaged records would stop a conversion to "
                                    "PostgreSQL", count=str(count)), fix, group="Hub", key="hub.damaged-records")
-    lines = [f"{p.shown_path}: {line}" for p in plans
+    lines = [f"{p.shown_path}: {damaged_discard._safe(line)}" for p in plans
              for line in (*(r.line for r in p.records), *p.blocked, *([p.fix] if p.fix else []))]
     for number, line in enumerate(lines[:20]):
         yield Row(DETAIL, line, group="Hub", key=f"hub.damaged-records.{number}")
@@ -1142,7 +1145,7 @@ def _converted() -> bool:
 
 def backup_rows() -> Iterator[Row]:
     """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
-    result when it is a failure, and a nightly that has stopped writing."""
+    result when it is a failure, and a nightly that has stopped writing. No result at all is a note on the first day."""
     if not _converted():
         return
     from . import events
@@ -1158,12 +1161,25 @@ def backup_rows() -> Iterator[Row]:
         yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
         return
     if not ours:
-        yield Row(FAIL, "no backup result has been recorded yet", journal, group="Hub", key="hub.backup")
+        make = f"sudo {address_texts.COMMAND} backup create"
+        if _bound_today():
+            yield Row(INFO, f"no backup yet; make one with: {make}", group="Hub", key="hub.backup")
+        else:
+            yield Row(FAIL, "no backup result has been recorded yet", make, group="Hub", key="hub.backup")
     elif ours[-1]["kind"] == "backup.failed":
         reason = (ours[-1].get("data") or {}).get("reason") or "no reason recorded"
         yield Row(FAIL, f"the last backup failed: {reason}", journal, group="Hub", key="hub.backup")
     elif old:
         yield Row(FAIL, f"no backup was finished since {done[-1]['at']}", journal, group="Hub", key="hub.backup")
+
+
+def _bound_today() -> bool:
+    """The mode record last changed less than a day ago; a record without a readable time does not count."""
+    record = datastore_mode.read_mode().record
+    try:
+        return datetime.now(timezone.utc) - iso_time.parse_utc(record.changed_at) < BACKUP_FIRST_DAY
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:

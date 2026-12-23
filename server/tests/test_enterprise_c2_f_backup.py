@@ -575,7 +575,7 @@ ATTRIBUTES = {
     "backup_crypt": {"WRONG_MESSAGE", "WrongPasswordOrDamaged", "encrypt_stream"},
     # backup_io: the wrapper; each is a descriptor-anchored call, a stream helper or a re-exported class or constant
     "bio": {"BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
-            "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
+            "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZIP_STORED", "ZipInfo", "ask_hidden", "chmod_folder",
             # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
             # could not keep an active break-glass
             "read_dir_files", "carry_dir_files", "break_glass_dropped", "audit_restore_guard", "_RestoreSlot",
