@@ -90,12 +90,31 @@ def _db() -> bool:
     return moved_store.in_database(STORE)
 
 
+class DatabaseError(OSError):
+    """The database refused a request for the records. An OSError, so every caller takes it as a file it cannot read or
+    write; `__cause__` is the store's own error."""
+
+
+def in_database() -> bool:
+    """Whether the records are rows of the database here and now, for what tells the person where they are."""
+    return _db()
+
+
 def _in_db(name: str, *args, write: bool = False):
     """One function of the records' table in a transaction of its own, so a record is committed before what follows it."""
+    from ..enterprise.store.errors import PermissionDenied, StoreError, TransactionConflict
     from ..enterprise.store.repos import save_records as table
 
-    with (moved_store.write(own=True) if write else moved_store.read()) as tx:
-        return getattr(table, name)(tx, *args)
+    try:
+        with (moved_store.write(own=True) if write else moved_store.read()) as tx:
+            return getattr(table, name)(tx, *args)
+    except OSError:
+        raise                               # a database that does not answer is one already
+    except StoreError as e:
+        # not a lost race, and not a reader without the right: a fault of the program or of the database's set-up
+        if not isinstance(e, TransactionConflict) and (write or not isinstance(e, PermissionDenied)):
+            log.error("the database refused %s of the records of saves", name, exc_info=True)
+        raise DatabaseError(str(e)) from e
 
 
 def _where(key: str) -> Path:
@@ -232,17 +251,20 @@ def remove(key: str) -> None:
         safe_fs.fsync_dir(path.parent)
 
 
-def forget_left(key: str) -> None:
-    """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record."""
+def forget_left(key: str) -> bool:
+    """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record.
+    False: it cannot be removed now."""
     try:
         if _db():
             _in_db("delete", key, write=True)
-            return
+            return True
         with _files:
             _path(key).unlink(missing_ok=True)
             _tag_path(key).unlink(missing_ok=True)
     except CANNOT_STORE as e:
         log.warning("the record of save %s, which wrote nothing, cannot be removed: %s", key[:12], e)
+        return False
+    return True
 
 
 def set_aside(key: str) -> None:
@@ -403,9 +425,9 @@ def _reserving() -> set[str]:
         return names | {TAG_FILE.fullmatch(n)[1] for n in _names(TAG_FILE)}
     try:
         return names.union(_in_db("reserved"))
-    except moved_store.StoreError as e:
+    except DatabaseError as e:
         from ..enterprise.store.errors import PermissionDenied
-        if not isinstance(e, PermissionDenied):     # a process without the right sees no reservations, as with the files
+        if not isinstance(e.__cause__, PermissionDenied):   # a process without the right sees no reservations, as with the files
             raise
         return names
 

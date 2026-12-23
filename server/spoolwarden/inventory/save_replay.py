@@ -24,7 +24,7 @@ import logging
 import threading
 import time
 
-from .. import datastore_mode, demo, event_sink, intake_history, save_identity, tags
+from .. import datastore_mode, demo, event_sink, intake_history, moved_store, save_identity, tags
 from ..bridge.settlement import DEFINITE_REFUSALS
 from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import client_authority
@@ -262,7 +262,8 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
     try:
         records.store(rec)
     except OSError as e:
-        records.forget_left(key)
+        if not records.forget_left(key):
+            look_again()                    # it keeps its reservation until the keeper can finish or remove it
         raise (SaveNoSpace() if e.errno == errno.ENOSPC else SaveUnavailable(reason=_reason(e))) from e
     return rec, (vendors, fils, exact)
 
@@ -376,6 +377,12 @@ def _reason(e: Exception) -> str:
     refused = datastore_mode.refusal_from(e)
     if refused is not None:
         return datastore_mode.REASONS.get(refused.reason, refused.reason)
+    if isinstance(e, records.DatabaseError):
+        from ..station.page import say
+        return say("save_db_refused")
+    if isinstance(e, moved_store.Unreachable):
+        from ..station.page import say
+        return say("save_db_unanswered")
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__
     if isinstance(e, InventoryError) and e.body.get("code") == MAINTENANCE_CODE:
@@ -514,7 +521,8 @@ def _close(rec: dict, outcome: str) -> None:
     """Nothing is done for this save any more."""
     rec.update(phase=records.CLOSED, outcome=outcome, stamp=int(time.time()), placed=[], exact={}, events=[],
                result=rec["result"] or dataclasses.asdict(AddResult()))
-    records.keep(rec)
+    if not records.keep(rec):
+        look_again()
 
 
 # ---------------------------------------------------------------- after the lock

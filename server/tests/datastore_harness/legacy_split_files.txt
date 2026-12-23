@@ -329,6 +329,7 @@ test_w01_t04_8_c.py
 test_w01_t04_8b_1.py
 test_w01_t04_8b_2.py
 test_w01_save_records_pg.py
+test_w01_save_records_r2_pg.py
 test_w01_t04_8b_3.py
 test_w01_t04_8b_p13_intents.py
 test_w01_t04_8b_p13_oauth.py

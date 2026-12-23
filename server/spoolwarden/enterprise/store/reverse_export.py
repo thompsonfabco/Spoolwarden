@@ -536,10 +536,36 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
     if out.unknown:
         notes.append("Not copied, because the program does not know these settings files: "
                      + ", ".join(out.unknown[:20]) + ".")
+    notes += _unfinished_saves(data)
     return {"stores": stores, "tables": native(data, out), "events": events,
             "modules_off": off, "settings_left_out": out.left_out,
             "notes": [*notes, ONLY_IN_NATIVE, IN_NO_FILE, IN_BACKUP],
             "table_digests": table_digests(data)}
+
+
+def _unfinished_saves(data: Data) -> list[str]:
+    """A note for each Add that is not finished: no file takes its record along, so no Hub finishes it."""
+    from ...inventory import save_records as records
+    from ...inventory.repository import SAVE_MARK
+
+    open_saves = []             # the records of the Adds that are not closed
+    for row in data.rows("intake.save_record", "key", "record IS NOT NULL"):
+        try:
+            rec = records._parse(bytes(row["record"]), row["key"])
+        except ValueError:      # damaged, or of a newer release: Checks names it
+            continue
+        if rec["phase"] != records.CLOSED:
+            open_saves.append(rec)
+    if not open_saves:
+        return []
+    made: dict[str, int] = {}   # the spools in the inventory, by the mark of their save
+    for row in data.rows("inventory.spool"):    # the record itself lags behind a Hub that stopped
+        payload = row["payload"] if isinstance(row["payload"], dict) else json.loads(row["payload"])
+        mark = payload.get(SAVE_MARK)
+        if isinstance(mark, dict):
+            made[mark.get("save")] = made.get(mark.get("save"), 0) + 1
+    return [f"The Add of {rec['at']} is not finished: {made.get(rec['save'], 0)} of {rec['total']} spools are in the "
+            "inventory. Check the list before you add the rest." for rec in open_saves]
 
 
 def _notes(events: dict) -> list[str]:

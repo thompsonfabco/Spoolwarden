@@ -136,6 +136,19 @@ class IntakeUploadMixin:
 
         return await anyio.to_thread.run_sync(run)
 
+    def _person(self, request: Request) -> tuple[str, str] | None:
+        """(session token, browser address) of a signed-in visitor of the separate web page, or None without a sign-in."""
+        if getattr(request.state, "user", None) is None:
+            return None
+        from ...enterprise.sessions import session_token
+        from ...setup_page import SetupPage
+
+        token = session_token(request.cookies)
+        if not token:
+            return None
+        proxies = (self._load_policy(request).get("network") or {}).get("trusted_proxies") or []
+        return token, SetupPage._effective_client_ip(request, proxies=proxies)
+
     async def add(self, request: Request):
         body = save_identity.unpack(await self._body(request))
         items, problems = _parse_add_items(body.get("items") or [])
@@ -154,9 +167,10 @@ class IntakeUploadMixin:
             read_id = None
 
         def run() -> dict:
-            if self.tools.asks_hub():
+            if self.tools.asks_hub_to_add():
                 save = {k: body[k] for k in ("save_id", "save_sender") if k in body} if "save_id" in body else None
-                return self.tools.add_by_hub({"items": items, "dry_run": dry, "link_tag": link}, save=save)
+                return self.tools.add_by_hub({"items": items, "dry_run": dry, "link_tag": link}, save=save,
+                                             person=self._person(request))
             if not self.history:        # the web unit with a sign-in: it cannot write the Hub's records of saves
                 if "save_id" in body:
                     raise save_replay.SaveUnsupported()

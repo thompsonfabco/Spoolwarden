@@ -433,6 +433,7 @@ def save_rows() -> Iterator[Row]:
     from .inventory import save_records
     try:
         damaged, newer, kept, waiting = save_records.problems()
+        rows = save_records.in_database()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.saves", "Hub")
         return
@@ -441,7 +442,8 @@ def save_rows() -> Iterator[Row]:
         return
     if damaged:
         yield Row(FAIL, catalogue_text("check_saves_damaged", "{count} damaged records of saved spools are set aside; the Hub does nothing for them", count=str(len(damaged))),
-                  catalogue_text("check_saves_damaged_fix", "check that the spools you added last are in the list once and have their tags, then remove the files"),
+                  catalogue_text("check_saves_damaged_fix_db", "check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record") if rows
+                  else catalogue_text("check_saves_damaged_fix", "check that the spools you added last are in the list once and have their tags, then remove the files"),
                   group="Hub", key="hub.saves-damaged")
     if newer:
         yield Row(FAIL, catalogue_text("check_saves_newer", "{count} records of saved spools are from a newer release; the Hub does nothing for them", count=str(len(newer))),
@@ -450,7 +452,8 @@ def save_rows() -> Iterator[Row]:
         yield Row(DETAIL, str(path), group="Hub", key=f"hub.saves-file.{i}")
     if kept:
         yield Row(FAIL, catalogue_text("check_saves_unsaved", "{count} saves of new spools cannot be recorded; their spools are in the inventory", count=str(kept)),
-                  catalogue_text("check_saves_unsaved_fix", "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself"),
+                  catalogue_text("check_saves_unsaved_fix_db", "check that the database answers and has free space; until then do not stop the Hub, which has them only in memory") if rows
+                  else catalogue_text("check_saves_unsaved_fix", "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself"),
                   group="Hub", key="hub.saves-unsaved")
     for rec in waiting:
         number, made, total = rec["key"][:save_records.SHOWN], str(len(rec["rows"])), str(rec["total"])
