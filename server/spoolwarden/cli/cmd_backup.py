@@ -135,6 +135,7 @@ def cmd_restore(
     abandon: bool = False,
     without_sealed_secrets: bool = False,
     disaster: bool = False,
+    drop_kept: bool = False,
 ) -> int:
     """Restore the Hub from a backup zip. A backup of a Hub with the old external inventory is imported (D18): with
     --yes it needs --import, so a script never imports by accident."""
@@ -142,9 +143,12 @@ def cmd_restore(
 
     if not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden restore <backup.zip>"))
-    if disaster and (resume or abandon or check):
+    if disaster and (resume or abandon or check or drop_kept):
         output.error("--disaster applies to a fresh restore only.", "see: spoolwarden restore -h")
         return output.USAGE
+    if drop_kept:               # the database a finished restore kept
+        from ..enterprise.store.restore import command
+        return command.drop_kept(yes=yes, out=_restore_out)
     if resume or abandon:       # an unfinished restore of a Hub on PostgreSQL
         from ..enterprise.store.restore import command
         return (command.resume if resume else command.abandon)(out=_restore_out)
@@ -253,7 +257,7 @@ def _is_root() -> bool:
 
 
 def _handle_restore(args, **_kw) -> int:
-    unfinished = {name: True for name in ("resume", "abandon") if getattr(args, name, False)}
+    unfinished = {name: True for name in ("resume", "abandon", "drop_kept") if getattr(args, name, False)}
     if not (unfinished or getattr(args, "check", False)) and _is_root():
         from .cmd_datastore import establish_first
         if establish_first("the restore") != 0:     # the record first, before anything is swapped
@@ -324,6 +328,7 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
             ArgSpec(("--uploaded",), {"action": "store_true", "help": "the zip the setup page received"}, group="what", group_required=True),
             ArgSpec(("--resume",), {"action": "store_true", "help": "finish an interrupted Enterprise database restore"}, group="what", group_required=True),
             ArgSpec(("--abandon",), {"action": "store_true", "help": "take an interrupted Enterprise database restore back"}, group="what", group_required=True),
+            ArgSpec(("--drop-kept",), {"action": "store_true", "help": "remove the database a finished restore kept from before"}, group="what", group_required=True),
             ArgSpec(("--password-file",), {"default": None, "help": "read the backup password from this file"}),
             ArgSpec(
                 ("--with-host-files",),

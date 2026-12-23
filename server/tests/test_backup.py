@@ -956,11 +956,13 @@ def test_scripts():
     assert '--restore) [ $# -ge 2 ] || usage; RESTORE="$2"' in inst
     restore = inst[inst.index("# ---------- restore:"):inst.index("# ---------- 4. install mode")]
     assert 'if [ -n "${PASSWORD_FILE:-}" ]; then' in restore
-    assert 'request_phase restore "$RESTORE" "$PASSWORD_FILE"\n' in restore
-    assert 'request_phase restore "$RESTORE"\n' in restore
+    host = ' ${WITH_HOST_FILES:+--with-host-files}\n'    # --with-host-files is handed on when it was given
+    assert 'request_phase restore "$RESTORE" "$PASSWORD_FILE"' + host in restore
+    assert 'request_phase restore "$RESTORE"' + host in restore
     owner = inst.split('if terminal[0] == "restore":', 1)[1]
-    assert 'password = ["--password-file", terminal[2]] if len(terminal) == 3 else []' in owner
-    assert owner.index('argv = [cli, "restore", "--yes", *password, terminal[1]]') < owner.index("os.execv(cli, argv)")
+    assert 'password = ["--password-file", paths[1]] if len(paths) == 2 else []' in owner
+    argv = 'argv = [cli, "restore", "--yes", *password, *host_files, paths[0]]'    # what the owner process runs
+    assert owner.index(argv) < owner.index("os.execv(cli, argv)")
     wrap = (ROOT / "install" / "spoolwarden-cli.sh").read_text(encoding="utf-8")
     assert '    backup | restore) run_as_root "$@" ;;' in wrap
 
