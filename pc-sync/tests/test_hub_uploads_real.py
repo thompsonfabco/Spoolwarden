@@ -3,11 +3,15 @@ upload or stored copy, and is queued once when that becomes possible. The watch'
 the watch is restarted in between. SW_TEST_HUB_ROOT names another checkout (an older release) to run the Hub from."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -34,6 +38,7 @@ from spoolwarden.enterprise.store.repos import production_gateway_clients  # noq
 from spoolwarden.plugins.print_management import artifact_parser, artifact_store  # noqa: E402
 
 from sw_sync import client, store, submit_client, submit_queue, submit_store  # noqa: E402
+from tls_helper import make_cert  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("hub_conftest", HUB_ROOT / "server" / "tests" / "conftest.py")  # the server suite's conftest, loaded by path
 _HUB_CONFTEST = importlib.util.module_from_spec(_SPEC)  # the server suite's isolation, under a name of its own
@@ -633,3 +638,134 @@ def test_a_lost_answer_to_each_request(world, monkeypatch, lost):
     world.watch(8)
     assert world.queued() == ["b.gcode"] and world.copies(digest) == 1 and world.contexts() == 1
     assert world.open_uploads() == (1 if lost == 1 else 0)  # accepted limit: an id that never arrived
+
+
+# ---------- the same Hub over TLS on a socket, with PC Sync's own connection ----------
+
+class _Front:
+    """In front of the Hub's app: answers put in for it, and a note of what was asked."""
+
+    def __init__(self, app):
+        self.app = app
+        self.all = None  # (status, code) answered to every request
+        self.once: dict[tuple[str, str], tuple[int, str]] = {}  # (method, path) -> answer for its next request
+        self.seen: list[tuple[str, str, bytes]] = []  # method, path and body of every request
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        body, more = b"", True
+        while more:
+            message = await receive()
+            body, more = body + message.get("body", b""), message.get("more_body", False)
+        key = (scope["method"], scope["path"])
+        self.seen.append((*key, body))
+        answer = self.all or self.once.pop(key, None)
+        if answer:
+            payload = json.dumps({"error": answer[1]}).encode()
+            await send({"type": "http.response.start", "status": answer[0], "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())]})
+            return await send({"type": "http.response.body", "body": payload})
+        fed = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def again():
+            if fed:
+                return fed.pop()
+            await asyncio.sleep(3600)
+        await self.app(scope, again, send)
+
+
+@pytest.fixture
+def socket_world(world, tmp_path):
+    """`world` with the Hub behind a port and PC Sync's own sender; `socket_world.then` runs at the watch's ticks."""
+    import uvicorn
+
+    cert, key, fp = make_cert(tmp_path)
+    world.front = _Front(world.sender.http.app)
+    server = uvicorn.Server(uvicorn.Config(world.front, host="127.0.0.1", port=0, ssl_certfile=str(cert),
+                                           ssl_keyfile=str(key), lifespan="off", log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    end = time.monotonic() + 30
+    while not server.started:
+        assert thread.is_alive() and time.monotonic() < end, "the Hub did not start listening"
+        time.sleep(0.02)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    world.sender = submit_client.SubmitClient(
+        {"host": "127.0.0.1", "port": port, "tls_mode": "pinned", "fp": fp}, world.sender._token)
+    world.then = []  # (watch's time, action), in order
+    plain_sleep = submit_queue.time.sleep
+
+    def sleep(seconds):
+        plain_sleep(seconds)
+        while world.then and world.now >= world.then[0][0]:
+            world.then.pop(0)[1]()
+
+    submit_queue.time.sleep = sleep
+    try:
+        yield world
+    finally:
+        server.should_exit = True
+        thread.join(30)
+
+
+def _declared(world) -> list[str]:
+    """The file name of every upload PC Sync asked the Hub to begin."""
+    return [json.loads(body)["filename"] for method, path, body in world.front.seen if (method, path) == CREATE]
+
+
+@pytest.mark.parametrize("answer", [(422, "artifact_rejected"), (413, "too_large"), (400, "invalid_request")],
+                         ids=["422", "413", "400"])
+def test_a_file_refused_after_hours_of_503_is_named(socket_world, answer):
+    world = socket_world
+    world.file("a.gcode")
+    world.front.all = (503, "unavailable")
+
+    def recovers():
+        world.front.all, world.front.once = None, {CREATE: answer}
+
+    world.then.append((4 * 3600.0, recovers))
+    world.watch(TWO_DAYS)
+    assert len(world.said) == 2 and world.said[1].startswith("a.gcode: not queued:"), world.said
+    assert world.said[1] != world.said[0] and world.queued() == []
+    assert not world.front.once and len(_declared(world)) == len([1 for r in world.front.seen if r[:2] == CREATE])
+
+
+def test_a_name_refused_after_hours_of_503_is_named(socket_world):
+    world = socket_world
+    world.file("cube\u00a0v2.gcode")
+    world.front.all = (503, "unavailable")
+    world.then.append((4 * 3600.0, lambda: setattr(world.front, "all", None)))
+    world.watch(TWO_DAYS)
+    assert len(world.said) == 2 and "plain name" in world.said[1], world.said
+    assert world.queued() == []
+
+
+@pytest.mark.parametrize("answer", [(422, "artifact_rejected"), (400, "invalid_request")], ids=["422", "400"])
+def test_the_asking_file_refused_for_itself_is_named(socket_world, answer):
+    world = socket_world
+    world.file("a.gcode")
+    context = ("POST", "/api/production/v1/admission-contexts")
+    world.then.append((2 * 3600.0, lambda: world.front.once.update({context: answer})))
+    world.watch(TWO_DAYS, printer=LATE_PRINTER)
+    assert len(world.said) == 2 and "kept at the Hub" in world.said[0], world.said
+    assert world.said[1].startswith("a.gcode: not queued:") and "kept at the Hub" not in world.said[1]
+
+
+def test_a_renamed_file_is_sent_after_its_name_was_refused(socket_world):
+    world = socket_world
+    world.file("cube\u00a0v2.gcode")
+    world.then.append((3600.0 * 4, lambda: (world.folder / "cube\u00a0v2.gcode").rename(world.folder / "cube v2.gcode")))
+    world.watch(40)
+    assert world.queued() == ["cube v2.gcode"] and len(world.said) == 1, world.said
+    assert _declared(world) == ["cube\u00a0v2.gcode", "cube v2.gcode"]
+
+
+def test_a_plainly_named_twin_is_sent_beside_a_refused_name(socket_world):
+    world = socket_world
+    digest = world.file("cube\u00a0v2.gcode")
+    shutil.copy(world.folder / "cube\u00a0v2.gcode", world.folder / "zz-plain.gcode")
+    world.watch(40)
+    assert world.queued() == ["zz-plain.gcode"] and world.copies(digest) == 1
+    assert len(world.said) == 1 and world.said[0].startswith("cube"), world.said
+    assert _declared(world) == ["cube\u00a0v2.gcode", "zz-plain.gcode"]

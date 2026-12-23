@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -535,6 +536,53 @@ def test_two_folders_each_keep_their_own_question(pc, hub):
 
 
 # ---------- what no second process can time ----------
+
+def _watch_here(monkeypatch, dirs, sender, folder: Path) -> None:
+    """Two rounds of the watch in this process, with its clock stepped: the second one sends."""
+    now = [0.0]
+    monkeypatch.setattr(submit_queue, "time", types.SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda _seconds: now.__setitem__(0, now[0] + STEP)))
+    submit_queue.watch_folder(dirs, sender, folder, max_ticks=2)
+
+
+@pytest.mark.parametrize("when", ["while the file before it is sent", "during the first look", "right before its send"])
+def test_a_file_exported_again_is_not_ordered_half_written(pc, hub, monkeypatch, when):
+    pc.file("a.gcode")
+    pc.file("b.gcode", data=b"; old\n" * 100)
+    target, half = pc.folder / "b.gcode", b"; new and half written\n"
+    real, looks = submit_store.sha256_file, []
+
+    def write() -> None:
+        target.write_bytes(half)
+
+    def hashed(path):
+        if Path(path) == target:
+            looks.append(1)
+            if len(looks) == {"during the first look": 1, "right before its send": 2}.get(when):
+                write()
+        return real(path)
+
+    monkeypatch.setattr(submit_store, "sha256_file", hashed)
+    if when == "while the file before it is sent":
+        hub.on_chunk = write
+    _watch_here(monkeypatch, pc.dirs, _client_for(hub.mock), pc.folder)
+    assert pc.queued() == ["a.gcode"] and hashlib.sha256(half).hexdigest() not in hub.creates
+    assert len(hub.creates) == 1
+
+
+def test_a_refused_destination_is_marked_and_given_its_folder_in_one_write(pc, hub, monkeypatch):
+    pc.file("a.gcode")
+    hub.refuse = [CLOSED]
+    real, marked = submit_store.put_upload, []
+
+    def put(dirs, entry):
+        if entry.get("refused"):
+            marked.append(entry.get("folder"))
+        real(dirs, entry)
+
+    monkeypatch.setattr(submit_store, "put_upload", put)
+    _watch_here(monkeypatch, pc.dirs, _client_for(hub.mock), pc.folder)
+    assert marked and set(marked) == {os.path.realpath(pc.folder)}
 
 def _context() -> dict:
     return {"admission_context_id": str(uuid.uuid4()), "admission_epoch": "e", "idempotency_key": str(uuid.uuid4())}
