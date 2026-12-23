@@ -134,3 +134,12 @@ def test_without_one_the_text_names_the_root_command(seeds_unreadable, seed, loc
     assert "sudo spoolwarden enterprise create-admin USERNAME" in text
     assert ("enable-local-accounts" in text) is (not local_accounts)
     assert ("1 account(s)" in text) is (seed == "other-host")
+
+
+def test_stored_values_are_tried_under_the_key_without_handing_it_out(monkeypatch):
+    from spoolwarden.enterprise import secrets_store
+
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", "A" * 43 + "=")
+    sealed = secrets_store.encrypt_secret("ldap_bind_pw", "pw")
+    assert secrets_store.count_unopened([sealed], {sealed: "ldap_bind_pw"}) == 0
+    assert secrets_store.count_unopened([sealed], {sealed: "saml_sp_key"}) == 1

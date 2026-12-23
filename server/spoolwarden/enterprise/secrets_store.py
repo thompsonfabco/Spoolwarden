@@ -670,6 +670,13 @@ def _opens_with(kek: bytes, stored: str, sealed: dict[str, str] | None = None) -
     return False
 
 
+def count_unopened(values: list[str], sealed: dict[str, str]) -> int:
+    """How many of the stored `values` do not decrypt under this Hub's master key; `sealed` names the row of each
+    sealed secret. The key does not leave this module. SecretsError when there is none; it is never made here."""
+    kek = _load_or_create_kek(create=False)
+    return sum(not _opens_with(kek, value, sealed) for value in values)
+
+
 def _settle_unfinished_rotation() -> None:
     """Before the master key is switched or replaced: an unfinished rotation (`master.key.new` there) is finished
     first, never thrown away while stored secrets depend on it. With the database unreachable that cannot be decided,
