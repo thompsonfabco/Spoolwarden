@@ -129,7 +129,7 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
     assert not [(a["state"], a["findings"]) for a in out["audit"] if a["findings"]], out["audit"]
     assert len(out["audit"]) >= 14
     # the older module is `low` at the Hub, also after a redraw; the other Hub starts (failed job, instant job, one from elsewhere) are the default
-    assert answers == ["low", "high", "high", "high", "high", "high"]
+    assert answers == ["low", "high", "high", "high", "high", "high", "high"]
 
 
 def test_flash_a_device_with_no_firmware_is_the_empty_state_and_audits_clean(monkeypatch, hub):

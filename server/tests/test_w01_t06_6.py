@@ -703,6 +703,7 @@ def test_a_status_error_names_the_whole_path(hub, tmp_path, monkeypatch):
 
     live = core.Source(hub.etc, hub.state, hub.web, hub.inventory, tmp_path / "backups")
     with monkeypatch.context() as patched:
+        patched.setattr(conversion_files.safe_fs, "supported", lambda: True)    # it asks about the real os.stat
         patched.setattr(conversion_files.os, "stat", failing)
         with pytest.raises(OSError) as raised:
             conversion_files.stat_of(live, hub.state / "a.xml")
