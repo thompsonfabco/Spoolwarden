@@ -952,6 +952,8 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                 with_host_files: bool = False) -> list[str]:
     """`bound_run.start` for a new machine: the same steps to a proven scratch database, then the swap, the seals, the files
     and the first record of this installation. `bound_run.abandon` takes it back."""
+    from . import lost_key      # root's restore only: it loads the policy and MFA modules
+
     with dm.transition_lock():
         bound_run._none_unfinished()
         state = dm.read_mode()
@@ -994,6 +996,7 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                     lines = [NEW_MACHINE_LINE, *target.make_inert(scratch, work_dir / "artifacts").lines()]
                     with scratch.transaction(), scratch.cursor() as cur:
                         db_verifier.verify_audit_chain(cur)
+                        lines += lost_key.codes_lost(cur)     # as the superuser: every account
                         restore_load._as_owner(cur)     # as the superuser every policy reads as different
                         bound_live.raise_reader_counter(cur, 1, steps.ID_GAP)     # the source Hub's later numbers
                         rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
@@ -1051,6 +1054,9 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
     restore_journal.release(dm.ENTERPRISE_PG)       # every check has passed
     bound_run._forget()
+    from . import lost_key      # root's restore only: it loads the policy and MFA modules
+
+    lost_key.log_codes_lost(lines)
     return lines + newer + [f"The empty database of the install is kept as {journal.kept_db}."]
 
 

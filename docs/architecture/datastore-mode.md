@@ -301,7 +301,9 @@ activated, loads a scratch database, proves it, renames the live one to `<name>_
 `<name>`, places the files and binds above both epochs. The record is `RECOVERY_REQUIRED` with `restore_interrupted`
 from before the first rename until resume or abandon has passed its checks. The journal is
 `/etc/spoolwarden-authority/restore-journal.xml`. A boot writes no file mode while a journal, staged files or a scratch
-database is there. `database.xml` is never restored. [Operator steps](../enterprise.md#restore-a-hub-on-postgresql).
+database is there. `database.xml` is never restored. `sudo spoolwarden restore --drop-kept` removes `<name>_before_restore`
+only in `ENTERPRISE_PG`, with no journal, after the live database matches the record (cluster, cutover id, epoch not
+older) and the kept one holds no row or the same cutover id below the live epoch. [Operator steps](../enterprise.md#restore-a-hub-on-postgresql).
 
 | Facts | Words that go on |
 |---|---|

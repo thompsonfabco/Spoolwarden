@@ -183,7 +183,7 @@ def _open_command(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(command, "parse_dump_manifest",
                         lambda _el: SimpleNamespace(mode=dm.ENTERPRISE_PG, cutover_id=CUTOVER,
                                                     sha256=hashlib.sha256(DUMP).hexdigest()))
-    monkeypatch.setattr(command.dm, "read_mode", lambda: SimpleNamespace(mode=dm.ENTERPRISE_PG))
+    monkeypatch.setattr(command.dm, "read_mode", lambda: SimpleNamespace(mode=dm.ENTERPRISE_PG, record=None))
     monkeypatch.setattr(command.key_check, "check_key", lambda _manifest: None)
 
 

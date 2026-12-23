@@ -307,6 +307,10 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
             why = verifier.refusal(found)
             if why:
                 raise Refused("release", f"{why}. Nothing was changed.")
+            bound = dm.read_mode()      # said before a key is asked for or anything is confirmed
+            if (bound.mode == dm.ENTERPRISE_PG and bound.record is not None and str(manifest.cutover_id).replace("-", "")
+                    != bound.record.cutover_id.replace("-", "")):
+                raise Refused("binding", bound_run.OTHER_INSTALLATION)
             if with_host_files:
                 files.require_host_files(archive, found)      # before anything is stopped
             os.replace(archive, work / files.ARCHIVE)
@@ -373,6 +377,13 @@ def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
         return rc
 
     return _reported(action, out)
+
+
+def drop_kept(*, yes: bool, out) -> int:
+    """`restore --drop-kept`: works while the restore itself is still closed."""
+    from . import kept
+
+    return _reported(lambda: kept.drop(connect, yes=yes, out=out), out)
 
 
 def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:

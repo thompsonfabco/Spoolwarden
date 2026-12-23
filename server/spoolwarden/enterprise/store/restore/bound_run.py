@@ -26,6 +26,11 @@ from .journal import Journal, Refused
 Connect = Callable[[str, bool], Any]     # (database name, autocommit) to a superuser connection
 NOTES = "restore-notes.txt"              # beside the journal: what was switched off, so a resumed restore says it too
 _ADMIN_DB = "postgres"                   # the maintenance database the renames are made from
+# the refusal of another installation's archive, with the way a Hub is moved (D730 1); nothing is guessed about this one
+OTHER_INSTALLATION = ("the archive is of another installation; nothing was changed. Enterprise switched on by hand on a "
+                      "new machine makes a database of its own there, which is another installation. To move a Hub, run "
+                      "`sudo ./install.sh --modules server,enterprise --restore BACKUP --password-file FILE` on a "
+                      "machine with no Hub installed: it sets Enterprise up and makes no database of its own first")
 
 
 def _notes() -> Path:
@@ -156,7 +161,7 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
         if record is None or record.mode != dm.ENTERPRISE_PG:
             raise Refused("mode", "this restores the database of a Hub on PostgreSQL; nothing was changed")
         if str(manifest.cutover_id).replace("-", "") != record.cutover_id.replace("-", ""):
-            raise Refused("binding", "the archive is of another installation; nothing was changed")
+            raise Refused("binding", OTHER_INSTALLATION)
         waiting = _admit(connect, record, disaster=disaster)     # inventory changes a disaster restore leaves unsent
         live = record.database_name
         journal = Journal(manifest.sha256, str(manifest.cutover_id), record.mode, record.cutover_id,
@@ -164,8 +169,9 @@ def start(connect: Connect, dump_file: Path, manifest: DumpManifest, work_dir: P
                           host_files=with_host_files)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             if journal.kept_db in swap.database_names(admin):
-                raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
-                              "it once that restore is confirmed, then restore again")
+                raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: once "
+                              "that restore is confirmed, remove it with `sudo spoolwarden restore --drop-kept`, then "
+                              "restore again")
             if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
                 raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
                               "restore again")

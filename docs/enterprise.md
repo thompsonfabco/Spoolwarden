@@ -662,7 +662,8 @@ data to PostgreSQL"); what follows is what the command does. `enterprise db rest
 
 The Hub is stopped while it runs: the Hub service, web app and setup page, the inventory and Weigh Station services
 and the scheduled jobs. It refuses, changing no data, while a Hub job runs, a Weigh Station save or an inventory
-change is still waiting, or the database kept from an earlier restore is still there.
+change is still waiting, or the database kept from an earlier restore is still there (`restore --drop-kept` removes
+it).
 
 **Same machine.** Run `sudo spoolwarden backup create` first: the files the restore replaces are not kept. Then run
 `sudo spoolwarden restore ZIP` and type `restore`. `-y` skips that word. Everything written since the backup leaves the
@@ -672,11 +673,11 @@ Hub's database. Accounts, devices, tokens and roles that you have since removed 
 **New or reinstalled machine.** From a release tarball of the backup's release or newer:
 
 ```bash
-sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE --key-file KEYFILE
+sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE --key-file KEYFILE [--with-host-files]
 ```
 
 - Do not set Enterprise up first with `features on enterprise`: on an empty Hub that activates an empty database of its
-  own, and the backup is then refused as another installation's.
+  own, and the backup is then refused as another installation's. The refusal names `install.sh --restore`.
 - The installer does not ask for the typed word, and without `--password-file` it cannot open the backup.
 - `--key-file` asks for the passphrase at the terminal. If the installer stops after setting Enterprise up, import the
   key with `sudo spoolwarden enterprise key-import KEYFILE` if that is still to do, then run
@@ -685,13 +686,15 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
   so paired devices must be paired again; compare the fingerprint the restore shows.
 - Accounts, devices, the inventory client list, phone notification subscriptions and certificate pins come back as the
   backup had them. Check them and remove again any you had removed.
-- The key for authenticator codes (`/etc/filament-kit/root-mfa/mfa.key`) is in no backup and the restore does not say
-  so. Run `sudo spoolwarden enterprise reset-mfa USERNAME` for each local account that uses a code.
+- The key for authenticator codes (`/etc/filament-kit/root-mfa/mfa.key`) is in no backup. The restore names the
+  accounts whose codes cannot work, when it ends and in the system log (`journalctl -t spoolwarden-restore`). Run
+  `sudo spoolwarden enterprise reset-mfa USERNAME` for each; if sign-in then asks for an enrolment code,
+  `sudo spoolwarden enterprise mfa-enrol-code USERNAME`.
 
 **With or without the Hub's own files.** The certificate and its key, the setup code and lockout, the trusted
 computers, the certificate request keys and the mTLS files stay as this machine has them. `--with-host-files` replaces
-them with the backup's. The installer does not pass that option: on a new machine restore first, remove the kept
-database (below), then run `sudo spoolwarden restore ZIP --with-host-files`.
+them with the backup's. On a new machine give `--with-host-files` to `install.sh`; on the same machine give it to
+`sudo spoolwarden restore`.
 
 The result lists what was switched off or left out, such as webhooks. Read it before you close the terminal.
 
@@ -699,13 +702,14 @@ The result lists what was switched off or left out, such as webhooks. Read it be
 
 | Kept | For how long | To remove |
 |---|---|---|
-| The database from before, `spoolwarden_before_restore` (on a new machine the installer's empty one) | Until you remove it; the next restore is refused while it is there | No Spoolwarden command: `sudo -u postgres dropdb -h /run/spoolwarden-db -p 5433 spoolwarden_before_restore` |
+| The database from before, `spoolwarden_before_restore` (on a new machine the installer's empty one) | Until you remove it; the next restore is refused while it is there | `sudo spoolwarden restore --drop-kept` |
 | New machine: the installer's empty stores, under `/var/lib/spoolwarden-authority-archive/` | 90 days | Removed by itself |
 | `cert.pem.from-backup`, `key.pem.from-backup` or `.before-restore` files in `/etc/filament-kit`, when your own working pair was kept | Until you remove them | Delete the files; they include a private key |
 | `/etc/spoolwarden-authority/restore-prior-kept`, the earlier files when the restore's list of them was lost | Until you remove it | Delete the folder |
 
-Take the database name and port from `/etc/filament-kit/enterprise/database.xml` if yours differ. Drop the database
-only once you are sure the restore is good.
+`--drop-kept` shows the database's name and size and the date of the restore that kept it, and asks you to type
+`remove` (`-y` skips that). It removes nothing while a restore is unfinished, or unless the Hub's database and the kept
+one are what the record says they are. Remove it only once you are sure the restore is good.
 
 ### An interrupted restore
 
@@ -902,6 +906,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `backup keep DAYS` | Keeps the nightly backups for 1 to 365 days |
 | `backup password [--show \| --remove] [-y]` | Sets, shows or removes the backup password |
 | `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets] [--disaster]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so are `--without-sealed-secrets` and `--disaster`, which are only for such a backup |
+| `restore --drop-kept [-y]` | Removes the database a finished restore kept from before, after showing it and asking |
 | `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
 
 ## Uninstall behaviour
