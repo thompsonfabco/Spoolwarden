@@ -6228,6 +6228,7 @@ window.SW_TEXT = Object.freeze({
   "check_damaged_records_slot_map": "for a slot map, mapping that printer's slots again in the Hub is enough. Otherwise {fix}",
   "check_damaged_records_unfinished": "a write to {path} was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself at its next save: open the Hub's page or try again in a moment, and restore that file from a backup only if this stays. Otherwise {fix}",
   "check_damaged_unread": "Damaged records could not be looked for ({reason})",
+  "check_damaged_unused": "The Hub cannot use a store a conversion reads ({reason})",
   "check_saves_none": "This save is finished or gone.",
   "check_not_sent": "{count} inventory changes made before the restore were not confirmed and are not sent again",
   "check_not_sent_fix": "the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory not-sent seen",
