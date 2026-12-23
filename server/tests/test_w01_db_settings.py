@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import config, events, helper, modules, setting_keys, status
+from spoolwarden import audit_read, config, events, helper, modules, setting_keys, status
 from spoolwarden.cli import cmd_config, context
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 
@@ -177,12 +177,12 @@ def test_two_changes_at_once_lose_none(pair, monkeypatch):
 
 
 def _changes():
-    return [e for e in events.store().read(0, 1000, "settings.changed")["events"]]
+    return [e for e in events.store().read(0, 1000, ["settings.changed"], audit=audit_read.token("cli"))["events"]]
 
 
 def test_the_database_is_changed_and_the_event_names_the_key_only(moved_pg, monkeypatch, capsys):
     monkeypatch.setenv("SUDO_USER", "pat")
-    monkeypatch.setattr(events, "_is_root", lambda: True)    # the command runs as root: the database takes a cli actor from the helper's role only
+    monkeypatch.setattr(events.sink, "_is_root", lambda: True)    # the command runs as root: the database takes a cli actor from the helper's role only
     assert cmd_config.cmd_config_set("slicer_printers", SAMPLES["slicer_printers"][0]) == 0
     assert config.load()["slicer_printers"] == SAMPLES["slicer_printers"][1]
     assert "slicer_printers" not in config.load_files_raw()
