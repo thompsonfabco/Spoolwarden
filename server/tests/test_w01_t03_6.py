@@ -12,7 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import datastore_mode, native_inventory_service as nis, status
+from spoolwarden import datastore_mode, moved_store, native_inventory_service as nis, status
 from spoolwarden.bridge import settlement, usage, usage_ledger
 from spoolwarden.bridge.klipper import usage as kusage
 from spoolwarden.inventory import outbox
@@ -70,7 +70,12 @@ def service(pg, moved_pg, tmp_path, monkeypatch, inventory_api):  # noqa: F811
         bridge = Bridge(client, inventory_api)
         monkeypatch.setattr(outbox, "_service", lambda: bridge)
         monkeypatch.setattr(usage_ledger, "_client", lambda: bridge)
-        yield bridge
+        before = moved_store._NAMED  # the process name to go back to
+        moved_store.name_process("service")  # the Hub's role, also when the tests run as root
+        try:
+            yield bridge
+        finally:
+            moved_store.name_process(before)
     kusage._unsaved.clear()
     kusage._waiting.clear()
 

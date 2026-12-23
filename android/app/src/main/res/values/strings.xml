@@ -271,6 +271,7 @@
     <string name="backup_drill_prior_ok">Last separate Enterprise restore drill passed at %1$s.</string>
     <!-- 1=time -->
     <string name="backup_drill_prior_failed">Last separate Enterprise restore drill failed at %1$s.</string>
+    <string name="backup_file_replaced">The backup was not made: its file was replaced while it was being written. The other file was left as it is.</string>
     <string name="inv_report_print">Print inventory sheet</string>
     <string name="inv_report_export">Export filtered inventory</string>
     <string name="inv_report_filament_id">Filament ID</string>
