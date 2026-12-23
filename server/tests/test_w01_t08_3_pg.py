@@ -30,8 +30,8 @@ pytestmark = [pytest.mark.datastore_record,     # the epg fixture binds a record
 ETC, STATE, WEB, STATION = (name for name, _folder in policy.roots())    # the four folders as an archive names them
 PASSWORD = "Backup passphrase of the test 1!"    # opens every archive made here
 OTHER_KEY = "B" * 43 + "="    # a master key that is not the one the Hub sealed with
-OLD_PAIR = {"cert.pem": b"old-cert", "key.pem": b"old-key"}    # what the backup holds
-NEW_PAIR = {"cert.pem": b"new-cert", "key.pem": b"new-key"}    # what the Hub has had since
+OLD_PAIR = real_pair("old")    # what the backup holds
+NEW_PAIR = real_pair("new")    # what the Hub has had since
 DATABASE_XML = "enterprise/database.xml"    # the destination's settings, below etc
 # marks the database from before a restore: made after the backup, so no restored database has it
 _SINCE = "CREATE SCHEMA since_backup"

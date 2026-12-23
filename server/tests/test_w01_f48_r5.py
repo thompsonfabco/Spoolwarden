@@ -197,7 +197,7 @@ def _change_pair(hub, how: str) -> None:
 def _follow(hub, said: str, word: str) -> str:
     """The printed advice, to the letter: the two named copies onto the two named paths, then the named command."""
     cert, key = hub.host.etc / "cert.pem", hub.host.etc / "key.pem"
-    assert f"the key {key} does not belong to the certificate {cert}" in said
+    assert (f"the key {key} does not belong to the certificate {cert}" in said or f"{key} is missing" in said), said
     found = re.search(r": (\S+) for the certificate, (\S+) for the key\)", said)
     assert found and f"`sudo spoolwarden restore --{word}`" in said, said
     shutil.copyfile(found[1], cert)

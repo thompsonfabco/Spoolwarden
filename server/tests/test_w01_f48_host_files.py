@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
+import functools
 import hashlib
 import os
 import zipfile
@@ -40,6 +42,24 @@ def host(monkeypatch, tmp_path):
     return SimpleNamespace(roots=folders, own=authority / restore_files.FOLDER, work=work, tmp=tmp_path)
 
 
+@functools.cache
+def real_pair(name: str) -> dict[str, bytes]:
+    """A real certificate and its key, the same ones for the same name: only a pair that loads is restored."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now)
+            .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
+    return {"cert.pem": cert.public_bytes(serialization.Encoding.PEM),
+            "key.pem": key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption())}
+
+
 def _journal(phase: str = "swapped", start: str = CUTOVER) -> restore_journal.Journal:
     return restore_journal.Journal(hashlib.sha256(DUMP).hexdigest(), CUTOVER, dm.ENTERPRISE_PG, start, 2, "spool",
                                    "spool_restore", "spool_before_restore", phase)
@@ -75,40 +95,40 @@ def _write_archive(dest, members: dict[tuple[str, str], bytes], *, bootstrap: se
 @pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")
 def test_default_leaves_host_files_untouched(host):
     (host.roots[ETC] / "config.xml").write_bytes(b"old-cfg")
-    (host.roots[ETC] / "cert.pem").write_bytes(b"old-cert")
-    (host.roots[ETC] / "key.pem").write_bytes(b"old-key")
+    (host.roots[ETC] / "cert.pem").write_bytes(real_pair("old")["cert.pem"])
+    (host.roots[ETC] / "key.pem").write_bytes(real_pair("old")["key.pem"])
     _write_archive(
         host.work / restore_files.ARCHIVE,
-        {(ETC, "config.xml"): b"new-cfg", (ETC, "cert.pem"): b"new-cert", (ETC, "key.pem"): b"new-key"},
+        {(ETC, "config.xml"): b"new-cfg", (ETC, "cert.pem"): real_pair("new")["cert.pem"], (ETC, "key.pem"): real_pair("new")["key.pem"]},
         bootstrap={(ETC, "config.xml"), (ETC, "cert.pem"), (ETC, "key.pem")},
     )
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     restore_files.apply(_journal())
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"new-cfg"
-    assert (host.roots[ETC] / "cert.pem").read_bytes() == b"old-cert"
-    assert (host.roots[ETC] / "key.pem").read_bytes() == b"old-key"
+    assert (host.roots[ETC] / "cert.pem").read_bytes() == real_pair("old")["cert.pem"]
+    assert (host.roots[ETC] / "key.pem").read_bytes() == real_pair("old")["key.pem"]
 
 
 @pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")
 def test_with_host_files_restores_cert_and_key_with_undo(host):
     cert = host.roots[ETC] / "cert.pem"
     key = host.roots[ETC] / "key.pem"
-    cert.write_bytes(b"old-cert")
-    key.write_bytes(b"old-key")
+    cert.write_bytes(real_pair("old")["cert.pem"])
+    key.write_bytes(real_pair("old")["key.pem"])
     os.chmod(cert, 0o644)
     os.chmod(key, 0o640)
     _write_archive(
         host.work / restore_files.ARCHIVE,
-        {(ETC, "config.xml"): b"new-cfg", (ETC, "cert.pem"): b"new-cert", (ETC, "key.pem"): b"new-key"},
+        {(ETC, "config.xml"): b"new-cfg", (ETC, "cert.pem"): real_pair("new")["cert.pem"], (ETC, "key.pem"): real_pair("new")["key.pem"]},
         bootstrap={(ETC, "config.xml"), (ETC, "cert.pem"), (ETC, "key.pem")},
     )
     restore_files.prepare(_journal("verified"), _manifest(), host.work, with_host_files=True)
     restore_files.apply(_journal())
-    assert cert.read_bytes() == b"new-cert" and key.read_bytes() == b"new-key"
+    assert cert.read_bytes() == real_pair("new")["cert.pem"] and key.read_bytes() == real_pair("new")["key.pem"]
     assert cert.stat().st_mode & 0o7777 == 0o644  # table mode, not archive 0777
     assert key.stat().st_mode & 0o7777 == 0o640   # table mode, not archive 0777
     restore_files.undo(_journal())
-    assert cert.read_bytes() == b"old-cert" and key.read_bytes() == b"old-key"
+    assert cert.read_bytes() == real_pair("old")["cert.pem"] and key.read_bytes() == real_pair("old")["key.pem"]
     assert not host.own.exists()
 
 
@@ -128,7 +148,7 @@ def test_prepare_refuses_when_host_files_absent(host, present_host):
 def test_prepare_refuses_unsafe_host_file_target(host, bad_kind):
     cert = host.roots[ETC] / "cert.pem"
     key = host.roots[ETC] / "key.pem"
-    key.write_bytes(b"old-key")
+    key.write_bytes(real_pair("old")["key.pem"])
     if bad_kind == "symlink":
         other = host.tmp / "elsewhere.pem"
         other.write_bytes(b"target")
@@ -136,11 +156,11 @@ def test_prepare_refuses_unsafe_host_file_target(host, bad_kind):
     elif bad_kind == "directory":
         cert.mkdir()
     else:
-        cert.write_bytes(b"old-cert")
+        cert.write_bytes(real_pair("old")["cert.pem"])
         os.link(cert, host.tmp / "cert-hardlink.pem")
     _write_archive(
         host.work / restore_files.ARCHIVE,
-        {(ETC, "cert.pem"): b"new-cert", (ETC, "key.pem"): b"new-key"},
+        {(ETC, "cert.pem"): real_pair("new")["cert.pem"], (ETC, "key.pem"): real_pair("new")["key.pem"]},
         bootstrap={(ETC, "cert.pem"), (ETC, "key.pem")},
     )
     with pytest.raises(restore_journal.Refused) as refused:
@@ -365,13 +385,13 @@ def test_the_live_database_settings_are_never_written(monkeypatch, host, backup_
     settings = host.roots[ETC] / "enterprise" / "database.xml"
     settings.parent.mkdir()
     settings.write_bytes(live)
-    members = {(ETC, "cert.pem"): b"new-cert", (ETC, "key.pem"): b"new-key",
+    members = {(ETC, "cert.pem"): real_pair("new")["cert.pem"], (ETC, "key.pem"): real_pair("new")["key.pem"],
                (ETC, "enterprise/database.xml"): backup_db}
     _write_archive(host.work / restore_files.ARCHIVE, members, bootstrap=set(members))
     restore_files.prepare(_journal("verified"), _manifest(), host.work, with_host_files=True)
     restore_files.apply(_journal())
     assert settings.read_bytes() == live
-    assert (host.roots[ETC] / "cert.pem").read_bytes() == b"new-cert"
+    assert (host.roots[ETC] / "cert.pem").read_bytes() == real_pair("new")["cert.pem"]
     restore_journal.save(replace(_journal(), done=True, host_files=True))
     _bound_stand_ins(monkeypatch)
     admin = SimpleNamespace(close=lambda: None)  # admin connection stand-in

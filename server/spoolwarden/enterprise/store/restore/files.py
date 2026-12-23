@@ -6,7 +6,8 @@ caller holds the transition lock and has the services stopped. It calls `prepare
 changes), `apply` after the swap and before the re-bind, `apply` also checking what it placed, `give_back` in an abandon
 before the databases get their names back, `closing_lines` and then `finish` once bound or abandoned, before the journal
 goes. What was changed or removed after a file was put in its place is newer and stays. `undo` is
-`give_back` and `finish` in one, for a restore that stops before its swap. Each may be called again after a stop: `prepare` starts its
+`give_back` and `finish` in one, for a restore that stops before its swap. The certificate and its key are one item: placed, judged, kept and given back
+together, and a working pair of the owner's is never written over. Each may be called again after a stop: `prepare` starts its
 folder anew; `apply` keeps a file's prior version, and says so on the disk, before it writes the file, and never takes
 it a second time; `give_back` passes over what is back already; `finish` removes the state file first.
 
@@ -16,10 +17,13 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
+import re
 import shutil
 import ssl
 import stat
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
@@ -43,6 +47,8 @@ from .journal import Journal, Refused
 ARCHIVE = "archive.zip"            # in work_dir: the opened (decrypted) archive the dump came from
 FOLDER = "restore-files"           # beside the journal, root only: staged files, prior versions and their state
 STATE = "state.xml"                # in FOLDER: every file of the restore and how far it is
+SKIPPED = "skipped.txt"            # in FOLDER: what `prepare` left out of the restore, said when it ends
+CLOSING = "restore-closing.xml"    # beside the journal: the closing lines, kept until the journal goes
 
 _ETC, _STATE, _WEB, _STATION = (name for name, _ in policy.roots())    # the archive's names of the four roots
 _TABLE_KEY = {_ETC: "etc", _STATE: "state"}    # the roots perms.TABLE knows, by the prefix of its keys
@@ -59,6 +65,9 @@ _DEFAULT = {
 _STATION_TOKEN = perms.Perm(hostlayout.STATION_USER, hostlayout.STATION_USER, 0o600)    # the station's own secret
 _KEEP_LIVE = {(_STATE, "events/db-high.xml")}    # a high-water mark: one this host has is never lowered
 HOST_CERT_FILES = ("cert.pem", "key.pem")        # host-bound certificate pair offered by --with-host-files (F48)
+_BELONGING = ("-wal", "-journal")    # beside a database: part of it, never listed or given back on their own
+_SHARED = "-shm"                     # beside a database: an index SQLite builds again
+_CERT_BLOCK = re.compile(rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.S)    # one of a chain
 # said before a new-machine restore is confirmed and again when it ends: nothing live is there to narrow by
 NEW_MACHINE_LINE = ("Accounts, devices, the inventory client list and phone notification subscriptions come back as the "
                     "backup had them: check them and remove again any you removed since that backup. Certificate pins of "
@@ -130,12 +139,28 @@ def _beside(root: str, rel: str, *, make: bool) -> Iterator[tuple[int | None, Pa
             os.close(fd)
 
 
-def _current(dir_fd: int | None, path: Path) -> str | None:
-    """The digest of the live file; None when it is not there. A link, a second name or a folder is refused."""
+def _current(dir_fd: int | None, path: Path, then: str) -> str | None:
+    """The digest of the live file; None when it is not there. A link, a second name or a folder is refused; `then` is
+    what the owner does after moving a folder aside."""
+    if dir_fd is not None:
+        _no_folder(dir_fd, path, then)
     if dir_fd is None or conversion_files.look(dir_fd, path.name, path) is None:
         return None
     with conversion_files.read(dir_fd, path.name, path) as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _no_folder(dir_fd: int, path: Path, then: str) -> None:
+    try:
+        info = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        raise Refused("files", f"there is a folder at {path}, where a file belongs: move it aside, then {then}")
+
+
+def _then(word: str) -> str:
+    return f"run `sudo spoolwarden restore {word}`"
 
 
 def _never(root: str, rel: str) -> bool:
@@ -198,7 +223,7 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
     """Verify the archive, check every place a file goes to and stage the files. Nothing live changes."""
     if not safe_fs.supported():
         raise Refused("files", "the files of a database restore are put back on a Linux Hub only")
-    if restore_journal.load() is not None and any(e["prior"] for e in _load() or []):
+    if restore_journal.load() is not None and any(e["prior"] in ("absent", "present") for e in _load() or []):
         raise Refused("files", "files were changed by an unfinished restore: resume or abandon it")
     archive = work_dir / ARCHIVE
     try:
@@ -206,6 +231,7 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
         if found.enterprise_db is None or found.enterprise_db.sha256 != manifest.sha256:
             raise Refused("archive", "the archive is not the one the database is restored from")
         _clear()
+        forget_closing()
         folder = _own_folder()
         for made in (folder, folder / "staged", folder / "prior"):
             made.mkdir(mode=0o700)
@@ -225,8 +251,11 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
                     bio.disarm_restored_webhooks(staged)
                 bio.sync_file(staged)
                 with _beside(item.root, item.path, make=False) as (dir_fd, path):
-                    _current(dir_fd, path)      # refuses a link or a folder where the file goes
+                    _current(dir_fd, path, "restore again")    # refuses a link or a folder where the file goes
                 entries.append({"root": item.root, "path": item.path, "sha256": bio.sha256_file(staged), "prior": ""})
+                if _is_pair(entries[-1]):      # what was there when the restore began: a later pair is the owner's
+                    entries[-1]["seen"] = _digest_at(item.root, item.path, "restore again") or ""
+        _leave_out_a_bad_pair(entries)
         _save(entries)
     except Refused:
         _clear()
@@ -240,22 +269,100 @@ def _owner(uid: int, gid: int) -> tuple[int, int] | None:
     return (uid, gid) if _as_root() else None
 
 
+def _is_pair(entry: dict[str, str]) -> bool:
+    return entry["root"] == _ETC and entry["path"] in HOST_CERT_FILES
+
+
+def _pair_of(entries: list[dict[str, str]]) -> dict[str, tuple[int, dict[str, str]]]:
+    """name -> (number, entry) of the certificate and its key; empty unless the restore holds both."""
+    pair = {e["path"]: (number, e) for number, e in enumerate(entries) if _is_pair(e)}
+    return pair if len(pair) == len(HOST_CERT_FILES) else {}
+
+
+def _live_pair() -> tuple[Path, Path]:
+    cert, key = (dict(policy.roots())[_ETC] / name for name in HOST_CERT_FILES)
+    return cert, key
+
+
+def _keep_prior(number: int, entry: dict[str, str], dir_fd: int, path: Path) -> None:
+    """Note what was there before the restore, and keep a copy of it. The caller saves."""
+    info = conversion_files.look(dir_fd, path.name, path)
+    if info is None:
+        entry["prior"] = "absent"
+    elif (entry["root"], entry["path"]) in _KEEP_LIVE:
+        entry["prior"] = "kept"
+    else:
+        with conversion_files.read(dir_fd, path.name, path) as handle:
+            data = handle.read()
+        conversion_seals._write(_own_folder() / "prior" / str(number), data, 0o600)
+        entry.update(prior="present", prior_sha256=hashlib.sha256(data).hexdigest(), prior_uid=str(info.st_uid),
+                     prior_gid=str(info.st_gid), prior_mode=str(info.st_mode & 0o7777))
+
+
+def _place(number: int, entry: dict[str, str], dir_fd: int, path: Path) -> None:
+    perm = _perm(entry["root"], entry["path"])
+    with open(_own_folder() / "staged" / str(number), "rb") as data:
+        conversion_files.write(dir_fd, path.name, data, path, mode=perm.mode, owner=_owner(*perms.ids(perm)))
+
+
+def _pair_digests(then: str) -> dict[str, str | None]:
+    return {name: _digest_at(_ETC, name, then) for name in HOST_CERT_FILES}
+
+
+def _not_ours(pair: dict[str, tuple[int, dict[str, str]]], found: dict[str, str | None], *, placed: str) -> bool:
+    """Whether a half is something the restore neither put there nor found there. A half that is gone is the owner's
+    doing only once the restore placed the pair."""
+    gone = () if placed else (None,)
+    return any(found[name] not in (e["sha256"], e.get("prior_sha256"), *gone) for name, (_, e) in pair.items())
+
+
+def _apply_pair(entries: list[dict[str, str]]) -> None:
+    """Both halves or none. A working pair that the owner put there stays; so does anything of the owner's that does not
+    work, which the check after this names."""
+    pair = _pair_of(entries)
+    if not pair or any(e["prior"] == "kept" for _, e in pair.values()) or all(
+            e.get("placed") == "restored" for _, e in pair.values()):
+        return
+    then = _then("--resume")
+    with _beside(_ETC, HOST_CERT_FILES[0], make=True) as (dir_fd, cert):
+        halves = [(number, entry, cert.with_name(name)) for name, (number, entry) in pair.items()]
+        for _, _, path in halves:
+            _no_folder(dir_fd, path, then)
+        if not all(entry["prior"] for _, entry, _ in halves):
+            for number, entry, path in halves:
+                _keep_prior(number, entry, dir_fd, path)
+            _save(entries)      # one write for both
+        found = _pair_digests(then)
+        theirs = (any(found[name] != (e.get("seen") or None) for name, (_, e) in pair.items())    # changed since it
+                  and any(found[name] != e["sha256"] for name, (_, e) in pair.items())    # began, not the backup's
+                  and not _pair_fault(*_live_pair()))
+        if theirs or _not_ours(pair, found, placed=""):
+            for _, _, path in halves:
+                _drop_pending(dir_fd, path)
+        else:
+            for number, entry, path in halves:
+                _place(number, entry, dir_fd, path)
+        for _, entry, _ in halves:
+            entry["placed"] = "restored"
+        _save(entries)
+
+
 def apply(journal: Journal) -> None:
-    """Put the staged files in place, each with its prior version kept, and note for each that it is in place. On a new machine the stores are sealed and the
-    empty ones archived first, so that no restored file is taken along. Nothing once the re-bind began: this had ended
-    by then, and the Hub may have run on the restored files since. Either way `check_restored` then passes, or this
-    refuses."""
+    """Put the staged files in place, each with its prior version kept, and note for each that it is in place. On a new
+    machine the stores are sealed and the empty ones archived first, so that no restored file is taken along. Nothing
+    once the re-bind began: this had ended by then, and the Hub may have run on the restored files since. Either way
+    `check_restored` then passes, or this refuses."""
     if journal.phase == "rebound":
         if not journal.done:      # done: it passed before the journal said so
             check_restored(bound=bound_run._bound(journal))
         return
+    then = _then("--resume")
     try:
         entries = _load()
         if entries is None:
             raise Refused("files", "the files of this restore were not staged")
         if is_new_machine(journal):
             _seal_new(journal)
-        folder = _own_folder()
         for number, entry in enumerate(entries):
             target = dict(policy.roots())[entry["root"]] / entry["path"]
             if not entry["prior"] and any(dm.is_sealed(place) for place in dm._with_parents(target)):
@@ -265,34 +372,22 @@ def apply(journal: Journal) -> None:
                 _put_back(number, entry)
                 _save(entries)
                 continue
-            if entry["prior"] == "kept" or entry.get("placed") == "restored":
+            if _is_pair(entry) or entry["prior"] == "kept" or entry.get("placed") == "restored":
                 continue
-            perm = _perm(entry["root"], entry["path"])
             with _beside(entry["root"], entry["path"], make=True) as (dir_fd, path):
+                _no_folder(dir_fd, path, then)
                 if not entry["prior"]:
-                    info = conversion_files.look(dir_fd, path.name, path)
-                    if info is None:
-                        entry["prior"] = "absent"
-                    elif (entry["root"], entry["path"]) in _KEEP_LIVE:
-                        entry["prior"] = "kept"
-                    else:
-                        with conversion_files.read(dir_fd, path.name, path) as handle:
-                            data = handle.read()
-                        conversion_seals._write(folder / "prior" / str(number), data, 0o600)
-                        entry.update(prior="present", prior_sha256=hashlib.sha256(data).hexdigest(),
-                                     prior_uid=str(info.st_uid), prior_gid=str(info.st_gid),
-                                     prior_mode=str(info.st_mode & 0o7777))
+                    _keep_prior(number, entry, dir_fd, path)
                     _save(entries)
                 if entry["prior"] == "kept":
                     continue
-                if _current(dir_fd, path) in (None, entry["sha256"], entry.get("prior_sha256")):
-                    with open(folder / "staged" / str(number), "rb") as data:
-                        conversion_files.write(dir_fd, path.name, data, path, mode=perm.mode,
-                                               owner=_owner(*perms.ids(perm)))
+                if _current(dir_fd, path, then) in (None, entry["sha256"], entry.get("prior_sha256")):
+                    _place(number, entry, dir_fd, path)
                 else:       # changed since its prior copy was taken: newer than both
                     _drop_pending(dir_fd, path)
                 entry["placed"] = "restored"
                 _save(entries)
+        _apply_pair(entries)
         check_restored()
     except OSError as exc:
         raise Refused("files", f"a file could not be restored: {exc}") from exc
@@ -302,7 +397,7 @@ def _as_before(dir_fd: int | None, path: Path, entry: dict[str, str]) -> bool:
     """Whether a begun file is as it was before the restore: there or not, content, mode and, for root, owner."""
     if dir_fd is None:
         return entry["prior"] == "absent"
-    if _current(dir_fd, path) != entry.get("prior_sha256"):
+    if _current(dir_fd, path, _then("--abandon")) != entry.get("prior_sha256"):
         return False
     if entry["prior"] == "absent":
         return True
@@ -319,6 +414,21 @@ def _drop_pending(dir_fd: int, path: Path) -> None:
         conversion_files.sync(dir_fd)
 
 
+def _restore_prior(number: int, entry: dict[str, str], dir_fd: int | None, path: Path) -> None:
+    """The file as it was before the restore, and seen to be so."""
+    if not _as_before(dir_fd, path, entry):
+        if entry["prior"] == "absent":
+            safe_fs.unlink_at(dir_fd, path.name)
+            conversion_files.sync(dir_fd)
+        else:
+            with open(_own_folder() / "prior" / str(number), "rb") as data:
+                conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
+                                       owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
+    if not _as_before(dir_fd, path, entry):
+        raise Refused("mixed", f"{path} is not as it was before the restore, so the restore is not abandoned yet: run "
+                      "`sudo spoolwarden restore --abandon` again")
+
+
 def _put_back(number: int, entry: dict[str, str]) -> None:
     """One begun file as it was, noted as given back. A file changed or removed since it was put in its place, by the
     restore or by an abandon, is newer and stays."""
@@ -329,32 +439,47 @@ def _put_back(number: int, entry: dict[str, str]) -> None:
         if dir_fd is not None:
             _drop_pending(dir_fd, path)
         if placed != "given":
-            found = _current(dir_fd, path)
+            found = _current(dir_fd, path, _then("--abandon"))
             if placed:
                 newer = found != entry["sha256"]
             else:       # a stop before the note: gone is put back, other content is not the restore's
                 newer = found not in (None, entry["sha256"], entry.get("prior_sha256"))
-            if not newer and not _as_before(dir_fd, path, entry):
-                if entry["prior"] == "absent":
-                    safe_fs.unlink_at(dir_fd, path.name)
-                    conversion_files.sync(dir_fd)
-                else:
-                    with open(_own_folder() / "prior" / str(number), "rb") as data:
-                        conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
-                                               owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
-                if not _as_before(dir_fd, path, entry):
-                    raise Refused("mixed", f"{path} is not as it was before the restore, so the restore is not "
-                                  "abandoned yet: run `sudo spoolwarden restore --abandon` again")
+            if not newer:
+                _restore_prior(number, entry, dir_fd, path)
     entry["placed"] = "given"
+
+
+def _put_back_pair(entries: list[dict[str, str]]) -> None:
+    """Both halves as they were, or both left as they are because a half is the owner's."""
+    pair = _pair_of(entries)
+    if not pair or not all(e["prior"] in ("absent", "present") for _, e in pair.values()):
+        return
+    then = _then("--abandon")
+    placed = {e.get("placed", "") for _, e in pair.values()}
+    make = placed == {""} and any(e["prior"] == "present" for _, e in pair.values())
+    with _beside(_ETC, HOST_CERT_FILES[0], make=make) as (dir_fd, cert):
+        halves = [(number, entry, cert.with_name(name)) for name, (number, entry) in pair.items()]
+        if dir_fd is not None:
+            for _, _, path in halves:
+                _drop_pending(dir_fd, path)
+        if placed != {"given"} and not _not_ours(pair, _pair_digests(then), placed="".join(placed)):
+            for number, entry, path in halves:
+                _restore_prior(number, entry, dir_fd, path)
+    for _, entry, _ in halves:
+        entry["placed"] = "given"
 
 
 def give_back(journal: Journal) -> None:
     """Every file as it was before the restore, unless it is newer, and on a new machine this restore's seals gone. The
     staged files and the prior copies stay until `finish`."""
     try:
-        entries = _load()
-        for number, entry in enumerate(entries or []):
-            _put_back(number, entry)
+        entries = _load() or []
+        for number, entry in enumerate(entries):
+            if not _is_pair(entry):
+                _put_back(number, entry)
+                _save(entries)
+        _put_back_pair(entries)
+        if entries:
             _save(entries)
         if is_new_machine(journal):
             _unseal_new(journal)
@@ -362,47 +487,132 @@ def give_back(journal: Journal) -> None:
         raise Refused("files", f"a file could not be given back: {exc}") from exc
 
 
-def _digest_at(root: str, rel: str) -> str | None:
+def _digest_at(root: str, rel: str, then: str) -> str | None:
     with _beside(root, rel, make=False) as (dir_fd, path):
-        return _current(dir_fd, path)
+        return _current(dir_fd, path, then)
 
 
-def _belongs(cert: Path, key: Path) -> bool:
-    """Whether `key` is the private key of the certificate in `cert`."""
+def _load_pair(cert: Path, key: Path) -> str:
+    """Why this library does not take `cert` with `key`: "" when it does. Never prompts."""
+    asked: list[bool] = []      # filled when the key wants a password
+
+    def password() -> bytes:
+        asked.append(True)
+        return b""
+
     try:
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=lambda: b"")    # never prompts
-    except (OSError, ValueError):      # ssl.SSLError is an OSError; a missing file too
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=password)
+    except (OSError, ValueError) as exc:      # ssl.SSLError is an OSError
+        return "ENCRYPTED" if asked else str(getattr(exc, "reason", None) or type(exc).__name__)
+    return ""
+
+
+def _fits_a_later_certificate(cert: Path, key: Path) -> bool:
+    """Whether the key belongs to a certificate of the file that is not its first."""
+    fd, name = tempfile.mkstemp(dir=_own_folder() if _own_folder().is_dir() else None, suffix=".pem")
+    os.close(fd)
+    one = Path(name)    # one certificate of the chain
+    try:
+        for block in _CERT_BLOCK.findall(cert.read_bytes())[1:]:
+            one.write_bytes(block + b"\n")
+            if not _load_pair(one, key):
+                return True
         return False
-    return True
+    finally:
+        one.unlink(missing_ok=True)
 
 
-def _judge_pair(entries: list[dict[str, str]], *, abandoned: bool) -> str | None:
+def _pair_fault(cert: Path, key: Path) -> str:
+    """What is wrong with the certificate and its key, in words for the owner; "" when the Hub can use them."""
+    missing = [str(path) for path in (cert, key) if not os.path.isfile(path)]
+    if missing:
+        return f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing"
+    why = _load_pair(cert, key)
+    if not why:
+        return ""
+    if why == "ENCRYPTED":
+        return f"the key {key} is encrypted with a password, which the Hub cannot enter"
+    if "TOO_SMALL" in why or "TOO_WEAK" in why:
+        return f"the certificate {cert} or its key {key} is too weak for this system's TLS library"
+    if _fits_a_later_certificate(cert, key):
+        return f"the certificate file {cert} does not start with the Hub's own certificate: put that one first"
+    if why == "KEY_VALUES_MISMATCH":
+        return f"the key {key} does not belong to the certificate {cert}"
+    return f"the certificate {cert} and the key {key} cannot be loaded ({why})"
+
+
+def _leave_out_a_bad_pair(entries: list[dict[str, str]]) -> None:
+    """A pair of the backup that the Hub could not use is not restored; the data is, and the owner is told."""
+    pair = _pair_of(entries)
+    if not pair:
+        return
+    cert, key = (_own_folder() / "staged" / str(pair[name][0]) for name in HOST_CERT_FILES)
+    fault = _pair_fault(cert, key)
+    if not fault:
+        return
+    fault = fault.replace(str(cert), HOST_CERT_FILES[0]).replace(str(key), HOST_CERT_FILES[1])
+    own = all(os.path.isfile(path) for path in _live_pair())
+    line = (f"Warning: the certificate and key in the backup are not restored, because {fault}. This Hub "
+            + ("keeps its own pair." if own else "has no pair of its own and goes on without one from the backup."))
+    conversion_seals._write(_own_folder() / SKIPPED, line.encode("utf-8"), 0o600)
+    for _number, entry in pair.values():
+        entry["prior"] = "kept"     # nothing of the restore or an abandon touches it
+
+
+def _keep_beside(copies: dict[str, Path], suffix: str) -> list[str]:
+    """The pair this side would have put in place, beside the one that stays, under names that replace nothing."""
+    written: list[str] = []
+    number = 1      # both halves get the same one
+    while True:
+        tail = f".{suffix}" if number == 1 else f".{suffix}-{number}"
+        places = {name: _live_pair()[0].with_name(name + tail) for name in copies}
+        if all(not os.path.lexists(place) or place.is_file() and not place.is_symlink()
+               and place.read_bytes() == copies[name].read_bytes() for name, place in places.items()):
+            break
+        number += 1
+    with _beside(_ETC, HOST_CERT_FILES[0], make=True) as (dir_fd, _path):
+        for name, place in places.items():
+            perm = _perm(_ETC, name)
+            with open(copies[name], "rb") as data:
+                conversion_files.write(dir_fd, place.name, data, place, mode=perm.mode, owner=_owner(*perms.ids(perm)))
+            written.append(str(place))
+    return written
+
+
+def _judge_pair(entries: list[dict[str, str]], *, abandoned: bool, keep: bool = False) -> str | None:
     """The certificate pair as a pair, where the restore touched it. None when it is the pair this side should have; a
-    line for the owner when it is another pair that belongs together; refused when the key is not the certificate's."""
-    pair = {e["path"]: (number, e) for number, e in enumerate(entries)
-            if e["root"] == _ETC and e["path"] in HOST_CERT_FILES}
+    line for the owner when another working pair is there, or none at all; refused when what is there cannot be used.
+    With `keep`, this side's pair is written beside the one that stays."""
+    pair = _pair_of(entries)
     if not any(e["prior"] in ("absent", "present") for _, e in pair.values()):
         return None
-    side = "prior_sha256" if abandoned else "sha256"     # the digest each file of this side has
-    begun = len(pair) == len(HOST_CERT_FILES) and all(e["prior"] in ("absent", "present") for _, e in pair.values())
-    if begun and all(_digest_at(_ETC, name) == e.get(side) for name, (_, e) in pair.items()):
-        return None
-    cert, key = (dict(policy.roots())[_ETC] / name for name in HOST_CERT_FILES)
-    wanted = "the pair from before the restore" if abandoned else "the backup's pair"
-    if _belongs(cert, key):
-        return f"{cert} and {key} belong together but are not {wanted}: they are kept as they are."
-    copies = _own_folder() / ("prior" if abandoned else "staged")
-    held = [str(copies / str(pair[name][0])) for name in HOST_CERT_FILES if name in pair]
-    where = (f" (copies of {wanted}: {' for the certificate, '.join(held)} for the key)"
-             if len(held) == 2 and all(os.path.isfile(p) for p in held) else "")
     word = "--abandon" if abandoned else "--resume"
-    raise Refused("mixed", f"the key {key} does not belong to the certificate {cert}, so the restore is not "
-                  f"{'abandoned' if abandoned else 'finished'} yet: put a certificate and its own key at these two "
-                  f"paths{where}, then run `sudo spoolwarden restore {word}`")
+    side = "prior_sha256" if abandoned else "sha256"     # the digest each file of this side has
+    found = _pair_digests(_then(word))
+    if all(e["prior"] in ("absent", "present") and found[name] == e.get(side) for name, (_, e) in pair.items()):
+        return None
+    cert, key = _live_pair()
+    wanted = "the pair from before the restore" if abandoned else "the backup's pair"
+    if all(digest is None for digest in found.values()):
+        return f"{cert} and {key} are removed: they stay removed."
+    fault = _pair_fault(cert, key)
+    folder = _own_folder() / ("prior" if abandoned else "staged")
+    copies = {name: folder / str(number) for name, (number, _e) in pair.items()}
+    if not all(path.is_file() for path in copies.values()):
+        copies = {}
+    if not fault:
+        line = f"{cert} and {key} belong together but are not {wanted}: they are kept as they are."
+        if keep and copies:
+            line += f" {wanted[0].upper()}{wanted[1:]} is beside them: {', '.join(_keep_beside(copies, 'before-restore' if abandoned else 'from-backup'))}."
+        return line
+    where = (f" (copies of {wanted}: {copies['cert.pem']} for the certificate, {copies['key.pem']} for the key)"
+             if copies else "")
+    raise Refused("mixed", f"{fault}, so the restore is not {'abandoned' if abandoned else 'finished'} yet: put a "
+                  f"certificate and its own key at {cert} and {key}{where}, or remove both, then {_then(word)}")
 
 
 def check_restored(*, bound: bool = False) -> None:
-    """Every file was put in its place and the certificate pair belongs together. Before the restore is bound a file not
+    """Every file was put in its place and the certificate pair can be used. Before the restore is bound a file not
     noted as restored refuses; once bound only the pair is asked. Nothing once `finish` took the state."""
     try:
         entries = _load() or []
@@ -416,31 +626,66 @@ def check_restored(*, bound: bool = False) -> None:
         raise Refused("files", f"a restored file could not be checked: {exc}") from exc
 
 
+def _closing_path() -> Path:
+    return restore_journal.path().parent / CLOSING
+
+
+def forget_closing() -> None:
+    """With the journal: the kept closing lines go."""
+    _closing_path().unlink(missing_ok=True)
+
+
 def closing_lines(journal: Journal, *, abandoned: bool) -> list[str]:
     """What the owner is told at the end, asked before `finish`: every file that is not what the resume (or the abandon)
-    put in its place, and the certificate pair. Refused while the pair does not belong together."""
+    put in its place, and the certificate pair. Refused while the pair cannot be used. They are kept until the journal
+    goes, so that a run after a stop says them too."""
     placed, side = ("given", "prior_sha256") if abandoned else ("restored", "sha256")
+    then = _then("--abandon" if abandoned else "--resume")
     changed: list[str] = []
     removed: list[str] = []
     try:
-        entries = _load() or []
-        pair = _judge_pair(entries, abandoned=abandoned)
+        entries = _load()
+        if entries is None:     # `finish` ran already
+            return _kept_closing(abandoned)
+        pair = _judge_pair(entries, abandoned=abandoned, keep=True)
         for entry in entries:
-            if entry.get("placed") != placed or _never(entry["root"], entry["path"]):
+            if _is_pair(entry) or entry.get("placed") != placed or _never(entry["root"], entry["path"]):
                 continue
-            found = _digest_at(entry["root"], entry["path"])
+            found = _digest_at(entry["root"], entry["path"], then)
             if found != entry.get(side):
                 target = dict(policy.roots())[entry["root"]] / entry["path"]
                 (removed if found is None else changed).append(str(target))
         stores = _held_newer(journal) if abandoned and is_new_machine(journal) else []
+        lines = [pair] if pair else []
+        skipped = _own_folder() / SKIPPED
+        if not abandoned and skipped.is_file():
+            lines.append(skipped.read_text(encoding="utf-8"))
+        if changed:
+            lines.append(f"Changed after it was put in place, so kept as it is now: {', '.join(changed)}.")
+        if removed:
+            lines.append(f"Removed after it was put in place, so not brought back: {', '.join(removed)}.")
+        lines += stores
+        conversion_seals._write(_closing_path(), json.dumps(
+            {"abandoned": abandoned, "pair": bool(_pair_of(entries)), "lines": lines}).encode("utf-8"), 0o600)
     except OSError as exc:
         raise Refused("files", f"a file could not be checked: {exc}") from exc
-    lines = [pair] if pair else []
-    if changed:
-        lines.append(f"Changed after it was put in place, so kept as it is now: {', '.join(changed)}.")
-    if removed:
-        lines.append(f"Removed after it was put in place, so not brought back: {', '.join(removed)}.")
-    return lines + stores
+    return lines
+
+
+def _kept_closing(abandoned: bool) -> list[str]:
+    """The closing lines of the run that removed the copies, and one more look at the pair."""
+    try:
+        kept = json.loads(_closing_path().read_bytes())
+    except (FileNotFoundError, ValueError):
+        return []
+    if kept["abandoned"] != abandoned:
+        return []
+    lines = kept["lines"]
+    if kept["pair"] and any(os.path.lexists(path) for path in _live_pair()):
+        fault = _pair_fault(*_live_pair())
+        if fault:
+            lines = [*lines, f"Warning: {fault}: put a certificate and its own key there, or remove both."]
+    return lines
 
 
 def undo(journal: Journal) -> None:
@@ -480,7 +725,7 @@ def _held(live: core.Source, stores: list[Path]) -> list[dict[str, str]]:
     todo = [store.with_name(store.name + suffix) for store in stores for suffix in ("", *conversion_freeze._SIDECARS)]
     while todo:
         path = todo.pop()
-        if not os.path.isdir(path.parent):
+        if not os.path.isdir(path.parent) or _part_of_a_database(path):
             continue
         with conversion_files.folder(live, path.parent) as dfd:
             try:
@@ -508,6 +753,38 @@ def _held(live: core.Source, stores: list[Path]) -> list[dict[str, str]]:
     return held
 
 
+def _part_of_a_database(path: Path) -> bool:
+    """A write-ahead log, its index or a journal of a database that is there."""
+    return any(path.name.endswith(suffix) and os.path.isfile(path.with_name(path.name.removesuffix(suffix)))
+               for suffix in (*_BELONGING, _SHARED))
+
+
+def _archived(cutover: str, path: Path, digest: str | None = None) -> Path | None:
+    """The archive's copy of `path`: the one with `digest` where it has that, else the last it listed; None when it has
+    none that is as it was listed."""
+    listing = activation_archive.ARCHIVE / cutover / activation_archive.FILES
+    held: list[tuple[str, Path]] = []      # (digest, place) of every copy the list names, oldest first
+    with contextlib.suppress(FileNotFoundError):
+        for line in listing.read_text(encoding="ascii").splitlines():
+            with contextlib.suppress(ValueError):      # a line half written at a stop: nothing of it was removed
+                item = json.loads(line)
+                if item.get("source") == str(path) and item.get("sha256"):
+                    held.append((item["sha256"], Path(item["archived"])))
+    place = activation_archive.ARCHIVE / cutover / "files" / path.relative_to(path.anchor)
+    if digest is not None:
+        held.append((digest, place))
+        held.sort(key=lambda item: item[0] == digest)      # stable: the wanted content last
+    for found, copy in reversed(held):
+        if copy.is_file() and bio.sha256_file(copy) == found:
+            return copy
+    return None
+
+
+def _write_from(dfd: int, path: Path, copy: Path, mode: int, owner: tuple[int, int] | None) -> None:
+    with open(copy, "rb") as data:
+        conversion_files.write(dfd, path.name, data, path, mode=mode, owner=owner)
+
+
 def _save_listing(root: ET.Element) -> None:
     conversion_seals._write(_own_folder() / conversion_seals.JOURNAL,
                             ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600)
@@ -516,21 +793,25 @@ def _save_listing(root: ET.Element) -> None:
 def _give_back(live: core.Source, cutover: str) -> None:
     """Put back what `move_sources` took away, from the archive folder, as `_held` recorded it, and note each. Nothing
     that is there is written over: a file with other content is newer, and the older one stays in the archive folder.
-    What is noted is not looked at again."""
+    What is noted is not looked at again. A file that neither its place nor the archive has is noted as gone."""
     root = ET.parse(_own_folder() / conversion_seals.JOURNAL).getroot()
-    archived = activation_archive.ARCHIVE / cutover / "files"
     for item in sorted(root.findall("held"), key=lambda e: Path(e.get("path")).parts):     # a folder before its files
         if item.get("given"):
             continue
         path, kind = Path(item.get("path")), item.get("kind")
         owner, mode = _owner(int(item.get("uid")), int(item.get("gid"))), int(item.get("mode"))
+        if not os.path.isdir(path.parent) and kind == "file" and _archived(cutover, path) is None:
+            item.set("given", "gone")      # its folder went with it
+            _save_listing(root)
+            continue
         with conversion_files.folder(live, path.parent) as dfd:
             try:
                 info = os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
             except FileNotFoundError:
                 info = None
             foreign = Refused("foreign", f"{path} was changed during the restore, so the seals stay: move it aside, "
-                              "then run this again")
+                              f"then {_then('--abandon')}")
+            given = "yes"      # or "gone"
             if kind == "folder":
                 if info is None:
                     os.mkdir(path.name, 0o700, dir_fd=dfd)
@@ -555,13 +836,18 @@ def _give_back(live: core.Source, cutover: str) -> None:
                 if not stat.S_ISREG(info.st_mode):
                     raise foreign
             else:
-                copy = archived / path.relative_to(path.anchor)
-                if not copy.is_file() or bio.sha256_file(copy) != item.get("sha256"):
-                    raise Refused("files", f"{path} is not in the archive folder as it was, so the seals stay")
-                with open(copy, "rb") as data:
-                    conversion_files.write(dfd, path.name, data, path, mode=mode, owner=owner)
+                copy = _archived(cutover, path, item.get("sha256"))
+                if copy is None:
+                    given = "gone"
+                else:
+                    for suffix in _BELONGING:    # before the database, so that a stop in between does them again
+                        beside = path.with_name(path.name + suffix)
+                        part = _archived(cutover, beside)
+                        if part is not None and not os.path.lexists(beside):
+                            _write_from(dfd, beside, part, mode, owner)
+                    _write_from(dfd, path, copy, mode, owner)
             conversion_files.sync(dfd)
-        item.set("given", "yes")
+        item.set("given", given)
         _save_listing(root)
 
 
@@ -572,16 +858,18 @@ def _held_newer(journal: Journal) -> list[str]:
         return []
     root = ET.parse(listing).getroot()
     differing: list[str] = []
+    gone = [item.get("path") for item in root.findall("held") if item.get("given") == "gone"]    # said by name, once
+    lost = [f"Gone, and neither its place nor the archive has it, so not brought back: {', '.join(gone)}."] if gone else []
     for item in root.findall("held"):
-        if item.get("kind") != "file" or not item.get("given"):
+        if item.get("kind") != "file" or item.get("given") != "yes":
             continue
         path = Path(item.get("path"))
         if not path.is_file() or bio.sha256_file(path) != item.get("sha256"):
             differing.append(str(path))
     if not differing:
-        return []
+        return lost
     archived = activation_archive.ARCHIVE / (root.get("renamed") or _cutover(journal))
-    return [f"Changed or removed after it was given back, so left as it is now: {', '.join(differing)}. What the "
+    return [*lost, f"Changed or removed after it was given back, so left as it is now: {', '.join(differing)}. What the "
             f"restore had moved away is still in {archived}."]
 
 
@@ -620,8 +908,7 @@ def _unseal_new(journal: Journal) -> None:
         return
     cutover, live = _cutover(journal), core.Source.installed()
     listing = _own_folder() / conversion_seals.JOURNAL
-    if not ET.parse(listing).getroot().get("renamed"):
-        _give_back(live, cutover)
+    _give_back(live, cutover)      # what is noted as given is passed over
     conversion_seals.remove(cutover, live)
     root = ET.parse(listing).getroot()
     if not root.get("renamed"):

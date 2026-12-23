@@ -21,14 +21,14 @@ from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
 from spoolwarden.plugins.print_management import admission_anchor
-from test_w01_f48_host_files import CUTOVER, DUMP, ETC, STATE, STATION, WEB, _journal, _manifest, _write_archive
+from test_w01_f48_host_files import CUTOVER, DUMP, ETC, STATE, STATION, WEB, _journal, _manifest, _write_archive, real_pair
 
 pytestmark = [pytest.mark.datastore_record,     # the epg fixture binds a record of its own
               pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")]
 
 DATABASE_XML = "enterprise/database.xml"    # the live database settings, which no restore writes
-NEW = {"cert.pem": b"new-cert", "key.pem": b"new-key", "config.xml": b"new-config"}    # what the backup holds
-OLD = {"cert.pem": b"old-cert", "key.pem": b"old-key"}    # what the Hub holds before the restore
+NEW = {**real_pair("new"), "config.xml": b"new-config"}    # what the backup holds
+OLD = dict(real_pair("old"))    # what the Hub holds before the restore
 # Kill points are numbered from 1. Each range ends past its abandon's last one (18 and 103 changes were counted), which
 # the test of the last number asserts.
 KILL_POINTS = {"same_hub": range(1, 31), "new_machine": range(1, 121)}

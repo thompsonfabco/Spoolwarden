@@ -141,6 +141,7 @@ def _proven_abandoned(admin, journal: Journal) -> None:
 
 def _forget() -> None:
     _notes().unlink(missing_ok=True)
+    files.forget_closing()
     restore_journal.path().unlink(missing_ok=True)
 
 
