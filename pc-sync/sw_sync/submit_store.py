@@ -29,7 +29,7 @@ DEFAULT_QUEUE_MAX_ITEMS = 64  # default maximum number of queued submission item
 DEFAULT_QUEUE_MAX_BYTES = 512 * 1024 * 1024  # default 512 MiB staging quota for offline submissions
 JOURNAL_LOCK = "journal.lock"  # file in submit-queue/ whose lock serialises every journal change across processes
 JOURNAL_LOCK_WAIT = 60.0  # seconds a queue command waits for another one's journal change before it gives up
-UPLOADS_FILE = "uploads.json"  # in submit-queue/: the uploads begun at the Hub for files that are not queued yet
+UPLOADS_FILE = "uploads.json"  # in submit-queue/: the uploads at the Hub of contents that are not queued yet
 
 IMMUTABLE_IDENTITY_FIELDS = (
     "artifact_sha256",
@@ -55,8 +55,16 @@ class QuotaExceeded(Exception):
     """Raised when staging an offline submission would exceed the local queue quota."""
 
 
-class JournalBusy(OSError):
+class QueueTrouble(OSError):
+    """journal.json, uploads.json or their lock cannot be read or written; the text names the file."""
+
+
+class JournalBusy(QueueTrouble):
     """Raised when another queue command held the journal for longer than JOURNAL_LOCK_WAIT."""
+
+
+class WatchRunning(Exception):
+    """Another watch holds this folder for this pairing."""
 
 
 class ImmutableRecordError(ValueError):
@@ -244,70 +252,104 @@ def load_submit_config(dirs: SubmitDirs) -> dict:
     return data
 
 
+def wall() -> float:
+    """The time of day, for the ages of remembered uploads."""
+    return time.time()
+
+
 @contextlib.contextmanager
-def _journal_lock(dirs: SubmitDirs):
-    """Hold the queue's journal lock: two queue commands (`submit-queue watch` beside `submit --queue-offline`, say)
-    each load, change and save journal.json, and without it the later save drops the other's change (RTA-X0105).
-    Waits up to JOURNAL_LOCK_WAIT for the other command, then raises JournalBusy. Not reentrant."""
-    dirs.ensure()
-    f = open(store.win_long_path(dirs.queue_dir / JOURNAL_LOCK), "a+b")
+def _trouble(path: Path):
+    """Any failure to read or write a queue file becomes one QueueTrouble that names it."""
     try:
-        deadline = time.monotonic() + JOURNAL_LOCK_WAIT
+        yield
+    except QueueTrouble:
+        raise
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        why = getattr(exc, "strerror", None) or exc  # without a temporary file's name: the same trouble reads the same
+        raise QueueTrouble(f"{path}: {type(exc).__name__}: {why}") from None
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path, wait: float, busy: Exception):
+    """Hold the lock on `path`; raises `busy` when another holder keeps it longer than `wait` seconds."""
+    with _trouble(path):
+        f = open(store.win_long_path(path), "a+b")
+    try:
+        deadline = time.monotonic() + wait
         if sys.platform == "win32":
             import msvcrt
-            while True:
-                f.seek(0)
-                try:
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() > deadline:
-                        raise JournalBusy("another submit-queue command is still changing the queue") from None
-                    time.sleep(0.02)
+        else:
+            import fcntl
+        while True:
             try:
-                yield
-            finally:
+                if sys.platform == "win32":
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise busy from None
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
                 f.seek(0)
                 with contextlib.suppress(OSError):
                     msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            while True:
-                try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.monotonic() > deadline:
-                        raise JournalBusy("another submit-queue command is still changing the queue") from None
-                    time.sleep(0.02)
-            try:
-                yield
-            finally:
+            else:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     finally:
         f.close()
 
 
+@contextlib.contextmanager
+def _journal_lock(dirs: SubmitDirs):
+    """Hold the queue's journal lock: two queue commands (`submit-queue watch` beside `submit --queue-offline`, say)
+    each load, change and save journal.json, and without it the later save drops the other's change (RTA-X0105).
+    Waits up to JOURNAL_LOCK_WAIT for the other command, then raises JournalBusy. Not reentrant."""
+    with _trouble(dirs.queue_dir):
+        dirs.ensure()
+    with _file_lock(dirs.queue_dir / JOURNAL_LOCK, JOURNAL_LOCK_WAIT,
+                    JournalBusy("another submit-queue command is still changing the queue")):
+        yield
+
+
+@contextlib.contextmanager
+def watch_lock(dirs: SubmitDirs, folder: Path, account: str):
+    """One watch for each folder and pairing: WatchRunning while another one holds it."""
+    where = os.path.normcase(os.path.realpath(folder))
+    name = hashlib.sha256(f"{account}\n{where}".encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    with _trouble(dirs.queue_dir):
+        dirs.ensure()
+    with _file_lock(dirs.queue_dir / f"watch-{name}.lock", 0.0, WatchRunning()):
+        yield
+
+
 def _load_journal_raw(dirs: SubmitDirs) -> list[dict]:
-    try:
-        raw = store.win_long_path(dirs.journal_file).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    data = json.loads(raw)
-    if not isinstance(data, list):
-        raise ValueError("submit journal must be a JSON array")
-    return data
+    with _trouble(dirs.journal_file):
+        try:
+            raw = store.win_long_path(dirs.journal_file).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            raise ValueError("submit journal must be a JSON array")
+        return data
 
 
 def _save_journal_raw(dirs: SubmitDirs, items: list[dict]) -> None:
-    dirs.ensure()
-    raw = json.dumps(items, sort_keys=True, indent=2).encode("utf-8")
-    store._write_atomic(dirs.journal_file, raw, mode=0o600)
+    with _trouble(dirs.journal_file):
+        dirs.ensure()
+        raw = json.dumps(items, sort_keys=True, indent=2).encode("utf-8")
+        store._write_atomic(dirs.journal_file, raw, mode=0o600)
 
 
 def list_records(dirs: SubmitDirs) -> list[SubmitRecord]:
     """Return all submission records from the local journal."""
-    with _journal_lock(dirs):
+    with _journal_lock(dirs), _trouble(dirs.journal_file):
         return [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
 
 
@@ -320,38 +362,52 @@ def get_record(dirs: SubmitDirs, queue_id: str) -> SubmitRecord | None:
 
 
 def load_uploads(dirs: SubmitDirs) -> list[dict]:
-    """The uploads not yet queued: account, sha256, project, path, upload_id, offset and, once stored, artifact_id.
-    A file that cannot be read counts as empty."""
+    """The uploads of contents not yet queued, one for each account, sha256 and project: upload_id ("" while one is
+    about to be made), offset, artifact_id once stored, made and asked (times of day), context (the admission context
+    or the key it is asked with) and refused (the destination the Hub does not take it for)."""
     with _journal_lock(dirs):
         return _load_uploads_raw(dirs)
 
 
 def _load_uploads_raw(dirs: SubmitDirs) -> list[dict]:
-    try:
-        data = json.loads(store.win_long_path(dirs.queue_dir / UPLOADS_FILE).read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return []
-    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+    path = dirs.queue_dir / UPLOADS_FILE
+    with _trouble(path):
+        try:
+            data = json.loads(store.win_long_path(path).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        if not isinstance(data, list):
+            raise ValueError("it is not a JSON array")
+        return [row for row in data if isinstance(row, dict)]
 
 
 def _save_uploads_raw(dirs: SubmitDirs, rows: list[dict]) -> None:
-    store._write_atomic(dirs.queue_dir / UPLOADS_FILE, json.dumps(rows, sort_keys=True, indent=2).encode("utf-8"),
-                        mode=0o600)
+    path = dirs.queue_dir / UPLOADS_FILE
+    with _trouble(path):
+        store._write_atomic(path, json.dumps(rows, sort_keys=True, indent=2).encode("utf-8"), mode=0o600)
+
+
+def _upload_of(row: dict) -> tuple:
+    return row.get("account"), row.get("sha256"), row.get("project")
+
+
+def find_upload(dirs: SubmitDirs, account: str, sha256: str, project: str) -> dict | None:
+    """The upload of one content in one project by one pairing, or None."""
+    return next((r for r in load_uploads(dirs) if _upload_of(r) == (account, sha256, project)), None)
 
 
 def put_upload(dirs: SubmitDirs, entry: dict) -> None:
-    """Remember one upload, in place of the one for the same file content and project."""
+    """Remember one upload, in place of the one for the same content, project and pairing."""
     with _journal_lock(dirs):
-        rows = [r for r in _load_uploads_raw(dirs)
-                if (r.get("sha256"), r.get("project")) != (entry["sha256"], entry["project"])]
+        rows = [r for r in _load_uploads_raw(dirs) if _upload_of(r) != _upload_of(entry)]
         _save_uploads_raw(dirs, [*rows, entry])
 
 
-def drop_upload(dirs: SubmitDirs, sha256: str, project: str) -> None:
-    """Forget the upload of one file content in one project."""
+def drop_upload(dirs: SubmitDirs, account: str, sha256: str, project: str) -> None:
+    """Forget the upload of one content."""
     with _journal_lock(dirs):
         rows = _load_uploads_raw(dirs)
-        kept = [r for r in rows if (r.get("sha256"), r.get("project")) != (sha256, project)]
+        kept = [r for r in rows if _upload_of(r) != (account, sha256, project)]
         if len(kept) != len(rows):
             _save_uploads_raw(dirs, kept)
 
@@ -403,6 +459,7 @@ def stage_submission(
     destination_kind: str = "hub",
     max_items: int = DEFAULT_QUEUE_MAX_ITEMS,
     max_bytes: int = DEFAULT_QUEUE_MAX_BYTES,
+    artifact_id: str | None = None,
     now: float | None = None,
 ) -> SubmitRecord:
     """Atomically stage an artifact copy and append an immutable journal entry."""
@@ -414,13 +471,13 @@ def stage_submission(
                              idempotency_key=idempotency_key, admission_context_id=admission_context_id,
                              admission_epoch=admission_epoch, context_issued_at=context_issued_at,
                              project_id=project_id, destination=destination, destination_kind=destination_kind,
-                             max_items=max_items, max_bytes=max_bytes, now=now)
+                             max_items=max_items, max_bytes=max_bytes, artifact_id=artifact_id, now=now)
 
 
 def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, size_bytes: int, idempotency_key: str,
                   admission_context_id: str, admission_epoch: str, context_issued_at: str, project_id: str,
                   destination: str, destination_kind: str, max_items: int, max_bytes: int,
-                  now: float | None) -> SubmitRecord:
+                  artifact_id: str | None, now: float | None) -> SubmitRecord:
     """stage_submission's work; the caller holds the journal lock."""
     records = [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
     _check_quota(records, size_bytes, max_items, max_bytes)
@@ -459,6 +516,7 @@ def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, 
         updated_at=ts,
         attempts=0,
         destination_kind=destination_kind,
+        artifact_id=artifact_id,
     )
     rows = _load_journal_raw(dirs)
     rows.append(asdict(record))

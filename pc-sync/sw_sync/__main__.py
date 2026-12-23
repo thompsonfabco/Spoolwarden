@@ -1090,7 +1090,7 @@ def cmd_submit(
         _out(f"Submitted job {client.hub_text(res.get('job_id', ''))} ({client.hub_text(res.get('outcome', 'ok'))}).")
         return 0
     except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
-            client.Offline, client.CertChanged) as exc:
+            client.Offline, client.CertChanged, submit_store.QueueTrouble) as exc:
         _out(f"Submit failed: {exc}")
         return 1
 

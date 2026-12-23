@@ -6,6 +6,7 @@ optional leaf-certificate SHA-256 pinning, and optional mTLS client certificates
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -29,7 +30,7 @@ UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]+")  # an upload id goes into the request 
 UPLOAD_QUOTA_MSG = ("The Hub has no room for this upload now; wait and try again. Room is held by uploads still running "
                     "or left unfinished (at most four per user, freed after 24 hours) and by stored files, which count "
                     "against the user's and the project's space and the Hub's disk.")  # Words for 429 upload_quota.
-PROBE_ARTIFACT_ID = "00000000-0000-0000-0000-000000000000"  # no artifact: asks about the destination before an upload
+TRUSTED_SECONDS = 23 * 3600.0  # this long after its create the Hub still knows a stored upload (it keeps it 24 h)
 REFUSAL_WORDS = {  # PC Sync's words, by code, for a refusal the Hub sends without any.
     "invalid_declaration": "The Hub does not take this file: only .gcode and .3mf files with a plain name, up to the "
                            "Hub's size limit.",
@@ -295,8 +296,12 @@ class SubmitClient:
         """Cancel a remembered upload that is not finished, then forget it. One of another account is only forgotten."""
         upload_id = str(entry.get("upload_id") or "")
         if not entry.get("artifact_id") and entry.get("account") == self.account_key() and UPLOAD_ID.fullmatch(upload_id):
-            self.cancel_upload(upload_id)
-        submit_store.drop_upload(dirs, entry.get("sha256"), entry.get("project"))
+            try:
+                self.cancel_upload(upload_id)
+            except client.ApiError as exc:
+                if exc.status not in (400, 422):  # an id the Hub cannot take: there is nothing to cancel
+                    raise
+        submit_store.drop_upload(dirs, entry.get("account"), entry.get("sha256"), entry.get("project"))
 
     def upload_file(
         self,
@@ -309,8 +314,9 @@ class SubmitClient:
     ) -> dict:
         """Create, stream chunks for, and finalize an artifact upload.
 
-        With `remember`, a file has at most one upload at the Hub: a try that stopped is taken up again with the same
-        upload, a stored one is not sent again, and the upload of the file's earlier content is cancelled first."""
+        With `remember`, a content has at most one upload at the Hub for this pairing and project, whatever file holds
+        it: a try that stopped is taken up again with the same upload, and a stored one is not sent again. What is
+        about to be made is written down first; when that cannot be written, nothing is sent."""
         file_path = Path(path)
         size = win_long_path(file_path).stat().st_size
         if sha256 is None:
@@ -320,24 +326,15 @@ class SubmitClient:
                     digest.update(block)
             sha256 = digest.hexdigest()
 
+        entry = {"account": self.account_key(), "sha256": sha256, "project": project, "upload_id": "", "offset": 0,
+                 "artifact_id": "", "made": submit_store.wall(), "asked": submit_store.wall()}  # the row kept for it
         if remember is not None:
-            earlier = submit_store.load_uploads(remember)
-            where = os.path.abspath(file_path)  # the same file however the folder was typed
-            for old in earlier:
-                if old.get("path") == where and old.get("sha256") != sha256:
-                    self.discard_upload(remember, old)
-            for old in earlier:
-                if (old.get("sha256"), old.get("project"), old.get("account")) != (sha256, project, self.account_key()):
-                    continue
-                if old.get("artifact_id"):
-                    return {"artifact_id": old["artifact_id"]}
-                upload_id, offset = str(old.get("upload_id") or ""), old.get("offset")
-                if UPLOAD_ID.fullmatch(upload_id) and type(offset) is int and 0 <= offset <= size:
-                    try:
-                        return self._send_upload(file_path, size, dict(old), chunk_size, remember, resumed=True)
-                    except _UploadGone:
-                        pass
-                submit_store.drop_upload(remember, sha256, project)
+            old = submit_store.find_upload(remember, entry["account"], sha256, project)
+            if old is not None:
+                done = self._take_up(file_path, size, old, chunk_size, remember)
+                if done is not None:
+                    return done
+            submit_store.put_upload(remember, entry)
 
         created = self.create_upload(size=size, sha256=sha256, filename=file_path.name, project=project)
         upload_id = str(created.get("upload_id") or created.get("id") or "")
@@ -349,11 +346,39 @@ class SubmitClient:
         offset = created.get("offset", 0)
         if type(offset) is not int or not 0 <= offset <= size:
             raise client.ApiError(200, "bad_response", "the Hub sent an upload position that cannot be used")
-        entry = {"account": self.account_key(), "sha256": sha256, "project": project, "path": os.path.abspath(file_path),
-                 "upload_id": upload_id, "offset": offset, "artifact_id": ""}  # what submit_store.put_upload keeps
+        entry.update(upload_id=upload_id, offset=offset)
         if remember is not None:
-            submit_store.put_upload(remember, entry)
+            try:
+                submit_store.put_upload(remember, entry)
+            except OSError:  # it cannot be taken up again, so it is cancelled while its id is in hand
+                with contextlib.suppress(client.Offline, client.ApiError, client.CertChanged):
+                    self.cancel_upload(upload_id)
+                raise
         return self._send_upload(file_path, size, entry, chunk_size, remember, resumed=False)
+
+    def _take_up(self, file_path: Path, size: int, old: dict, chunk_size: int,
+                 remember: submit_store.SubmitDirs) -> dict | None:
+        """Go on with a remembered upload; None when a new one is needed (the old row is then replaced)."""
+        upload_id, offset, artifact_id = str(old.get("upload_id") or ""), old.get("offset"), old.get("artifact_id")
+        submit_store.put_upload(remember, old)  # a row that cannot be written: nothing is asked or sent
+        if artifact_id:
+            made = old.get("made")
+            if not isinstance(artifact_id, str) or not UPLOAD_ID.fullmatch(upload_id):
+                return None
+            try:  # a finished upload answers again with its artifact, for as long as the Hub keeps it
+                return {"artifact_id": client.hub_text(self.finalize_upload(upload_id).get("artifact_id") or "")
+                        or artifact_id}
+            except client.ApiError as exc:
+                if exc.status != 404 and exc.code != "upload_closed":
+                    raise
+            young = isinstance(made, (int, float)) and submit_store.wall() - made < TRUSTED_SECONDS
+            return None if young else {"artifact_id": artifact_id}  # later the Hub no longer says either way
+        if not (UPLOAD_ID.fullmatch(upload_id) and type(offset) is int and 0 <= offset <= size):
+            return None
+        try:
+            return self._send_upload(file_path, size, dict(old), chunk_size, remember, resumed=True)
+        except _UploadGone:
+            return None
 
     def _send_upload(self, file_path: Path, size: int, entry: dict, chunk_size: int,
                      remember: submit_store.SubmitDirs | None, *, resumed: bool) -> dict:
@@ -387,23 +412,6 @@ class SubmitClient:
         if remember is not None and artifact_id:
             submit_store.put_upload(remember, {**entry, "offset": offset, "artifact_id": artifact_id})
         return done
-
-    def check_destination(self, *, project_id: str = "", pool_id: str | None = None,
-                          printer_id: str | None = None) -> None:
-        """Ask, before an upload, whether the Hub takes a submission to this printer or pool now; ApiError when not.
-
-        An admission context for no artifact, under one key for each project and destination: the Hub makes at most
-        one for it. A refusal that names a held one comes after those two checks, so it counts as yes."""
-        key = uuid.uuid5(uuid.NAMESPACE_URL, f"spoolwarden-check\n{project_id}\n{pool_id or ''}\n{printer_id or ''}")
-        try:
-            self.create_admission_context(PROBE_ARTIFACT_ID, project_id=project_id, pool_id=pool_id,
-                                          printer_id=printer_id, idempotency_key=str(key))
-        except ReconciliationRequired as exc:
-            if exc.reconciliation_id is None:
-                raise
-        except client.ApiError as exc:
-            if exc.code != "conflict":
-                raise
 
     def create_admission_context(
         self,
