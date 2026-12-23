@@ -170,7 +170,9 @@ def test_an_outage_is_one_event_at_each_end(hub):
 
 
 @pytest.mark.parametrize("when", ["back_before_the_comparison", "gone_before_the_comparison"])
-def test_a_database_that_changes_in_mid_round_changes_no_alert(hub, when):
+def test_a_database_that_changes_in_mid_round_changes_no_alert(hub, when, monkeypatch):
+    # without the background drain, so what the round itself writes does not depend on which thread is first
+    monkeypatch.setattr(audit_spool, "after_service_write", lambda: None)
     change: list = []  # "now" once the next read of the rows is to move the database
 
     def rows():
