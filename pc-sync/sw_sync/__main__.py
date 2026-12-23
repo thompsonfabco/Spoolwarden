@@ -70,7 +70,9 @@ def _beside(e: Exception) -> str:
 
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
-        print(store.plain_text(msg), end=end, flush=True)
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        text = store.plain_text(msg).encode(encoding, "replace").decode(encoding)  # what it cannot show becomes "?"
+        print(text, end=end, flush=True)
 
 
 def _ask(prompt: str) -> str:
@@ -1041,7 +1043,7 @@ def cmd_submit_enroll(
 
 def _hub_words(rec) -> str:
     """The Hub's words for a queued item's last refusal, ready to follow its status line."""
-    words = str(rec.last_error or "").partition(": ")[2]
+    words = client.hub_text(str(rec.last_error or "").partition(": ")[2])  # an older journal may hold it as sent
     return f" - {words}" if words else ""
 
 
@@ -1080,7 +1082,7 @@ def cmd_submit(
             pool_id=pool,
             printer_id=printer,
         )
-        _out(f"Submitted job {res.get('job_id', '')} ({res.get('outcome', 'ok')}).")
+        _out(f"Submitted job {client.hub_text(res.get('job_id', ''))} ({client.hub_text(res.get('outcome', 'ok'))}).")
         return 0
     except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
             client.Offline, client.CertChanged) as exc:

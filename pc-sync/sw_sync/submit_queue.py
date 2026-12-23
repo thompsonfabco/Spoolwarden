@@ -51,13 +51,14 @@ def _destination_args(
 
 
 def _extract_context_fields(ctx_resp: dict, *, now: float | None = None) -> tuple[str, str, str, str]:
-    context_id = str(ctx_resp.get("admission_context_id") or ctx_resp.get("context_id") or "")
-    epoch = str(ctx_resp.get("admission_epoch") or ctx_resp.get("epoch") or "")
-    key = str(ctx_resp.get("idempotency_key") or uuid.uuid4())
+    context_id = client.hub_text(ctx_resp.get("admission_context_id") or ctx_resp.get("context_id") or "")
+    epoch = client.hub_text(ctx_resp.get("admission_epoch") or ctx_resp.get("epoch") or "")
+    key = client.hub_text(ctx_resp.get("idempotency_key") or uuid.uuid4())
     issued_at = (
         submit_store.utc_now_iso(now)
         if now is not None
-        else str(ctx_resp.get("context_issued_at") or ctx_resp.get("issued_at") or submit_store.utc_now_iso())
+        else client.hub_text(ctx_resp.get("context_issued_at") or ctx_resp.get("issued_at")
+                             or submit_store.utc_now_iso())
     )
     if not context_id or not epoch:
         raise client.ApiError(200, "bad_response", "missing admission_context_id or admission_epoch")
@@ -133,7 +134,7 @@ def enqueue(
             raise ValueError("either a SubmitClient or pre-issued admission context is required")
         p_id, pr_id = _destination_args(dest, pool_id=pool_id, printer_id=printer_id)
         fin = sc.upload_file(src, sha256=sha256_hex, project=project_id)
-        artifact_id = str(fin.get("artifact_id") or "")
+        artifact_id = client.hub_text(fin.get("artifact_id") or "")
         if not artifact_id:
             raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
         ctx_resp = sc.create_admission_context(artifact_id, project_id=project_id, pool_id=p_id, printer_id=pr_id)
@@ -203,7 +204,7 @@ def process_item(
         artifact_id = rec.artifact_id
         if not artifact_id:
             fin = sc.upload_file(staged, sha256=rec.artifact_sha256, project=rec.project_id)
-            artifact_id = str(fin.get("artifact_id") or "")
+            artifact_id = client.hub_text(fin.get("artifact_id") or "")
             if not artifact_id:
                 raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
 
@@ -229,7 +230,7 @@ def process_item(
             r.attempts += 1
             r.last_error = None
             if resp.get("job_id"):
-                r.job_id = str(resp["job_id"])
+                r.job_id = client.hub_text(resp["job_id"])
 
         return submit_store.update_record(dirs, queue_id, _mark_submitted, now=now)
 
@@ -237,7 +238,7 @@ def process_item(
         def _mark_reconcile(r: submit_store.SubmitRecord) -> None:
             r.status = "reconciliation_required"
             r.attempts += 1
-            r.reconciliation_id = exc.reconciliation_id
+            r.reconciliation_id = None if exc.reconciliation_id is None else client.hub_text(exc.reconciliation_id)
             r.last_error = _refusal(exc.code, exc)
 
         return submit_store.update_record(dirs, queue_id, _mark_reconcile, now=now)
@@ -273,6 +274,15 @@ def retry_all(
     return out
 
 
+def _cleaned(value: object) -> object:
+    """A Hub answer with every text in it cleaned."""
+    if isinstance(value, dict):
+        return {client.hub_text(k): _cleaned(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_cleaned(v) for v in value]
+    return client.hub_text(value) if isinstance(value, str) else value
+
+
 def reconcile(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -287,7 +297,7 @@ def reconcile(
             key=rec.idempotency_key,
             project=rec.project_id or None,
         )
-        results.append({"queue_id": rec.queue_id, "idempotency_key": rec.idempotency_key, "hub": resp})
+        results.append({"queue_id": rec.queue_id, "idempotency_key": rec.idempotency_key, "hub": _cleaned(resp)})
     return results
 
 
@@ -313,7 +323,7 @@ def new_order(
     artifact_id = old.artifact_id
     if not artifact_id:
         fin = sc.upload_file(staged, sha256=old.artifact_sha256, project=old.project_id)
-        artifact_id = str(fin.get("artifact_id") or "")
+        artifact_id = client.hub_text(fin.get("artifact_id") or "")
     ctx_resp = sc.create_admission_context(artifact_id, project_id=old.project_id, pool_id=p_id, printer_id=pr_id)
     context_id, epoch, key, issued_at = _extract_context_fields(ctx_resp, now=now)
 
