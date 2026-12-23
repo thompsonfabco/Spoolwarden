@@ -344,16 +344,14 @@ def test_eligible_saved_off_split_hub_removes_enterprise_and_recomputes_home(tmp
     monkeypatch.setattr(backup, "create", fake_create)
     monkeypatch.setattr(cmd_enterprise, "_verify_encrypted_db_backup", lambda _p, _pw: fake_sha)
 
-    def fake_establish(*, recompute=False, **kw):
-        assert recompute is True
-        assert not env.db_xml.exists()
-        # Journal must still exist when establish() runs.
-        assert cmd_enterprise._remove_journal_path().exists()
-        new_rec = datastore_mode.Record(mode=datastore_mode.HOME, generation=3)
-        env.rec_path.write_bytes(datastore_mode.render(new_rec))
-        return datastore_mode.Outcome(datastore_mode.ModeState(datastore_mode.HOME, record=new_rec), written=True)
+    real_record = datastore_mode.write_record
 
-    monkeypatch.setattr(datastore_mode, "establish", fake_establish)
+    def write_record(rec, path=None):
+        assert not env.db_xml.exists()    # the journal says final before HOME is written
+        assert enterprise_removal.read(cmd_enterprise._remove_journal_path())["stage"] == "final"
+        real_record(rec, path)
+
+    monkeypatch.setattr(datastore_mode, "write_record", write_record)
 
     rc, out, err = _run_cli(monkeypatch, capsys, ["enterprise", "remove", "-y", "--json"])
     assert rc == 0, err
@@ -382,28 +380,21 @@ def test_eligible_saved_off_split_hub_removes_enterprise_and_recomputes_home(tmp
     assert not cmd_enterprise._remove_journal_path().exists()
 
 
-def test_recompute_failure_puts_database_xml_back(tmp_path, monkeypatch, capsys):
+def test_home_that_cannot_be_written_leaves_the_removal_final(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
-    monkeypatch.setattr(backup, "create", lambda **kw: _fake_backup_create(env.backups))
-    monkeypatch.setattr(cmd_enterprise, "_verify_encrypted_db_backup", lambda _p, _pw: "cd" * 32)
-    monkeypatch.setattr(
-        datastore_mode,
-        "establish",
-        lambda *, recompute=False, **kw: datastore_mode.Outcome(
-            datastore_mode.ModeState(datastore_mode.RECOVERY_REQUIRED, "record_unreadable")
-        ),
-    )
-
-    rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "remove", "-y", "--json"])
-    assert rc == 1
+    _ready(env, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(datastore_mode, "write_record",
+                  _raiser(datastore_mode.RecordWriteError(28, "No space left on device")))
+        rc, out, _err = _run_cli(m, capsys, _ARGV)
     doc = json.loads(out)
-    assert doc["ok"] is False
-    assert doc["error"] == "recompute_failed"
-    assert "put back" in doc["message"]
-    assert env.db_xml.exists()
-    assert not cmd_enterprise._remove_journal_path().exists()
-    assert list(env.backups.glob("database-removed-*")) == []
-    assert ("start_conf", 16, "auto") in env.events
+    assert rc == 1 and doc["error"] == "recompute_failed" and "can no longer be taken back" in doc["message"]
+    assert str(_journal()) in doc["message"] and _journal().exists() and not env.db_xml.exists()
+
+    datastore_mode.check_start()
+
+    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME
+    assert not _journal().exists() and _all_removed_events(env) == 1
 
 
 def test_unit_stop_failure_keeps_database_xml_and_clears_journal(tmp_path, monkeypatch, capsys):
@@ -531,6 +522,8 @@ def _ready(env, monkeypatch) -> list[tuple]:
     def establish(*, recompute=False, **_kw):
         mode = datastore_mode.LEGACY_SPLIT if env.db_xml.exists() else datastore_mode.HOME
         rec = datastore_mode.read_mode(env.rec_path).record
+        if rec is None:    # a damaged or missing record is not this fake's to write
+            return datastore_mode.Outcome(datastore_mode.read_mode(env.rec_path), message="record left as it is")
         if rec.mode != mode:
             rec = datastore_mode.Record(mode=mode, generation=rec.generation + 1)
             env.rec_path.write_bytes(datastore_mode.render(rec))
@@ -550,7 +543,7 @@ def _stop_at(stage: str, env, monkeypatch) -> None:
         m.setattr(cli.context, "_is_root", lambda: True)
         m.setattr(cmd_enterprise, "_remove_abort", lambda _found: None)
         real_write = cmd_enterprise._write_remove_journal
-        real_establish = datastore_mode.establish
+        real_record = datastore_mode.write_record
         if stage == "journal_written":
             m.setattr(cmd_enterprise, "_stop_and_disable_enterprise_units", _raiser(_PowerCut()))
         elif stage == "services_stopped":
@@ -560,28 +553,39 @@ def _stop_at(stage: str, env, monkeypatch) -> None:
                 dest.write_bytes(src.read_bytes())
                 raise _PowerCut()
             m.setattr(cmd_enterprise, "_move_database_xml", copy_only)
-        elif stage == "moved":
-            def second_write_dies(data):
-                if data["stage"] == "moved":
+        elif stage == "moved":    # after the move, before the journal says final
+            def note_dies(data):
+                if data["stage"] == enterprise_removal.FINAL:
                     raise _PowerCut()
                 return real_write(data)
-            m.setattr(cmd_enterprise, "_write_remove_journal", second_write_dies)
-        elif stage == "stage_moved":
-            m.setattr(datastore_mode, "establish", _raiser(_PowerCut()))
+            m.setattr(cmd_enterprise, "_write_remove_journal", note_dies)
+        elif stage == "noted":
+            m.setattr(datastore_mode, "write_record", _raiser(_PowerCut()))
         else:
             assert stage == "home_written"
 
-            def write_then_die(**kw):
-                real_establish(**kw)
+            def write_then_die(rec, path=None):
+                real_record(rec, path)
                 raise _PowerCut()
-            m.setattr(datastore_mode, "establish", write_then_die)
+            m.setattr(datastore_mode, "write_record", write_then_die)
         with pytest.raises(_PowerCut):
             cli.main(_ARGV)
 
 
+def _as_older(journal: Path) -> None:
+    """The journal as it was written before it said itself whether the removal is final (D635)."""
+    data = enterprise_removal.read(journal)
+    for copy in enterprise_removal._seconds():
+        copy.unlink()
+    del data["id"]
+    if data["stage"] == enterprise_removal.FINAL:
+        data["stage"] = "moved"
+    enterprise_removal.write(journal, data)
+
+
 @pytest.mark.parametrize("stage,completes", [
     ("journal_written", False), ("services_stopped", False), ("copied", False),
-    ("moved", True), ("stage_moved", True), ("home_written", True),
+    ("moved", False), ("noted", True), ("home_written", True),
 ])
 def test_a_stop_at_every_journal_stage_is_resolved_at_the_next_start(tmp_path, monkeypatch, capsys, stage, completes):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -590,7 +594,7 @@ def test_a_stop_at_every_journal_stage_is_resolved_at_the_next_start(tmp_path, m
     _stop_at(stage, env, monkeypatch)
     journal = cmd_enterprise._remove_journal_path()
     data = enterprise_removal.read(journal)
-    assert data["stage"] == ("moved" if stage in ("stage_moved", "home_written") else "prepared")
+    assert data["stage"] == ("final" if stage in ("noted", "home_written") else "prepared")
     copy = Path(data["dest_db_xml"])
 
     status, line = datastore_mode.check_start()
@@ -615,6 +619,7 @@ def test_a_bad_backup_at_start_puts_the_split_hub_back(tmp_path, monkeypatch, ca
     original = env.db_xml.read_bytes()
     _ready(env, monkeypatch)
     _stop_at(stage, env, monkeypatch)
+    _as_older(_journal())    # only an older journal is completed on the strength of the backup
     archive = Path(enterprise_removal.read(cmd_enterprise._remove_journal_path())["backup_path"])
     archive.unlink() if damage == "missing" else archive.write_bytes(b"damaged")
 
@@ -639,8 +644,9 @@ def test_a_disagreement_at_start_is_reported_and_nothing_is_written(tmp_path, mo
         env.db_xml.write_text("<other/>", encoding="utf-8")
     elif state == "copy_changed":
         copy.write_text("<other/>", encoding="utf-8")
-    else:
+    else:    # one copy damaged is read from the other: the files still disagree
         journal.write_text("<enterprise-remove", encoding="utf-8")
+        copy.write_text("<other/>", encoding="utf-8")
     record = env.rec_path.read_bytes()
 
     status, line = datastore_mode.check_start()
@@ -666,7 +672,7 @@ def test_a_second_run_refuses_while_the_journal_is_unresolved(tmp_path, monkeypa
 # ---------------------------------------------------------------- 7. Review rework (r3): failures, prompt, checks
 
 @pytest.mark.parametrize("broken,error", [
-    ("second_journal", "recompute_failed"), ("establish", "recompute_failed"), ("move", "move_failed"),
+    ("second_journal", "journal_write_failed"), ("move", "move_failed"),
     ("cluster_stop", "cluster_stop_failed"), ("units", "unit_stop_failed"),
     ("first_journal", "journal_write_failed"),
 ])
@@ -680,16 +686,13 @@ def test_a_failure_puts_the_hub_back_as_it_was(tmp_path, monkeypatch, capsys, br
                         lambda cmd: systemctl.append(cmd) or SimpleNamespace(returncode=0))
     real_write = cmd_enterprise._write_remove_journal
     if broken in ("first_journal", "second_journal"):
-        stage = "prepared" if broken == "first_journal" else "moved"
+        stage = "prepared" if broken == "first_journal" else "final"
 
         def write(data):
             if data["stage"] == stage:
                 raise OSError(28, "No space left on device")
             return real_write(data)
         monkeypatch.setattr(cmd_enterprise, "_write_remove_journal", write)
-    elif broken == "establish":
-        monkeypatch.setattr(datastore_mode, "establish",
-                            _raiser(datastore_mode.RecordWriteError(28, "No space left on device")))
     elif broken == "move":
         monkeypatch.setattr(cmd_enterprise, "_move_database_xml", _raiser(OSError(28, "full")))
     elif broken == "cluster_stop":
@@ -907,20 +910,18 @@ def test_an_old_journal_never_keeps_an_interrupted_migration_from_being_undone(t
 
 
 @pytest.mark.parametrize("journal_left", [True, False])
-@pytest.mark.parametrize("damaged", [True, False])
-def test_apply_settles_a_moved_database_xml_before_anything_is_written(tmp_path, monkeypatch, capsys, damaged,
+@pytest.mark.parametrize("final", [True, False])
+def test_apply_settles_a_moved_database_xml_before_anything_is_written(tmp_path, monkeypatch, capsys, final,
                                                                       journal_left):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
     if journal_left:
-        _stop_at("moved", env, monkeypatch)
-        if damaged:
-            Path(enterprise_removal.read(cmd_enterprise._remove_journal_path())["backup_path"]).write_bytes(b"bad")
+        _stop_at("noted" if final else "moved", env, monkeypatch)
     seen = _apply_reaching(env, monkeypatch)
 
     _run_cli(monkeypatch, capsys, ["modules", "apply"])
 
-    completed = journal_left and not damaged
+    completed = journal_left and final
     mode = datastore_mode.HOME if completed else datastore_mode.LEGACY_SPLIT
     assert seen == [(mode, not completed, False)]
 
@@ -951,15 +952,15 @@ def test_enterprise_on_again_after_the_mode_became_home(tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize("command", [["modules", "apply"], ["datastore", "migrate"]])
-@pytest.mark.parametrize("blocked", ["damaged", "busy"])
+@pytest.mark.parametrize("blocked", ["disagrees", "busy"])
 def test_a_journal_that_cannot_be_settled_refuses_and_changes_nothing(tmp_path, monkeypatch, capsys, command,
                                                                       blocked):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
     _stop_at("moved", env, monkeypatch)
     journal = cmd_enterprise._remove_journal_path()
-    if blocked == "damaged":
-        journal.write_text("<enterprise-remove", encoding="utf-8")
+    if blocked == "disagrees":
+        Path(enterprise_removal.read(journal)["dest_db_xml"]).write_text("<other/>", encoding="utf-8")
     else:
         monkeypatch.setattr(datastore_mode, "take_transition_lock", _raiser(datastore_mode.TransitionBusy()))
     before = (journal.read_bytes(), env.rec_path.read_bytes())
@@ -1082,30 +1083,27 @@ def test_a_journal_that_appears_at_the_question_is_seen_under_the_lock(tmp_path,
     assert env.db_xml.exists() and journal.read_text(encoding="utf-8") == "earlier"
 
 
-@pytest.mark.parametrize("changed", ["generation", "source_path", "copy_folder"])
-def test_a_journal_for_another_record_or_path_is_only_reported(tmp_path, monkeypatch, capsys, changed):
+@pytest.mark.parametrize("changed", ["source_path", "copy_folder"])
+def test_a_journal_for_another_path_is_set_aside_and_nothing_is_touched(tmp_path, monkeypatch, capsys, changed):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
-    _stop_at("moved" if changed == "generation" else "journal_written", env, monkeypatch)
+    _stop_at("journal_written", env, monkeypatch)
     journal = cmd_enterprise._remove_journal_path()
     data = enterprise_removal.read(journal)
-    if changed == "generation":
-        env.rec_path.write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT,
-                                                                             generation=7)))
-    elif changed == "source_path":
+    if changed == "source_path":
         other = tmp_path / "other.xml"
         other.write_bytes(env.db_xml.read_bytes())
         data["source_db_xml"] = str(other)
-        enterprise_removal.write(journal, data)
     else:
         data["dest_db_xml"] = str(tmp_path / Path(data["dest_db_xml"]).name)
-        enterprise_removal.write(journal, data)
+    enterprise_removal.write(journal, data)    # both copies
     before = (env.rec_path.read_bytes(), env.db_xml.exists())
     env.events.clear()
 
     _status, line = datastore_mode.check_start()
 
-    assert "unfinished" in line and journal.exists()
+    assert "cannot be read" in line and "another" in line or "outside the backup folder" in line
+    assert not journal.exists() and len(list(journal.parent.glob(journal.name + ".damaged-*"))) == 1
     assert (env.rec_path.read_bytes(), env.db_xml.exists()) == before
     assert _service_events(env) == []
 
@@ -1114,21 +1112,21 @@ def test_a_journal_for_another_record_or_path_is_only_reported(tmp_path, monkeyp
 def test_nothing_is_put_back_once_home_is_written(tmp_path, monkeypatch, capsys, stop):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
-    real = datastore_mode.establish
+    real = datastore_mode.write_record
 
-    def write_then_fail(**kw):
-        real(**kw)
+    def write_then_fail(rec, path=None):
+        real(rec, path)
         raise stop
 
-    monkeypatch.setattr(datastore_mode, "establish", write_then_fail)
+    monkeypatch.setattr(datastore_mode, "write_record", write_then_fail)
     if isinstance(stop, _PowerCut):
         with pytest.raises(_PowerCut):
             _run_cli(monkeypatch, capsys, _ARGV)
     else:
         rc, out, _err = _run_cli(monkeypatch, capsys, _ARGV)
-        assert rc == 0 and json.loads(out)["removed"] is True
+        assert rc == 1 and "can no longer be taken back" in json.loads(out)["message"]
 
-    assert not env.db_xml.exists()
+    assert not env.db_xml.exists() and _journal().exists()
     assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME
 
 
@@ -1392,24 +1390,32 @@ def test_a_cluster_that_is_gone_or_down_counts_as_stopped(tmp_path, monkeypatch,
         assert "the PostgreSQL cluster is stopped or removed" in line
 
 
-def _damaged(journal: Path, kind: str) -> None:
+def _damaged(journal: Path, kind: str, *, both: bool = False) -> None:
+    """Damage the journal beside the record; with `both`, the second copy the same way."""
+    seconds = {p: p.read_bytes() for p in enterprise_removal._seconds()}    # the second copy as it was
     if kind in ("empty", "binary"):
         journal.write_bytes(b"" if kind == "empty" else bytes(range(256)))
-        return
-    if kind == "folder":
+    elif kind == "folder":
         journal.unlink()
         journal.mkdir()
-        return
-    data = enterprise_removal.read(journal)
-    if kind.startswith("without_"):
-        del data[kind.removeprefix("without_")]
     else:
-        key, value = {"superscript_generation": ("prior_generation", "\u00b2"),
-                      "endless_generation": ("prior_generation", "1" * 5000),
-                      "odd_cluster": ("cluster_major", "sixteen"), "odd_owner": ("db_xml_uid", "-"),
-                      "bad_mode": ("db_xml_mode", "9x"), "bad_stage": ("stage", "halfway")}[kind]
-        data[key] = value
-    enterprise_removal.write(journal, data)
+        data = enterprise_removal.read(journal)
+        if kind.startswith("without_"):
+            del data[kind.removeprefix("without_")]
+        else:
+            key, value = {"superscript_generation": ("prior_generation", "\u00b2"),
+                          "endless_generation": ("prior_generation", "1" * 5000),
+                          "odd_cluster": ("cluster_major", "sixteen"), "odd_owner": ("db_xml_uid", "-"),
+                          "bad_mode": ("db_xml_mode", "9x"), "bad_stage": ("stage", "halfway")}[kind]
+            data[key] = value
+        enterprise_removal.write(journal, data)
+    for copy, content in seconds.items():
+        if not both:
+            copy.write_bytes(content)
+        elif journal.is_dir():
+            copy.unlink()
+        else:
+            copy.write_bytes(journal.read_bytes())
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX record lock")
@@ -1424,7 +1430,7 @@ def test_a_damaged_journal_is_named_and_never_holds_back_the_migration(tmp_path,
     if kind == "unforeseen":
         monkeypatch.setattr(enterprise_removal, "file_state", _raiser(RuntimeError("unforeseen")))
     else:
-        _damaged(journal, kind)
+        _damaged(journal, kind, both=True)
     record = datastore_mode.read_mode(env.rec_path).record
     env.rec_path.write_bytes(datastore_mode.render(datastore_mode.transition(
         record, datastore_mode.MIGRATING, earlier_mode=datastore_mode.LEGACY_SPLIT)))
@@ -1434,12 +1440,16 @@ def test_a_damaged_journal_is_named_and_never_holds_back_the_migration(tmp_path,
 
     _status, line = datastore_mode.check_start()
 
-    assert str(journal) in refusal and journal.exists()
-    assert str(journal) in line and "mode LEGACY_SPLIT restored" in line
+    assert "mode LEGACY_SPLIT restored" in line
     if kind == "unforeseen":
+        assert str(journal) in refusal and str(journal) in line and journal.exists()
         assert "could not be acted on (RuntimeError" in line
-    elif kind not in ("empty", "binary", "folder"):
-        assert "incomplete" in line or "damaged" in line
+    else:    # no copy can be used: nothing is written while the record says MIGRATING, so it waits for the next start
+        assert "still open" in refusal and "still open" in line and journal.exists()
+        datastore_mode.check_start()
+        assert not journal.exists() and _all_removed_events(env) == 1
+        assert list(journal.parent.glob(journal.name + ".damaged-*"))
+        assert enterprise_removal.settle() == ""
 
 
 def test_a_stale_journal_takes_the_second_copy_with_it(tmp_path, monkeypatch, capsys):
@@ -1522,6 +1532,7 @@ def test_an_open_record_is_settled_before_database_xml_is_taken_up(tmp_path, mon
                 _put_database_xml_back(env)
             _status, line = datastore_mode.check_start()
             assert "still open" in line and str(_journal()) in line
+            assert ("database.xml is there again" in line) == (start == back)
             assert _journal().exists() and datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME
         assert str(_journal()) in enterprise_removal.settle()    # what `modules apply` refuses with
     assert _all_removed_events(env) == 0
@@ -1529,7 +1540,7 @@ def test_an_open_record_is_settled_before_database_xml_is_taken_up(tmp_path, mon
     datastore_mode.check_start()
 
     assert not _journal().exists() and _all_removed_events(env) == 1
-    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.LEGACY_SPLIT
+    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME    # it ends at HOME
     datastore_mode.check_start()
     assert _all_removed_events(env) == 1
 
@@ -1563,63 +1574,47 @@ def test_a_damaged_journal_after_home_still_ends_with_one_event(tmp_path, monkey
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
     _left_at_home(stop, env, monkeypatch, capsys)
-    _damaged(_journal(), kind)
+    _damaged(_journal(), kind)    # read from the second copy
 
     _status, line = datastore_mode.check_start()
-    datastore_mode.check_start()
+    if kind != "folder":    # a folder cannot be removed: a second start finds no copy left
+        datastore_mode.check_start()
 
     assert not any(words in line for words in _ADVICE_NEVER) and _all_removed_events(env) == 1
     if kind == "folder":
-        assert "remove it by hand" in line
+        assert "by hand" in line
         _journal().rmdir()
     assert not _journal().exists()
 
 
-@pytest.mark.parametrize("unknown", ["no_copy", "record_damaged"])
-def test_where_home_cannot_be_known_the_journal_is_kept_and_it_is_said(tmp_path, monkeypatch, capsys, unknown):
+@pytest.mark.parametrize("record", ["damaged", "missing", "moved_on"])
+@pytest.mark.parametrize("stop", ["noted", "home_written", "event_open"])
+def test_a_final_removal_writes_home_over_any_record(tmp_path, monkeypatch, capsys, stop, record):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
-    _left_at_home("killed_after_home", env, monkeypatch, capsys)
-    if unknown == "no_copy":
-        _damaged(_journal(), "empty")
-        next(env.backups.glob("database-removed-*.xml")).unlink()
+    if stop == "event_open":
+        _left_at_home(stop, env, monkeypatch, capsys)
     else:
+        _stop_at(stop, env, monkeypatch)
+    if record == "damaged":
         env.rec_path.write_bytes(b"<broken")
+    elif record == "missing":
+        env.rec_path.unlink()
+    else:
+        env.rec_path.write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT,
+                                                                             generation=9)))
 
     _status, line = datastore_mode.check_start()
 
-    assert "cannot be known" in line and str(_journal()) in line and _journal().exists()
-    assert not any(words in line for words in _ADVICE_NEVER)
-
-
-def test_an_open_record_stays_after_the_mode_record_moved_on(tmp_path, monkeypatch, capsys):
-    env = _setup_split_hub(tmp_path, monkeypatch)
-    _ready(env, monkeypatch)
-    _left_at_home("event_open", env, monkeypatch, capsys)
-    _put_database_xml_back(env)
-    datastore_mode.establish(recompute=True)    # another writer of the record, not the start
-    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.LEGACY_SPLIT
-
-    _status, line = datastore_mode.check_start()    # a database is configured again and does not answer
-
-    assert "still open" in line and str(_journal()) in line
-    assert _journal().exists() and _all_removed_events(env) == 0
-
-    class Database:
-        def read(self, _since, _limit, _kinds, **_kw):
-            return {"events": [], "next": 0}
-
-    monkeypatch.setattr(events, "PgEventStore", Database)    # it answers and holds no such event
-
-    datastore_mode.check_start()
-
+    assert "completed" in line and "revalidate" not in line
+    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME
     assert not _journal().exists() and _all_removed_events(env) == 1
 
 
 def test_a_start_that_completes_keeps_a_refused_event_open(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
-    _stop_at("moved", env, monkeypatch)    # HOME is not written yet: the start completes the removal itself
+    _stop_at("noted", env, monkeypatch)    # HOME is not written yet: the start completes the removal itself
     with monkeypatch.context() as m:
         _no_room(m, env, errno.ENOSPC)
         _status, line = datastore_mode.check_start()
@@ -1680,3 +1675,178 @@ def test_a_refused_writer_reaches_the_event_files_only_under_home(tmp_path, monk
                                             _raiser(datastore_mode.DatastoreRefused("recovery_required", "refused")))
 
     assert "DatastoreRefused" in why and _all_removed_events(env) == 0
+
+
+# ---------------------------------------------------------------- the seventh round (D635)
+
+@pytest.mark.parametrize("second", ["record", "event", "clear"])
+@pytest.mark.parametrize("first", ["noted", "home_written"])
+def test_a_second_stop_after_the_note_still_ends_with_one_event(tmp_path, monkeypatch, capsys, first, second):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    _stop_at(first, env, monkeypatch)
+    if first == "home_written" and second == "record":
+        env.rec_path.write_bytes(b"<broken")    # so that the start writes it
+    with monkeypatch.context() as m:
+        target, name = {"record": (datastore_mode, "write_record"), "event": (enterprise_removal, "record_removed"),
+                        "clear": (enterprise_removal, "clear")}[second]
+        if (first, second) != ("home_written", "record") or env.rec_path.read_bytes() == b"<broken":
+            m.setattr(target, name, _raiser(_PowerCut()))
+        with pytest.raises(_PowerCut):
+            datastore_mode.check_start()
+
+    datastore_mode.check_start()
+
+    assert not _journal().exists() and _all_removed_events(env) == 1
+    assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME and not env.db_xml.exists()
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("stage", ["journal_written", "services_stopped", "copied", "moved"])
+def test_before_the_note_a_start_only_goes_back(tmp_path, monkeypatch, capsys, stage, damaged):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    original = env.db_xml.read_bytes()
+    audits = _ready(env, monkeypatch)
+    _stop_at(stage, env, monkeypatch)
+    env.rec_path.write_bytes(b"<broken")    # whatever the record says
+    if damaged:
+        _journal().write_bytes(b"<broken")    # read from the second copy
+    with monkeypatch.context() as m:    # and a second stop, after everything is back
+        m.setattr(enterprise_removal, "clear", _raiser(_PowerCut()))
+        with pytest.raises(_PowerCut):
+            datastore_mode.check_start()
+
+    _status, line = datastore_mode.check_start()
+
+    assert "undone" in line and env.db_xml.read_bytes() == original and audits == []
+    assert not _journal().exists() and enterprise_removal._seconds() == []
+    assert list(env.backups.glob("database-removed-*")) == []
+
+
+@pytest.mark.parametrize("seconds", ["damaged", "gone", "two"])
+def test_with_no_usable_copy_it_is_said_once_and_nothing_stays_refused(tmp_path, monkeypatch, capsys, seconds):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    _stop_at("home_written", env, monkeypatch)
+    second = enterprise_removal._seconds()[0]
+    moved = next(env.backups.glob("database-removed-*.xml"))
+    _journal().write_bytes(b"<broken")
+    if seconds == "damaged":
+        second.write_bytes(b"<broken")
+    elif seconds == "gone":
+        second.unlink()
+    else:    # a second one that nothing tells apart
+        second.with_name(second.name.replace(".xml", "-old.xml")).write_bytes(second.read_bytes())
+    record = env.rec_path.read_bytes()
+    with monkeypatch.context() as m:    # cut off after the event, before the files are moved
+        m.setattr(os, "replace", _raiser(_PowerCut()))
+        with pytest.raises(_PowerCut):
+            datastore_mode.check_start()
+
+    _status, line = datastore_mode.check_start()
+
+    assert "record cannot be read" in line and "may already be recorded" in line and moved.name in line
+    assert _all_removed_events(env) == 1 and env.rec_path.read_bytes() == record
+    assert not _journal().exists() and enterprise_removal._seconds() == []
+    assert len(list(_journal().parent.glob("*.damaged-*"))) == 1    # moved, not deleted
+    assert len(list(env.backups.glob("*.damaged-*"))) == {"damaged": 1, "gone": 0, "two": 2}[seconds]
+    assert enterprise_removal.settle() == ""
+
+
+def test_the_second_copy_is_written_first_and_removed_first(tmp_path, monkeypatch, capsys):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    _stop_at("journal_written", env, monkeypatch)
+    journal = _journal()
+    second = enterprise_removal._seconds()[0]
+    data = enterprise_removal.read(journal)
+    assert enterprise_removal.read(second) == data and data["id"] in second.name
+    assert data["id"] in Path(data["dest_db_xml"]).name
+    order: list[Path] = []
+    real_replace = os.replace
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", lambda src, dest: order.append(Path(dest)) or real_replace(src, dest))
+        enterprise_removal.write(journal, data)
+    assert order == [second, journal]    # the rename beside the record commits
+    real_unlink = Path.unlink
+
+    def unlink(path, *a, **kw):
+        if path == second:
+            raise OSError(30, "read-only")
+        real_unlink(path, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", unlink)
+        enterprise_removal.clear(journal)
+    assert journal.exists() and second.exists()
+
+
+def test_a_second_removal_has_its_own_id_copy_and_event(tmp_path, monkeypatch, capsys):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    original = env.db_xml.read_bytes()
+    audits = _ready(env, monkeypatch)
+    assert _run_cli(monkeypatch, capsys, _ARGV)[0] == 0
+    env.db_xml.write_bytes(original)    # set up anew
+    env.rec_path.write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT,
+                                                                         generation=5)))
+    _stop_at("home_written", env, monkeypatch)
+    for copy in env.backups.glob(f"database-removed-*{enterprise_removal.read(_journal())['id']}.xml"):
+        copy.unlink()    # its own copy gone: the older one does not stand in
+
+    datastore_mode.check_start()
+
+    assert not _journal().exists() and _all_removed_events(env) == 2 and len(audits) == 1
+    assert len(list(env.backups.glob("database-removed-*.xml"))) == 1
+
+
+@pytest.mark.parametrize("record", ["at_home", "marked", "before_home", "unreadable"])
+def test_an_older_journal_is_judged_as_before(tmp_path, monkeypatch, capsys, record):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    _stop_at("home_written" if record == "at_home" else "noted", env, monkeypatch)
+    _as_older(_journal())
+    if record == "marked":    # HOME was written, the event is open, and the record has moved on since
+        enterprise_removal.write(_journal(), {**enterprise_removal.read(_journal()), "home_written": "true"})
+        env.rec_path.write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT,
+                                                                             generation=9)))
+    elif record == "unreadable":
+        env.rec_path.write_bytes(b"<broken")
+    with monkeypatch.context() as m:
+        if record != "unreadable":
+            _no_room(m, env, errno.ENOSPC)
+        _status, line = datastore_mode.check_start()
+
+    assert "revalidate" not in line
+    if record == "unreadable":    # it cannot be judged: it waits for a record that can be read
+        assert "cannot be read" in line and _journal().exists()
+        env.rec_path.write_bytes(datastore_mode.render(datastore_mode.Record(mode=datastore_mode.HOME, generation=3)))
+        datastore_mode.check_start()
+        assert not _journal().exists() and _all_removed_events(env) == 1
+        return
+    assert enterprise_removal.read(_journal())["stage"] == "final"    # judged final once, and noted
+    env.rec_path.write_bytes(b"<broken")
+    datastore_mode.check_start()
+    assert not _journal().exists() and _all_removed_events(env) == 1
+
+
+def test_ctrl_c_after_the_note_puts_nothing_back(tmp_path, monkeypatch, capsys):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    monkeypatch.setattr(datastore_mode, "write_record", _raiser(KeyboardInterrupt()))
+
+    with contextlib.suppress(KeyboardInterrupt):
+        _run_cli(monkeypatch, capsys, _ARGV)
+
+    assert not env.db_xml.exists() and enterprise_removal.read(_journal())["stage"] == "final"
+
+
+def test_the_event_for_an_unreadable_record_waits_for_no_database(tmp_path, monkeypatch, capsys):
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    _stop_at("journal_written", env, monkeypatch)    # database.xml is there, its cluster does not answer
+    _damaged(_journal(), "empty", both=True)
+    monkeypatch.setattr(enterprise_removal, "_in_database", _raiser(OSError("no answer")))
+
+    datastore_mode.check_start()
+
+    assert not _journal().exists() and _all_removed_events(env) == 1

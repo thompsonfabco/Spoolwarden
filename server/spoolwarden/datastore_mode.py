@@ -1458,7 +1458,7 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
             except TransitionBusy:
                 return 0, "an Enterprise removal holds the transition lock; the record is left as it is"
             try:
-                may_write, note = enterprise_removal.resolve(p, journal, path=path, probe=probe, roots=roots)
+                may_write, note = enterprise_removal.resolve(p, journal)
             finally:
                 lock.release()
             if not may_write:

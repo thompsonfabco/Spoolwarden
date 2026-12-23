@@ -392,7 +392,7 @@ def _stand_in_removal(m, tmp_path):
     archive.write_bytes(b"backup")
     m.setattr(cmd_enterprise, "_remove_journal_path", lambda: folder / "journal.xml")
     m.setattr(cmd_enterprise, "_remove_enterprise_check_eligible", lambda: (state, db_xml, db_xml.read_bytes()))
-    m.setattr(cmd_enterprise, "_remove_enterprise_prepare_cluster", lambda _p: (None, False))
+    m.setattr(cmd_enterprise, "_remove_enterprise_prepare_cluster", lambda *_a: (None, False))
     m.setattr(cmd_enterprise, "_stop_and_disable_enterprise_units", lambda run=None: [])
     m.setattr(cmd_enterprise, "_verify_encrypted_db_backup", lambda _p, _pw: "ab" * 32)
     m.setattr(enterprise_removal, "unit_state", lambda run=None: ([], []))
@@ -400,8 +400,7 @@ def _stand_in_removal(m, tmp_path):
     m.setattr(backup, "backups_dir", lambda: folder)
     m.setattr(backup, "create", lambda **_kw: archive)
     m.setattr(datastore_mode, "transition_lock", contextlib.nullcontext)
-    m.setattr(datastore_mode, "establish", lambda **_kw: datastore_mode.Outcome(
-        datastore_mode.ModeState(datastore_mode.HOME)))
+    m.setattr(datastore_mode, "write_record", lambda *_a, **_kw: None)
 
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path, capsys):

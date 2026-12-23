@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import time
@@ -434,15 +435,10 @@ def _verify_encrypted_db_backup(backup_path: Path, password: str) -> str:
     return bio.sha256_file(backup_path)
 
 
-def _removed_copy_path(backups_dir: Path) -> Path:
-    """A free name in `backups_dir` for the moved `database.xml`."""
+def _removed_copy_path(backups_dir: Path, removal_id: str) -> Path:
+    """The name in `backups_dir` for the moved `database.xml`."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    dest = backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}.xml"
-    n = 1
-    while os.path.lexists(dest):
-        n += 1
-        dest = backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}-{n}.xml"
-    return dest
+    return backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}-{removal_id}.xml"
 
 
 def _move_database_xml(src: Path, dest: Path, expected_sha256: str) -> Path:
@@ -549,7 +545,7 @@ def _stop_started_cluster(started: bool, info) -> None:
             _clear_remove_journal()
 
 
-def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, bool] | int:
+def _remove_enterprise_prepare_cluster(db_xml: Path, removal_id: str) -> tuple[object | None, bool] | int:
     """Ensure a stopped local Enterprise cluster is running and check for a cutover row."""
     from ..enterprise.store import cluster
 
@@ -564,7 +560,7 @@ def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, boo
                 info = cluster.cluster_info()
                 if info is not None and not info.running:
                     try:    # before the start: a stop from here on is seen, and the cluster stopped, at the next start
-                        _write_remove_journal(_cluster_start_journal(db_xml, info.major))
+                        _write_remove_journal(_cluster_start_journal(db_xml, info.major, removal_id))
                     except OSError as exc:
                         return _remove_enterprise_refusal(
                             "journal_write_failed",
@@ -598,13 +594,13 @@ def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, boo
     )
 
 
-def _cluster_start_journal(db_xml: Path, major: int) -> dict[str, str]:
+def _cluster_start_journal(db_xml: Path, major: int, removal_id: str) -> dict[str, str]:
     """The journal as it is before this command starts a stopped cluster."""
     import hashlib
 
     state = datastore_mode.read_mode()
     raw_xml = bio.read_bytes(db_xml, _REMOVE_MAX_CONFIG_BYTES + 1)
-    return {"stage": enterprise_removal.CLUSTER_STAGE, "prior_mode": state.mode,
+    return {"id": removal_id, "stage": enterprise_removal.CLUSTER_STAGE, "prior_mode": state.mode,
             "prior_generation": str(state.record.generation if state.record is not None else 0),
             "source_db_xml": str(db_xml), "db_xml_sha256": hashlib.sha256(raw_xml).hexdigest(),
             "cluster_major": str(major), "cluster_was_running": "false",
@@ -655,9 +651,10 @@ def _remove_failed(code: str, message: str, found: dict[str, str]) -> int:
 
 
 def _remove_abort(found: dict[str, str]) -> None:
-    """Ctrl+C or an unforeseen error: put back unless HOME is already written (check-start finishes that)."""
+    """Ctrl+C or an unforeseen error: put back, unless the removal is final (check-start finishes that)."""
     datastore_mode.forget_cache()
-    if datastore_mode.read_mode().mode == datastore_mode.HOME:
+    if (datastore_mode.read_mode().mode == datastore_mode.HOME
+            or enterprise_removal.load(_remove_journal_path())[0].get("stage") == enterprise_removal.FINAL):
         return
     for problem in _remove_put_back(found):
         _err_line(f"Not put back: {problem}")
@@ -675,13 +672,15 @@ def _remove_enterprise_locked(args) -> int:
     password = _remove_password()
     if isinstance(password, int):
         return password
-    cluster_state = _remove_enterprise_prepare_cluster(db_xml)
+    removal_id = secrets.token_hex(6)    # tells this removal's journal, copy and event from any other's
+    cluster_state = _remove_enterprise_prepare_cluster(db_xml, removal_id)
     if isinstance(cluster_state, int):
         return cluster_state
     info, started_cluster = cluster_state
 
     # what was found, so that any failure from here can put it back
-    found = {"cluster_was_running": "true" if info is not None and info.running and not started_cluster else "false"}
+    found = {"id": removal_id,
+             "cluster_was_running": "true" if info is not None and info.running and not started_cluster else "false"}
     try:
         return _remove_steps(state, db_xml, raw_xml, password, info, started_cluster, found)
     except BaseException:
@@ -715,7 +714,7 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
             prior_mode=state.mode,
             prior_generation=str(state.record.generation if state.record is not None else 0),
             source_db_xml=str(db_xml),
-            dest_db_xml=str(_removed_copy_path(backups_dir)),
+            dest_db_xml=str(_removed_copy_path(backups_dir, found["id"])),
             db_xml_sha256=hashlib.sha256(raw_xml).hexdigest(),
             db_xml_mode=format(st.st_mode & 0o7777, "o"),
             db_xml_uid=str(st.st_uid),
@@ -753,22 +752,21 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
         return _remove_failed("move_failed", f"Could not move {db_xml} into {backups_dir} ({exc.strerror or exc})",
                               found)
 
-    try:
-        found["stage"] = "moved"
+    try:    # the last check is done: from this note on the removal only goes forward
+        found["stage"] = enterprise_removal.FINAL
         _write_remove_journal(found)
-        mode = datastore_mode.establish(recompute=True).state.mode
-    except (OSError, datastore_mode.RecordWriteError, datastore_mode.DatastoreRefused) as exc:
-        datastore_mode.forget_cache()
-        mode = datastore_mode.read_mode().mode
-        if mode != datastore_mode.HOME:
-            return _remove_failed("recompute_failed", f"The database mode could not be written ({exc})", found)
-    if mode != datastore_mode.HOME:
-        return _remove_failed("recompute_failed", f"The database mode recompute resulted in {mode}", found)
-
-    # the event first, then the journal: a stop in between is completed, with one event, at the next start
-    failed = enterprise_removal.record_removed(backup_path.name, dest_xml.name, _enterprise_audit)
-    if not failed:
-        _clear_remove_journal()
+    except OSError as exc:
+        return _remove_failed("journal_write_failed", f"The removal journal could not be written ({exc})", found)
+    journal = _remove_journal_path()
+    try:    # the event first, then the journal: a stop in between is completed, with one event, at the next start
+        failed = enterprise_removal.complete(datastore_mode.record_path(), journal, found, _enterprise_audit)
+    except (OSError, datastore_mode.DatastoreRefused) as exc:
+        return _remove_enterprise_refusal(
+            "recompute_failed",
+            f"Enterprise is being removed and this can no longer be taken back, but the database mode could not be "
+            f"written ({exc}). Fix that, then run `sudo spoolwarden datastore check-start` (the next start does it "
+            f"too): it finishes the removal. Keep the journal {journal}.")
+    mode = datastore_mode.HOME    # `complete` wrote it
     output.emit({
         "removed": True,
         "record_open": bool(failed),
@@ -782,7 +780,7 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
         f"Moved database configuration: {dest_xml}."
     )
     if failed:
-        _err_line(enterprise_removal.open_record(_remove_journal_path(), failed))
+        _err_line(enterprise_removal.open_record(journal, failed))
         return 1
     return 0
 

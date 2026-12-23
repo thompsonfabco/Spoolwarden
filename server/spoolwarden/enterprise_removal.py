@@ -1,11 +1,10 @@
 """The durable state of `spoolwarden enterprise remove`: its journal, putting a removal back, and finishing or
-undoing at boot one that stopped halfway (T07-9, D565).
+undoing at boot one that stopped halfway (T07-9, D565, D635).
 
 The journal is written beside the datastore-mode record before anything is stopped or moved, and records what was
-found, so that either the command or `check-start` can put it back. It stays until the removal is complete or
-everything has been put back. Once the owner has chosen something else since (Enterprise on again, another database
-mode), the journal no longer moves any service. Once HOME is written the removal is final; its journal then stays only
-until the audit event is known to be stored (D600)."""
+found, so that either the command or `check-start` can put it back. A second copy lies in the backup folder; a
+damaged journal is read from it. Right before HOME is written the journal is noted `final`. Before that note a start
+only goes back; from it on only forward: HOME, the audit event, then the journal's end."""
 from __future__ import annotations
 
 import hashlib
@@ -25,8 +24,10 @@ _ROOT_TAG = "enterprise-remove"             # the journal's XML root element
 _RERUN = "sudo spoolwarden datastore check-start"    # the command that looks at an unfinished removal again
 CLUSTER_STAGE = "cluster_start"             # journal stage: only the cluster was (about to be) started
 EVENT_KIND = "enterprise.removed"           # the audit event of a completed removal
-_HOME_MARK = "home_written"                 # journal value set once HOME is written and the event is still open
-_STAGES = (CLUSTER_STAGE, "prepared", "moved")    # every stage a journal can be at
+FINAL = "final"                             # journal stage: the removal can no longer be taken back
+_STAGES = (CLUSTER_STAGE, "prepared", "moved", FINAL)    # "moved": only a journal without an id, from before D635
+_SECOND_PREFIX = "enterprise-remove-journal-"    # the second copy's name in backups_dir, before the removal's id
+_UNREADABLE = "unreadable-record-"          # the event's key when no copy of a journal can be used
 _NUMBERS = ("prior_generation", "db_xml_uid", "db_xml_gid", "cluster_major")    # journal values that are numbers
 _NUMBER = re.compile(r"[0-9]{1,18}")        # a journal number that int() takes
 _MODE_WORD = re.compile(r"[0-7]{1,4}")      # database.xml's permission bits in the journal
@@ -34,14 +35,25 @@ _MONTH_FILE = re.compile(r"\d{4}-\d{2}\.xml")    # a month file of the event sto
 
 
 def write(path: Path, data: dict[str, str]) -> Path:
-    """Atomically persist the removal journal (mode 0600) with file and folder fsync."""
-    datastore_mode.ensure_folder(path.parent)
+    """Atomically persist the removal journal in both places. The one beside the mode record is written last, so its
+    rename is what commits a new stage."""
     root = bio.Element(_ROOT_TAG, version="1")
     for key, value in sorted(data.items()):
         child = bio.SubElement(root, key)
         child.text = str(value)
     bio.indent(root)
     payload = bio.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+    if data.get("id"):
+        second = backup.backups_dir() / f"{_SECOND_PREFIX}{data['id']}.xml"
+        second.parent.mkdir(parents=True, exist_ok=True)
+        _write_file(second, payload)
+    datastore_mode.ensure_folder(path.parent)
+    _write_file(path, payload)
+    return path
+
+
+def _write_file(path: Path, payload: bytes) -> None:
+    """`payload` at `path` (mode 0600), with file and folder fsync."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
@@ -64,7 +76,6 @@ def write(path: Path, data: dict[str, str]) -> Path:
             pass
         raise
     _sync_folder(path.parent)
-    return path
 
 
 def read(path: Path) -> dict[str, str]:
@@ -82,12 +93,41 @@ def read(path: Path) -> dict[str, str]:
 
 
 def clear(path: Path) -> None:
-    """Remove a finished journal and sync its folder."""
+    """Remove a finished journal, the second copy first: while that one cannot be removed, both stay."""
     try:
-        path.unlink(missing_ok=True)
+        for copy in (*_seconds(), path):
+            copy.unlink(missing_ok=True)
+            _sync_folder(copy.parent)
     except OSError:
         return
-    _sync_folder(path.parent)
+
+
+def _seconds() -> list[Path]:
+    """The journal copies in the backup folder; one at most, unless a journal was removed by hand."""
+    folder = backup.backups_dir()
+    return [folder / n for n in _names(folder) if n.startswith(_SECOND_PREFIX) and n.endswith(".xml")]
+
+
+def load(journal: Path) -> tuple[dict[str, str], str]:
+    """The values of the journal, or of its second copy when it is damaged; else ({}, why neither can be used)."""
+    why = ""
+    for index in (0, 1):
+        try:
+            if index:
+                seconds = _seconds()
+                if len(seconds) != 1:    # none, or nothing says which one is this removal's
+                    break
+                journal = seconds[0]
+            data = read(journal)
+        except (OSError, ValueError) as exc:
+            fault = f"it cannot be read ({exc})"
+        else:
+            noted = data.get("stage") == FINAL and Path(data.get("dest_db_xml", "")).name.startswith(BACKUP_NAME_PREFIX)
+            fault = "" if noted else _unusable(data)    # a final removal needs no other value
+            if not fault:
+                return data, ""
+        why = why or fault
+    return {}, why
 
 
 def _sync_folder(folder: Path) -> None:
@@ -282,96 +322,112 @@ def _by_hand(journal: Path) -> str:
             f"wanted, then delete {journal} and run `{_RERUN}`")
 
 
-def _cannot_know(journal: Path) -> str:
-    return (f"whether Enterprise was already removed cannot be known, so the journal {journal} is kept. Repair the "
-            f"database mode record (`sudo spoolwarden datastore revalidate`), then run `{_RERUN}`")
-
-
-def _advice(record_path: Path, journal: Path) -> str:
-    """What to do about a journal that cannot be used. Deleting it is advised only while the mode record shows that
-    HOME is not written."""
-    datastore_mode.forget_cache()
-    rec = datastore_mode.read_mode(record_path).record
-    return _by_hand(journal) if rec is not None and rec.mode != datastore_mode.HOME else _cannot_know(journal)
-
-
-def resolve(record_path: Path, journal: Path, *, path: Path | None = None,
-            probe: Callable[[Path], tuple[str, str]] | None = None,
-            roots: Iterable[Path] | None = None) -> tuple[bool, str]:
+def resolve(record_path: Path, journal: Path) -> tuple[bool, str]:
     """`_resolve`, where nothing about the journal ends in a traceback or holds back the caller's other work: an
     error is answered with the journal's path."""
     try:
-        return _resolve(record_path, journal, path=path, probe=probe, roots=roots)
+        return _resolve(record_path, journal)
     except Exception as exc:  # noqa: BLE001 - reported by path
         return False, (f"an Enterprise removal is unfinished and its journal {journal} could not be acted on "
-                       f"({type(exc).__name__}: {exc}); {_advice(record_path, journal)}")
+                       f"({type(exc).__name__}: {exc}). Fix that, then run `{_RERUN}`. Keep the journal")
 
 
-def _moved_name(data: dict[str, str]) -> str:
-    """The name database.xml was moved to: the journal's, else the newest removed copy in the backup folder ("" when
-    there is neither)."""
-    name = Path(data.get("dest_db_xml") or "").name
-    if name.startswith(BACKUP_NAME_PREFIX):
-        return name
-    copies = [n for n in _names(backup.backups_dir()) if n.startswith(BACKUP_NAME_PREFIX) and n.endswith(".xml")]
-    return max(copies, key=lambda n: n.removesuffix(".xml"), default="")
+def complete(record_path: Path, journal: Path, data: dict[str, str],
+             write_event: Callable[[str, dict], None] | None = None) -> str:
+    """The one way forward once the journal says final: HOME (also over a damaged or missing record), the event, then
+    the journal's end. "" or why the event is still open."""
+    with datastore_mode._record_lock_at(record_path):
+        datastore_mode.forget_cache()
+        rec = datastore_mode.read_mode(record_path).record
+        if rec is None or rec.mode != datastore_mode.HOME:
+            datastore_mode.write_record(datastore_mode.transition(rec, datastore_mode.HOME), record_path)
+    datastore_mode.forget_cache()
+    failed = record_removed(Path(data.get("backup_path") or "").name, Path(data["dest_db_xml"]).name, write_event)
+    if not failed:
+        clear(journal)
+    return failed
 
 
-def _finish_removed(journal: Path, data: dict[str, str], moved: str) -> tuple[bool, str]:
-    """HOME is written, so the removal is final: only its event is left. Neither the settings nor the backup is looked
-    at. With database.xml back, the mode record is left at HOME until the event is stored."""
+def _forward(record_path: Path, journal: Path, data: dict[str, str]) -> tuple[bool, str]:
+    """`complete` at a start. Neither the settings nor the backup is looked at. With database.xml back the mode record
+    is left at HOME: the file sets nothing up by itself."""
     from .enterprise.store import cluster
 
-    failed = record_removed(Path(data.get("backup_path") or "").name, moved)
+    failed = complete(record_path, journal, data)
+    back = os.path.lexists(cluster.database_xml_path())
+    again = (" (database.xml is there again, but Enterprise stays removed; to set it up again, turn Enterprise on and "
+             "run `sudo spoolwarden modules apply`)") if back else ""
     if failed:
-        return not os.path.lexists(cluster.database_xml_path()), open_record(journal, failed)
-    clear(journal)
+        return not back, open_record(journal, failed) + again
     if os.path.lexists(journal):
-        return True, (f"Enterprise is removed and the record of it is stored, but {journal} could not be removed; "
-                      "remove it by hand")
-    dest = Path(data.get("dest_db_xml") or backup.backups_dir() / moved)
+        return not back, ("Enterprise is removed and the record of it is stored, but its journal could not be removed; "
+                          f"remove {journal} by hand{again}")
+    dest = Path(data["dest_db_xml"])
     kept = f"database.xml is kept at {dest}" if os.path.isfile(dest) else f"its copy {dest} is absent"
-    return True, f"the unfinished Enterprise removal was completed ({kept})"
+    return not back, f"the unfinished Enterprise removal was completed ({kept}){again}"
 
 
-def _resolve(record_path: Path, journal: Path, *, path: Path | None,
-             probe: Callable[[Path], tuple[str, str]] | None,
-             roots: Iterable[Path] | None) -> tuple[bool, str]:
-    """An unfinished removal, seen under the transition lock. Once HOME is written only its event is left. Before
-    that it is finished only when the recorded backup and both file paths check out, else put back, else reported. A
-    journal that no longer fits what the owner chose since (Enterprise on again, another database mode or generation)
-    never stops the cluster and never changes start.conf. Returns (whether the datastore record may be written, one
+def _set_aside(journal: Path, why: str) -> tuple[bool, str]:
+    """No copy of the journal can be used: one event says so, then the files are moved out of the way (never deleted),
+    so that nothing stays refused. The record is left as it is."""
+    try:
+        content = bio.read_bytes(journal, MAX_JOURNAL_BYTES)
+    except OSError:
+        content = str(journal).encode()
+    mark = hashlib.sha256(content).hexdigest()[:12]    # the same at a second try, so the event is written once
+    files = [*_seconds(), journal]    # the journal last: while it is there, a stop is taken up again
+    aside = [f.with_name(f"{f.name}.damaged-{mark}") for f in files]
+    note = (f"an Enterprise removal was found whose record cannot be read, and it may already be recorded; "
+            f"set aside: {', '.join(map(str, aside))}")
+    # `key` stands where the moved file's name stands for a removal that is known
+    failed = record_removed(note, f"{_UNREADABLE}{mark}")
+    if failed:
+        return False, (f"an Enterprise removal was found whose record cannot be read ({why}), and the event that says "
+                       f"so is still open: {failed}. Fix that, then run `{_RERUN}` (the next start does it too). Keep "
+                       f"the journal {journal}")
+    for old, new in zip(files, aside):
+        os.replace(old, new)
+        _sync_folder(old.parent)
+    copies = ", ".join(n for n in _names(backup.backups_dir()) if n.startswith(BACKUP_NAME_PREFIX)) or "none"
+    return False, (f"{note}. ({why}.) No service and no setting was changed; Enterprise follows the database mode "
+                   f"record. Removed copies of database.xml in {backup.backups_dir()}: {copies}")
+
+
+def _resolve(record_path: Path, journal: Path) -> tuple[bool, str]:
+    """An unfinished removal, seen under the transition lock. A final one only goes forward, one that is not only
+    back. A journal that no longer fits what the owner chose since (Enterprise on again, another database mode) never
+    stops the cluster and never changes start.conf. Returns (whether the datastore record may be written, one
     line)."""
     head = "an Enterprise removal is unfinished"
-    data: dict[str, str] = {}
-    unread = ""    # why the journal cannot be read
-    try:
-        data = read(journal)
-    except (OSError, ValueError) as exc:
-        unread = f"its journal {journal} cannot be read ({exc})"
+    data, why = load(journal)
+    if why:
+        return _set_aside(journal, why)
     datastore_mode.forget_cache()
     state = datastore_mode.read_mode(record_path)
     rec = state.record
-    prior = int(data["prior_generation"]) if _NUMBER.fullmatch(data.get("prior_generation", "")) else None
-    at_home = (rec is not None and rec.mode == datastore_mode.HOME and data.get("stage") != CLUSTER_STAGE
-               and (prior is None or rec.generation > prior))
-    if at_home or data.get(_HOME_MARK) == "true":
-        moved = _moved_name(data)
-        if moved:
-            return _finish_removed(journal, data, moved)
-    why = unread or _unusable(data)
-    if why:
-        return False, f"{head} and {why}; {_advice(record_path, journal)}"
-    if rec is None and data["stage"] != CLUSTER_STAGE:
-        return False, f"{head} and the database mode record ({state.mode}) cannot be read; {_cannot_know(journal)}"
+    older = "id" not in data    # written before the journal said itself whether the removal is final (D635)
+    if older and data["stage"] not in (CLUSTER_STAGE, FINAL):
+        # judged by the record, as then; what is judged final is noted, and is final from here on
+        if data.get("home_written") == "true" or (
+                rec is not None and rec.mode == datastore_mode.HOME and rec.generation > int(data["prior_generation"])):
+            data["stage"] = FINAL
+            write(journal, data)
+        elif rec is None:
+            return False, (f"{head} and the database mode record ({state.mode}) cannot be read, so how far it got cannot "
+                           f"be known. Repair that record, then run `{_RERUN}`. Keep the journal {journal}")
+    if data["stage"] == FINAL:
+        return _forward(record_path, journal, data)
     by_hand = _by_hand(journal)
     try:
         enterprise_on = "enterprise" in modules.enabled(config.load())
     except (OSError, ValueError) as exc:
         return False, f"{head} and the Hub settings cannot be read ({type(exc).__name__}); {by_hand}"
     prior = int(data["prior_generation"])
-    at = (rec.mode, rec.generation) if rec is not None else None
-    mode_fits = at in ((datastore_mode.HOME, prior + 1), (datastore_mode.LEGACY_SPLIT, prior))
+    if older:
+        mode_fits = rec is not None and (rec.mode, rec.generation) in (
+            (datastore_mode.HOME, prior + 1), (datastore_mode.LEGACY_SPLIT, prior))
+    else:    # not final, so this removal wrote no HOME: a record that cannot be read does not matter
+        mode_fits = rec is None or rec.mode in datastore_mode.FILE_MODES
     changed = ("Enterprise was turned on again since" if enterprise_on
                else "" if mode_fits else f"the database mode record ({state.mode}) has changed since")
     set_aside = f"{head}, but {changed}: no service was touched and its journal {journal} was removed"
@@ -401,20 +457,17 @@ def _resolve(record_path: Path, journal: Path, *, path: Path | None,
                        f"backup {data['backup_path']}); {by_hand}")
     reason = "database.xml had not been moved"
     if at_src == "absent":
-        backup_path = Path(data["backup_path"])
-        if not _backup_matches(backup_path, data["backup_sha256"]):
-            reason = f"the backup {backup_path} is missing or changed"
-        elif enterprise_on:
-            reason = changed
-        else:
-            out = datastore_mode.establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
-            if out.state.mode == datastore_mode.HOME:
-                failed = record_removed(backup_path.name, dest.name)
-                if failed:
-                    return True, open_record(journal, failed)
-                clear(journal)
-                return True, f"the unfinished Enterprise removal was completed (database.xml is kept at {dest})"
-            reason = f"the mode could not become HOME ({out.state.mode})"
+        reason = "it had not got far enough to be final"
+        if older:    # as then: completed when the backup is good
+            backup_path = Path(data["backup_path"])
+            if not _backup_matches(backup_path, data["backup_sha256"]):
+                reason = f"the backup {backup_path} is missing or changed"
+            elif enterprise_on:
+                reason = changed
+            else:
+                data["stage"] = FINAL
+                write(journal, data)
+                return _forward(record_path, journal, data)
     problems = put_back(data, services=not enterprise_on)
     if not problems:
         clear(journal)
@@ -540,7 +593,9 @@ def _stored(moved_name: str) -> tuple[bool, str]:
     places = [("the event files", _in_state_files), ("the audit spool", _in_audit_spool)]    # (name, look-up)
     # while the record says HOME nothing is written to a database, and one configured again cannot be read
     if datastore_mode.read_mode().mode != datastore_mode.HOME:
-        places += [("the event store", _in_selected_store), ("the database", _in_database)]
+        places.append(("the event store", _in_selected_store))
+        if not moved_name.startswith(_UNREADABLE):    # that event is no removal's: no database is waited for
+            places.append(("the database", _in_database))
     for place, look in places:
         try:
             if look(moved_name):
@@ -597,12 +652,6 @@ def _write_to_event_files(data: dict[str, str]) -> bool:
 def open_record(journal: Path, why: str) -> str:
     """What the owner is told when Enterprise is removed but its event is not known to be stored."""
     datastore_mode.log.error("the Enterprise removal's audit event is still open: %s", why)
-    try:    # noted, so that a later change of the mode record cannot make this removal look unfinished before HOME
-        data = read(journal)
-        if data.get(_HOME_MARK) != "true":
-            write(journal, {**data, _HOME_MARK: "true"})
-    except (OSError, ValueError):
-        pass    # the mode record still says HOME
     return (f"Enterprise is removed, but the record of it is still open: {why}. Fix that, then run `{_RERUN}` (the "
             f"next start does it too): it writes the record once. Keep the journal {journal}: it holds the record until "
             "it is written.")
