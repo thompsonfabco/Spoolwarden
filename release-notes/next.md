@@ -15,4 +15,12 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release.
 - If PC Sync says a change of the Bambu Studio folder is unfinished, let it run once more before you go back to 0.8.2.
 - With only Orca Slicer: if you go back to 0.8.2, presets you deleted can come back with the next build.
 
+## Hub
+
+- Order imports that run at the same time no longer lose orders.
+- A damaged order history is kept instead of being overwritten. The import says so and names the file, and the page offers to replace it.
+- The backup that runs as root no longer opens the databases of the service account itself: it copies them with that account's rights.
+- Webhook events from commands run as root are queued with the service account's rights.
+- The German and Russian pages show the product name and its commands correctly.
+
 The [earlier draft notes](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/release-notes/next.md) are retained in Git history and do not describe a new release.
