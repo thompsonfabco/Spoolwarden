@@ -149,7 +149,7 @@ def test_the_value_is_read_from_a_file(tmp_path, capsys):
     assert cmd_config.cmd_config_set("slicer_printers", None, str(source)) == 0
     assert config.load()["slicer_printers"] == SAMPLES["slicer_printers"][1]
     assert cmd_config.cmd_config_set("slicer_printers", None, str(tmp_path / "none.json")) == 2
-    assert "could not be read" in capsys.readouterr().err
+    assert "could not be read" in " ".join(capsys.readouterr().err.split())      # wrapped at any space
     assert cmd_config.cmd_config_set("slicer_printers", "[]", str(source)) == 2
     assert cmd_config.cmd_config_set("slicer_printers", None) == 2
 
