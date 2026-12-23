@@ -517,6 +517,8 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
     )
     if ch.pruned_anchor_hash is not None:
         ch_el.set("pruned_anchor_hash", ch.pruned_anchor_hash.hex())
+    if manifest.last_stored_at:
+        ch_el.set("last_stored_at", manifest.last_stored_at)
     rc_el = ET.SubElement(root, "row-counts")
     for tbl, cnt in sorted(manifest.row_counts.items()):
         ET.SubElement(rc_el, "table", name=tbl, count=str(cnt))
@@ -571,6 +573,7 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         if digest:
             artifact_blobs.append((digest, int(b.get("byte_length") or "0")))
     return DumpManifest(
+        last_stored_at=ch_el.get("last_stored_at") or "",
         sha256=el.get("sha256") or "",
         pg_major=int(el.get("pg_major") or "16"),
         schema_version=int(el.get("schema_version") or "0"),

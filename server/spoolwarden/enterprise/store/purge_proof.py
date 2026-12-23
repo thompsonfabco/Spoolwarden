@@ -1,16 +1,16 @@
 """The proof `uninstall.sh --purge` asks for on a Hub whose data a purge cannot give back (T07-3, plan DB-01-T07 5.6).
 
-Run by the script alone, before it stops or removes anything. A Hub whose mode record says HOME or LEGACY_SPLIT goes on,
+Run by the script alone: with `--preview` before its question, which is information, and once more after the word, with
+the Hub's services stopped; that run decides, and the database is removed next. A Hub whose mode record says HOME or LEGACY_SPLIT goes on,
 unless the script found an activated conversion in its cluster (`--activated`). Every other one needs `--backup FILE`: an
 encrypted backup with the database or the signed report of an export (`reverse_export`), of this installation, outside
-everything the purge removes. Where no new proof can be made any more, `--discard-database CLUSTER` gives the database up.
-A copy of the waiting audit records, and of the database's events when it answers, is put next to the proof. What was
-checked goes into `--facts`; `--recheck` looks at it once more after the Hub's services stopped. Exit 0: go on."""
+everything the purge removes. Where no new proof can be made any more, `--discard-database CLUSTER` gives the database up,
+as it does every Spoolwarden cluster the proof does not cover. A copy of the waiting audit records, and of the database's
+events when it answers, is put next to the proof. Exit 0: go on."""
 from __future__ import annotations
 
 import argparse
 import getpass
-import hashlib
 import json
 import os
 import re
@@ -35,8 +35,8 @@ START_EVENTS = (                                # what the Hub alone writes abou
     "hub.started", "check.failed", "check.ok", "condition.cleared", "storage.low", "storage.ok", "device.down",
     "device.up", "cert.expiring")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"                    # the form a snapshot's time is shown in and typed back in
-NOT_DONE = "Nothing was stopped or removed."    # begins every refusal of the first check
-NOT_REMOVED = "Nothing was removed."            # begins every refusal of the second, after the services stopped
+NOT_DONE = "Nothing was stopped or removed."    # begins every refusal before the question
+NOT_REMOVED = "Nothing was removed."            # begins every refusal of the deciding check, after the services stopped
 USER_TABLES = (                                 # edited by people, often with no event
     "inventory.field", "inventory.filament", "inventory.setting", "inventory.spool", "inventory.vendor")
 FIELDS_TABLE = "inventory.field"                # here the Hub's service adds its own rows when it starts
@@ -53,16 +53,28 @@ class Refused(Exception):
     """Why the purge does not start."""
 
 
+def _plain(text: str) -> Path:     # the table writes a space as \040
+    return Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), text))
+
+
 def _mounts(table: Path = MOUNTS) -> list[tuple[Path, str, Path]]:
     """(mount point, device, the folder of that file system that is mounted there), in the kernel's order."""
-    def plain(text: str) -> Path:     # the table writes a space as \040
-        return Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), text))
-
     found = []
     for line in table.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
         fields = line.split(" ")
-        found.append((plain(fields[4]), fields[2], plain(fields[3])))
+        found.append((_plain(fields[4]), fields[2], _plain(fields[3])))
     return found
+
+
+def _overlaid(path: Path, table: Path = MOUNTS) -> bool:
+    """`path` lies on an overlay file system, whose files are those of other folders."""
+    deepest, kind = -1, ""
+    for line in table.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        head, _, tail = line.partition(" - ")
+        point = _plain(head.split(" ")[4])
+        if _under(path, point) and len(point.parts) >= deepest:
+            deepest, kind = len(point.parts), tail.split(" ")[0]
+    return kind == "overlay"
 
 
 def _under(path: Path, top: Path) -> bool:
@@ -114,6 +126,14 @@ def _outside(purged: Purged, path: Path, what: str) -> None:
         print(f"Note: {path} has other names (hard links). Removing those does not remove this one.")
 
 
+def _proof_file(purged: Purged, path: Path, what: str) -> None:
+    """A proof, or a file of one: outside the purge, and on a file system that shows where it really is."""
+    _outside(purged, path, what)
+    if _overlaid(Path(os.path.realpath(path))):
+        raise Refused(f"{what} {path} is on an overlay file system, where it cannot be shown to be outside the purge. "
+                      "Copy it to another disk or to /root and name the copy.")
+
+
 def _password(named: str | None, purged: Purged) -> str:
     if named is None:
         if not sys.stdin.isatty():
@@ -153,7 +173,7 @@ def _backup_proof(path: Path, password: str, cutover: str) -> dict[str, Any]:
     except ValueError:
         raise Refused(f"{path} does not say when it was made.") from None
     return {"at": made.astimezone(timezone.utc).strftime(STAMP), "last": dump.chain_head.last_id,
-            "hash": dump.chain_head.chain_hash.hex(), "stored": None}
+            "hash": dump.chain_head.chain_hash.hex(), "stored": dump.last_stored_at or None, "backup": True}
 
 
 def _report_proof(path: Path, public: Path, cutover: str, purged: Purged,
@@ -166,7 +186,7 @@ def _report_proof(path: Path, public: Path, cutover: str, purged: Purged,
     except rx.ExportRefused as e:
         raise Refused(f"{path} is no proof: {e}.") from None
     for name in (rx.SIGNATURE, *report["files"]):
-        _outside(purged, folder / name, "the export's file")
+        _proof_file(purged, folder / name, "the export's file")
     found = {"at": report["written_at"], "last": None, "hash": None, "stored": None}
     if CHAIN_FILE in report["files"]:
         rows = json.loads((folder / CHAIN_FILE).read_bytes())["rows"]
@@ -220,8 +240,7 @@ def _tables(connection: Any | None) -> dict[str, str]:
         found = {}
         for table in USER_TABLES:
             if table in names:
-                text = "\n".join(native.rows(data, table, names[table]))
-                found[table] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                found[table] = native.digest(native.rows(data, table, names[table]))
     except Exception:  # noqa: BLE001 - never converted, or gone: the event count says what it can
         return {}
     return found
@@ -264,6 +283,8 @@ def _same_history(connection: Any, proof: dict[str, Any]) -> bool:
     last = proof["last"]
     if not last:
         return True
+    if connection.execute("SELECT last_id FROM audit.chain_head").fetchone()[0] < last:
+        return False        # ids are never taken back: this database was put back to an earlier state
     if proof["hash"] and _chain_at(connection, last) != proof["hash"]:
         return False
     if proof["stored"]:
@@ -281,7 +302,10 @@ def _fresh(connection: Any | None, proof: dict[str, Any], accept: str | None) ->
     hours = max(0, int((datetime.now(timezone.utc) - made).total_seconds())) // 3600
     print(f"The snapshot was made {stamp}, {hours // 24} days and {hours % 24} hours ago.")
     why = "the database cannot be asked whether it holds newer events"
-    if connection is not None and proof["last"] is not None:
+    if proof.get("backup") and proof["last"] and not proof["stored"]:
+        why = ("the backup does not say when its last event was stored (an earlier release made it), so it cannot be "
+               "seen whether events were written again")
+    elif connection is not None and proof["last"] is not None:
         try:
             newer = _newer(connection, proof["last"])
             if not _same_history(connection, proof):
@@ -297,7 +321,9 @@ def _fresh(connection: Any | None, proof: dict[str, Any], accept: str | None) ->
     if accept == stamp:
         print(f"Going on although {why}, as asked.")
         return
-    raise Refused(f"{why}. Make a new proof, or go on without what came after it by adding: --accept-older {stamp}")
+    ways = ("No new proof can be made while it does not answer; go on with this one by adding" if connection is None
+            else "Make a new proof, or go on without what came after it by adding")
+    raise Refused(f"{why}. {ways}: --accept-older {stamp}")
 
 
 def _audit_copy(folder: Path, connection: Any | None, purged: Purged) -> Path:
@@ -333,60 +359,6 @@ def _audit_copy(folder: Path, connection: Any | None, purged: Purged) -> Path:
     return target
 
 
-def _sha(path: Path) -> str:
-    with open(path, "rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-def _save(target: str | None, facts: dict[str, Any]) -> None:
-    """What was checked, one `key=value` a line, for the script's note and for the second check."""
-    if target is not None:
-        Path(target).write_text("".join(f"{k}={'' if v is None else v}\n" for k, v in facts.items()),
-                                encoding="utf-8", errors="surrogateescape")
-
-
-def _seen(connection: Any | None) -> dict[str, Any]:
-    """The database as the first check saw it: what the second compares."""
-    empty = {"db_last": None, "db_hash": None, "db_tables": None}
-    if connection is None:
-        return empty
-    try:
-        last = connection.execute("SELECT last_id FROM audit.chain_head").fetchone()[0]
-        return {"db_last": last, "db_hash": _chain_at(connection, last),
-                "db_tables": ",".join(f"{t}:{d}" for t, d in _tables(connection).items())}
-    except Exception:  # noqa: BLE001 - no events table
-        return empty
-
-
-def recheck(args: argparse.Namespace) -> None:
-    """After the Hub's services stopped: the proof is still the one checked, and nothing was stored since."""
-    text = Path(args.facts).read_text(encoding="utf-8", errors="surrogateescape")
-    facts = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-    if facts["proof"] == "discard":
-        return
-    path = Path(facts["proof"])
-    if not path.is_file() or _sha(path) != facts["proof_sha256"]:
-        raise Refused(f"the proof {path} was changed or removed while the question waited.")
-    if path.name == rx.REPORT:
-        try:
-            rx.check(path.parent, Path(args.trust) / rx.TRUST_NAME, facts["cutover"])
-        except rx.ExportRefused as e:
-            raise Refused(f"{path} is no proof any more: {e}.") from None
-    if not facts["db_last"]:
-        return                          # it did not answer then either, and that was accepted
-    connection = _connect()
-    if connection is None:
-        raise Refused("the database does not answer any more, so it cannot be seen whether something was stored while "
-                      "the question waited. Run the purge again.")
-    try:
-        last = int(facts["db_last"])
-        tables = ",".join(f"{t}:{d}" for t, d in _tables(connection).items())
-        if _newer(connection, last) or _chain_at(connection, last) != facts["db_hash"] or tables != facts["db_tables"]:
-            raise Refused("something was stored in the database while the question waited. Make a new proof.")
-    finally:
-        connection.close()
-
-
 def _no_new_proof(state_mode: str, clusters: list[str]) -> str:
     """The ways on where no new proof can be made."""
     why = {dm.MIGRATING: "a conversion is under way (`sudo spoolwarden datastore migrate --resume` or `--abandon` ends "
@@ -401,8 +373,57 @@ def _no_new_proof(state_mode: str, clusters: list[str]) -> str:
     return text
 
 
+def _same_installation(connection: Any | None, state: dm.ModeState) -> None:
+    """Refused when the server that answers on the database's port is not this installation's database."""
+    if connection is None or state.mode != dm.ENTERPRISE_PG or state.record is None or not state.record.cutover_id:
+        return
+    try:
+        row = connection.execute("SELECT cutover_id FROM sw_meta.datastore_singleton").fetchone()
+    except Exception:  # noqa: BLE001 - no such table: another cluster answers
+        row = None
+    if row is None or str(row[0]) != state.record.cutover_id:
+        raise Refused("the database that answers is not this installation's: another cluster may hold its port. Stop "
+                      "that one, start this installation's, and run the purge again.")
+
+
+def _covered(args: argparse.Namespace, connection: Any | None) -> set[str]:
+    """The local cluster a proof covers: the one the database runs in. A remote database is in none of them."""
+    if args.remote:
+        return set()
+    if connection is None:          # it does not answer: only a machine's one cluster can be meant
+        return set(args.cluster) if len(args.cluster) == 1 else set()
+    return {c for c in args.cluster if c.split("/")[0] == str(connection.info.server_version // 10000)}
+
+
+def _others_given(args: argparse.Namespace, connection: Any | None) -> list[str]:
+    """Every cluster the proof does not cover is given up by name, and no covered one is."""
+    covered = _covered(args, connection) if args.cluster else set()
+    others = [c for c in args.cluster if c not in covered]
+    given = set(args.discard_database)
+    if given - set(others):
+        raise Refused(f"--discard-database {', '.join(sorted(given - set(others)))} is not taken: a new proof can still "
+                      "be made of it, or there is no such cluster here.")
+    if set(others) - given:
+        first = ("the database does not answer, so which cluster the proof is of cannot be told: start it, or give "
+                 "up every other cluster by name" if connection is None and not args.remote else
+                 f"the proof does not cover PostgreSQL cluster {', '.join(others)}, which the purge removes too")
+        raise Refused(f"{first}. To delete it unchecked add: "
+                      + " ".join(f"--discard-database {c}" for c in others if c not in given))
+    return others
+
+
+def _given_up(clusters: list[str], preview: bool) -> None:
+    named = ", ".join(clusters)
+    if preview:
+        print(f"This is information, not the check: after your word the database in cluster {named} is removed, and no "
+              "backup or export of it is checked.")
+    else:
+        print(f"Giving up the database in cluster {named}, as asked: no backup or export of it was checked.")
+
+
 def prove(args: argparse.Namespace) -> None:
-    """Return when the purge may start; Refused otherwise."""
+    """Return when the purge may go on; Refused otherwise. With `--preview` only what can be told without reading the
+    proof is looked at."""
     state = dm.read_mode(Path(args.record))
     mode = state.mode
     if args.read == "" and mode in dm.FILE_MODES:       # the script reads it by stricter rules, and its word counts
@@ -414,26 +435,34 @@ def prove(args: argparse.Namespace) -> None:
     connection = _connect()
     try:
         makeable = mode == dm.ENTERPRISE_PG and connection is not None
-        if args.discard_database:
+        if args.backup is None:
+            if not args.discard_database:
+                way = WAY_ON if makeable else _no_new_proof(mode, args.cluster)
+                raise Refused(f"the database mode of this Hub is {said}, so a purge would delete data that only this "
+                              f"Hub holds.\n{way}")
             if makeable:
                 raise Refused(f"a new proof can still be made, so --discard-database is not taken.\n{WAY_ON}")
             if set(args.discard_database) != set(args.cluster):
                 raise Refused("--discard-database names each cluster that is given up, and no other: "
                               f"{', '.join(args.cluster) or 'there is none here'}.")
-            print(f"Giving up the database in cluster {', '.join(args.cluster)}, as asked: no backup or export of it "
-                  "was checked.")
-            _save(args.facts, {"cutover": "", "proof": "discard", "proof_sha256": "", "last": "", "at": ""})
+            _given_up(args.cluster, args.preview)
             return
-        if args.backup is None:
-            way = WAY_ON if makeable else _no_new_proof(mode, args.cluster)
-            raise Refused(f"the database mode of this Hub is {said}, so a purge would delete data that only this Hub "
-                          f"holds.\n{way}")
         path = Path(os.path.abspath(args.backup))
         if not path.is_file():
             raise Refused(f"{path} is not a file.")
         purged = Purged([*args.tree, *args.data, *_data_links(args.data)])
-        _outside(purged, path, "the proof")
+        _proof_file(purged, path, "the proof")
         path = Path(os.path.realpath(path))
+        others = _others_given(args, connection)
+        if args.preview:
+            if path.name != rx.REPORT and (args.backup_password_file is not None or not sys.stdin.isatty()):
+                _password(args.backup_password_file, purged)
+            print(f"This is information, not the check: {path} is there and outside what the purge removes. After your "
+                  "word the Hub's services are stopped, the proof is compared with the database, and the database is "
+                  "removed next.")
+            if others:
+                _given_up(others, True)
+            return
         cutover = _cutover(state, connection)
         if path.name == rx.REPORT:
             proof = _report_proof(path, Path(args.trust) / rx.TRUST_NAME, cutover, purged, connection)
@@ -441,16 +470,17 @@ def prove(args: argparse.Namespace) -> None:
         else:
             proof = _backup_proof(path, _password(args.backup_password_file, purged), cutover)
             beside = path.parent
+        _same_installation(connection, state)
         _fresh(connection, proof, args.accept_older)
         copy = _audit_copy(beside, connection, purged)
-        _save(args.facts, {"cutover": cutover, "proof": path, "proof_sha256": _sha(path), "last": proof["last"],
-                           "at": proof["at"], **_seen(connection)})
     finally:
         if connection is not None:
             connection.close()
     upto = "its last event" if proof["last"] is None else f"event {proof['last']}"
     print(f"Proven: {path} is this installation's and holds everything recorded up to {upto} of {proof['at']}; changes "
           f"that make no event are not seen. A copy of the audit records is in {copy}.")
+    if others:
+        _given_up(others, False)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -464,14 +494,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--accept-older")
     parser.add_argument("--discard-database", action="append", default=[])  # a cluster given up unchecked (repeated)
     parser.add_argument("--cluster", action="append", default=[])   # a local cluster, as MAJOR/NAME (repeated)
+    parser.add_argument("--remote", action="store_true")    # the Hub's database is on another machine
     parser.add_argument("--read")                           # the mode the script read; "" when it could not
     parser.add_argument("--activated", action="store_true")  # a file mode, but the cluster holds a conversion
-    parser.add_argument("--facts")                          # where what was checked is written, or read from
-    parser.add_argument("--recheck", action="store_true")   # the second look, after the services stopped
+    parser.add_argument("--preview", action="store_true")   # before the question: information, nothing decided
     args = parser.parse_args(argv)
-    said = NOT_REMOVED if args.recheck else NOT_DONE
+    said = NOT_DONE if args.preview else NOT_REMOVED
     try:
-        (recheck if args.recheck else prove)(args)
+        prove(args)
     except Refused as e:
         print(f"{said} {e}", file=sys.stderr)
         return 1

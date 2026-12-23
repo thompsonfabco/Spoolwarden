@@ -57,16 +57,16 @@ fi
 # END foreign-spoolman check
 
 # BEGIN purge proof
-# A purge of a Hub on PostgreSQL, or of one whose mode record cannot be read, deletes what nothing else holds. Before
-# anything is stopped or removed the installed program asks for a proven backup or export report (purge_proof.py). After
-# the word, the Hub's services are stopped and it looks once more; then the cluster is stopped and the note written.
+# A purge of a Hub on PostgreSQL, or of one whose mode record cannot be read, deletes what nothing else holds. It asks
+# for a proven backup or export report (purge_proof.py). What the program says before the question is information. After
+# the word the Hub's services are stopped, the proof is compared with the database once, and the database is removed
+# next, before anything else of the Hub.
 MODE_RECORD="${AUTHORITY_DIR:-/etc/spoolwarden-authority}/datastore-mode.xml"
 EXPORT_TRUST_DIR=${EXPORT_TRUST_DIR:-/etc/spoolwarden-export-trust}  # the export's public key; no purge removes it
-PURGE_NOTE="$EXPORT_TRUST_DIR/purge-started"    # a purge stopped the database after its check: run again, it finishes
+REMOVED_MARK="$EXPORT_TRUST_DIR/database-removed"  # a purge removed a cluster's database: run again, it finishes
 PROVER=spoolwarden.enterprise.store.purge_proof             # the installed program's check
 HAS_PROVER=0
 if [ -x "$FK_VENV/bin/python" ] && "$FK_VENV/bin/python" -I -c "import $PROVER" >/dev/null 2>&1; then HAS_PROVER=1; fi
-[ "$PURGE" -eq 1 ] || [ "$HAS_PROVER" -eq 0 ] || rm -f "$PURGE_NOTE"    # in use again: an old purge says nothing now
 SETTINGS_DIR=${SPOOLWARDEN_ETC:-/etc/filament-kit}         # where Enterprise keeps its database settings
 # Every folder a purge removes, under any name; the test compares this with the rm lines below.
 PURGE_TREES=(/etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web
@@ -123,11 +123,21 @@ record_mode() {
     [ "${lines[12]}" = "  <checksum algorithm=\"sha256\">${rest%% *}</checksum>" ] || return 0
     echo "$mode"
 }
-# pg_ask MAJOR DATABASE SQL: the answer of that version's spoolwarden cluster, as its superuser.
+pg_show() { pg_conftool -s "$1" spoolwarden show "$2" 2>/dev/null </dev/null || true; }   # pg_show MAJOR SETTING
+# pg_psql SOCKET-FOLDER PORT DATABASE SQL: what the server there answers to its superuser.
+pg_psql() { runuser -u postgres -- psql -X -qtA -v ON_ERROR_STOP=1 -h "$1" -p "$2" -d "$3" -c "$4" </dev/null 2>/dev/null; }
+# pg_ask MAJOR DATABASE SQL: the answer of that version's spoolwarden cluster, asked by its socket folder. A port alone
+# may be another cluster's, so the server that answers has to name this cluster's data folder.
 pg_ask() {
-    local port
-    port=$(pg_conftool -s "$1" spoolwarden show port 2>/dev/null </dev/null) || port=""
-    runuser -u postgres -- psql -X -qtA -v ON_ERROR_STOP=1 -p "${port:-5432}" -d "$2" -c "$3" </dev/null 2>/dev/null
+    local port socket data
+    port=$(pg_show "$1" port)
+    socket=$(pg_show "$1" unix_socket_directories)
+    socket=${socket%%,*}
+    socket=${socket:-$RUN_DB_DIR}
+    data=$(pg_show "$1" data_directory)
+    [ "$(pg_psql "$socket" "${port:-5432}" postgres 'SHOW data_directory')" = "${data:-$PG_VAR/$1/spoolwarden}" ] \
+        || return 1
+    pg_psql "$socket" "${port:-5432}" "$2" "$3"
 }
 # pg_wake MAJOR: the cluster answers, started if it has to be: a proof is checked against it.
 pg_wake() {
@@ -135,11 +145,16 @@ pg_wake() {
     timeout 90 systemctl start "postgresql@$1-spoolwarden.service" >/dev/null 2>&1 || return 1
     pg_ask "$1" postgres 'SELECT 1' >/dev/null
 }
-# pg_activated MAJOR: a database there holds an activated conversion, or that cannot be seen.
+# pg_activated MAJOR: a database there holds an activated conversion, or that cannot be seen (also: one that takes no
+# connections).
 pg_activated() {
     local db names found
     pg_wake "$1" || return 0
-    names=$(pg_ask "$1" postgres 'SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate') || return 0
+    found=$(pg_ask "$1" postgres "SELECT count(*) FROM pg_database WHERE NOT datallowconn AND datname <> 'template0'") \
+        || return 0
+    [ "$found" = 0 ] || return 0
+    names=$(pg_ask "$1" postgres "SELECT datname FROM pg_database WHERE datallowconn AND datname <> 'template0'") \
+        || return 0
     while IFS= read -r db; do
         [ -n "$db" ] || continue
         found=$(pg_ask "$1" "$db" "SELECT to_regclass('sw_meta.datastore_singleton') IS NOT NULL") || return 0
@@ -149,27 +164,17 @@ pg_activated() {
     done <<< "$names"
     return 1
 }
-note_value() { sed -n "s/^$1=//p" "$PURGE_NOTE" | head -n 1; }
-control_sum() { sha256sum < "$1/global/pg_control" | cut -d' ' -f1; }  # changes whenever a cluster is started or stopped
-# The note of an earlier purge counts only when that purge stopped the database after its check: the proof it names is
-# unchanged, and no cluster has run since (or its data is gone).
-note_counts() {
-    local proof data
-    [ -f "$PURGE_NOTE" ] && [ ! -L "$PURGE_NOTE" ] && grep -qx 'cluster=stopped' "$PURGE_NOTE" || return 1
-    proof=$(note_value proof)
-    [ -n "$proof" ] || return 1
-    if [ "$proof" != discard ]; then
-        [ -f "$proof" ] && [ "$(sha256sum < "$proof" | cut -d' ' -f1)" = "$(note_value proof_sha256)" ] || return 1
-    fi
-    for data in "${PURGE_DATA[@]}"; do
-        [ ! -f "$data/global/pg_control" ] || grep -qxF "stopped=$(control_sum "$data") $data" "$PURGE_NOTE" || return 1
-    done
+# database_left: a data folder of a Spoolwarden cluster still holds a database, also one whose settings are gone.
+database_left() {
+    [ "${#DATA_MAJORS[@]}" -eq 0 ] || return 0
+    local f
+    for f in "$PG_VAR"/*/spoolwarden/PG_VERSION; do [ ! -f "$f" ] || return 0; done
+    return 1
 }
 # A Hub on files is purged as it always was, unless its cluster holds a conversion that was activated. Without a mode
 # record and without Enterprise there is nothing only this Hub holds.
 NEEDS_PROOF=0
 ACTIVATED=()                                            # tells the check that a file mode needs a proof too
-NOTED=0                                                 # an earlier purge's note stands for the check
 READ_MODE=$(record_mode)
 case "$READ_MODE" in
     HOME|LEGACY_SPLIT)
@@ -184,22 +189,30 @@ case "$READ_MODE" in
             NEEDS_PROOF=1
         fi ;;
 esac
+# A purge that was cut off is checked again as long as a database is here. Once it is gone, the mark the purge wrote
+# then lets the rest finish: there is nothing left to compare a proof with.
+if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ] && [ -f "$REMOVED_MARK" ] && [ ! -L "$REMOVED_MARK" ] \
+        && ! database_left; then
+    NEEDS_PROOF=0
+    echo "An earlier purge did not finish; going on with it:"
+    cat -- "$REMOVED_MARK"
+fi
 if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
-    if note_counts; then
-        NOTED=1
-        echo "An earlier purge stopped the database after its check and did not finish; going on with it."
-        [ "$(note_value proof)" = discard ] \
-            || echo "Its proof: $(note_value proof), up to event $(note_value last) of $(note_value at)."
-    elif [ "$HAS_PROVER" -eq 1 ]; then
-        FACTS=$(mktemp)                                 # what the check saw, for the second check and the note
-        trap 'rm -f "$FACTS"' EXIT
-        proof_args=(--record "$MODE_RECORD" --trust "$EXPORT_TRUST_DIR" --facts "$FACTS")
+    if [ "$HAS_PROVER" -eq 1 ]; then
+        proof_args=(--record "$MODE_RECORD" --trust "$EXPORT_TRUST_DIR" --read "$READ_MODE" "${ACTIVATED[@]}")
         for d in "${PURGE_TREES[@]}"; do proof_args+=(--tree "$d"); done
         for d in "${PURGE_DATA[@]}"; do proof_args+=(--data "$d"); done
-        for c in "${CLUSTERS[@]}"; do proof_args+=(--cluster "$c"); done
+        for c in "${CLUSTERS[@]}"; do                   # one whose database an earlier purge removed is not asked for
+            v=${c%/*}
+            if [ ! -f "$PG_VAR/$c/PG_VERSION" ] && grep -qsF "cluster $c was removed" "$REMOVED_MARK"; then
+                case " ${DATA_MAJORS[*]} " in *" $v "*) ;; *) continue ;; esac
+            fi
+            proof_args+=(--cluster "$c")
+        done
+        ! grep -qs 'mode="remote"' "$SETTINGS_DIR/enterprise/database.xml" || proof_args+=(--remote)
+        proof_args+=("${PROOF[@]}")
         for v in "${DATA_MAJORS[@]}"; do pg_wake "$v" || true; done
-        "$FK_VENV/bin/python" -I -m "$PROVER" "${proof_args[@]}" --read "$READ_MODE" "${ACTIVATED[@]}" "${PROOF[@]}" \
-            || exit 1
+        "$FK_VENV/bin/python" -I -m "$PROVER" --preview "${proof_args[@]}" || exit 1
     else
         {
             echo "Nothing was stopped or removed. This Hub's database record or PostgreSQL database is still here, and"
@@ -237,54 +250,30 @@ if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-station-ota.path filament-kit-station-ota.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
     UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service spoolwarden-archive-expire.timer spoolwarden-archive-expire.service"
 fi
-# BEGIN last check
-if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ] && [ "$NOTED" -eq 0 ]; then
-    STOPPED=()                                          # the units that ran, started again when the check says no
-    for u in $UNITS; do
-        if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
-        if systemctl is-active -q "$u" 2>/dev/null; then STOPPED+=("$u"); fi
-        systemctl stop "$u" 2>/dev/null || true
-    done
-    if ! "$FK_VENV/bin/python" -I -m "$PROVER" --recheck "${proof_args[@]}"; then
-        for u in "${STOPPED[@]}"; do systemctl start "$u" 2>/dev/null || echo "Start it by hand: sudo systemctl start $u"; done
-        echo "The Hub's services were started again." >&2
-        exit 1
-    fi
-    down=1                                              # every cluster is stopped
-    for c in "${CLUSTERS[@]}"; do
-        unit="postgresql@${c%/*}-spoolwarden.service"
-        systemctl stop "$unit" 2>/dev/null || down=0
-        ! systemctl is-active -q "$unit" 2>/dev/null || down=0
-    done
-    if [ "$down" -eq 1 ]; then
-        install -d -m 0755 "$EXPORT_TRUST_DIR"
-        {
-            cat "$FACTS"
-            echo "cluster=stopped"
-            for data in "${PURGE_DATA[@]}"; do
-                [ ! -f "$data/global/pg_control" ] || echo "stopped=$(control_sum "$data") $data"
-            done
-        } > "$PURGE_NOTE"
-    fi
-fi
-# END last check
-for u in $UNITS; do
-    if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
-        continue
-    fi
-    systemctl disable --now "$u" 2>/dev/null || true
-    rm -f "$SYSTEMD_DIR/$u"
+# BEGIN stop
+STOPPED=()                                              # the units that ran, started again when the purge stops short
+for u in $UNITS; do                                     # all are asked before any is stopped: one takes others with it
+    if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
+    ! systemctl is-active -q "$u" 2>/dev/null || STOPPED+=("$u")
 done
-rm -rf "$SYSTEMD_DIR/filament-kit-station.service.d" "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
-rm -f /etc/filament-kit-moonraker-inventory.json
-# BEGIN run-folder removal
-# systemd leaves the helper's socket file behind when its unit stops. Only the helper's own two files go, then the empty folder.
-if [ -d "$SETUP_RUN_DIR" ] && [ ! -L "$SETUP_RUN_DIR" ]; then
-    if [ -S "$SETUP_RUN_DIR/setup.sock" ] && [ ! -L "$SETUP_RUN_DIR/setup.sock" ]; then rm -f "$SETUP_RUN_DIR/setup.sock"; fi
-    if [ -f "$SETUP_RUN_DIR/job.log" ] && [ ! -L "$SETUP_RUN_DIR/job.log" ]; then rm -f "$SETUP_RUN_DIR/job.log"; fi
-    rmdir "$SETUP_RUN_DIR" 2>/dev/null || true
+for u in $UNITS; do
+    if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
+    systemctl stop "$u" 2>/dev/null || true
+done
+start_again() {
+    local u
+    for u in "${STOPPED[@]}"; do systemctl start "$u" 2>/dev/null || echo "Start it by hand: sudo systemctl start $u"; done
+    echo "The Hub's services were started again." >&2
+}
+# END stop
+# BEGIN decision
+# The one check that decides, with the Hub's services stopped. Nothing is removed unless it says yes.
+if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
+    trap start_again EXIT                               # also when it is cancelled or the line drops
+    "$FK_VENV/bin/python" -I -m "$PROVER" "${proof_args[@]}" || exit 1
+    trap - EXIT
 fi
-# END run-folder removal
+# END decision
 
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
@@ -350,120 +339,8 @@ for v in $PG_MAJORS; do
 done
 # END enterprise-db check
 
-systemctl daemon-reload
-# The station's udev rule. Its other system changes (brltty removed, ModemManager off, sleep masked,
-# audio levels) are left as they are.
-# (99-filament-kit-station.rules is its name before it was renamed to sort after the ops station's rule.)
-if [ -f "${UDEV_RULE_FILES[0]}" ] || [ -f "${UDEV_RULE_FILES[1]}" ]; then
-    rm -f "${UDEV_RULE_FILES[@]}"
-    udevadm control --reload 2>/dev/null || true
-fi
-# The station user owns no data; its unit is gone, so it goes on every uninstall.
-if id -u filament-kit-station >/dev/null 2>&1; then
-    userdel filament-kit-station || true
-fi
-
-rm -f "$AVAHI_SERVICE"
-systemctl reload avahi-daemon 2>/dev/null || true
-rm -f /usr/local/bin/spoolwarden /usr/local/bin/filament-kit
-# remote: the kit's own nginx and certbot files, as `modules disable remote` removes them: its routes (only files
-# mcp-route wrote), its router conf and its deploy hook. nginx, certbot, the certificate (/etc/mcp-router/tls),
-# mcp-route, its hook and other routes stay. While /etc/nginx/mcp.d holds routes the kit did not add (the owner's
-# amazon and h2d routes), the router conf stays too: once the ops router is gone it is what serves them.
-# BEGIN remote-files removal
-# Each file is moved aside, not deleted, until nginx accepts the configuration without it: when it does not (a conf of
-# someone else's still names a kit route), every file is put back and nginx keeps running as before.
-REMOTE_GONE=0
-REMOTE_KEPT=$(mktemp -d)        # the removed files, under their own paths, until nginx has checked what is left
-remote_aside() {
-    if mkdir -p "$REMOTE_KEPT$(dirname "$1")" && mv -f "$1" "$REMOTE_KEPT$1"; then REMOTE_GONE=1; fi
-}
-KIT_ROUTES=""
-if [ -f "$MCP_ROUTER_DIR/kit-routes" ]; then
-    KIT_ROUTES=$(tr -s '[:space:]' ' ' < "$MCP_ROUTER_DIR/kit-routes")
-    for n in $KIT_ROUTES; do
-        case "$n" in *[!a-z0-9-]*|"") continue ;; esac
-        # listed and carrying the kit's own marker. A listed name whose file has the old shared header ('written
-        # by mcp-route', the ops router's) stays: the listing may be stale and the file the ops route put back.
-        # Every apply of this kit rewrites its route with its marker, so the kit's own routes all carry it.
-        if [ -f "$NGINX_DIR/mcp.d/$n.conf" ] && head -n 1 "$NGINX_DIR/mcp.d/$n.conf" \
-                | grep -qF 'written by filament-kit mcp-route'; then
-            remote_aside "$NGINX_DIR/mcp.d/$n.conf"
-        fi
-    done
-    remote_aside "$MCP_ROUTER_DIR/kit-routes"
-fi
-# what is left in mcp.d is not the kit's (listed or not)
-OTHER_ROUTES=""
-for f in "$NGINX_DIR"/mcp.d/*.conf; do
-    [ -f "$f" ] || continue
-    OTHER_ROUTES="$OTHER_ROUTES $(basename "$f" .conf)"
-done
-REMOTE_FILES=(/etc/letsencrypt/renewal-hooks/deploy/filament-kit "$SYSTEMD_DIR/nginx.service.d/filament-kit-pair.conf")
-if [ -z "$OTHER_ROUTES" ]; then
-    REMOTE_FILES=("$NGINX_DIR/conf.d/filament-kit-router.conf" "${REMOTE_FILES[@]}")
-elif [ -f "$NGINX_DIR/conf.d/filament-kit-router.conf" ]; then
-    echo "Remote: kept the kit's router conf $NGINX_DIR/conf.d/filament-kit-router.conf: it serves the other"
-    echo "routes in $NGINX_DIR/mcp.d (${OTHER_ROUTES# }). Remove it by hand once nothing needs them."
-fi
-for f in "${REMOTE_FILES[@]}"; do
-    if [ -e "$f" ]; then remote_aside "$f"; fi
-done
-if [ "$REMOTE_GONE" -eq 1 ]; then
-    systemctl daemon-reload 2>/dev/null || true    # the nginx start-check drop-in may be gone
-    if command -v nginx >/dev/null 2>&1 && ! nginx -t -q 2>/dev/null; then
-        (cd "$REMOTE_KEPT" && find . -type f) | while IFS= read -r kept; do
-            mkdir -p "$(dirname "${kept#.}")" && mv -f "$REMOTE_KEPT${kept#.}" "${kept#.}"
-        done
-        systemctl daemon-reload 2>/dev/null || true
-        echo "Remote: nginx did not accept its configuration without Spoolwarden's files, so they were put back"
-        echo "and nginx runs as before. Check it with: sudo nginx -t; then remove those files by hand."
-    else
-        if command -v nginx >/dev/null 2>&1 && systemctl is-active -q nginx; then
-            systemctl reload nginx || true
-        fi
-        echo "Removed the kit's own remote files. nginx, certbot, the certificate in $MCP_ROUTER_DIR and"
-        echo "mcp-route were left; remove them with apt and rm if nothing else uses them."
-    fi
-fi
-rm -rf "$REMOTE_KEPT"
-# END remote-files removal
-# The local label reader (local_intake) has its own unit and prefix: its own uninstaller removes them, from the release
-# folder the kit kept, before /opt/filament-kit (which holds that folder and its record) goes. The version is read as
-# digits and dots only, so the path stays inside the root-owned store.
-LI_STORE=/opt/filament-kit/local-intake
-if [ -f "$LI_STORE/installed.json" ]; then
-    LI_VER=$(sed -n 's/.*"version": *"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$LI_STORE/installed.json" | head -n 1)
-    # the reader under its current name, or under the old one (the kit that installed it may be older)
-    LI_FOUND=0
-    for LI_NAME in spoolwarden-vision filament-kit-vision; do
-        LI_SH="$LI_STORE/$LI_VER/$LI_NAME-$LI_VER/install/$LI_NAME.sh"
-        if [ -n "$LI_VER" ] && [ -f "$LI_SH" ]; then
-            LI_FOUND=1
-            bash "$LI_SH" --uninstall --prefix "/opt/$LI_NAME" \
-                || echo "The local label reader's uninstaller failed: its unit and /opt/$LI_NAME may be left."
-            break
-        fi
-    done
-    if [ "$LI_FOUND" -eq 0 ]; then
-        echo "The local label reader's uninstaller was not found: its unit and /opt/spoolwarden-vision (or"
-        echo "/opt/filament-kit-vision) may be left."
-    fi
-fi
-rm -rf /opt/filament-kit
-if [ "$KIT_SPOOLMAN" -eq 1 ]; then
-    rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d"
-    REMOVED="Spoolwarden and Spoolman"
-    KEPT_SPOOLMAN=" /var/lib/spoolman"
-else
-    echo "Left the Spoolman the kit did not install: its program, unit, settings, data and user."
-    REMOVED="Spoolwarden"
-    KEPT_SPOOLMAN=""
-fi
-
+# The database goes first: the program that can check it and the record stay until it is gone.
 if [ "$PURGE" -eq 1 ]; then
-    rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
-    rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"   # the database mode record and its locks
     # BEGIN enterprise-db purge
     # Local Enterprise PostgreSQL cluster: drop ONLY clusters with the .fk-installed marker and remove ONLY the
     # packages recorded in that marker as installed by Spoolwarden (design §15.3).
@@ -872,6 +749,12 @@ if [ "$PURGE" -eq 1 ]; then
             case "$state" in "" | not-installed | config-files) ;; *) printf ' %s' "$p" ;; esac
         done
     }
+    # pg_mark_removed MAJOR: that database is gone, so a purge cut off from here on finishes without checking it.
+    pg_mark_removed() {
+        install -d -m 0755 "${EXPORT_TRUST_DIR:?}"
+        echo "the database of cluster $1/spoolwarden was removed by this purge at $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            >> "$REMOVED_MARK"
+    }
     PG_MARKER=.fk-installed                             # the record of our cluster, its packages and its data folder
     KIT_PG_PKGS=""
     GONE_PG=""                                          # the versions whose spoolwarden cluster is gone
@@ -887,12 +770,21 @@ if [ "$PURGE" -eq 1 ]; then
                 case "$KIT_PG_PKGS " in *" $p "*) continue ;; esac
                 KIT_PG_PKGS="$KIT_PG_PKGS $p"
             done
-            if pg_drop "$v"; then GONE_PG="$GONE_PG $v"; fi
+            if pg_drop "$v"; then
+                GONE_PG="$GONE_PG $v"
+                [ "${NEEDS_PROOF:-0}" -eq 0 ] || pg_mark_removed "$v"
+            fi
             rm -f "${PG_COMMON_DIR:-/etc/postgresql-common}/createcluster.d/50-spoolwarden.conf"
         else
             echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no $PG_MARKER marker)."
         fi
     done
+    if [ "${NEEDS_PROOF:-0}" -eq 1 ] && [ -n "$LEFT_PG" ]; then     # it has to be checkable by the next purge
+        for c in $LEFT_PG; do systemctl enable --now "postgresql@${c%/*}-spoolwarden.service" >/dev/null 2>&1 || true; done
+        start_again
+        echo "Nothing else was removed: PostgreSQL cluster$LEFT_PG is left, and with it the Hub's program, settings and record, so that it can be checked again. When it can be removed, run ./uninstall.sh --purge from the release file again, with the same proof."
+        exit 1
+    fi
     if [ -n "$LEFT_PG" ]; then                          # the cluster that is left needs them, the shared ones too
         [ -z "$KIT_PG_PKGS" ] || echo "Left the PostgreSQL packages:$KIT_PG_PKGS"
     elif [ -n "$KIT_PG_PKGS" ]; then
@@ -925,6 +817,141 @@ if [ "$PURGE" -eq 1 ]; then
     rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-web-key"
     systemctl daemon-reload 2>/dev/null || true
     # END enterprise-db purge
+fi
+
+for u in $UNITS; do
+    if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
+        continue
+    fi
+    systemctl disable --now "$u" 2>/dev/null || true
+    rm -f "$SYSTEMD_DIR/$u"
+done
+systemctl daemon-reload 2>/dev/null || true
+rm -rf "$SYSTEMD_DIR/filament-kit-station.service.d" "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
+rm -f /etc/filament-kit-moonraker-inventory.json
+# BEGIN run-folder removal
+# systemd leaves the helper's socket file behind when its unit stops. Only the helper's own two files go, then the empty folder.
+if [ -d "$SETUP_RUN_DIR" ] && [ ! -L "$SETUP_RUN_DIR" ]; then
+    if [ -S "$SETUP_RUN_DIR/setup.sock" ] && [ ! -L "$SETUP_RUN_DIR/setup.sock" ]; then rm -f "$SETUP_RUN_DIR/setup.sock"; fi
+    if [ -f "$SETUP_RUN_DIR/job.log" ] && [ ! -L "$SETUP_RUN_DIR/job.log" ]; then rm -f "$SETUP_RUN_DIR/job.log"; fi
+    rmdir "$SETUP_RUN_DIR" 2>/dev/null || true
+fi
+# END run-folder removal
+
+systemctl daemon-reload
+# The station's udev rule. Its other system changes (brltty removed, ModemManager off, sleep masked,
+# audio levels) are left as they are.
+# (99-filament-kit-station.rules is its name before it was renamed to sort after the ops station's rule.)
+if [ -f "${UDEV_RULE_FILES[0]}" ] || [ -f "${UDEV_RULE_FILES[1]}" ]; then
+    rm -f "${UDEV_RULE_FILES[@]}"
+    udevadm control --reload 2>/dev/null || true
+fi
+# The station user owns no data; its unit is gone, so it goes on every uninstall.
+if id -u filament-kit-station >/dev/null 2>&1; then
+    userdel filament-kit-station || true
+fi
+
+rm -f "$AVAHI_SERVICE"
+systemctl reload avahi-daemon 2>/dev/null || true
+rm -f /usr/local/bin/spoolwarden /usr/local/bin/filament-kit
+# remote: the kit's own nginx and certbot files, as `modules disable remote` removes them: its routes (only files
+# mcp-route wrote), its router conf and its deploy hook. nginx, certbot, the certificate (/etc/mcp-router/tls),
+# mcp-route, its hook and other routes stay. While /etc/nginx/mcp.d holds routes the kit did not add (the owner's
+# amazon and h2d routes), the router conf stays too: once the ops router is gone it is what serves them.
+# BEGIN remote-files removal
+# Each file is moved aside, not deleted, until nginx accepts the configuration without it: when it does not (a conf of
+# someone else's still names a kit route), every file is put back and nginx keeps running as before.
+REMOTE_GONE=0
+REMOTE_KEPT=$(mktemp -d)        # the removed files, under their own paths, until nginx has checked what is left
+remote_aside() {
+    if mkdir -p "$REMOTE_KEPT$(dirname "$1")" && mv -f "$1" "$REMOTE_KEPT$1"; then REMOTE_GONE=1; fi
+}
+KIT_ROUTES=""
+if [ -f "$MCP_ROUTER_DIR/kit-routes" ]; then
+    KIT_ROUTES=$(tr -s '[:space:]' ' ' < "$MCP_ROUTER_DIR/kit-routes")
+    for n in $KIT_ROUTES; do
+        case "$n" in *[!a-z0-9-]*|"") continue ;; esac
+        # listed and carrying the kit's own marker. A listed name whose file has the old shared header ('written
+        # by mcp-route', the ops router's) stays: the listing may be stale and the file the ops route put back.
+        # Every apply of this kit rewrites its route with its marker, so the kit's own routes all carry it.
+        if [ -f "$NGINX_DIR/mcp.d/$n.conf" ] && head -n 1 "$NGINX_DIR/mcp.d/$n.conf" \
+                | grep -qF 'written by filament-kit mcp-route'; then
+            remote_aside "$NGINX_DIR/mcp.d/$n.conf"
+        fi
+    done
+    remote_aside "$MCP_ROUTER_DIR/kit-routes"
+fi
+# what is left in mcp.d is not the kit's (listed or not)
+OTHER_ROUTES=""
+for f in "$NGINX_DIR"/mcp.d/*.conf; do
+    [ -f "$f" ] || continue
+    OTHER_ROUTES="$OTHER_ROUTES $(basename "$f" .conf)"
+done
+REMOTE_FILES=(/etc/letsencrypt/renewal-hooks/deploy/filament-kit "$SYSTEMD_DIR/nginx.service.d/filament-kit-pair.conf")
+if [ -z "$OTHER_ROUTES" ]; then
+    REMOTE_FILES=("$NGINX_DIR/conf.d/filament-kit-router.conf" "${REMOTE_FILES[@]}")
+elif [ -f "$NGINX_DIR/conf.d/filament-kit-router.conf" ]; then
+    echo "Remote: kept the kit's router conf $NGINX_DIR/conf.d/filament-kit-router.conf: it serves the other"
+    echo "routes in $NGINX_DIR/mcp.d (${OTHER_ROUTES# }). Remove it by hand once nothing needs them."
+fi
+for f in "${REMOTE_FILES[@]}"; do
+    if [ -e "$f" ]; then remote_aside "$f"; fi
+done
+if [ "$REMOTE_GONE" -eq 1 ]; then
+    systemctl daemon-reload 2>/dev/null || true    # the nginx start-check drop-in may be gone
+    if command -v nginx >/dev/null 2>&1 && ! nginx -t -q 2>/dev/null; then
+        (cd "$REMOTE_KEPT" && find . -type f) | while IFS= read -r kept; do
+            mkdir -p "$(dirname "${kept#.}")" && mv -f "$REMOTE_KEPT${kept#.}" "${kept#.}"
+        done
+        systemctl daemon-reload 2>/dev/null || true
+        echo "Remote: nginx did not accept its configuration without Spoolwarden's files, so they were put back"
+        echo "and nginx runs as before. Check it with: sudo nginx -t; then remove those files by hand."
+    else
+        if command -v nginx >/dev/null 2>&1 && systemctl is-active -q nginx; then
+            systemctl reload nginx || true
+        fi
+        echo "Removed the kit's own remote files. nginx, certbot, the certificate in $MCP_ROUTER_DIR and"
+        echo "mcp-route were left; remove them with apt and rm if nothing else uses them."
+    fi
+fi
+rm -rf "$REMOTE_KEPT"
+# END remote-files removal
+# The local label reader (local_intake) has its own unit and prefix: its own uninstaller removes them, from the release
+# folder the kit kept, before /opt/filament-kit (which holds that folder and its record) goes. The version is read as
+# digits and dots only, so the path stays inside the root-owned store.
+LI_STORE=/opt/filament-kit/local-intake
+if [ -f "$LI_STORE/installed.json" ]; then
+    LI_VER=$(sed -n 's/.*"version": *"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$LI_STORE/installed.json" | head -n 1)
+    # the reader under its current name, or under the old one (the kit that installed it may be older)
+    LI_FOUND=0
+    for LI_NAME in spoolwarden-vision filament-kit-vision; do
+        LI_SH="$LI_STORE/$LI_VER/$LI_NAME-$LI_VER/install/$LI_NAME.sh"
+        if [ -n "$LI_VER" ] && [ -f "$LI_SH" ]; then
+            LI_FOUND=1
+            bash "$LI_SH" --uninstall --prefix "/opt/$LI_NAME" \
+                || echo "The local label reader's uninstaller failed: its unit and /opt/$LI_NAME may be left."
+            break
+        fi
+    done
+    if [ "$LI_FOUND" -eq 0 ]; then
+        echo "The local label reader's uninstaller was not found: its unit and /opt/spoolwarden-vision (or"
+        echo "/opt/filament-kit-vision) may be left."
+    fi
+fi
+rm -rf /opt/filament-kit
+if [ "$KIT_SPOOLMAN" -eq 1 ]; then
+    rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d"
+    REMOVED="Spoolwarden and Spoolman"
+    KEPT_SPOOLMAN=" /var/lib/spoolman"
+else
+    echo "Left the Spoolman the kit did not install: its program, unit, settings, data and user."
+    REMOVED="Spoolwarden"
+    KEPT_SPOOLMAN=""
+fi
+
+if [ "$PURGE" -eq 1 ]; then
+    rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
+    rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"   # the database mode record and its locks
 
     # the local label reader's data, under its current and its old name
     rm -rf /var/lib/spoolwarden-vision /var/lib/filament-kit-vision
@@ -956,7 +983,7 @@ if [ "$PURGE" -eq 1 ]; then
         UNSEEN="$UNSEEN No settings or database of it were found here: data that an earlier purge did not find may still be there."
     fi
     if [ -z "$LEFT_PG" ]; then                          # nothing is left that a later purge would have to check
-        rm -f "${PURGE_NOTE:-}"
+        rm -f "${REMOVED_MARK:-}"
         rmdir "${EXPORT_TRUST_DIR:-/nonexistent}" 2>/dev/null || true
     fi
     ALL_DATA=", including all data"                     # only where this purge or an earlier one saw the data go

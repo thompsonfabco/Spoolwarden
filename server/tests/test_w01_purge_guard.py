@@ -3,7 +3,6 @@ for a proven backup or export report outside everything it removes (`enterprise.
 removes anything. The script's part is run up to its question, on stand-in folders: no removal line is in that part."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -30,14 +29,18 @@ posix = pytest.mark.skipif(os.name != "posix", reason="a shell script and Linux 
 
 _STUBS = {      # stand-ins on PATH: systemd and the cluster's own psql (through runuser)
     "systemctl": '#!/bin/sh\necho "$*" >> "$STUBS/systemctl"\n'
+                 '[ "$1 $2" != "stop a.service" ] || { grep -vxF b.service "$STUBS/active" > "$STUBS/left" 2>/dev/null;\n'
+                 '        mv -f "$STUBS/left" "$STUBS/active" 2>/dev/null; }\n'      # one takes another with it
                  'case "$1" in\n'
                  '  start) case "$2" in postgresql@*) [ -e "$STUBS/dead" ] && exit 1; rm -f "$STUBS/down" ;; esac ;;\n'
                  '  is-active) for u; do :; done; grep -qxF "$u" "$STUBS/active" 2>/dev/null; exit $? ;;\n'
                  '  stop) [ -e "$STUBS/stuck" ] || { grep -vxF "$2" "$STUBS/active" > "$STUBS/left" 2>/dev/null;\n'
                  '        mv -f "$STUBS/left" "$STUBS/active" 2>/dev/null; } ;;\n'
                  'esac\nexit 0\n',
-    "runuser": '#!/bin/sh\n[ ! -e "$STUBS/down" ] || exit 2\n'
+    "runuser": '#!/bin/sh\necho "$*" >> "$STUBS/asked_db"\n[ ! -e "$STUBS/down" ] || exit 2\n'
                'case "$*" in\n'
+               '  *data_directory*) [ -e "$STUBS/other" ] && echo /another/cluster || echo "${STUBS%/stubs}/pgdata" ;;\n'
+               '  *"count(*) FROM pg_database"*) [ -e "$STUBS/closed" ] && echo 1 || echo 0 ;;\n'
                '  *pg_database*) echo spoolwarden ;;\n'
                '  *to_regclass*) [ -e "$STUBS/activated" ] && echo t || echo f ;;\n'
                '  *) echo 1 ;;\n'
@@ -71,12 +74,14 @@ def hub(tmp_path):
            "PG_VAR": str(tmp_path / "pgvar"), "SYSTEMD_DIR": str(tmp_path / "systemd"),
            "SPOOLMAN_OPT": str(tmp_path / "spoolman"), "STUB_LOG": str(tmp_path / "asked"), "STUBS": str(stubs)}
 
-    def program(answer: int = 0, again: int = 0) -> None:
-        """The installed program, whose check answers `answer` and records what it is given."""
+    def program(answer: int = 0, decide: int = 0) -> None:
+        """The installed program, whose check answers `answer` before the question and `decide` after it, and records
+        what it is given."""
         python = tmp_path / "opt" / "venv" / "bin" / "python"
         python.parent.mkdir(parents=True, exist_ok=True)
         python.write_text(f'#!/bin/sh\n[ "$2" != -c ] || exit 0\nprintf "%s\\n" "$@" > "$STUB_LOG"\n'
-                          f'case "$*" in *--recheck*) exit {again} ;; esac\nexit {answer}\n',
+                          f'case "$*" in *--preview*) echo preview >> "$STUBS/systemctl"; exit {answer} ;; esac\n'
+                          f'echo decide >> "$STUBS/systemctl"\nexit {decide}\n',
                           encoding="utf-8")
         python.chmod(0o755)
 
@@ -110,7 +115,7 @@ def hub(tmp_path):
 
     return SimpleNamespace(path=tmp_path, env=env, run=run, program=program, cluster=cluster, record=record, owner=owner, data=data,
                            stubs=stubs, program_file=tmp_path / "opt" / "venv" / "bin" / "python",
-                           asked=tmp_path / "asked", note=tmp_path / "trust" / "purge-started")
+                           asked=tmp_path / "asked", mark=tmp_path / "trust" / "database-removed")
 
 
 @posix
@@ -120,7 +125,7 @@ def test_without_a_record_and_without_enterprise_a_purge_goes_on_as_before(hub, 
         hub.program(answer=1)
     done = hub.run("--purge")
     assert done.returncode == 0 and "REACHED" in done.stdout, done.stderr
-    assert not hub.asked.exists() and not hub.note.exists()
+    assert not hub.asked.exists() and not hub.mark.exists()
 
 
 @posix
@@ -145,13 +150,14 @@ def test_the_installed_check_is_given_every_path_and_its_refusal_ends_the_script
     hub.cluster()
     (hub.path / "pgetc" / "16" / "spoolwarden" / ".fk-installed").write_text("data_folder=/seen/before\n",
                                                                              encoding="utf-8")
+    (hub.path / "pgetc" / "17" / "spoolwarden").mkdir(parents=True)     # a second cluster, named like the first
     hub.program(answer=1)
     done = hub.run("--purge", "--backup", "/a b/export-report.json", "--accept-older", "2026-01-02T03:04:05Z")
     assert done.returncode == 1 and "REACHED" not in done.stdout and "Type 'purge'" not in done.stderr
-    assert not hub.note.exists()
     asked = hub.asked.read_text(encoding="utf-8").splitlines()
-    assert asked[:3] == ["-I", "-m", "spoolwarden.enterprise.store.purge_proof"]
+    assert asked[:4] == ["-I", "-m", "spoolwarden.enterprise.store.purge_proof", "--preview"]
     pairs = list(zip(asked, asked[1:]))
+    assert ("--cluster", "16/spoolwarden") in pairs and ("--cluster", "17/spoolwarden") in pairs
     assert ("--record", f"{hub.path}/authority/{dm.RECORD_NAME}") in pairs
     assert ("--trust", f"{hub.path}/trust") in pairs
     for tree in (f"{hub.path}/authority", hostlayout.ETC_DIR, hostlayout.OPT_DIR, hostlayout.BACKUPS_DIR,
@@ -163,177 +169,152 @@ def test_the_installed_check_is_given_every_path_and_its_refusal_ends_the_script
 
 
 @posix
-def test_the_question_comes_after_the_check_and_the_yes_alone_notes_nothing(hub):
+def test_the_question_comes_after_the_preview_and_nothing_decides_before_the_word(hub):
     hub.record()
     hub.program()
     done = hub.run("--purge", typed="no\n")
-    assert hub.asked.exists() and done.returncode == 1 and "Cancelled" in done.stdout and not hub.note.exists()
+    assert hub.asked.exists() and done.returncode == 1 and "Cancelled" in done.stdout
+    assert (hub.stubs / "systemctl").read_text(encoding="utf-8").splitlines()[-1] == "preview"
     done = hub.run("--purge")
-    assert done.returncode == 0 and "REACHED" in done.stdout and not hub.note.exists()
+    assert done.returncode == 0 and "REACHED" in done.stdout and not hub.mark.exists()
 
 
-def _sum(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+# ---------------------------------------------------------------- the script: stop, decide, remove
+
+def _part(start: str, end: str) -> str:
+    """The lines of uninstall.sh from `start` up to `end`."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    at = text.index(start)
+    return text[at:text.index(end, at)]
 
 
-def _note(hub, *, stopped: bool = True, proof: str | None = None) -> Path:
-    """The note of an earlier purge, as the script writes it; the proof's path."""
-    folder = hub.data()
-    kept = hub.path / "proof.enc"
-    kept.write_bytes(b"the proof")
-    named = proof or str(kept)
-    sums = f"stopped={_sum((folder / 'global' / 'pg_control').read_bytes())} {folder}\n"
-    hub.note.write_text(f"cutover=c1\nproof={named}\nproof_sha256={_sum(b'the proof')}\nlast=7\n"
-                        f"at=2026-01-02T03:04:05Z\n" + ("cluster=stopped\n" if stopped else "") + sums,
-                        encoding="utf-8")
-    return kept
+@posix
+@pytest.mark.parametrize("says", [0, 1])
+def test_the_one_check_runs_with_the_services_stopped_and_a_no_starts_every_one_that_ran(hub, says):
+    hub.program(decide=says)
+    (hub.stubs / "active").write_text("a.service\nb.service\n", encoding="utf-8")    # c.service did not run
+    script = ('UNITS="a.service b.service c.service"; KIT_SPOOLMAN=0; PURGE=1; NEEDS_PROOF=1; PROVER=x\n'
+              f'FK_VENV={hub.path}/opt/venv; proof_args=()\n'
+              + _part("# BEGIN stop", "# END decision") + "echo REMOVING\n")
+    done = subprocess.run(["bash", "-euc", script], env=hub.env, capture_output=True, text=True, timeout=30)
+    log = (hub.stubs / "systemctl").read_text(encoding="utf-8").splitlines()
+    asked = log.index("decide")
+    for unit in ("a", "b", "c"):
+        assert log.index(f"stop {unit}.service") < asked, log
+    started = [x for x in log if x.startswith("start ")]
+    assert (done.returncode, "REMOVING" in done.stdout) == (says, not says), done.stderr
+    assert started == (["start a.service", "start b.service"] if says else []), log
+    assert ("services were started again" in done.stderr) == bool(says)
+
+
+def test_the_database_is_removed_next_after_the_check_and_before_anything_of_the_hub():
+    decided = _part("# END decision", "# BEGIN enterprise-db purge")
+    assert "rm -rf" not in decided and "userdel" not in decided and "systemctl daemon-reload" not in decided
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert text.index("# BEGIN decision") < text.index("# END decision") < text.index("# BEGIN enterprise-db purge")
+    assert text.index("# END enterprise-db purge") < text.index("# BEGIN run-folder removal")
+
+
+@posix
+def test_a_cluster_that_cannot_be_removed_keeps_the_program_and_the_record(hub):
+    block = _part('    if [ "${NEEDS_PROOF:-0}" -eq 1 ] && [ -n "$LEFT_PG" ]; then', '    if [ -n "$LEFT_PG" ]; then')
+    script = 'start_again() { echo AGAIN; }; NEEDS_PROOF=1; LEFT_PG=" 16/spoolwarden"\n' + block + "echo REMOVING\n"
+    done = subprocess.run(["bash", "-euc", script], env=hub.env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "REMOVING" not in done.stdout and "AGAIN" in done.stdout, done.stderr
+    assert "Nothing else was removed" in done.stdout
+    assert "enable --now postgresql@16-spoolwarden.service" in (hub.stubs / "systemctl").read_text(encoding="utf-8")
+
+
+@posix
+def test_the_cluster_is_asked_by_its_socket_folder_and_another_one_on_its_port_does_not_count(hub):
+    ask = 'pg_ask 16 postgres "SELECT 1" && echo YES || echo NO\n'
+    done = hub.run(tail=ask)
+    assert done.stdout.split()[-1] == "YES", done.stderr
+    assert f"-h {hub.path}/pgdata " in (hub.stubs / "asked_db").read_text(encoding="utf-8")
+    (hub.stubs / "other").touch()           # the server that answers names another data folder
+    assert hub.run(tail=ask).stdout.split()[-1] == "NO"
+
+
+@posix
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_database_that_takes_no_connections_cannot_be_asked(hub, closed):
+    if closed:
+        (hub.stubs / "closed").touch()
+    done = hub.run(tail="pg_activated 16 && echo ACTIVATED || echo PLAIN\n")
+    assert done.stdout.split()[-1] == ("ACTIVATED" if closed else "PLAIN"), done.stderr
+
+
+# ---------------------------------------------------------------- the script: a purge that was cut off
+
+_MARK = "the database of cluster 16/spoolwarden was removed by this purge at 2026-01-02T03:04:05Z\n"     # as the script writes it
 
 
 @posix
 @pytest.mark.parametrize("program", [False, True])
-@pytest.mark.parametrize("case", ["as left", "data gone", "discard"])
-def test_the_note_of_a_purge_that_stopped_the_database_goes_on_with_its_proof(hub, case, program):
+def test_once_the_database_is_gone_the_mark_lets_the_rest_finish(hub, program):
     hub.record()
-    _note(hub, proof="discard" if case == "discard" else None)
-    if case == "data gone":
-        shutil.rmtree(hub.path / "pgdata")
+    hub.cluster()                           # its settings are still there, its data is not
+    hub.mark.write_text(_MARK, encoding="utf-8")
     if program:
-        hub.program(answer=1)           # as with a half removed program: its check cannot say yes any more
+        hub.program(answer=1)               # as with a half removed program: its check cannot say yes any more
     done = hub.run("--purge")
     assert done.returncode == 0 and "did not finish" in done.stdout and "REACHED" in done.stdout, done.stderr
-    assert ("up to event 7 of 2026-01-02T03:04:05Z" in done.stdout) is (case != "discard")
-    assert not hub.asked.exists()
+    assert _MARK.strip() in done.stdout and not hub.asked.exists()
 
 
 @posix
-@pytest.mark.parametrize("case", ["never stopped", "proof changed", "proof gone", "cluster ran since", "empty", "a link"])
-def test_a_note_that_does_not_show_a_stopped_database_and_the_same_proof_counts_for_nothing(hub, case):
+@pytest.mark.parametrize("case", ["data here", "data of a cluster without settings", "a link"])
+def test_the_mark_stands_in_for_no_check_while_a_database_is_here(hub, case):
     hub.record()
-    kept = _note(hub, stopped=case != "never stopped")
-    if case == "proof changed":
-        kept.write_bytes(b"another")
-    elif case == "proof gone":
-        kept.unlink()
-    elif case == "cluster ran since":
-        (hub.path / "pgdata" / "global" / "pg_control").write_bytes(b"started again")
-    elif case == "empty":
-        hub.note.write_text("", encoding="utf-8")
+    hub.mark.write_text(_MARK, encoding="utf-8")
+    if case == "data here":
+        hub.data()
     elif case == "a link":
-        hub.note.rename(hub.path / "trust" / "other")
-        hub.note.symlink_to(hub.path / "trust" / "other")
+        hub.mark.rename(hub.path / "trust" / "other")
+        hub.mark.symlink_to(hub.path / "trust" / "other")
+    else:
+        (hub.path / "pgvar" / "17" / "spoolwarden").mkdir(parents=True)
+        (hub.path / "pgvar" / "17" / "spoolwarden" / "PG_VERSION").write_text("17\n", encoding="utf-8")
     done = hub.run("--purge")
     assert done.returncode == 1 and "REACHED" not in done.stdout and "did not finish" not in done.stdout
     hub.program(answer=1)
     assert hub.run("--purge").returncode == 1 and hub.asked.exists()
 
 
-def test_the_installer_removes_the_note():
-    text = SCRIPT.with_name("install.sh").read_text(encoding="utf-8")
-    assert "\nrm -f /etc/spoolwarden-export-trust/purge-started " in text
-
-
-# ---------------------------------------------------------------- a Hub on files beside a cluster that holds a database
-
 @posix
-@pytest.mark.parametrize("mode", dm.FILE_MODES)
-@pytest.mark.parametrize("state", ["not activated", "activated", "stopped, starts", "stopped for good"])
-def test_a_file_mode_beside_an_activated_conversion_asks_for_a_proof(hub, mode, state):
-    _write_record(hub, _rendered(mode))
-    hub.data()
-    hub.program(answer=1)
-    if state != "not activated":
-        (hub.stubs / "activated").touch()
-    if state.startswith("stopped"):
-        (hub.stubs / "down").touch()
-    if state == "stopped for good":
-        (hub.stubs / "dead").touch()
-    done = hub.run("--purge")
-    if state == "not activated":
-        assert done.returncode == 0 and "REACHED" in done.stdout and not hub.asked.exists(), done.stderr
-        return
-    assert done.returncode == 1 and "REACHED" not in done.stdout
-    asked = hub.asked.read_text(encoding="utf-8").splitlines()
-    assert "--activated" in asked and asked[asked.index("--read") + 1] == mode
-    assert asked[asked.index("--cluster") + 1] == "16/spoolwarden"
-    if state == "stopped, starts":
-        assert "start postgresql@16-spoolwarden.service" in (hub.stubs / "systemctl").read_text(encoding="utf-8")
-    hub.program_file.unlink()                               # without the program there is nothing to check with
-    done = hub.run("--purge")
-    assert done.returncode == 1 and "Install Spoolwarden again" in done.stderr and "REACHED" not in done.stdout
-
-
-@posix
-def test_the_check_is_told_what_the_script_could_read(hub):
-    path = _write_record(hub, _rendered(dm.HOME))
-    path.chmod(0o666)
+def test_a_cluster_an_earlier_purge_removed_is_not_asked_for_again(hub):
+    hub.record()
+    hub.cluster()
+    other = hub.path / "pgetc" / "17" / "spoolwarden"
+    other.mkdir(parents=True)
+    (hub.path / "pgetc" / "15" / "spoolwarden").mkdir(parents=True)
+    for version in ("16", "17"):
+        (hub.path / "pgvar" / version / "spoolwarden").mkdir(parents=True)
+    (hub.path / "pgvar" / "17" / "spoolwarden" / "PG_VERSION").write_text("17\n", encoding="utf-8")
+    (hub.path / "bin" / "pg_conftool").write_text("#!/bin/sh\n", encoding="utf-8")
+    hub.mark.write_text(_MARK, encoding="utf-8")
     hub.program(answer=1)
     assert hub.run("--purge").returncode == 1
     asked = hub.asked.read_text(encoding="utf-8").splitlines()
-    assert asked[asked.index("--read") + 1] == "" and "--activated" not in asked
+    named = [b for a, b in zip(asked, asked[1:]) if a == "--cluster"]
+    assert sorted(named) == ["15/spoolwarden", "17/spoolwarden"]
 
 
-# ---------------------------------------------------------------- after the word
-
-def _last_check(hub, **env) -> subprocess.CompletedProcess:
-    """The script's part between the word and the first removal."""
-    text = SCRIPT.read_text(encoding="utf-8")
-    block = text[text.index("# BEGIN last check"):text.index("# END last check")]
-    control = text[text.index("control_sum() {"):].split("\n", 1)[0]
-    facts = hub.path / "facts"
-    facts.write_text("proof=/x\nlast=3\n", encoding="utf-8")
-    values = (f'PURGE=1 NEEDS_PROOF=1 NOTED=0 KIT_SPOOLMAN=1 UNITS="a.service b.timer" CLUSTERS=(16/spoolwarden) '
-              f'PURGE_DATA=("{hub.path}/pgdata") proof_args=(--record r) FK_VENV="{hub.path}/opt/venv" PROVER=p '
-              f'EXPORT_TRUST_DIR="{hub.path}/trust" PURGE_NOTE="{hub.note}" FACTS="{facts}"')
-    return subprocess.run(["bash", "-euc", f"{control}\n{values}\n{block}\necho REMOVING"], env={**hub.env, **env},
-                          capture_output=True, text=True, timeout=30)
+def test_the_installer_removes_the_mark():
+    text = SCRIPT.with_name("install.sh").read_text(encoding="utf-8")
+    assert "\nrm -f /etc/spoolwarden-export-trust/database-removed " in text
 
 
 @posix
-@pytest.mark.parametrize("case", ["yes", "no", "cluster stays"])
-def test_after_the_word_the_services_stop_and_the_check_looks_again(hub, case):
-    hub.data()
-    hub.program(again=1 if case == "no" else 0)
-    (hub.stubs / "active").write_text("a.service\n" + ("postgresql@16-spoolwarden.service\n"), encoding="utf-8")
-    if case == "cluster stays":
-        (hub.stubs / "stuck").touch()
-    done = _last_check(hub)
-    log = (hub.stubs / "systemctl").read_text(encoding="utf-8").splitlines()
-    assert "--recheck" in hub.asked.read_text(encoding="utf-8").splitlines()
-    assert log.index("stop a.service") < log.index("stop b.timer")
-    if case == "no":
-        assert done.returncode == 1 and "REMOVING" not in done.stdout and not hub.note.exists()
-        assert "start a.service" in log and "start b.timer" not in log     # only what ran before
-        assert "stop postgresql@16-spoolwarden.service" not in log
-        return
-    assert done.returncode == 0 and "REMOVING" in done.stdout, done.stderr
-    if case == "cluster stays":
-        assert not hub.note.exists()
-        return
-    said = hub.note.read_text(encoding="utf-8").splitlines()
-    assert said == ["proof=/x", "last=3", "cluster=stopped", f"stopped={_sum(b'stopped once')} {hub.path}/pgdata"]
-
-
-@posix
-def test_the_note_is_gone_once_the_program_is_used_again_and_a_plain_uninstall_asks_nothing(hub):
-    hub.record()
-    hub.program(answer=1)
-    hub.note.touch()
-    done = hub.run()
-    assert done.returncode == 0 and "REACHED" in done.stdout and not hub.asked.exists() and not hub.note.exists()
-
-
-@posix
-def test_a_finished_purge_drops_its_note_and_keeps_the_key(hub):
-    text = SCRIPT.read_text(encoding="utf-8")
-    start = text.index('    if [ -z "$LEFT_PG" ]; then                          # nothing is left')
-    block = text[start:text.index("    ALL_DATA=", start)]
+def test_a_finished_purge_drops_its_mark_and_keeps_the_key(hub):
+    block = _part('    if [ -z "$LEFT_PG" ]; then                          # nothing is left', "    ALL_DATA=")
     key = hub.path / "trust" / "export.pub"
     for left, kept in (("16/spoolwarden", True), ("", False)):
-        hub.note.touch()
+        hub.mark.touch()
         key.touch()
-        env = {**hub.env, "LEFT_PG": left, "PURGE_NOTE": str(hub.note)}
+        env = {**hub.env, "LEFT_PG": left, "REMOVED_MARK": str(hub.mark)}
         subprocess.run(["bash", "-euc", block], env=env, check=True, timeout=30)
-        assert hub.note.exists() is kept and key.exists()
+        assert hub.mark.exists() is kept and key.exists()
 
 
 @posix
@@ -348,77 +329,6 @@ def test_a_plain_uninstall_says_how_to_install_again(hub):
     out = subprocess.run(["bash", "-euc", block], env=env, capture_output=True, text=True).stdout
     assert "sudo ./install.sh" in out and f"binds to the kept database record\n({record})" in out
     assert "needs that install, to check a backup" in out
-    out = subprocess.run(["bash", "-euc", block], env={**env, "NEEDS_PROOF": "0"}, capture_output=True, text=True).stdout
-    assert "sudo ./install.sh" in out and "check a backup" not in out
-
-
-# ---------------------------------------------------------------- the script's own reading of the record
-
-def _write_record(hub, data: bytes) -> Path:
-    path = hub.path / "authority" / dm.RECORD_NAME
-    path.write_bytes(data)
-    path.chmod(0o644)
-    return path
-
-
-def _rendered(mode: str) -> bytes:
-    extra = {"earlier_mode": dm.HOME} if mode == dm.MIGRATING else {}
-    return dm.render(dm.Record(mode, generation=3, changed_at="2026-01-02T03:04:05Z", release="1.2.0", **extra))
-
-
-@posix
-@pytest.mark.parametrize("program", [False, True])
-@pytest.mark.parametrize("mode", dm.MODES)
-def test_the_script_itself_reads_the_mode_and_only_a_hub_on_files_purges_as_before(hub, mode, program):
-    _write_record(hub, _rendered(mode))
-    hub.cluster()
-    if program:
-        hub.program(answer=1)
-    done = hub.run("--purge")
-    files = mode in (dm.HOME, dm.LEGACY_SPLIT)
-    assert done.returncode == (0 if files else 1), done.stdout + done.stderr
-    assert ("REACHED" in done.stdout) is files
-    assert hub.asked.exists() is (program and not files) and not (files and hub.note.exists())
-
-
-_HOME = _rendered(dm.HOME)                      # a Hub on files' record, as the Hub writes it
-_MODE_LINE = b"  <mode>HOME</mode>\n"           # its one mode element
-_DAMAGED = {                                    # each is the record of a Hub on files with one thing wrong
-    "second mode element": _HOME.replace(_MODE_LINE, _MODE_LINE + b"  <mode>ENTERPRISE_PG</mode>\n"),
-    "second on one line": _HOME.replace(b"  <earlier-mode />", b"  <mode>ENTERPRISE_PG</mode>"),
-    "changed mode": _HOME.replace(b">HOME<", b">LEGACY_SPLIT<"),
-    "wrong checksum": _HOME.replace(b"<generation>3<", b"<generation>4<"),
-    "cut": _HOME[:-20],
-    "no last newline": _HOME[:-1],
-    "a byte of nothing": _HOME.replace(_MODE_LINE, b"  <mode>HOME</mode>\0\n"),
-    "a comment": _HOME.replace(_MODE_LINE, b"  <!-- <mode>HOME</mode> -->\n"),
-    "a line more": _HOME + b"<mode>HOME</mode>\n",
-    "not xml": b"HOME\n",
-    "empty": b"",
-}
-
-
-@posix
-@pytest.mark.parametrize("damage", [*_DAMAGED, "link", "linked folder", "not root's", "writable by others", "folder"])
-def test_a_record_that_is_not_exactly_the_hubs_counts_as_unreadable(hub, damage):
-    path = _write_record(hub, _DAMAGED.get(damage, _HOME))
-    assert damage not in _DAMAGED or _DAMAGED[damage] != _HOME
-    if damage == "link":
-        path.replace(hub.path / "elsewhere.xml")
-        path.symlink_to(hub.path / "elsewhere.xml")
-    elif damage == "linked folder":
-        path.parent.rename(hub.path / "real")
-        path.parent.symlink_to(hub.path / "real")
-    elif damage == "not root's":
-        hub.owner["uid"] += 1
-    elif damage == "writable by others":
-        path.chmod(0o666)
-    elif damage == "folder":
-        path.unlink()
-        path.mkdir()
-    done = hub.run("--purge")
-    assert done.returncode == 1 and "REACHED" not in done.stdout, done.stdout
-    assert "Nothing was stopped or removed." in done.stderr
 
 
 @posix
@@ -526,6 +436,10 @@ def exported(moved_pg, connection, pg_cluster, pg_db, tmp_path, monkeypatch):
     out = tmp_path / "kept" / "out"
     out.parent.mkdir(mode=0o700)
     keys.mkdir()
+    _sql(pg_cluster, pg_db, "INSERT INTO inventory.setting (key, value) VALUES ('round_prices', '\"2\"'), "
+                            "('extra_note', '\"two words\"') ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+    for _ in range(3):
+        _hub_event("auth.denied")
     report = _export(connection, _empty_live(tmp_path), out, private=keys / "export.key",
                      public=keys / "trust" / "export.pub")
     database = {"up": True}
@@ -553,7 +467,7 @@ def test_a_report_of_this_installation_is_proof_and_the_audit_records_go_beside_
     assert exported.run() == 0, capsys.readouterr().err
     said = capsys.readouterr().out
     assert "0 days and 0 hours ago" in said and "Proven:" in said
-    assert f"holds everything recorded up to event 0 of {exported.report['written_at']}; changes that make no event " \
+    assert f"holds everything recorded up to event 3 of {exported.report['written_at']}; changes that make no event " \
         "are not seen." in said
     (copy,) = exported.path.glob("kept/spoolwarden-audit-copy-*")
     assert (copy / "root" / "waiting.jsonl").read_bytes() == b"not yet in the database\n"
@@ -711,27 +625,71 @@ def test_the_fields_the_hub_adds_itself_are_no_change_and_a_person_s_are(exporte
 
 
 @posix
-@pytest.mark.parametrize("change", ["nothing", "event", "setting", "proof gone", "proof changed", "silent"])
-def test_the_second_look_refuses_whatever_came_after_the_first(exported, pg_cluster, pg_db, capsys, change):
-    facts = exported.path / "facts"
-    assert exported.run("--facts", str(facts)) == 0, capsys.readouterr().err
-    if change == "event":
-        _event("auth.denied")
-    elif change == "setting":
-        _sql(pg_cluster, pg_db, "INSERT INTO inventory.setting (key, value) VALUES ('currency', '\"EUR\"') "
-                                "ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-    elif change == "proof gone":
-        (exported.out / rx.REPORT).unlink()
-    elif change == "proof changed":
-        (exported.out / "native" / "audit.event.json").write_bytes(b"{}")
-    elif change == "silent":
-        exported.database["up"] = False
-    capsys.readouterr()
-    code = _main(dm.record_path(), exported.path / "keys" / "trust", "--facts", str(facts), "--recheck")
-    assert code == (0 if change == "nothing" else 1)
+def test_the_preview_decides_nothing_and_a_change_after_it_is_refused(exported, pg_cluster, pg_db, capsys):
+    assert exported.run("--preview") == 0, capsys.readouterr().err
+    said = capsys.readouterr().out
+    assert "This is information, not the check" in said and "Proven" not in said
+    _sql(pg_cluster, pg_db, "INSERT INTO inventory.setting (key, value) VALUES ('currency', '\"EUR\"') "
+                            "ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+    assert exported.run() == 1
     err = capsys.readouterr().err
-    assert ("Nothing was removed." in err) is (change != "nothing")
-    assert "Nothing was stopped" not in err
+    assert "Nothing was removed." in err and "Nothing was stopped" not in err
+    assert "changed since the snapshot (inventory.setting)" in err
+
+
+@posix
+def test_an_export_of_filled_tables_is_proven_until_one_of_its_files_is_changed(exported, capsys):
+    rows = json.loads((exported.out / "native" / "inventory.setting.json").read_bytes())["rows"]
+    assert len(rows) >= 2
+    assert exported.run() == 0, capsys.readouterr().err
+    (exported.out / "native" / "inventory.setting.json").write_bytes(b"{}")
+    assert exported.run() == 1
+    assert "inventory.setting.json" in capsys.readouterr().err
+
+
+@posix
+def test_a_second_cluster_is_not_covered_by_the_proof_of_the_first(exported, connection, capsys):
+    mine = f"{connection.info.server_version // 10000}/spoolwarden"
+    both = ("--cluster", mine, "--cluster", "99/spoolwarden")
+    for preview in (("--preview",), ()):
+        assert exported.run(*both, *preview) == 1
+        assert "does not cover PostgreSQL cluster 99/spoolwarden" in capsys.readouterr().err
+    assert exported.run(*both, "--discard-database", mine, "--discard-database", "99/spoolwarden") == 1
+    assert "is not taken" in capsys.readouterr().err
+    assert exported.run(*both, "--discard-database", "99/spoolwarden") == 0, capsys.readouterr().err
+    assert "Giving up the database in cluster 99/spoolwarden" in capsys.readouterr().out
+
+
+@posix
+def test_the_database_that_answers_has_to_be_this_installation_s(exported, pg_cluster, pg_db, capsys):
+    _sql(pg_cluster, pg_db, "UPDATE sw_meta.datastore_singleton SET cutover_id = 'another cluster'")
+    assert exported.run() == 1
+    assert "is not this installation's" in capsys.readouterr().err
+
+
+@posix
+def test_a_database_put_back_before_the_proof_s_last_event_is_another_history(connection, moved_pg):
+    _event("auth.denied")
+    last = connection.execute("SELECT last_id FROM audit.chain_head").fetchone()[0]
+    assert pp._same_history(connection, {"last": last, "hash": None, "stored": None})
+    assert not pp._same_history(connection, {"last": last + 5, "hash": None, "stored": None})
+
+
+def test_a_backup_that_does_not_say_when_its_last_event_was_stored_counts_as_older():
+    proof = {"at": "2026-01-02T03:04:05Z", "last": 3, "hash": "00", "stored": None, "backup": True}
+    with pytest.raises(pp.Refused, match="does not say when its last event was stored"):
+        pp._fresh(object(), proof, None)
+
+
+@posix
+def test_a_proof_on_an_overlay_is_refused(exported, monkeypatch, tmp_path, capsys):
+    table = tmp_path / "mountinfo"
+    table.write_text("25 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 25 0:50 / /merged rw - overlay overlay rw\n",
+                     encoding="utf-8")
+    assert pp._overlaid(Path("/merged/kept/proof"), table) and not pp._overlaid(Path("/srv/proof"), table)
+    monkeypatch.setattr(pp, "_overlaid", lambda path: True)
+    assert exported.run() == 1
+    assert "is on an overlay file system" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- the check: giving a database up
@@ -747,16 +705,16 @@ def _state(monkeypatch, mode: str, up: bool) -> None:
                                      (dm.HOME, True)])
 def test_where_no_new_proof_can_be_made_the_named_cluster_is_given_up(monkeypatch, tmp_path, capsys, mode, up):
     _state(monkeypatch, mode, up)
-    facts = tmp_path / "facts"
     more = ("--activated",) if mode == dm.HOME else ()
-    more += ("--cluster", "16/spoolwarden", "--facts", str(facts))
+    more += ("--cluster", "16/spoolwarden")
     assert _main(tmp_path / "r", tmp_path, *more) == 1
     err = capsys.readouterr().err
     assert "--discard-database 16/spoolwarden" in err and "export-legacy" not in err and "backup create" not in err
     assert _main(tmp_path / "r", tmp_path, *more, "--discard-database", "17/spoolwarden") == 1
     assert _main(tmp_path / "r", tmp_path, *more, "--discard-database", "16/spoolwarden") == 0
     assert "Giving up the database in cluster 16/spoolwarden" in capsys.readouterr().out
-    assert "proof=discard\n" in facts.read_text(encoding="utf-8")
+    assert _main(tmp_path / "r", tmp_path, *more, "--discard-database", "16/spoolwarden", "--preview") == 0
+    assert "This is information, not the check" in capsys.readouterr().out
 
 
 @posix
@@ -806,6 +764,8 @@ def test_as_root_an_encrypted_backup_is_read_whole_before_it_counts(moved_pg, pg
         monkeypatch.setenv(f"SPOOLWARDEN_{name}", str(tmp_path / name))
     monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     config.save({**config.load(), "inventory_backend": "native"})     # as on a converted Hub
+    _hub_event("auth.denied")
+    _hub_event("print.finished")
     (config.paths().etc / "backup_password").write_text(PASSWORD + "\n", encoding="utf-8")
     here = Path(__file__).resolve().parent
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(here.parent), str(here),
