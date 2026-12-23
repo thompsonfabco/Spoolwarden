@@ -17,6 +17,7 @@ TEMP_SUFFIXES = frozenset({".tmp", ".part", ".crdownload", ".swp"})  # in-progre
 STOPS_EVERY_FILE = (401, 403)  # sign-in lost, pairing or device revoked, not allowed: the watcher ends
 FILE_REFUSED = (400, 413, 422)  # the Hub refuses this content: the watcher does not send it again
 LATER_CODES = ("inspection_too_large",)  # among FILE_REFUSED's statuses, the codes where a later try may work
+NAME_CODES = ("invalid_declaration",)  # refusals about the file's name: another name may send the same content
 WATCH_RETRY_SECONDS = 60.0  # wait after the first failed try of a file; each further one waits twice as long
 WATCH_RETRY_MAX_SECONDS = 3600.0  # longest wait between two tries of a file
 WATCH_GIVE_UP_TRIES = 30  # after this many failed tries in a row (about a day of trying) a content is left
@@ -34,6 +35,10 @@ class ConfirmationRequired(Exception):
 
 class WatchNotStarted(Exception):
     """The watch did not start; the text says why."""
+
+
+class FileChanged(Exception):
+    """The file no longer holds the content that was looked at."""
 
 
 class _FolderUnread(Exception):
@@ -128,6 +133,8 @@ def enqueue(
     max_bytes: int = submit_store.DEFAULT_QUEUE_MAX_BYTES,
     now: float | None = None,
     watching: bool = False,
+    looked_at: str = "",
+    folder: str = "",
 ) -> submit_store.SubmitRecord:
     """Stage an artifact for offline-resilient submission with duplicate suppression and change confirmation."""
     src = Path(file_path)
@@ -135,6 +142,8 @@ def enqueue(
         raise FileNotFoundError(f"artifact not found: {src}")
     dest, dest_kind = _resolve_destination(destination, pool_id=pool_id, printer_id=printer_id)
     sha256_hex, size_bytes = submit_store.sha256_file(src)
+    if looked_at and sha256_hex != looked_at:
+        raise FileChanged(src.name)
     lock = (contextlib.nullcontext() if sc is None else  # held from the look for a duplicate to the written item
             submit_store.content_lock(dirs, sc.account_key(), sha256_hex, project_id))
     with lock:
@@ -145,7 +154,7 @@ def enqueue(
                     return rec
         return _enqueue_locked(dirs, sc, src, sha256_hex, size_bytes, project_id=project_id, dest=dest,
                                dest_kind=dest_kind, context=context, confirm=confirm, confirm_change=confirm_change,
-                               max_items=max_items, max_bytes=max_bytes, now=now)
+                               max_items=max_items, max_bytes=max_bytes, now=now, folder=folder)
 
 
 def _enqueue_locked(
@@ -164,6 +173,7 @@ def _enqueue_locked(
     max_items: int,
     max_bytes: int,
     now: float | None,
+    folder: str,
 ) -> submit_store.SubmitRecord:
     """enqueue's work; the caller holds the content's lock."""
     existing, conflict_reason = _find_duplicate_or_conflict(
@@ -192,7 +202,7 @@ def _enqueue_locked(
         if not artifact_id:
             raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
         context_id, epoch, key, issued_at = _context_for(dirs, sc, sha256_hex, project_id, dest, dest_kind,
-                                                         artifact_id, now=now)
+                                                         artifact_id, now=now, folder=folder)
 
     rec = submit_store.stage_submission(
         dirs,
@@ -227,10 +237,12 @@ def _context_for(
     artifact_id: str,
     *,
     now: float | None = None,
+    folder: str = "",
 ) -> tuple[str, str, str, str]:
     """The admission context of a stored upload: made once, kept in its row and used again.
 
-    A Hub that does not take the submission marks the row `refused` for this destination."""
+    A Hub that does not take the submission marks the row `refused` for this destination, and in the same write for
+    the watched folder that asked."""
     account, where = sc.account_key(), f"{dest_kind}:{dest}"
     row = submit_store.find_upload(dirs, account, sha256, project) or {
         "account": account, "sha256": sha256, "project": project, "upload_id": "", "offset": 0,
@@ -249,7 +261,8 @@ def _context_for(
         # With an id the kept key has gone stale: a new one next time. Without, the destination is not taken.
         stale = exc.reconciliation_id is not None
         submit_store.put_upload(dirs, {**row, "context": None} if stale else
-                                {**row, "refused": where, "context": {"destination": where, "idempotency_key": key}})
+                                {**row, "refused": where, "folder": row.get("folder") or folder,
+                                 "context": {"destination": where, "idempotency_key": key}})
         raise
     fields = _extract_context_fields(answer, now=now)
     made = dict(zip(("admission_context_id", "admission_epoch", "idempotency_key", "context_issued_at"), fields))
@@ -548,7 +561,8 @@ def watch_folder(
     A refusal of one file is told once through `say` and the watch goes on; one that stops every file is raised.
     A content that failed is tried again after longer waits; after WATCH_GIVE_UP_TRIES tries that failed for the
     file's own sake it is left. While the Hub does not take a submission to the destination, one file is its question
-    and no other file is sent; when that one is refused for itself, gone or unreadable, the next one asks. Trouble with
+    and no other file is sent; when that one is refused for itself, gone or unreadable, the next one asks. A refusal
+    about the name holds for that name only. Each file is sent only as it was looked at right before. Trouble with
     the queue's files or the folder is said, sends nothing and is looked at again later."""
     watch_dir = Path(folder)
     say = say or (lambda _line: None)
@@ -559,6 +573,7 @@ def watch_folder(
     staged_records: list[submit_store.SubmitRecord] = []
     failed: dict[str, tuple[float, float, int]] = {}  # content -> (next try, wait, tries that were the file's fault)
     told: set[str] = set()  # contents whose waiting line is said
+    bad_names: set[tuple[str, str]] = set()  # (file name, content) the Hub refused for the name
     troubles: set[str] = set()  # queue-file and folder troubles already said
     next_tidy = quiet_until = 0.0  # when unasked uploads are next looked at; when work starts again after trouble
 
@@ -576,7 +591,8 @@ def watch_folder(
         """Queue one file."""
         def queue() -> submit_store.SubmitRecord:
             return enqueue(dirs, sc, entry, project_id=project_id, destination=destination, pool_id=pool_id,
-                           printer_id=printer_id, confirm=confirm, watching=True)
+                           printer_id=printer_id, confirm=confirm, watching=True, looked_at=sha_hex,
+                           folder=os.path.realpath(watch_dir))
 
         try:
             try:
@@ -608,10 +624,11 @@ def watch_folder(
             wait, tries = min(waited * 2 or retry_seconds, WATCH_RETRY_MAX_SECONDS), tries + _files_fault(exc)
             due, name = ended + wait, entry.name
             why = client.hub_text(exc) if isinstance(exc, (OSError, ValueError, TypeError)) else str(exc)
-            note = f"{name}: not queued: {why}" if first else None
-            if note and held is None and question() is not None:
+            final = status in FILE_REFUSED and getattr(exc, "code", "") not in LATER_CODES
+            note = f"{name}: not queued: {why}" if first or final else None  # a giving-up is always said
+            if note and not final and held is None and question() is not None:
                 note += " It is kept at the Hub; no other file is sent for this destination until the Hub takes it."
-            if status in FILE_REFUSED and getattr(exc, "code", "") not in LATER_CODES:
+            if final:
                 due = float("inf")
             elif tries >= WATCH_GIVE_UP_TRIES:
                 due = float("inf")
@@ -619,7 +636,11 @@ def watch_folder(
                 _give_up(dirs, sc, sha_hex, project_id)
             if note:
                 say(note)
-            failed[sha_hex] = (due, wait, tries)
+            if final and getattr(exc, "code", "") in NAME_CODES:  # kept against the name, not the content
+                bad_names.add((name, sha_hex))
+                failed.pop(sha_hex, None)
+            else:
+                failed[sha_hex] = (due, wait, tries)
         else:
             staged_records.append(record)
             enqueued.add(sha_hex)
@@ -634,6 +655,16 @@ def watch_folder(
             return sorted(watch_dir / found.name for found in win_long_path(watch_dir, tree=True).iterdir())
         except OSError as exc:
             raise _FolderUnread(f"{watch_dir}: {exc.strerror or 'it cannot be listed'}. Let this user read it.") from None
+
+    def settled(entry: Path) -> bool:
+        """True when nobody writes to the file any more: it has looked the same for settle_seconds."""
+        st = win_long_path(entry).stat()
+        sig, now_mono = (st.st_size, st.st_mtime_ns), time.monotonic()
+        prev = seen_stats.get(entry)
+        if prev is None or prev[:2] != sig:
+            seen_stats[entry] = (sig[0], sig[1], now_mono)
+            return False
+        return (now_mono - prev[2]) >= settle_seconds
 
     def look() -> None:
         """One round over the folder."""
@@ -652,17 +683,12 @@ def watch_folder(
             try:
                 if not win_long_path(entry).is_file():
                     continue
-                st = win_long_path(entry).stat()
-                sig, now_mono = (st.st_size, st.st_mtime_ns), time.monotonic()
-                prev = seen_stats.get(entry)
-                if prev is None or prev[:2] != sig:
-                    seen_stats[entry] = (sig[0], sig[1], now_mono)
+                if not settled(entry):
                     settling = True
                     continue
-                if (now_mono - prev[2]) < settle_seconds:
-                    settling = True
-                    continue
-                files.append((entry, submit_store.sha256_file(entry)[0]))
+                sha_hex = submit_store.sha256_file(entry)[0]
+                if (entry.name, sha_hex) not in bad_names:
+                    files.append((entry, sha_hex))
             except OSError:  # held by another program, or just removed: it holds nobody back
                 continue
         present = {sha for _entry, sha in files}
@@ -681,7 +707,17 @@ def watch_folder(
                     or (held is not None and held.get("sha256") != sha_hex)):
                 continue
             try:
+                quiet = settled(entry)  # again: the files before this one may have taken long to send
+            except OSError:
+                continue
+            if not quiet:
+                settling = True
+                continue
+            try:
                 attempt(entry, sha_hex, held, present)
+            except FileChanged:  # written between that look and the send
+                settling = True
+                continue
             except ConfirmationRequired:
                 if held is not None:
                     release(sha_hex)
