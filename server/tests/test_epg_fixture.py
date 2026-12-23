@@ -4,10 +4,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from spoolwarden import datastore_mode, moved_store
 from spoolwarden.enterprise.store.repos import forms
 from sw_epg import epg  # noqa: F401 - the fixture
 
+pytestmark = pytest.mark.datastore_record  # the epg fixture patches datastore_mode.record_path
 MIGRATIONS = Path(__file__).resolve().parents[1] / "spoolwarden" / "enterprise" / "store" / "migrations"  # the DDL
 
 

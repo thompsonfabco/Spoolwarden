@@ -1,10 +1,10 @@
 """`spoolwarden datastore`: show and verify the database mode, and the boot check (root).
 
-No command here moves an installation to MIGRATING or ENTERPRISE_PG: `check-start` only writes what the root rules
+`migrate` converts an installation to PostgreSQL (MIGRATING, then ENTERPRISE_PG). `check-start` only writes what the root rules
 give (HOME, LEGACY_SPLIT, RECOVERY_REQUIRED) or restores the mode a dead migration left, and `clear` only removes a
 leftover record from an earlier installation. `revalidate` leaves RECOVERY_REQUIRED only for HOME or LEGACY_SPLIT,
-when the root rules give that again. `rebind` alone takes a RECOVERY_REQUIRED record back to ENTERPRISE_PG, after a
-confirmation.
+when the root rules give that again. `rebind` takes a RECOVERY_REQUIRED record back to ENTERPRISE_PG, after a
+confirmation; `migrate --resume` does so too for a `migration_interrupted` record when the cutover row exists.
 """
 from __future__ import annotations
 
@@ -155,6 +155,7 @@ def _handle_clear(args, **_kw) -> int:
 
 
 def _handle_discard_rename(args, **_kw) -> int:
+    demo.stop()  # the stores and the backup are the host's, never the demo's
     from .. import rename_discard
     from . import context
 
@@ -188,6 +189,7 @@ def _handle_discard_rename(args, **_kw) -> int:
 def _handle_discard_damaged(args, **_kw) -> int:
     """D519: list every damaged record of the five compared stores, ask, then remove them file by file, each after a
     copy of the whole file. A file this command does not change is named with what to do instead."""
+    demo.stop()  # the stores and the backup are the host's, never the demo's
     from ..enterprise.store import damaged_discard as dd
     from . import context
 
@@ -236,6 +238,7 @@ def _handle_discard_damaged(args, **_kw) -> int:
 
 
 def _handle_prepare_backup(args, **_kw) -> int:
+    demo.stop()  # the stores and the backup are the host's, never the demo's
     from ..enterprise.store import conversion_preflight
 
     if not _require_root():
@@ -274,6 +277,7 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
 
 
 def _handle_migrate(args, **_kw) -> int:
+    demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from ..enterprise.store import activation_archive, conversion_recovery
     from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
@@ -340,7 +344,8 @@ def _handle_migrate(args, **_kw) -> int:
         _refusal_error(e)
         return _migrate_stopped("The database mode did not allow it.")
     except FreezeRefused as e:
-        return _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked"))   # rows are gone
+        return _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked")
+                                and not getattr(e, "says_next", False))   # rows are gone
     except SourceChanged:
         return _migrate_stopped("a source changed during the import")
     except ImportStopped as e:

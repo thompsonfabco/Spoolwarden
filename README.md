@@ -210,6 +210,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Security settings](docs/security-settings.md) and [Enterprise administration](docs/enterprise.md): access, security and recovery.
+- [Datastore modes and storage contracts](docs/architecture/datastore-mode.md): database mode selection, recovery commands and boundaries.
 - [Print Management configuration and safe shutdown](docs/print-management-release-runbook.md).
 - [Known limitations](docs/known-gaps.md): current restrictions and hardware validation.
 

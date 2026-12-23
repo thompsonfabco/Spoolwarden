@@ -4,8 +4,10 @@ import json
 import zipfile
 
 import pytest
+import test_builds as tb
 
-from spoolwarden import moved_store
+from spoolwarden import library, moved_store
+from spoolwarden.bridge import registry
 from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.profiles import builds, statexml
 
@@ -73,6 +75,25 @@ def test_build_is_published_read_and_removed_with_its_files(moved_pg, tmp_path):
     builds._remove_build(builds._builds() / STAMP)
     assert counts() == (0, 0, 0)
     assert builds.manifest(STAMP) is None and not builds._has_build(STAMP)
+
+
+def test_run_build_on_the_database_leaves_the_old_build_folder_alone(moved_pg, monkeypatch):
+    monkeypatch.setattr(library, "load", lambda: tb.TG.make_lib())
+    registry.upsert(registry.Printer("S1", "H2D", "O1D", "10.0.0.5", "", True))
+    tb.pair("a")
+    sm = tb.FakeSm(tb.SUNLU)
+    old = tb.profiles_dir() / "builds"
+    # the stamp this build takes, and an unfinished folder that a file-mode build would sweep away
+    make_tree(old, {"20270115-080000/base/x.json": b"old", "20261111-121314.tmp/x": b"left"})
+    before = sorted(old.rglob("*")), tb.tree_files(old)
+
+    tb.synced(sm)
+    result = builds.run_build(sm, now=tb.TG.NOW)
+
+    assert result["ok"] is True and result["error"] is None, result
+    assert builds.current()["stamp"] == result["stamp"] and builds.manifest(result["stamp"])["presets"]
+    assert counts()[0] == 1
+    assert (sorted(old.rglob("*")), tb.tree_files(old)) == before
 
 
 def test_build_with_a_file_that_cannot_be_stored_is_not_visible(moved_pg, tmp_path):

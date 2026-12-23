@@ -6,18 +6,19 @@ import pytest
 from spoolwarden import datastore_mode as dm
 from spoolwarden import event_sink, webhooks
 from spoolwarden.enterprise.store import audit_spool
+from spoolwarden.enterprise.store.errors import Unreachable
 from spoolwarden.events import sink as journal
 
 
 @pytest.mark.parametrize("kind", ["hub.started", "backup.finished"])
-def test_postgres_journal_without_local_delivery_file(tmp_path, monkeypatch, kind):
+def test_postgres_journal_without_local_delivery_file(tmp_path, monkeypatch, caplog, kind):
     queue = tmp_path / "webhook-delivery.sqlite3"
     monkeypatch.setattr(webhooks, "_path", lambda: queue)
     monkeypatch.setattr(webhooks.demo, "is_on", lambda: False)
     monkeypatch.setattr(dm, "windows", lambda: False)
     monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))  # no database.xml: the queue in the database is away
     monkeypatch.setattr(event_sink, "_should_audit", lambda kind: True)
-    monkeypatch.setattr(webhooks, "enqueue", lambda ev: pytest.fail("no local delivery queue"))
     writes = []
 
     def commit(self, event):
@@ -31,11 +32,15 @@ def test_postgres_journal_without_local_delivery_file(tmp_path, monkeypatch, kin
         event = event_sink._write(kind, "hub", "hub", {}, {}, to=sink)
     assert event and captured == [event]
     assert not queue.exists()
-    queue.touch()
-    with pytest.raises(dm.DatastoreRefused) as refused:
-        event_sink._write(kind, "hub", "hub", {}, {}, to=sink)
-    assert refused.value.reason == "sealed_source" and "O21" in refused.value.detail
-    assert writes == [kind]
+    assert "Webhook queue unavailable for event " + kind in caplog.text  # the real enqueue asked the database
+    with pytest.raises(Unreachable):
+        webhooks.enqueue(event)
+    queue.write_bytes(b"old queue")
+    caplog.clear()
+    assert event_sink._write(kind, "hub", "hub", {}, {}, to=sink)
+    assert "Webhook queue unavailable for event " + kind in caplog.text
+    assert queue.read_bytes() == b"old queue"
+    assert writes == [kind, kind]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not use migration seals")

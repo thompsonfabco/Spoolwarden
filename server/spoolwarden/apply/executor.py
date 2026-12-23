@@ -1292,7 +1292,7 @@ def _show_app(cfg: dict, tty: bool) -> bool:
     with output.shown():            # the context of the question below: seen even where --quiet drops the results
         print("\n==> Android app: scan this code with the phone's camera to download it")
         print(cli._qr_text(url))
-        print(f"It downloads filament-kit.apk from this server ({url}); the browser warns about the kit's own "
+        print(f"It downloads spoolwarden.apk from this server ({url}); the browser warns about the kit's own "
               "certificate: continue, then open the file to install the app.")
     answer = _ask("Press Enter when the app is installed and you're ready to pair (or s to skip) ")
     return answer.strip()[:1] not in ("s", "S")

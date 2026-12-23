@@ -191,15 +191,24 @@ class ConfigController:
 def _looks_like_slicer_dir(kind: str, folder: Path) -> bool:
     """Return True if `folder` resembles a valid directory for `kind`."""
     if kind == "orca_install":
-        return (folder / "orca-slicer.exe").is_file() or (folder / "resources").is_dir()
-    return (folder / "user").is_dir() or any(folder.glob("*.json"))
+        return (store.win_long_path(folder / "orca-slicer.exe").is_file()
+                or store.win_long_path(folder / "resources").is_dir())
+    return (store.win_long_path(folder / "user").is_dir()
+            or any(store.win_long_path(folder, tree=True).glob("*.json")))
+
+
+_WIN_OPEN_LIMIT = 259  # longest path Windows viewers take (MAX_PATH less its end mark)
 
 
 def _open_log_file(log_path: Path) -> bool:
-    """Open `log_path` in the OS default viewer if it exists; return True when launched."""
-    if not log_path.exists():
+    """Open `log_path` in the OS default viewer if it exists; return True when launched.
+    OSError, with nothing started, when the path is too long for a Windows viewer."""
+    if not store.win_long_path(log_path).exists():
         return False
     if sys.platform == "win32":
+        length = len(str(log_path).encode("utf-16-le")) // 2  # as Windows counts it
+        if length > _WIN_OPEN_LIMIT:
+            raise OSError(f"The path is {length} characters long; Windows can open at most {_WIN_OPEN_LIMIT}.")
         os.startfile(str(log_path))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
         subprocess.Popen(["open", str(log_path)])
@@ -534,7 +543,7 @@ class ConfigWindow:
             else:
                 err_msg = "Please paste an fkit: pairing link."
         except Exception as exc:  # noqa: BLE001
-            err_msg = str(exc)
+            err_msg = store.plain_text(exc)
         self.root.after(0, lambda: self._on_pair_done(rc, err_msg))
 
     def _on_pair_done(self, rc: int, err_msg: str) -> None:
@@ -544,8 +553,13 @@ class ConfigWindow:
 
     def on_open_log(self) -> None:
         """Open the sync log file or inform the user if none exists yet."""
-        if not _open_log_file(self.controller.dirs.log_file):
-            self.messagebox.showinfo("Open Log", f"No log file yet at:\n{self.controller.dirs.log_file}", parent=self.root)
+        log_file = self.controller.dirs.log_file  # the plain path, for the messages
+        try:
+            if not _open_log_file(log_file):
+                self.messagebox.showinfo("Open Log", f"No log file yet at:\n{log_file}", parent=self.root)
+        except OSError as e:  # e.g. a path over the Windows limit (_open_log_file starts nothing then)
+            self.messagebox.showinfo("Open Log", f"Could not open the log file at:\n{log_file}\n\n{store.plain_text(e)}",
+                                     parent=self.root)
 
     def on_sign_in_or_out(self) -> None:
         """Sign out of the active user session, or open the sign-in dialog."""
@@ -778,7 +792,7 @@ class ConfigWindow:
                 self.messagebox.showerror("Invalid Path", "Please enter or browse to a folder path.", parent=dlg)
                 return
             folder = Path(raw_path)
-            if not folder.is_dir():
+            if not store.win_long_path(folder).is_dir():
                 self.messagebox.showerror("Invalid Path", f"Folder does not exist:\n{raw_path}", parent=dlg)
                 return
             kind_key = _LABEL_TO_KIND.get(form_vars["kind"].get(), "bambu")
@@ -823,7 +837,7 @@ class ConfigWindow:
         try:
             self.controller.modify(idx, path, kind=kind, label=label)
         except ValueError as e:
-            self.messagebox.showerror("Modify Path", str(e), parent=self.root)
+            self.messagebox.showerror("Modify Path", store.plain_text(e), parent=self.root)
             return
         self.set_dirty(True)
         self.refresh_list()
@@ -838,7 +852,7 @@ class ConfigWindow:
         try:
             self.controller.add(kind, path, label=label)
         except ValueError as e:
-            self.messagebox.showerror("Add Path", str(e), parent=self.root)
+            self.messagebox.showerror("Add Path", store.plain_text(e), parent=self.root)
             return
         self.selected_idx = len(self.controller.entries) - 1
         self.set_dirty(True)
@@ -863,7 +877,7 @@ class ConfigWindow:
         except store.AlreadyRunning as e:
             self.messagebox.showerror(
                 "Save",
-                f"Cannot save while another sync is running ({e}). Try again in a moment.",
+                f"Cannot save while another sync is running ({store.plain_text(e)}). Try again in a moment.",
                 parent=self.root,
             )
             self.status_var.set("Save skipped: sync is running.")
@@ -978,12 +992,12 @@ def _run(args: argparse.Namespace, appdata: Path | None, dirs: store.AppDirs, la
     """Do what the parsed `args` ask: apply or list slicer paths, detect them, or open the window."""
 
     if args.apply_paths:
-        raw = json.loads(Path(args.apply_paths).read_text(encoding="utf-8-sig"))
+        raw = json.loads(store.win_long_path(args.apply_paths).read_text(encoding="utf-8-sig"))
         entries = [paths_config.SlicerEntry.from_dict(item) for item in raw]
         try:
             paths_config.save_slicer_paths(dirs, entries)
         except store.AlreadyRunning as e:
-            print(f"error: {e}", file=sys.stderr)
+            print(f"error: {store.plain_text(e)}", file=sys.stderr)
             return 1
         return 0
 

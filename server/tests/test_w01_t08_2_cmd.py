@@ -2,6 +2,7 @@
 PostgreSQL, no key file."""
 from __future__ import annotations
 
+import contextlib
 import os
 from types import SimpleNamespace
 
@@ -61,6 +62,26 @@ def test_without_sealed_secrets_is_never_the_default(no_key):
         key_check.check_key(manifest)
     with pytest.raises(Refused):
         key_check.check_key(manifest)
+
+
+@pytest.mark.parametrize("held,refusal", [("1" * 64, None), ("2" * 64, "do not open"), (None, "no enterprise master")])
+def test_the_loaded_database_opens_only_with_its_own_key(monkeypatch, tmp_path, held, refusal):
+    value = secrets_store.encrypt_secret("name", "value", kek=bytes.fromhex("1" * 64))    # one sealed row
+    monkeypatch.setattr(key_check.secrets_repo, "sealed_names", lambda tx: {value: "name"})
+    monkeypatch.setattr(key_check.secrets_repo, "list_encrypted", lambda tx: [value])
+    monkeypatch.setattr(secrets_store, "_master_key_path", lambda: tmp_path / "master.key")    # none there
+    monkeypatch.setattr(secrets_store, "credential_configured", lambda: False)
+    if held:
+        monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", held)
+    else:
+        monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY", raising=False)
+    conn = SimpleNamespace(transaction=contextlib.nullcontext, cursor=contextlib.nullcontext)    # stand-in scratch
+    if refusal is None:
+        key_check.check_key_opens(conn, _manifest())
+        return
+    with pytest.raises(Refused) as caught:
+        key_check.check_key_opens(conn, _manifest())
+    assert refusal in caught.value.message and not (tmp_path / "master.key").exists()
 
 
 def test_the_lost_kinds_follow_the_archive():

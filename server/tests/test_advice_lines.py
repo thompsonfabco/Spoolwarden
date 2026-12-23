@@ -58,9 +58,19 @@ def _texts(node: ast.AST | None, module: str, depth: int = 0) -> set[str]:
             texts = {text + end for text in texts for end in more}
         return texts
     if isinstance(node, (ast.Name, ast.Attribute)):
-        found = _constants().get(node.id if isinstance(node, ast.Name) else node.attr, [])
-        own = [entry for entry in found if entry[0] == module] if isinstance(node, ast.Name) else []
-        return set().union(*(_texts(value, where, depth + 1) for where, value in own or found))
+        name = node.id if isinstance(node, ast.Name) else node.attr
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "address_texts" and name == "COMMAND"):
+            return {COMMAND}
+        found = _constants().get(name, [])
+        if isinstance(node, ast.Name):
+            scoped = [entry for entry in found if entry[0] == module]
+        elif isinstance(node.value, ast.Name):
+            owner = node.value.id
+            scoped = [entry for entry in found if Path(entry[0]).stem == owner]
+        else:
+            scoped = []
+        return set().union(*(_texts(value, where, depth + 1) for where, value in scoped or found))
     if isinstance(node, ast.Call) and node.args:
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
         if name == "fill":
