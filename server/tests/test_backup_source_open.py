@@ -314,6 +314,8 @@ def test_which_folders_another_account_can_change(box):
     (box / "secret" / "link").symlink_to(box / "service" / "below")
     assert backup_source.others_can_change(box / "secret" / "link")
     (box / "secret").chmod(0o770)
+    assert not backup_source.others_can_change(box / "secret")  # root's group only
+    os.chown(box / "secret", 0, OTHER)
     assert backup_source.others_can_change(box / "secret")
 
 

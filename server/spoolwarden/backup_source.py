@@ -56,12 +56,14 @@ class CopyFailed(Exception):
 
 def others_can_change(folder: Path) -> bool:
     """True when an account other than root can change what a name in `folder` means: it owns the folder or one above
-    it, or may write there. A sticky folder above (/tmp) is not such a case: only an entry's owner may rename it."""
+    it, or may write there (root's own group may). A sticky folder above (/tmp) is not such a case: only an entry's
+    owner may rename it."""
     system = {0, os.stat("/").st_uid}  # the owner of / is root; in a user namespace it shows as an unmapped uid
     for chain in {os.path.abspath(folder), os.path.realpath(folder)}:
         for depth, part in enumerate((Path(chain), *Path(chain).parents)):
             found = os.stat(part)
-            if found.st_uid not in system or (found.st_mode & 0o022 and not (depth and found.st_mode & stat.S_ISVTX)):
+            writable = found.st_mode & (0o002 if found.st_gid == 0 else 0o022)  # by others than root
+            if found.st_uid not in system or (writable and not (depth and found.st_mode & stat.S_ISVTX)):
                 return True
     return False
 
