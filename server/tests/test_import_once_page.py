@@ -4,7 +4,8 @@ from spoolwarden.setup_console import history_tab
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_spools import _go, hub, stock  # noqa: F401  (fixtures)
 
-PICK = r"""  // chooses the CSV file in the import drawer, opening it when it is shut
+# the page script that chooses the CSV file and unlocks the page first
+PICK = r"""
 const pick = async () => {
   if (!$("#csv-import-spools input[type=file]")) {
     $(".spools-more").click();
