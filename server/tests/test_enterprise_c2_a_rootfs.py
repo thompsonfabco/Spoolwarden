@@ -1956,6 +1956,10 @@ PG_MODULE_REASONS: dict[str, str] = {
     "inventory/sqlite_repository.py": ("the native inventory database file: the service, the Hub's observations and the look at "
                                        "its private copy"),
     "readiness.py": NET,
+    "enterprise_removal.py": ("root's own folders only: the removal journal (O_EXCL temporary file, renamed; unlinked "
+                              "when done; read bounded), database.xml in the root-owned settings folder (lexists, "
+                              "islink, bounded read; written back to an O_EXCL temporary file that gets mode and owner, "
+                              "then renamed) and its copy in the backup folder (read bounded, unlinked)"),
     "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
                                                "by path only the root-only archive and its journal"),
     "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",

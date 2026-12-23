@@ -3,7 +3,8 @@ undoing at boot one that stopped halfway (T07-9, D565).
 
 The journal is written beside the datastore-mode record before anything is stopped or moved, and records what was
 found, so that either the command or `check-start` can put it back. It stays until the removal is complete or
-everything has been put back."""
+everything has been put back. Once the owner has chosen something else since (Enterprise on again, another database
+mode), the journal no longer moves any service."""
 from __future__ import annotations
 
 import hashlib
@@ -13,13 +14,15 @@ import shutil
 import subprocess
 from typing import Callable, Iterable
 
-from . import backup, backup_io as bio, datastore_mode, modules, safe_fs
+from . import backup, backup_io as bio, config, datastore_mode, event_sink, modules, output, safe_fs
 
 BACKUP_NAME_PREFIX = "database-removed-"    # prefix of the moved database.xml inside backups_dir
 MAX_CONFIG_BYTES = 64 * 1024                # upper bound when reading database.xml
 MAX_JOURNAL_BYTES = 64 * 1024               # a larger file is not a removal journal
 _ROOT_TAG = "enterprise-remove"             # the journal's XML root element
 _RERUN = "sudo spoolwarden datastore check-start"    # the command that looks at an unfinished removal again
+CLUSTER_STAGE = "cluster_start"             # journal stage: only the cluster was (about to be) started
+EVENT_KIND = "enterprise.removed"           # the audit event of a completed removal
 
 
 def write(path: Path, data: dict[str, str]) -> Path:
@@ -160,17 +163,38 @@ def file_state(path: Path, sha256: str, limit: int = MAX_CONFIG_BYTES) -> str:
 
 
 def _restore_file(src: Path, dest: Path, data: dict[str, str]) -> None:
-    """database.xml written again from its verified copy, with the mode and owner it had."""
+    """database.xml written again from its verified copy. The new file has its mode and owner before it gets the
+    name, so a stop at any point leaves either no file or the right one."""
     mode = int(data.get("db_xml_mode") or "600", 8)
-    bio.write_file(src, bio.read_bytes(dest, MAX_CONFIG_BYTES + 1), mode)
-    os.chmod(src, mode)
-    if hasattr(os, "chown") and os.geteuid() == 0 and data.get("db_xml_uid") and data.get("db_xml_gid"):
-        os.chown(src, int(data["db_xml_uid"]), int(data["db_xml_gid"]))
+    payload = bio.read_bytes(dest, MAX_CONFIG_BYTES + 1)
+    tmp = src.with_name(f".{src.name}.restore")
+    tmp.unlink(missing_ok=True)
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        try:
+            if hasattr(os, "fchown") and os.geteuid() == 0 and data.get("db_xml_uid") and data.get("db_xml_gid"):
+                os.fchown(fd, int(data["db_xml_uid"]), int(data["db_xml_gid"]))
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+            with os.fdopen(fd, "wb", closefd=False) as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            os.close(fd)
+        os.replace(tmp, src)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _sync_folder(src.parent)
 
 
-def put_back(data: dict[str, str]) -> list[str]:
-    """Restore the split configuration a removal started from: database.xml first, then the cluster and the units.
-    Returns what could not be put back. A file at database.xml's place is never overwritten."""
+def put_back(data: dict[str, str], *, services: bool = True) -> list[str]:
+    """Restore the split configuration a removal started from: database.xml first, then (unless `services` is false)
+    the cluster and the units. Returns what could not be put back. A file at database.xml's place is never
+    overwritten."""
     src, dest = Path(data["source_db_xml"]), Path(data["dest_db_xml"])
     sha = data["db_xml_sha256"]
     if not os.path.lexists(src):
@@ -182,42 +206,44 @@ def put_back(data: dict[str, str]) -> list[str]:
             return [f"{src} could not be written ({exc.strerror or exc}); its copy is {dest}; "
                     "the services were left stopped"]
     if file_state(src, sha) == "ok" and file_state(dest, sha) == "ok":
-        try:
-            bio.unlink(dest)
-        except OSError:
-            pass    # a second copy left behind loses nothing
-    return restore_services(data)
+        _drop_copy(dest)
+    return restore_services(data) if services else []
 
 
-def _disagreement(data: dict[str, str], record: datastore_mode.ModeState) -> str:
-    """Why this journal does not describe this installation ("" when it does)."""
+def _drop_copy(dest: Path) -> None:
+    try:
+        bio.unlink(dest)
+    except OSError:
+        pass    # a second copy left behind loses nothing
+
+
+def _unusable(data: dict[str, str]) -> str:
+    """Why this journal cannot be acted on at all ("" when it can)."""
     from .enterprise.store import cluster
 
-    needed = ("prior_generation", "source_db_xml", "dest_db_xml", "db_xml_sha256", "backup_path", "backup_sha256")
+    needed = ["prior_generation", "source_db_xml", "db_xml_sha256"]
+    if data.get("stage") != CLUSTER_STAGE:
+        needed += ["dest_db_xml", "backup_path", "backup_sha256"]
     if data.get("prior_mode") != datastore_mode.LEGACY_SPLIT or not all(data.get(k) for k in needed):
+        return "the journal is incomplete"
+    if not data["prior_generation"].isdigit():
         return "the journal is incomplete"
     if Path(data["source_db_xml"]) != cluster.database_xml_path():
         return "it names another database configuration file"
-    dest = Path(data["dest_db_xml"])
-    if dest.parent != backup.backups_dir() or not dest.name.startswith(BACKUP_NAME_PREFIX):
-        return "it names a copy outside the backup folder"
-    try:
-        prior = int(data["prior_generation"])
-    except ValueError:
-        return "the journal is incomplete"
-    rec = record.record
-    if rec is None or (rec.mode, rec.generation) not in (
-            (datastore_mode.LEGACY_SPLIT, prior), (datastore_mode.HOME, prior + 1)):
-        return f"the database mode record ({record.mode}) has changed since"
+    if data.get("stage") != CLUSTER_STAGE:
+        dest = Path(data["dest_db_xml"])
+        if dest.parent != backup.backups_dir() or not dest.name.startswith(BACKUP_NAME_PREFIX):
+            return "it names a copy outside the backup folder"
     return ""
 
 
 def resolve(record_path: Path, journal: Path, *, path: Path | None = None,
             probe: Callable[[Path], tuple[str, str]] | None = None,
             roots: Iterable[Path] | None = None) -> tuple[bool, str]:
-    """An unfinished removal, seen at start under the transition lock. It is finished only when the recorded backup
-    and both file paths check out, else put back, else reported. Returns (whether the datastore record may be
-    written, one line)."""
+    """An unfinished removal, seen under the transition lock. It is finished only when the recorded backup and both
+    file paths check out, else put back, else reported. A journal that no longer fits what the owner chose since
+    (Enterprise on again, another database mode or generation) never stops the cluster and never changes start.conf.
+    Returns (whether the datastore record may be written, one line)."""
     head = "an Enterprise removal is unfinished"
     by_hand = (f"nothing was changed. Check database.xml and its copy, put database.xml back if Enterprise is still "
                f"wanted, then delete {journal} and run `{_RERUN}`")
@@ -225,33 +251,96 @@ def resolve(record_path: Path, journal: Path, *, path: Path | None = None,
         data = read(journal)
     except (OSError, ValueError) as exc:
         return False, f"{head} and its journal {journal} cannot be read ({exc}); {by_hand}"
-    datastore_mode.forget_cache()
-    why = _disagreement(data, datastore_mode.read_mode(record_path))
+    why = _unusable(data)
     if why:
         return False, f"{head} and {why}; {by_hand}"
+    try:
+        enterprise_on = "enterprise" in modules.enabled(config.load())
+    except (OSError, ValueError) as exc:
+        return False, f"{head} and the Hub settings cannot be read ({type(exc).__name__}); {by_hand}"
+    datastore_mode.forget_cache()
+    state = datastore_mode.read_mode(record_path)
+    rec, prior = state.record, int(data["prior_generation"])
+    at = (rec.mode, rec.generation) if rec is not None else None
+    home_written = at == (datastore_mode.HOME, prior + 1)          # the removal's own record write happened
+    mode_fits = home_written or at == (datastore_mode.LEGACY_SPLIT, prior)
+    changed = ("Enterprise was turned on again since" if enterprise_on
+               else "" if mode_fits else f"the database mode record ({state.mode}) has changed since")
+    set_aside = f"{head}, but {changed}: no service was touched and its journal {journal} was removed"
+
+    if data["stage"] == CLUSTER_STAGE:
+        if changed:
+            clear(journal)
+            return True, set_aside
+        problems = restore_services(data)
+        if problems:
+            return True, f"{head}; not put back: {'; '.join(problems)}. Fix that, then run `{_RERUN}`"
+        clear(journal)
+        return True, "the unfinished Enterprise removal was undone: the cluster is as it was found"
+
     src, dest = Path(data["source_db_xml"]), Path(data["dest_db_xml"])
     at_src, at_dest = file_state(src, data["db_xml_sha256"]), file_state(dest, data["db_xml_sha256"])
+    if changed and at_src == "ok":                                  # nothing is moved: the owner's choice stands
+        if at_dest == "ok":
+            _drop_copy(dest)
+        clear(journal)
+        return True, set_aside
+    if home_written and at_src == "absent" and _audited(dest.name):  # stopped between the event and the journal
+        clear(journal)
+        return True, f"the unfinished Enterprise removal was completed (database.xml is kept at {dest})"
+    if not mode_fits:
+        return False, f"{head} and {changed or 'the database mode record has changed since'}; {by_hand}"
     if "other" in (at_src, at_dest) or (at_src, at_dest) == ("absent", "absent"):
         return False, (f"{head} and its files disagree with the journal ({src}: {at_src}; {dest}: {at_dest}; "
                        f"backup {data['backup_path']}); {by_hand}")
     reason = "database.xml had not been moved"
     if at_src == "absent":
         backup_path = Path(data["backup_path"])
-        if _backup_matches(backup_path, data["backup_sha256"]):
+        if not _backup_matches(backup_path, data["backup_sha256"]):
+            reason = f"the backup {backup_path} is missing or changed"
+        elif enterprise_on and not home_written:
+            reason = changed
+        else:
             out = datastore_mode.establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
             if out.state.mode == datastore_mode.HOME:
-                _audit_removed(backup_path.name, dest.name)
+                failed = _audit_removed(backup_path.name, dest.name)
+                if failed:
+                    return True, (f"the Enterprise removal is complete, but its audit event could not be written "
+                                  f"({failed}); the journal {journal} is kept. Fix that, then run `{_RERUN}`")
                 clear(journal)
                 return True, f"the unfinished Enterprise removal was completed (database.xml is kept at {dest})"
             reason = f"the mode could not become HOME ({out.state.mode})"
-        else:
-            reason = f"the backup {backup_path} is missing or changed"
-    problems = put_back(data)
+    problems = put_back(data, services=not enterprise_on)
     if not problems:
         clear(journal)
         return True, f"the unfinished Enterprise removal was undone: {reason}"
     return os.path.lexists(src), (f"{head}; {reason}, and it could not be fully put back: {'; '.join(problems)}. "
                                   f"Fix that, then run `{_RERUN}`")
+
+
+def settle() -> str:
+    """For a command that changes the installation: an unfinished removal is settled first, under the transition
+    lock. Returns "" to go on, else why the command must refuse and change nothing."""
+    from . import demo
+
+    if datastore_mode.windows() or demo.is_on():
+        return ""
+    record_path = datastore_mode.record_path()
+    journal = record_path.parent / datastore_mode._REMOVE_JOURNAL_NAME
+    if not os.path.lexists(journal):
+        return ""
+    try:
+        with datastore_mode.transition_lock():
+            if not os.path.lexists(journal):
+                return ""
+            _may_write, note = resolve(record_path, journal)
+    except datastore_mode.TransitionBusy:
+        return ("an Enterprise removal is unfinished and another run holds the transition lock; nothing was changed. "
+                "Try again when it has ended")
+    if os.path.lexists(journal):
+        return note
+    output.note(note)
+    return ""
 
 
 def _backup_matches(path: Path, sha256: str) -> bool:
@@ -264,11 +353,24 @@ def _backup_matches(path: Path, sha256: str) -> bool:
         return False
 
 
-def _audit_removed(backup_name: str, moved_name: str) -> None:
+def _audited(moved_name: str) -> bool:
+    """Whether the event of the removal that moved database.xml to `moved_name` is stored already."""
+    try:
+        return event_sink._is_stored(event_sink.StoreSink().store, EVENT_KIND, "moved_database_xml", moved_name, None)
+    except Exception as exc:  # noqa: BLE001 - unknown; the event is then written rather than left out
+        datastore_mode.log.warning("datastore check-start: the removal's event was not looked up: %s", exc)
+        return False
+
+
+def _audit_removed(backup_name: str, moved_name: str) -> str:
+    """Write the removal's event unless it is stored; returns why it could not be written ("" when it could)."""
     from .cli.enterprise_ops import _enterprise_audit
 
     try:
-        _enterprise_audit("enterprise.removed",
-                          {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME})
-    except Exception as exc:  # noqa: BLE001 - the removal is complete; the boot is never failed by its event
+        if not _audited(moved_name):
+            _enterprise_audit(EVENT_KIND,
+                              {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME})
+    except Exception as exc:  # noqa: BLE001 - reported; the journal stays and the next look writes it
         datastore_mode.log.error("datastore check-start: the removal was not audited: %s", exc)
+        return f"{type(exc).__name__}: {exc}"
+    return ""

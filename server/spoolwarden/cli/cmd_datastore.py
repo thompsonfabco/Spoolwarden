@@ -278,6 +278,7 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
 
 def _handle_migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
+    from .. import enterprise_removal
     from ..enterprise.store import activation_archive, conversion_recovery
     from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
@@ -294,6 +295,10 @@ def _handle_migrate(args, **_kw) -> int:
     if sum(map(bool, (args.resume, args.abandon, args.resolve))) > 1 or bool(args.resolve) != bool(args.keep):
         _err_line("use one of --resume, --abandon or --resolve <report> --keep existing|source")
         return 2
+    unsettled = enterprise_removal.settle()    # first: nothing is converted over an unfinished Enterprise removal
+    if unsettled:
+        _err_line(unsettled)
+        return 1
     try:
         if args.resolve:
             chosen = conversion_recovery.resolve(args.resolve, args.keep, args.row)

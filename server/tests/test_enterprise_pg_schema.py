@@ -390,7 +390,7 @@ def test_0001_base_sql_seeds_match_codebase_and_contract():
         for name, sec in re.findall(r"\('([a-z0-9_.]+)'\s*,\s*(true|false)\)", kind_block.group(1))
     }
     webauthn_kinds = {"auth.passkey_cloned", "auth.recovery_under_phr"}
-    later_kinds = webauthn_kinds | {"usage.reported"}      # seeded by 0005 and 0071
+    later_kinds = webauthn_kinds | {"usage.reported", "enterprise.removed"}      # seeded by 0005, 0071 and 0076
     expected_kinds = {k: event_kinds.is_security(k) for k in event_kinds.KINDS if k not in later_kinds}
     for k in NEW_SECURITY_KINDS:
         expected_kinds[k] = True

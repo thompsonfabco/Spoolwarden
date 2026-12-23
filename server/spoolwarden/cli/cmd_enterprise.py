@@ -530,7 +530,8 @@ def _remove_enterprise_check_eligible() -> tuple[datastore_mode.ModeState, Path,
 
 
 def _stop_started_cluster(started: bool, info) -> None:
-    """Stop a cluster this command started, when it gives up before anything else is changed."""
+    """Stop a cluster this command started, when it gives up before anything else is changed; the journal written for
+    the start goes with it."""
     from ..enterprise.store import cluster
 
     if started and info is not None:
@@ -538,9 +539,12 @@ def _stop_started_cluster(started: bool, info) -> None:
             cluster.stop_cluster(major=info.major)
         except Exception as exc:  # noqa: BLE001
             _err_line(f"The PostgreSQL cluster this command started could not be stopped ({type(exc).__name__}: {exc}).")
+        else:
+            _clear_remove_journal()
 
 
-def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, bool] | int:
+def _remove_enterprise_prepare_cluster(db_xml: Path, state: datastore_mode.ModeState,
+                                       raw_xml: bytes) -> tuple[object | None, bool] | int:
     """Ensure a stopped local Enterprise cluster is running and check for a cutover row."""
     from ..enterprise.store import cluster
 
@@ -554,6 +558,12 @@ def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, boo
             if db_cfg is None or db_cfg.get("mode", "local") == "local":
                 info = cluster.cluster_info()
                 if info is not None and not info.running:
+                    try:    # before the start: a stop from here on is seen, and the cluster stopped, at the next start
+                        _write_remove_journal(_cluster_start_journal(state, db_xml, raw_xml, info.major))
+                    except OSError as exc:
+                        return _remove_enterprise_refusal(
+                            "journal_write_failed",
+                            f"The removal journal could not be written ({exc}); nothing was changed.")
                     started = True    # a start that fails part way is stopped too
                     cluster.start_cluster(major=info.major)
                 answer, _note = datastore_mode.probe_database(db_xml)
@@ -581,6 +591,18 @@ def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, boo
         "PostgreSQL did not answer, so it is unknown whether Hub data is in use; nothing was changed. "
         "Start the database and run this command again.",
     )
+
+
+def _cluster_start_journal(state: datastore_mode.ModeState, db_xml: Path, raw_xml: bytes,
+                           major: int) -> dict[str, str]:
+    """The journal as it is before this command starts a stopped cluster."""
+    import hashlib
+
+    return {"stage": enterprise_removal.CLUSTER_STAGE, "prior_mode": state.mode,
+            "prior_generation": str(state.record.generation if state.record is not None else 0),
+            "source_db_xml": str(db_xml), "db_xml_sha256": hashlib.sha256(raw_xml).hexdigest(),
+            "cluster_major": str(major), "cluster_was_running": "false",
+            "start_conf": enterprise_removal.start_conf_mode(major)}
 
 
 def _remove_unfinished_refusal() -> int | None:
@@ -620,7 +642,7 @@ def _remove_failed(code: str, message: str, found: dict[str, str]) -> int:
     problems = _remove_put_back(found)
     if not problems:
         return _remove_enterprise_refusal(code, f"{message}. Everything was put back as it was found.")
-    again = " Fix that, then run `sudo spoolwarden datastore check-start`." if "stage" in found else ""
+    again = " Fix that, then run `sudo spoolwarden datastore check-start`." if os.path.lexists(_remove_journal_path()) else ""
     return _remove_enterprise_refusal(code, f"{message}. Not put back: {'; '.join(problems)}.{again}")
 
 
@@ -645,7 +667,7 @@ def _remove_enterprise_locked(args) -> int:
     password = _remove_password()
     if isinstance(password, int):
         return password
-    cluster_state = _remove_enterprise_prepare_cluster(db_xml)
+    cluster_state = _remove_enterprise_prepare_cluster(db_xml, state, raw_xml)
     if isinstance(cluster_state, int):
         return cluster_state
     info, started_cluster = cluster_state
@@ -735,11 +757,16 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
     if mode != datastore_mode.HOME:
         return _remove_failed("recompute_failed", f"The database mode recompute resulted in {mode}", found)
 
-    _clear_remove_journal()
-    _enterprise_audit(
-        "enterprise.removed",
-        {"backup": backup_path.name, "moved_database_xml": dest_xml.name, "mode": mode},
-    )
+    try:    # the event first, then the journal: a stop in between is completed, with one event, at the next start
+        _enterprise_audit(
+            enterprise_removal.EVENT_KIND,
+            {"backup": backup_path.name, "moved_database_xml": dest_xml.name, "mode": mode},
+        )
+    except Exception as exc:  # noqa: BLE001 - the removal is done; the journal stays for its event
+        _err_line(f"Enterprise was removed, but its audit event could not be written ({type(exc).__name__}: {exc}). "
+                  "Fix that, then run `sudo spoolwarden datastore check-start`.")
+    else:
+        _clear_remove_journal()
     output.emit({
         "removed": True,
         "mode": mode,
