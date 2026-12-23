@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -26,6 +27,8 @@ import pytest
 from spoolwarden import config, database_ask, datastore_mode as dm, event_sink, modules, pairing, report, status, watch
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import audit_spool, conninfo
+from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable
+from spoolwarden.enterprise.store.health import probes
 
 from .endpoint_cases import _root_env
 from .pg_fixture import _product_cluster, authority, bind, load_rig, pin_etc, point_at
@@ -1119,3 +1122,153 @@ def test_back_and_forth_ten_times_is_ten_starts_and_ten_ends(hub):
         loop.tick()
     assert (hub.events() - before)["enterprise.db_state"] == 20
     assert _db_states(hub).count("unreachable") == 10
+
+
+def _connectors() -> tuple:
+    service = store.get("service")
+    return service._read_connector, service._write_connector
+
+
+def _use(connector):
+    """One statement over a connection of `connector`."""
+    with connector.connection() as conn:
+        conn.execute("SELECT 1")
+
+
+def _together(number, work):
+    """`work` in `number` threads at once."""
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(number)]
+    for one in threads:
+        one.start()
+    for one in threads:
+        one.join(120)
+
+
+def test_an_outage_with_traffic_leaves_both_pools_usable(hub):
+    connectors = _connectors()
+    for connector in connectors:
+        _use(connector)
+    hub.stop()
+    for connector in connectors:
+        def four_reads(connector=connector):
+            for _ in range(4):
+                with contextlib.suppress(StoreUnavailable):
+                    _use(connector)
+        _together(24, four_reads)    # more callers give up than the queue takes
+    time.sleep(7)    # longer than a pool retries one connection
+    hub.start()
+    for connector in connectors:
+        _use(connector)
+
+
+def test_refused_logins_skip_the_reads_and_keep_the_pools_usable(hub):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    for connector in _connectors():
+        _use(connector)
+    before = hub.events()
+    back = _refuse_logins(hub)
+    try:
+        _sql(hub, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                  "WHERE usename <> 'postgres' AND usename IS NOT NULL")
+        for _ in range(3):
+            began = time.monotonic()
+            loop.tick()
+            assert time.monotonic() - began < STATUS_LIMIT + 5, "the round read all the same"
+        with database_ask.once():
+            database_ask.ask()
+            assert database_ask.whole() == "login_refused" and not database_ask.away()
+            said = {row.key: row.text for row in status.waiting_rows()}
+        assert "pg_hba.conf" in said["hub.database-refuses"]
+        assert "refuses the Hub's login" in said["hub.alerts-waiting"], said
+        assert not watch._outage_mark().exists()
+    finally:
+        back()
+    for connector in _connectors():
+        began = time.monotonic()
+        _use(connector)
+        assert time.monotonic() - began < 5
+    loop.tick()
+    assert not (hub.events() - before)["enterprise.db_state"]
+
+
+def test_a_full_queue_of_waiting_callers_is_answered_busy_at_once(hub):
+    connector, _write = _connectors()
+    size, waiting = connector._spec.max_size, connector._spec.max_waiting
+    stop = threading.Event()
+
+    def hold():
+        with contextlib.suppress(StoreUnavailable), connector.connection():
+            stop.wait(60)
+
+    def give_up():
+        with contextlib.suppress(StoreUnavailable):
+            _use(connector)
+    holders = [threading.Thread(target=hold, daemon=True) for _ in range(size)]
+    waiters = [threading.Thread(target=give_up, daemon=True) for _ in range(waiting)]
+    try:
+        for one in holders:
+            one.start()
+        _until(lambda: connector._taken == size)
+        for one in waiters:
+            one.start()
+        _until(lambda: connector._pool.get_stats()["requests_waiting"] == waiting)
+        began = time.monotonic()
+        with pytest.raises(StoreBusy):
+            _use(connector)
+        assert time.monotonic() - began < 1
+        for one in waiters:
+            one.join(30)
+        assert connector._pool.get_stats()["requests_waiting"] == 0, "callers that gave up are still counted"
+    finally:
+        stop.set()
+        for one in holders:
+            one.join(30)
+
+
+def _until(true):
+    end = time.monotonic() + 20
+    while not true():
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+def _page_since() -> datetime:
+    """The time the Checks give for the database not answering."""
+    with database_ask.once():
+        database_ask.ask()
+        said = [row.text for row in status.collect() if row.key == "hub.enterprise-db"]
+    found = re.search(r"unreachable since ([0-9T:-]+Z)", said[0]) if said else None
+    assert found, said
+    return datetime.fromisoformat(found[1].replace("Z", "+00:00"))
+
+
+@pytest.mark.parametrize("mode", [dm.ENTERPRISE_PG, dm.LEGACY_SPLIT])
+def test_a_page_opened_late_gives_the_start_of_the_events(hub, mode):
+    if mode == dm.LEGACY_SPLIT:
+        cfg = config.load()
+        _write_record(dm.Record(mode=dm.LEGACY_SPLIT))
+        store.reset_for_tests()
+        config.save(cfg)
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    hub.stop()
+    loop.tick()    # the watcher notes the start
+    time.sleep(10)
+    probes._reset_health_state_for_tests()
+    late = _page_since()
+    store.reset_for_tests()    # the Hub starts again in the same outage
+    probes._reset_health_state_for_tests()
+    _loop().tick()
+    restarted = _page_since()
+    hub.start()
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+        hub.events()
+        start = conn.execute("SELECT min(at) FROM audit.event WHERE kind = 'enterprise.db_state'").fetchone()[0]
+    for said in (late, restarted):
+        assert abs((said - start).total_seconds()) < 4, (late, restarted, start)

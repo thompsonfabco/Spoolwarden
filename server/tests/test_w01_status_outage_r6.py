@@ -48,11 +48,12 @@ def test_away_is_no_word_of_the_server_and_no_answer_lately(monkeypatch, case):
             database_ask._HEARD[:] = [time.monotonic() - ago]
         loop.tick()
     assert watch._outage_mark().exists() is away and not sink.outage
-    assert sink.raised == (set() if away else {"a.other"})
+    refused = words is not None and "the database system is" not in words
+    # nothing is read from a server that is away, nor from one that refuses the login with no pool to ask (D721)
+    assert sink.raised == (set() if away or refused else {"a.other"})
     with database_ask.once():
         database_ask.ask()
         said = [row.text for row in status.waiting_rows() if row.key == "hub.database-refuses"]
-    refused = words is not None and "the database system is" not in words
     assert (words in said[0]) if refused else not said, said
 
 
