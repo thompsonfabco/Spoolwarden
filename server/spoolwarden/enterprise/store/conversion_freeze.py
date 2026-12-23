@@ -81,7 +81,8 @@ def _systemctl(command: list[str]) -> None:
     try:
         subprocess.run(command, check=False, capture_output=True, timeout=START_TIMEOUT_S)
     except subprocess.TimeoutExpired:      # systemd goes on with it
-        print(hostlayout.still_starting(command[-1]), flush=True)
+        unit = command[-1]
+        print(f"{unit} is still stopping." if "stop" in command else hostlayout.still_starting(unit), flush=True)
 
 
 def _is_active(unit: str) -> bool:
@@ -284,9 +285,9 @@ def _checkpoint(live: core.Source, path: Path, scratch: Path) -> None:
         return
     with conversion_replay.stage(live, path, [path.name + s for s in pending], scratch) as own:
         private = own.path / "db"
-        _digest, _copy, _size = _copy_file(live, path, private)
+        _digest, _copy, _size = _copy_file(live, path, private, own.admit)
         for suffix in pending:
-            _copy_file(live, path.with_name(path.name + suffix), private.with_name(private.name + suffix))
+            _copy_file(live, path.with_name(path.name + suffix), private.with_name(private.name + suffix), own.admit)
         replayed = None         # the database as the child of the folder's owner left it
         if own.who is None:
             with closing(sqlite3.connect(private)) as db:
@@ -324,15 +325,20 @@ def _copy_database(live: core.Source, path: Path, target: Path) -> tuple[str, st
     return was, _sha(target), size
 
 
-def _copy_file(live: core.Source, path: Path, target: Path) -> tuple[str, str, int]:
-    """(source digest, copy digest, size), the digests equal or refused. No link is followed."""
+def _copy_file(live: core.Source, path: Path, target: Path,
+               admit: Callable[[os.stat_result, Path], None] | None = None) -> tuple[str, str, int]:
+    """(source digest, copy digest, size), the digests equal or refused. No link is followed. `admit` may refuse the
+    file by its status, before any of it is copied."""
     digest = hashlib.sha256()
-    with files.source(live, path) as (old, info), open(target, "xb") as new:
-        while block := old.read(_BLOCK):
-            digest.update(block)
-            new.write(block)
-        new.flush()
-        os.fsync(new.fileno())
+    with files.source(live, path) as (old, info):
+        if admit is not None:
+            admit(info, path)
+        with open(target, "xb") as new:
+            while block := old.read(_BLOCK):
+                digest.update(block)
+                new.write(block)
+            new.flush()
+            os.fsync(new.fileno())
     copy = _sha(target)
     if copy != digest.hexdigest():
         raise FreezeRefused("copy", f"the copy of {path} differs from the file")

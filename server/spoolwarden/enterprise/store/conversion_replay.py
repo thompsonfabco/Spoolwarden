@@ -1,6 +1,7 @@
-"""Root never replays a journal it was handed (D562). A rollback journal can name another file by absolute path and
-SQLite deletes it, so a copy of a service user's database with its sidecars is replayed in a child process that has the
-rights of the source folder's owner and no others. When that cannot be done it is refused by name."""
+"""Root never replays a journal (D562, D574). A rollback journal can name another file by absolute path and SQLite
+deletes it, so a process that is root replays a database's sidecars only in a child process, on private copies, with the
+rights of the source folder's owner, or of the Hub's service account when that owner is root, and no others. When that
+cannot be done it is refused by name."""
 from __future__ import annotations
 
 import json
@@ -16,11 +17,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from ... import safe_fs
+from ... import hostlayout, safe_fs
 from ...import_adapters import core
 from . import conversion_files as files
 
 _WORK = "/var/tmp"      # where a child's working folder is made: the run's folder is closed to the child
+_PREFIX = "spoolwarden-replay-"     # names those folders, so that one a killed run left is found and removed
+CHILD_TIMEOUT_S = 240   # the child is killed after this: under the datastore check unit's TimeoutStartSec
 _ERRORS = ("DatabaseError", "OperationalError", "IntegrityError", "DataError", "InternalError", "ProgrammingError",
            "NotSupportedError", "InterfaceError", "Error")     # the sqlite3 errors a child may report by name
 # What the child runs (-I -c): the standard library only. argv: check|checkpoint, the database, the URI's query.
@@ -46,29 +49,50 @@ print(json.dumps(out))
 """
 
 
-def _identity(live: core.Source, path: Path, names: list[str]) -> tuple[int, int] | None:
-    """Who has to replay the database `path`, whose sidecars among `names` are there: None when this process may (it
-    is not root, or nobody but root can write any of it), else the (uid, gid) of the folder's owner."""
+def _identity(live: core.Source, path: Path) -> tuple[int, int] | None:
+    """Who has to replay the database `path`: None when this process is not root, so may itself; else the (uid, gid) of
+    the folder's owner, or of the Hub's service account when the folder is root's. Root is never the answer."""
     if not safe_fs.supported() or not safe_fs.really_root():
         return None
     import pwd
 
     with files.folder(live, path.parent) as dfd:
         top = os.fstat(dfd)
-        infos = [top] + [i for n in names if (i := files.look(dfd, n, path.with_name(n))) is not None]
-    if all(i.st_uid == 0 and not i.st_mode & (0o022 if i.st_gid else 0o002) for i in infos):
-        return None
-    if top.st_uid == 0:
-        raise safe_fs.Refused(1, f"{path}: its journal is not replayed: others than root can write it, and its folder "
-                              "is root's, so there is no other user to replay it as", str(path))
     try:
-        gid = pwd.getpwuid(top.st_uid).pw_gid
+        if top.st_uid == 0:
+            account = pwd.getpwnam(hostlayout.HUB_USER)
+            uid, gid = account.pw_uid, account.pw_gid
+        else:
+            uid, gid = top.st_uid, pwd.getpwuid(top.st_uid).pw_gid
     except KeyError:
-        gid = top.st_gid
-    if gid == 0:
-        raise safe_fs.Refused(1, f"{path}: its journal is not replayed: the owner of its folder (uid {top.st_uid}) "
-                              "has no group but root's", str(path))
-    return top.st_uid, gid
+        if top.st_uid == 0:
+            raise safe_fs.Refused(1, f"{path}: its journal is not replayed: its folder is root's and there is no "
+                                  f"{hostlayout.HUB_USER} account to replay it as", str(path)) from None
+        uid, gid = top.st_uid, top.st_gid
+    if uid == 0 or gid == 0:
+        raise safe_fs.Refused(1, f"{path}: its journal is not replayed: uid {uid} has root's rights or group",
+                              str(path))
+    return uid, gid
+
+
+def _sweep() -> None:
+    """Remove the working folders that runs which were killed left: ours (made by this user) and locked by nobody."""
+    import fcntl
+
+    for old in Path(_WORK).glob(f"{_PREFIX}*"):
+        try:
+            fd = os.open(old, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue            # another user's, not a folder, or gone
+        try:
+            if os.fstat(fd).st_uid == os.geteuid():
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.listdir(fd):      # an empty one may be a run's that has not locked it yet
+                    shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass                # in use
+        finally:
+            os.close(fd)
 
 
 class Stage:
@@ -76,8 +100,29 @@ class Stage:
 
     def __init__(self, source: Path, folder: Path, who: tuple[int, int] | None):
         self.source, self.who = source, who     # the source database (for messages); who replays, None: this process
-        self.path = Path(tempfile.mkdtemp(dir=folder if who is None else _WORK))      # the copies
-        self._fd = -1                           # the folder, held before the child's user may rename it
+        self._fd = -1                           # the copies' folder, held once the child's user owns it
+        self._lock = -1                         # the folder around it, locked while in use
+        self._top = None                        # that folder: this user's, so the child cannot rename the copies'
+        if who is None:
+            self.path = Path(tempfile.mkdtemp(dir=folder))      # the copies
+            return
+        import fcntl
+
+        _sweep()
+        self._top = Path(tempfile.mkdtemp(prefix=_PREFIX, dir=_WORK))
+        self._lock = os.open(self._top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fcntl.flock(self._lock, fcntl.LOCK_EX)
+        os.fchmod(self._lock, 0o711)            # the child passes through, and can neither list nor change it
+        self.path = self._top / "copy"
+        self.path.mkdir(mode=0o700)
+
+    def admit(self, info: os.stat_result, path: Path) -> None:
+        """Refused when the replaying user could not read the file where it lies: the copy would hand it over."""
+        if self.who is None or info.st_uid == self.who[0]:
+            return
+        if not info.st_mode & (0o040 if info.st_gid == self.who[1] else 0o004):
+            raise safe_fs.Refused(1, f"{path}: uid {self.who[0]}, which replays the journal of {self.source}, may not "
+                                  "read it", str(path))
 
     def _hand_over(self) -> None:
         self._fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -94,9 +139,13 @@ class Stage:
             done = subprocess.run(
                 [sys.executable, "-I", "-c", _CHILD, action, str(target), query],
                 user=self.who[0], group=self.who[1], extra_groups=[], cwd="/", stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, check=False, start_new_session=True,    # not root's terminal
+                timeout=CHILD_TIMEOUT_S,        # run() kills it, a stopped one too
                 env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})    # as port_handoff starts its child
             out = json.loads(done.stdout) if done.returncode == 0 else None
+        except subprocess.TimeoutExpired as exc:
+            raise safe_fs.Refused(1, f"{self.source}: replaying its journal did not finish within {CHILD_TIMEOUT_S} "
+                                  "seconds and was stopped", str(self.source)) from exc
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise refused from exc
         if not isinstance(out, dict):
@@ -119,21 +168,27 @@ class Stage:
         if out.get("ok") is not True:
             raise safe_fs.Refused(1, f"{self.source}: its journal could not be replayed ({out.get('error')})",
                                   str(self.source))
-        fd = safe_fs.open_file(self._fd, target.name, os.O_RDONLY, where=self.source)
+        try:
+            fd = safe_fs.open_file(self._fd, target.name, os.O_RDONLY, where=self.source)
+        except FileNotFoundError as exc:
+            raise safe_fs.Refused(1, f"{self.source}: the replayed copy of it is gone", str(self.source)) from exc
         return os.fdopen(fd, "rb")
 
     def close(self) -> None:
         if self._fd >= 0:
             os.close(self._fd)
             self._fd = -1
-        shutil.rmtree(self.path, ignore_errors=True)    # follows no link
+        shutil.rmtree(self._top or self.path, ignore_errors=True)    # follows no link
+        if self._lock >= 0:
+            os.close(self._lock)
+            self._lock = -1
 
 
 @contextmanager
 def stage(live: core.Source, path: Path, names: list[str], folder: Path) -> Iterator[Stage]:
     """A Stage for the database `path`; `names` are the sidecars that will be replayed, none means no replay. Its copies
     lie in `folder`, or where the replaying user can reach them; it is removed on the way out."""
-    who = _identity(live, path, [path.name, *names]) if names else None
+    who = _identity(live, path) if names else None
     made = Stage(path, folder, who)
     try:
         yield made

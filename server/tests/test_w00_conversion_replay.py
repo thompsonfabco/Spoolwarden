@@ -1,5 +1,6 @@
-"""D562: root never replays a journal it was handed, and every wait for a unit ordered after the datastore check is
-longer than that unit's limit, a timeout meaning "still starting"."""
+"""D562, D574: root never replays a journal in its own process, the child that does is limited in time and rights, and
+every wait for a unit ordered after the datastore check is longer than that unit's limit, a timeout meaning "still
+starting"."""
 from __future__ import annotations
 
 import os
@@ -17,11 +18,13 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import cli, hostlayout, inventory_migration as mig, safe_fs
+from spoolwarden.cli import cmd_enterprise, reader_usb
 from spoolwarden.enterprise.store import admin_ops
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_replay as replay
 from spoolwarden.import_adapters import core
+from spoolwarden.inventory import look_copy
 
 ROOT = Path(__file__).resolve().parents[2]      # the repository
 _NOBODY = 65534                                 # the service user of the root-only tests
@@ -93,10 +96,11 @@ def child_python() -> None:
 
 @needs_root
 def test_the_planted_journal_does_delete_when_root_replays_it(tmp_path: Path, victim: Path) -> None:
-    """The control for the three tests below."""
+    """The control for the tests below: a writable open by root does delete."""
     db = tmp_path / "j.db"
     _planted(db, victim)
-    recovery._readable(db, True)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA quick_check").fetchone()
     assert not victim.exists()
 
 
@@ -151,20 +155,196 @@ def test_the_child_has_no_root_rights(tmp_path: Path, monkeypatch, child_python)
 import json, os
 ids = os.getresuid() + os.getresgid()
 extra = [fd for fd in range(3, 256) if os.path.exists(f"/proc/self/fd/{{fd}}")]
-print(json.dumps({{"ok": set(ids) == {{{_NOBODY}}} and os.getgroups() == [] and not extra}}))
+alone = os.getsid(0) == os.getpid()     # its own session: not root's terminal
+print(json.dumps({{"ok": set(ids) == {{{_NOBODY}}} and os.getgroups() == [] and not extra and alone}}))
 """)
     (tmp_path / "run").mkdir(mode=0o700)
     assert recovery._source_readable(tmp_path / "run", live, live.state / "j.db", True) is True
 
 
 @needs_root
-def test_a_root_folder_others_can_write_is_refused_by_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("call", ["check", "freeze"])
+def test_a_root_folders_journal_is_replayed_as_the_hub_account(tmp_path: Path, victim: Path, monkeypatch, call: str,
+                                                               child_python) -> None:
+    live = _source(tmp_path / "live")
+    _planted(live.state / "j.db", victim)       # everything stays root's
+    monkeypatch.setattr(hostlayout, "HUB_USER", "nobody")
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("this process opened the database"))
+    (tmp_path / "run").mkdir(mode=0o700)
+    try:
+        if call == "check":
+            recovery._source_readable(tmp_path / "run", live, live.state / "j.db", True)
+        else:
+            freezer._checkpoint(live, live.state / "j.db", tmp_path / "run")
+    except (OSError, safe_fs.Refused, sqlite3.Error):
+        pass                    # the child may not delete it
+    assert victim.read_text() == "precious\n"
+
+
+@needs_root
+def test_a_root_folder_without_the_hub_account_is_refused_by_name(tmp_path: Path, monkeypatch) -> None:
     live = _source(tmp_path / "live")
     for suffix in ("", "-wal"):
         (live.state / f"j.db{suffix}").write_bytes(b"x")
-    live.state.chmod(0o777)
-    with pytest.raises(safe_fs.Refused, match="j.db"):
+    monkeypatch.setattr(hostlayout, "HUB_USER", "no-such-account")
+    with pytest.raises(safe_fs.Refused, match="j.db.*no-such-account"):
         recovery._source_readable(tmp_path, live, live.state / "j.db", True)
+
+
+def _snapshot(run: Path, live: core.Source) -> None:
+    """A manifest in `run` whose one entry is state/j.db."""
+    root = ET.Element("snapshot", version="1")
+    ET.SubElement(root, "entry", name="state/j.db", source=str(live.state / "j.db"), kind="database")
+    ET.ElementTree(root).write(run / freezer.MANIFEST)
+
+
+@needs_root
+def test_abandon_replays_nothing_of_a_journal_in_the_snapshot(tmp_path: Path, victim: Path) -> None:
+    live = _source(tmp_path / "live")
+    (live.state / "j.db").write_bytes(b"SQLite format 3\0" + b"x" * 2000)       # damaged: the copy is judged
+    run = tmp_path / "run"
+    (run / "state").mkdir(parents=True, mode=0o700)
+    _planted(run / "state" / "j.db", victim)
+    _snapshot(run, live)
+    before = (run / "state" / "j.db").read_bytes()
+    recovery._lost(run, ["state/j.db"], live, [])
+    assert victim.read_text() == "precious\n" and (run / "state" / "j.db").read_bytes() == before
+
+
+@posix_only
+@pytest.mark.parametrize("suffix", ["-journal", "-wal"])
+def test_as_root_the_snapshot_is_opened_by_itself(tmp_path: Path, monkeypatch, suffix: str) -> None:
+    live = _source(tmp_path / "live")
+    (live.state / "j.db").write_bytes(b"SQLite format 3\0" + b"x" * 2000)       # damaged: the copy is judged
+    run = tmp_path / "run"
+    (run / "state").mkdir(parents=True)
+    with closing(sqlite3.connect(run / "state" / "j.db")) as conn:
+        conn.execute("CREATE TABLE t(v)")
+    (run / "state" / f"j.db{suffix}").write_bytes(b"x" * 600)
+    _snapshot(run, live)
+    seen: list[str] = []        # what this process opened
+    real = sqlite3.connect      # the unpatched open
+    monkeypatch.setattr(safe_fs, "really_root", lambda: True)
+    monkeypatch.setattr(sqlite3, "connect", lambda target, **kw: seen.append(str(target)) or real(target, **kw))
+    assert recovery._lost(run, ["state/j.db"], live, []) == ["state/j.db"]
+    assert len(seen) == 2 and all(uri.endswith("?mode=ro&immutable=1") for uri in seen)
+
+
+def test_the_looks_copy_of_the_snapshot_has_no_journals(tmp_path: Path) -> None:
+    live = _source(tmp_path / "live")
+    for name in ("j.db", "j.db-journal", "j.db-wal", "j.db-shm", "old-journal"):
+        (live.state / name).write_bytes(b"x")
+    copy = look_copy.copy_tree(live, tmp_path / "tree")
+    assert sorted(p.name for p in copy.state.iterdir()) == ["j.db", "old-journal"]
+
+
+def _wal(live: core.Source) -> None:
+    """A database of the service user's with a log beside it."""
+    for suffix in ("", "-wal"):
+        (live.state / f"j.db{suffix}").write_bytes(b"x")
+    _give(live)
+
+
+@needs_root
+@pytest.mark.parametrize("call", ["check", "freeze"])
+def test_a_child_past_its_limit_is_stopped_and_refused_by_name(tmp_path: Path, monkeypatch, call: str,
+                                                               child_python) -> None:
+    live = _source(tmp_path / "live")
+    _wal(live)
+    (tmp_path / "run").mkdir(mode=0o700)
+    monkeypatch.setattr(replay, "CHILD_TIMEOUT_S", 5)
+    monkeypatch.setattr(replay, "_CHILD", f"""
+import os, signal
+os.kill(os.getpid(), signal.SIGSTOP)
+""")
+    ran: list[subprocess.Popen] = []      # the children started
+    real = subprocess.Popen     # the unpatched start
+
+    def popen(*args, **kwargs):
+        ran.append(real(*args, **kwargs))
+        return ran[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(safe_fs.Refused, match="j.db.*did not finish within 5 seconds"):
+        if call == "check":
+            recovery._source_readable(tmp_path / "run", live, live.state / "j.db", True)
+        else:
+            freezer._checkpoint(live, live.state / "j.db", tmp_path / "run")
+    assert [p.returncode for p in ran] == [-9]
+
+
+@needs_root
+def test_a_result_that_is_gone_is_refused_by_name(tmp_path: Path, monkeypatch, child_python) -> None:
+    live = _source(tmp_path / "live")
+    _wal(live)
+    (tmp_path / "run").mkdir(mode=0o700)
+    monkeypatch.setattr(replay, "_CHILD", """
+import json, os, sys
+os.unlink(sys.argv[2])
+print(json.dumps({"ok": True}))
+""")
+    with pytest.raises(safe_fs.Refused, match="j.db.*is gone"):
+        freezer._checkpoint(live, live.state / "j.db", tmp_path / "run")
+
+
+@needs_root
+@pytest.mark.parametrize("call", ["check", "freeze"])
+def test_a_file_the_replaying_user_cannot_read_is_not_handed_over(tmp_path: Path, call: str) -> None:
+    live = _source(tmp_path / "live")
+    _wal(live)
+    os.chown(live.state / "j.db-wal", 0, 0)
+    (live.state / "j.db-wal").chmod(0o600)
+    (tmp_path / "run").mkdir(mode=0o700)
+    with pytest.raises(safe_fs.Refused, match="j.db-wal.*may not read it"):
+        if call == "check":
+            recovery._source_readable(tmp_path / "run", live, live.state / "j.db", True)
+        else:
+            freezer._checkpoint(live, live.state / "j.db", tmp_path / "run")
+
+
+@posix_only
+def test_the_folder_of_a_killed_run_is_removed_and_one_in_use_stays(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(replay, "_WORK", str(tmp_path))
+    who = (os.getuid(), os.getgid())    # this user's own: no hand-over is made
+    left = tmp_path / f"{replay._PREFIX}left"     # as a killed run leaves it: nobody holds its lock
+    (left / "copy").mkdir(parents=True)
+    running = replay.Stage(tmp_path / "j.db", tmp_path, who)
+    assert not left.exists()
+    other = replay.Stage(tmp_path / "j.db", tmp_path, who)
+    assert running.path.is_dir()
+    for made in (running, other):
+        made.close()
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_stop_that_times_out_does_not_say_starting(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(freezer.subprocess, "run", _timing_out([]))
+    freezer._systemctl(["systemctl", "stop", "a.service"])
+    assert capsys.readouterr().out == "a.service is still stopping.\n"
+
+
+def test_a_web_restart_for_a_new_key_outwaits_the_check(monkeypatch, capsys) -> None:
+    waits: list[float] = []     # the timeout of each call
+    monkeypatch.setattr(cmd_enterprise.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(cmd_enterprise.shutil, "which", lambda name: name)
+    monkeypatch.setattr(cmd_enterprise.subprocess, "run", _timing_out(waits))
+    assert cmd_enterprise._restart_web_for_its_key() is True
+    assert waits[0] > _limit() and "still starting" in capsys.readouterr().err
+
+
+def test_a_station_start_after_flashing_outwaits_the_check(monkeypatch, capsys) -> None:
+    waits: list[float] = []     # the timeout of the start
+
+    def run(command, **kwargs):
+        if command[1] == "start":
+            _timing_out(waits)(command, **kwargs)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    with reader_usb._station_stopped(run) as late:
+        pass
+    assert late and waits[0] > _limit() and "still starting" in capsys.readouterr().err
 
 
 @posix_only
@@ -224,9 +404,9 @@ def test_a_restart_after_a_setting_outwaits_the_check(monkeypatch, capsys) -> No
     waits: list[float] = []     # the timeout of each call
     monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
     monkeypatch.setattr(cli.context.subprocess, "run", _timing_out(waits))
-    assert cli.context._restart_service() is True
-    said = capsys.readouterr()      # a note, not an error
-    assert waits[0] > _limit() and "still starting" in said.out + said.err and "could not" not in said.out + said.err
+    assert cli.context._restart_service() is False
+    said = capsys.readouterr()
+    assert waits[0] > _limit() and "still starting" in said.err and "could not" not in said.out + said.err
 
 
 @pytest.mark.parametrize("args", [("start", "a.service"), ("restart", "a.service"), ("enable", "--now", "a.service")])

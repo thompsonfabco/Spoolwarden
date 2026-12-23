@@ -269,20 +269,25 @@ def _live_path(live: core.Source, name: str) -> Path:
     return getattr(live, top) / rest
 
 
-def _private_copy(live: core.Source, path: Path, target: Path) -> None:
-    with files.source(live, path) as (handle, _info), open(target, "xb") as copy:
-        shutil.copyfileobj(handle, copy)
+def _private_copy(live: core.Source, path: Path, target: Path, stage: conversion_replay.Stage) -> None:
+    with files.source(live, path) as (handle, info):
+        stage.admit(info, path)
+        with open(target, "xb") as copy:
+            shutil.copyfileobj(handle, copy)
 
 
 def _readable(path: Path, database: bool, stage: conversion_replay.Stage | None = None) -> bool:
     """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
     for any other file not the run of zero bytes a lost write leaves. A file that could not be looked at (no right, a
-    full disk, an I/O error) is neither: that raises. With `stage`, its child opens the database (D562)."""
+    full disk, an I/O error) is neither: that raises. With `stage`, its child opens the database. Without one, a
+    process that is root replays nothing (D574): it judges the file by itself, as the snapshot holds it."""
     try:
         if database:
             # immutable=1 ignores the sidecars, so only for a file without them. An unfinished journal is rolled back,
             # which needs write access: only a private copy ever has one beside it.
-            if path.with_name(f"{path.name}-journal").exists():
+            if stage is None and safe_fs.really_root():
+                mode = "mode=ro&immutable=1"
+            elif path.with_name(f"{path.name}-journal").exists():
                 mode = "mode=rw"
             else:
                 mode = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "mode=ro&immutable=1"
@@ -332,9 +337,9 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
             sidecars.append(sidecar)
     with conversion_replay.stage(live, path, [s.name for s in sidecars], folder) as own:
         target = own.path / path.name
-        _private_copy(live, path, target)
+        _private_copy(live, path, target, own)
         for sidecar in sidecars:
-            _private_copy(live, sidecar, own.path / sidecar.name)
+            _private_copy(live, sidecar, own.path / sidecar.name, own)
         return _readable(target, database) if own.who is None else _readable(target, database, own)
 
 
