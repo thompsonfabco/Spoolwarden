@@ -24,7 +24,7 @@ as_root = pytest.mark.skipif(not LINUX or os.getuid() != 0, reason="Linux, as ro
 not_root = pytest.mark.skipif(not LINUX or os.getuid() == 0, reason="Linux, as an ordinary user")  # the in-process case
 
 # Made-up service accounts, by number: the namespace has no such names.
-ACCOUNTS = {config.KIT_USER: 1500, "spoolwarden-inventory": 1501, "spoolman": 1502}
+ACCOUNTS = {config.KIT_USER: 1500, "spoolwarden-inventory": 1501}
 OWNER = ACCOUNTS["spoolwarden-inventory"]  # the account whose database most cases copy
 OTHER = 1600  # an account that owns none of the databases
 
@@ -73,7 +73,7 @@ def box(monkeypatch):
     try:
         base.chmod(0o755)
         monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=ACCOUNTS[name], pw_gid=ACCOUNTS[name]))
-        monkeypatch.setattr(sys, "executable", sys._base_executable)
+        monkeypatch.setattr(sys, "executable", os.path.join(sys.base_prefix, "bin", "python3"))
         for name in ("service", "secret", "scratch"):
             (base / name).mkdir()
         (base / "service").chmod(0o755)
@@ -91,8 +91,13 @@ def _source(box, rows=("kept",), wal=True):
     return path
 
 
+def _look(path):
+    """What root saw of the source before it asked for the copy."""
+    return backup.archive._spoolman_pin(path, "spoolwarden-inventory")
+
+
 def _take(box, path, pinned=None):
-    pinned = pinned or backup.archive._spoolman_pin(path, "spoolwarden-inventory")
+    pinned = pinned or _look(path)
     copy = box / "scratch" / "copy.db"
     backup.archive._take_copy(path, pinned, "spoolwarden-inventory", copy)
     return copy
@@ -259,7 +264,7 @@ def test_a_source_swapped_during_the_child(box, monkeypatch, kind, moment):
 def test_a_source_swapped_after_roots_look(box, kind):
     path = _source(box)
     _others(box)
-    pinned = backup.archive._spoolman_pin(path, "spoolwarden-inventory")
+    pinned = _look(path)
     subprocess.run([sys.executable, "-I", "-c", _put(kind, path, box)], check=True, user=OWNER, group=OWNER,
                    extra_groups=[])
     before = _names(box / "secret", box / "own", box / "service")
@@ -284,7 +289,7 @@ def test_the_source_folder_swapped_after_roots_look(box):
     _make(path)
     _own(OWNER, path.parent, path)
     (box / "secret" / "inventory.db").touch()
-    pinned = backup.archive._spoolman_pin(path, "spoolwarden-inventory")
+    pinned = _look(path)
     path.parent.rename(box / "service" / "moved")
     (box / "service" / "data").symlink_to(box / "secret")
     before = _names(box / "secret", box / "service")
@@ -297,7 +302,7 @@ def test_the_source_folder_swapped_after_roots_look(box):
 @pytest.mark.parametrize("uid,word", [(None, "is missing"), (0, "rights of root")])
 def test_without_a_usable_account_nothing_is_opened(box, monkeypatch, uid, word):
     path = _source(box)
-    pinned = backup.archive._spoolman_pin(path, "spoolwarden-inventory")
+    pinned = _look(path)
     monkeypatch.setattr(config, "uid_of", lambda name: uid)
     opened = _watch(monkeypatch)
     with pytest.raises(backup.BackupError, match=word):
@@ -329,6 +334,6 @@ def test_an_ordinary_user_copies_in_this_process_with_the_logs_content(tmp_path,
         writer.execute("INSERT INTO t VALUES ('in the log')")
         writer.commit()
         copy = tmp_path / "copy.db"
-        backup.archive._take_copy(path, backup.archive._spoolman_pin(path, "spoolwarden-inventory"),
+        backup.archive._take_copy(path, _look(path),
                                   "spoolwarden-inventory", copy)
     assert _values(copy) == ["kept", "in the log"]

@@ -440,13 +440,14 @@ def _webhook_copy(w, scratch):
     path = config.paths().state / WEBHOOK_DB
     if not bio.is_file(path):
         return
-    pinned = _spoolman_pin(path, "filament-kit") if safe_fs.supported() else None
+    account = "filament-kit"  # the webhook queue's service account
+    pinned = _spoolman_pin(path, account) if safe_fs.supported() else None
     st = pinned or bio.lstat(path)
     if st is None or (safe_fs.supported() and pinned is None):
         raise BackupError("the webhook database changed during backup")
     copy = scratch / WEBHOOK_DB
     try:
-        _take_copy(path, pinned, "filament-kit", copy)
+        _take_copy(path, pinned, account, copy)
         with closing(bio.sqlite_scratch(copy)) as dest:
             bio.disarm_webhook_copy(dest)
     except (ValueError, bio.SqliteError) as exc:
