@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import config, datastore_mode as dm, inventory_identity
+from spoolwarden import config, datastore_mode as dm, inventory_identity, pairing
 from spoolwarden.bridge import settlement, usage, usage_ledger
 from spoolwarden.enterprise import users
 from spoolwarden.enterprise.store import drill, import_registry, reverse_export as rx, reverse_export_writers
@@ -551,3 +552,46 @@ def test_every_compared_table_has_a_case_or_a_reason():
     assert len(named) == len(set(named)), "a table is on two lists"
     assert set(named) == compared, f"no case and no reason: {sorted(compared ^ set(named))}"
     assert all(callable(globals().get(name)) for name in CASES.values())
+
+
+# ---------------------------------------------------------------- what the report says of the hashes of tokens
+
+_TOKEN_ROWS = (     # one row for each kind of token the Hub keeps a hash of and no writer of the program made above
+    "INSERT INTO devices.pc_sync_binding (session_hash, verified_at) VALUES (repeat('1', 64), now())",
+    "INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, 2) ON CONFLICT (singleton) DO NOTHING",
+    "INSERT INTO devices.reader_token (token_id, name, token_sha256, created_at)"
+    " VALUES ('r1', 'Door', repeat('2', 64), '2026-01-02T03:04:05Z')",
+    "INSERT INTO intake.read_stamp (taken_at, ticket_hash) VALUES (now(), repeat('3', 64))",
+    "INSERT INTO devices.connector_client (client_id, metadata) VALUES ('c1', '{\"client_id\": \"c1\"}')",
+    "INSERT INTO devices.connector_token (token_hash, kind, client_id, expires_at, body) VALUES (repeat('4', 64),"
+    " 'access', 'c1', '2099-01-01', '{\"client_id\": \"c1\", \"expires_at\": 4070908800.0}')",
+)
+_TOKEN_HASHES = ("SELECT token_hash FROM devices.paired_device", "SELECT session_hash FROM devices.pc_sync_binding",
+                 "SELECT token_sha256 FROM devices.reader_token", "SELECT ticket_hash FROM intake.read_stamp",
+                 "SELECT token_hash FROM devices.connector_token")    # each hash the sentence speaks of
+
+
+@posix
+def test_the_report_names_the_files_that_hold_the_hashes_of_tokens(moved_pg, connection, tmp_path):
+    pairing.redeem_code(pairing.issue("phone").code)
+    pairing.issue("tablet")                             # a code that still waits
+    for statement in _TOKEN_ROWS:
+        connection.execute(statement)
+    out = tmp_path / "out"
+    report = _export(connection, _empty_live(tmp_path), out)
+    hashes = []
+    for query in _TOKEN_HASHES:
+        found = [value for value, in connection.execute(query)]
+        assert found, query
+        hashes += found
+    held = {path.relative_to(out).as_posix() for path in out.rglob("*")
+            if path.is_file() and path.relative_to(out).parts[0] not in ("native", "backup")
+            and any(value.encode() in path.read_bytes() for value in hashes)}
+    said = set(re.findall(r"\b(?:etc|state|web)/[\w/-]+(?:\.[a-z]+)?", rx.IN_NO_FILE))
+    assert held == said
+    assert rx.IN_NO_FILE in report["notes"]
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "enterprise.md").read_text(encoding="utf-8")
+    assert all(f"`{name}`" in guide for name in said)
+    codes = [value for value, in connection.execute("SELECT code_hmac FROM devices.pairing_invite")]
+    assert codes and not any(value.encode() in path.read_bytes() for path in out.rglob("*") if path.is_file()
+                             and path.relative_to(out).parts[0] != "backup" for value in codes)
