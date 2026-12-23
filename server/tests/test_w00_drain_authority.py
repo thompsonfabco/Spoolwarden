@@ -56,6 +56,8 @@ def test_drain_save_authority(pg_store, pg_role_conn, tmp_path, monkeypatch, cal
     if caller != "service":
         monkeypatch.setattr(helper_client, "root_process", lambda: True)
         assert tx._store() is store.get("helper")
+    else:
+        monkeypatch.setattr(helper_client, "root_process", lambda: False)   # the Hub; the trust fixture stands in for root
     selected, roles = [], []
     verify = handles.ReadHandle.production_drain_clear
     open_read = handles.ReadHandle._open_read_tx
