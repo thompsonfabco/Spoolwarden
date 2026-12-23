@@ -20,6 +20,7 @@ from typing import Any
 
 from ... import datastore_mode as dm
 from ...import_adapters import core
+from ...import_adapters.events import names_database_head
 from ...inventory import import_rows
 from . import import_registry
 from .inventory_repo import selection
@@ -341,6 +342,7 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
             for adapter in adapters:
                 _import_domain(connection, helper, run_id, source, adapter, run.domains, done)
             _advance(connection, run_id, source, _direct_tables(adapters))
+            done.refused = [r for r in done.refused if not names_database_head(connection, source, r)]
     except ImportStopped as e:
         e.done = done
         raise

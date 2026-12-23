@@ -186,7 +186,8 @@ MESSAGES = {
     "event_auth_passkey_cloned_anon": "Possible cloned passkey detected",
     "event_auth_recovery_under_phr": "Recovery code used under phishing-resistant policy for {username}",
     "event_auth_recovery_under_phr_anon": "Recovery code used under phishing-resistant policy",
-    "event_audit_hole": "Events {first} to {last} ({count} ids) were removed by the file store's retention",
+    "event_audit_hole": "Events {first} to {last} ({count} ids) are missing; the file store's record accounts for them",
+    "event_audit_hole_kept": "Events {first} to {last} ({count} ids) are missing; the file store's record accounts for them; ids {ids} are there without a chain hash",
     "event_audit_pruned": "Audit partition pruned: {partition}",
     "event_audit_pruned_anon": "Audit partition pruned",
     "event_audit_restored": "Enterprise database restored ({mode})",
@@ -706,7 +707,9 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "audit.pruned":
         part = _d(ev, "partition")
         if part == "events-hole":
-            title = say("event_audit_hole", first=_d(ev, "first_id"), last=_d(ev, "below_id"), count=_d(ev, "removed"))
+            kept = _d(ev, "unchained")
+            title = say("event_audit_hole_kept" if kept else "event_audit_hole", first=_d(ev, "first_id"),
+                        last=_d(ev, "below_id"), count=_d(ev, "removed"), ids=kept)
             return title, ""       # the title names the ids and the count
         title = say("event_audit_pruned", partition=part) if part else say("event_audit_pruned_anon")
         return title, ", ".join(p for p in (part, _d(ev, "below_id"), _d(ev, "removed")) if p)

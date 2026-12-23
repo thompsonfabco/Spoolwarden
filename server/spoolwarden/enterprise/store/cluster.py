@@ -1167,6 +1167,9 @@ def migrate_and_import_events(
     with psycopg.connect(**kwargs) as conn:
         version = migrate.run_migrations(conn)
         if end_sessions:
+            if import_events:       # a switch on that would stop, stops before the sessions end
+                event_import.check_switch_on(conn, events_dir=events_dir)
+                conn.commit()
             end_all_sessions(conn)
             conn.commit()
         imported = event_import.import_from_files(conn, events_dir=events_dir) if import_events else 0

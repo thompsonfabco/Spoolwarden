@@ -6,19 +6,22 @@ from __future__ import annotations
 import os
 import stat
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
 from test_w01_t06_6 import Database, _dump, _interrupted, database  # noqa: F401 - database is a fixture
 from test_w01_t06_8_chain import RUN, History, _edit, chain_findings, connection, history, superuser  # noqa: F401
 
-from spoolwarden import config, datastore_mode as dm, events, hostlayout
-from spoolwarden.enterprise import siem
+from spoolwarden import config, datastore_mode as dm, event_kinds, events, hostlayout
+from spoolwarden.enterprise import db_cli, siem
 from spoolwarden.enterprise.siem import formatters
-from spoolwarden.enterprise.store import activation
+from spoolwarden.enterprise.store import activation, admin_ops, cluster, event_import, migrate
 from spoolwarden.enterprise.store import conversion_files as files
 from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_validate as cv
+from spoolwarden.events import sqlite_backend
+from spoolwarden.events.sqlite_backend import EventStore
 from spoolwarden.import_adapters import events as imports
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)     # the time the histories are told from
@@ -92,7 +95,13 @@ def _lower_mark(history, removed, kept, superuser):
     (history.folder / "high-water").write_text(f"{removed[-1] - 1}\n")
 
 
+def _no_note(history: History) -> None:
+    """A Hub that pruned before the prune wrote its note."""
+    (history.folder / "pruned.xml").unlink()
+
+
 def _young_month(history, removed, kept, superuser):
+    _no_note(history)
     _keep(400)
 
 
@@ -155,9 +164,8 @@ def test_the_activation_keeps_the_newer_head_of_the_two_trails(history):
     newest = _stored(history)
     history.off()
     done, report = history.convert()
-    # no file event since the switch off: the carried chain head is named, for the owner to accept
-    named = tuple(cv.line_digest(cv.refusal_line(r)) for r in done.refused)
-    report = cv.validate(history.connection, RUN, history.source, imports.ADAPTERS, accepted=named)
+    # no file event since the switch off: the carried chain head is the database's own, so nothing is asked
+    assert not [r for r in done.refused if r.place == "chain-head.xml"], done.refused
     assert report.ok, cv.describe(report)
     _activate(history)
     assert _verdict(history).ok
@@ -203,6 +211,8 @@ def test_the_verifier_accepts_exactly_the_recorded_gap():
 @pytest.mark.parametrize("record", [
     {"first_id": "3"}, {"below_id": "3"}, {"below_id": "5"}, {"removed": "2"}, {"keep_days": "29"},
     {"anchor_hash": "cd" * 32}, {"before_hash": "cd" * 32}, {"first_id": "1", "removed": "4"},
+    {"below_id": "3", "removed": "2"}, {"first_id": "3", "removed": "2"}, {"unchained": "3"},
+    {"unchained": "9", "removed": "2"}, {"unchained": "2-4", "removed": "0"}, {"unchained": "x"},
 ], ids=str)
 def test_other_ids_or_hashes_fail(record):
     assert not siem.verify_chain(_trail(record), whole=True)
@@ -244,6 +254,267 @@ def test_an_exported_trail_names_the_gap_in_its_shown_columns():
     cells = formatters.export_cells(body)
     assert "2 to 4" in cells["details"] and "3 ids" in cells["details"]
     assert siem.verify_chain([{**row} for row in _trail()], whole=True)
+
+
+def test_unchained_events_inside_the_gap_are_named_and_not_counted():
+    notes: list[str] = []
+    assert siem.verify_chain(_trail({"unchained": "3", "removed": "2"}), whole=True, notes=notes)
+    assert notes == [formatters.hole_note(2, 4, 7, "3")]
+    assert "(2 ids) are missing; the file store's record accounts for them" in notes[0] and "ids 3" in notes[0]
+    body = formatters._parse_payload_v2_body(_trail({"unchained": "3", "removed": "2"})[-1]["payload"].encode())
+    details = formatters.export_cells(body)["details"]
+    assert "(2 ids) are missing" in details and "ids 3 are there without a chain hash" in details
+
+
+def test_an_event_without_a_hash_inside_the_gap_must_be_named_by_the_record():
+    kind = sorted(event_kinds.LATE_SECURITY_KINDS)[0]
+    bare = {**_row(3, events.ZERO_HASH, kind), "prev_hash": formatters.OUTSIDE_CHAIN, "entry_hash": "", "kind": kind}
+    assert not siem.verify_chain(_trail() + [bare], whole=True)
+    assert siem.verify_chain(_trail({"unchained": "3", "removed": "2"}) + [bare], whole=True)
+
+
+# ---------------------------------------------------------------- the prune's note (D727)
+
+MONTHS = [NOW - timedelta(days=d) for d in (800, 760, 720)]      # three month files the retention removes
+LATER = NOW - timedelta(days=100)                               # a second kept month
+
+
+def _unchained(history: History, at: datetime) -> int:
+    """One file event of a kind that carries no hash."""
+    return events.EventStore(history.folder).write("spool.moved", {"type": "spool", "id": "1"}, {"type": "hub"},
+                                                   {"spool": "1"}, now=at)["id"]
+
+
+def _table(history: History) -> dict:
+    """The damage table's history: a database event long ago, three removed months, two kept ones."""
+    history.off()
+    history.on()
+    _stored(history)
+    history.off()
+    removed = [history.filed(now=at) for at in MONTHS]
+    ids = {"removed": removed, "first": history.filed(now=KEPT), "plain": _unchained(history, KEPT),
+           "second": history.filed(now=KEPT), "later": history.filed(now=LATER)}
+    _keep(30)
+    return ids
+
+
+def _passes(history: History) -> None:
+    """The conversion, then the switch on, then the verifier."""
+    _done, report = history.convert()
+    assert report.ok, cv.describe(report)
+    history.on()
+    assert _verdict(history).ok
+
+
+def _stops(history: History, at: int) -> str:
+    """Both stop, name event `at` and change nothing; answers the switch on's words."""
+    count = "SELECT count(*), max(id) FROM audit.event"
+    before = history.connection.execute(count).fetchone()
+    with pytest.raises(event_import.SwitchOnStopped) as told:
+        history.on()
+    assert history.connection.execute(count).fetchone() == before
+    assert f"at event {at}:" in str(told.value) and "no event was imported" in str(told.value)
+    _done, report = history.convert()
+    assert f"audit.event chain [{at}]" in chain_findings(report) and f"at event {at}:" in report.way_on
+    return str(told.value)
+
+
+def _drop(history, *idents: int) -> None:
+    for ident in idents:
+        _edit(history, ident, lambda block: "")
+
+
+DAMAGE = {      # (what is deleted by hand, the event both then name)
+    "the first chained event, the unchained one stays": (("first",), "second"),
+    "the first two events of the kept months": (("first", "plain"), "second"),
+    "the whole older kept month": (("first", "plain", "second"), "later"),
+}
+
+
+@pytest.mark.parametrize("case", DAMAGE)
+def test_with_the_note_a_deletion_beside_the_pruned_months_stops_both(history, case):
+    ids = _table(history)
+    events.EventStore(history.folder).prune(500)
+    gone, named = DAMAGE[case]
+    _drop(history, *(ids[n] for n in gone))
+    words = _stops(history, ids[named])
+    assert "ask for support" in words and "keep_days" not in words
+
+
+def test_without_the_note_the_record_ends_at_the_first_chained_event_and_names_the_unchained(history):
+    ids = _table(history)
+    events.EventStore(history.folder).prune(500)
+    _no_note(history)
+    _drop(history, ids["first"])
+    history.on()
+    found = _verdict(history)
+    assert found.ok, found
+    (hole,) = _holes(history)
+    assert int(hole["below_id"]) == ids["second"] - 1 and hole["unchained"] == str(ids["plain"])
+    assert int(hole["removed"]) == len(ids["removed"]) + 1
+    assert any(f"ids {ids['plain']}" in note for note in found.notes)
+
+
+def test_without_the_note_an_unchained_event_does_not_lend_its_month(history):
+    """The month comes from the first chained event, which its hash covers (D727 (2))."""
+    ids = _table(history)
+    events.EventStore(history.folder).prune(500)
+    _no_note(history)
+    _keep(150)                      # older than the unchained event's month, younger than the next chained one's
+    _drop(history, ids["first"], ids["second"])
+    _stops(history, ids["later"])
+
+
+def test_a_real_prune_then_keep_days_raised_passes(history):
+    _table(history)
+    events.EventStore(history.folder).prune(500)
+    _keep(3650)
+    _passes(history)
+
+
+def test_without_the_note_both_stop_with_a_date_and_pass_on_it(history, monkeypatch):
+    ids = _table(history)
+    events.EventStore(history.folder).prune(500)
+    _no_note(history)
+    _keep(400)
+    words = _stops(history, ids["first"])
+    month = KEPT.replace(day=1, hour=0, minute=0, second=0)
+    day = month + timedelta(days=400)
+    assert f"from {day:%Y-%m-%d} (UTC)" in words
+    assert f"events.keep_days to {(datetime.now(timezone.utc) - month).days} or less" in words
+
+    def _at(moment):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return moment
+        monkeypatch.setattr(event_import, "datetime", Clock)
+
+    _at(day - timedelta(seconds=1))
+    with pytest.raises(event_import.SwitchOnStopped):
+        history.on()
+    _at(day)
+    report = cv.validate(history.connection, RUN, history.source, imports.ADAPTERS)
+    assert report.ok, cv.describe(report)
+    history.on()
+    assert _verdict(history).ok
+
+
+class _Killed(Exception):
+    pass
+
+
+def _killed_prune(history: History, monkeypatch, step: str, after: int = 0) -> None:
+    """A prune that stops: before the note is written, or before the month file number `after` + 1 goes."""
+    seen: list[str] = []
+    with monkeypatch.context() as patch:
+        if step == "note":
+            def stop(*_args):
+                raise _Killed
+
+            patch.setattr(EventStore, "_note_removal", stop)
+        else:
+            real = sqlite_backend._Dir.unlink_name
+
+            def unlink(folder, name):
+                if len(seen) == after:
+                    raise _Killed
+                seen.append(name)
+                real(folder, name)
+
+            patch.setattr(sqlite_backend._Dir, "unlink_name", unlink)
+        with pytest.raises(_Killed):
+            EventStore(history.folder).prune(500)
+
+
+@pytest.mark.parametrize("step", ["note", 0, 1, 2])
+def test_a_prune_stopped_at_any_step_leaves_a_trail_that_passes(history, monkeypatch, step):
+    _table(history)
+    _killed_prune(history, monkeypatch, "note" if step == "note" else "unlink", 0 if step == "note" else step)
+    _keep(3650)                     # only the note can account for what is gone
+    _passes(history)
+
+
+def test_several_prunes_one_after_another_pass(history, monkeypatch):
+    _table(history)
+    EventStore(history.folder).prune(780)       # the oldest month
+    _killed_prune(history, monkeypatch, "unlink", 0)
+    EventStore(history.folder).prune(740)
+    EventStore(history.folder).prune(500)
+    _keep(3650)
+    _passes(history)
+
+
+def test_a_later_prune_stopped_before_any_file_goes_keeps_what_the_note_said(history, monkeypatch):
+    _table(history)
+    EventStore(history.folder).prune(780)
+    _killed_prune(history, monkeypatch, "unlink", 0)
+    _keep(3650)
+    _passes(history)
+
+
+def test_a_pruned_hub_whose_next_prune_stops_before_any_file_goes_still_passes(history, monkeypatch):
+    """No note from before: the new note speaks only of files still there, so the old conditions decide."""
+    _table(history)
+    EventStore(history.folder).prune(780)
+    _no_note(history)
+    _killed_prune(history, monkeypatch, "unlink", 0)
+    _passes(history)
+
+
+def test_quiet_months_between_the_pruned_and_the_kept_pass_with_the_note(history):
+    """The first kept event is new, so its month says nothing about when the removed ones ended."""
+    history.off()
+    history.on()
+    _stored(history)
+    history.off()
+    for at in MONTHS:
+        history.filed(now=at)
+    history.filed(now=NOW)
+    _keep(30)
+    events.EventStore(history.folder).prune(500)
+    _keep(400)
+    _passes(history)
+
+
+def test_a_note_that_cannot_be_read_stops_the_conversion_by_name(history):
+    _table(history)
+    events.EventStore(history.folder).prune(500)
+    (history.folder / "pruned.xml").write_text("<pruned", encoding="utf-8")
+    done, _report = history.convert()
+    assert [r for r in done.refused if (r.code, r.place) == ("M11", "pruned.xml")], done.refused
+
+
+def test_the_switch_on_stops_before_the_sessions_end(history, monkeypatch, connection):
+    ids = _table(history)
+    events.EventStore(history.folder).prune(500)
+    _drop(history, ids["first"])
+    ended: list[int] = []
+    monkeypatch.setattr(cluster, "_owner_connect_kwargs",
+                        lambda cfg: {"conninfo": connection.info.dsn, "password": connection.info.password})
+    monkeypatch.setattr(migrate, "run_migrations", lambda conn: 0)
+    monkeypatch.setattr(cluster, "end_all_sessions", lambda conn: ended.append(1))
+    with pytest.raises(event_import.SwitchOnStopped):
+        cluster.migrate_and_import_events(events_dir=history.folder, end_sessions=True, run_self_check=False)
+    assert ended == []
+
+
+def test_the_command_that_stops_the_conversion_says_the_way_on(tmp_path, monkeypatch):
+    report = cv.Report(findings=[cv.Finding("", "audit.event", "[9]", "chain")], way_on="the way on for event 9")
+    monkeypatch.setattr(cv, "validate_frozen", lambda owner, run: report)
+    run = SimpleNamespace(source=SimpleNamespace(state=tmp_path / "state"))
+    with pytest.raises(recovery.freezer.FreezeRefused) as told:
+        recovery._validate(None, run)
+    assert "the way on for event 9" in str(told.value) and "--abandon`, then start" in str(told.value)
+
+
+def test_audit_verify_names_the_event_it_fails_at(monkeypatch):
+    result = admin_ops.AuditVerifyResult(ok=False, count=3, first_id=1, last_id=9, anchors=0, pruned_below=0,
+                                         prune_log_unmatched=0, broken_id=9)
+    monkeypatch.setattr(admin_ops, "audit_verify", lambda anchors=(): result)
+    said: list[str] = []
+    assert db_cli._cmd_audit_verify(SimpleNamespace(anchors=None), err_line=said.append) == 1
+    assert "The trail does not verify at event 9: an event before it is missing" in said[0]
 
 
 # ---------------------------------------------------------------- the small findings

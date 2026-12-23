@@ -116,6 +116,9 @@ def _validate(owner, run: freezer.Conversion):
         handle.write(conversion_validate.describe(report))
     listed = "".join(f"\n  {number}. {f.kind}: {f.table} {f.key} ({f.store})"
                      for number, f in enumerate(report.findings, 1))
+    if report.way_on:
+        listed += (f"\n{report.way_on}\nTo try again: `sudo spoolwarden datastore migrate --abandon`, then start the "
+                   "conversion again.")
     raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n"
                                 "For a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep "
                                 "existing`, then `--resume`. Or `--abandon`.")

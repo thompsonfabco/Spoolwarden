@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from ...import_adapters import core
+from ...import_adapters.events import names_database_head
 from ...inventory import import_rows
 from . import conversion_import as ci
 from . import import_registry
@@ -44,6 +45,7 @@ class Report:
     findings: list[Finding] = field(default_factory=list)     # what does not match
     left_out: list[Finding] = field(default_factory=list)     # records an adapter refuses that the owner accepted
     holes: list[str] = field(default_factory=list)            # recorded gaps of the trail, to tell the owner
+    way_on: str = ""                                          # why the trail does not verify and what helps
 
     @property
     def ok(self) -> bool:
@@ -346,8 +348,9 @@ def _as_activated(connection: Any) -> Any:
     return found
 
 
-def _removal(connection: Any, source: core.Source) -> dict | None:
-    """What the activation records of the events the file store's retention removed, if anything."""
+def _removal(connection: Any, source: core.Source, way: list) -> dict | None:
+    """What the activation records of the events the file store's retention removed, if anything. `way`: see
+    `event_import.removal`."""
     from ... import config, watch
     from ...import_adapters.events import file_trail
     from . import event_import
@@ -357,7 +360,7 @@ def _removal(connection: Any, source: core.Source) -> dict | None:
         return None
     with connection.transaction(), connection.cursor() as cur:
         return event_import.removal(cur, trail, watch.keep_days_now(config.load()),
-                                    lambda: _database_trail(connection))
+                                    lambda: _database_trail(connection), way)
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
@@ -377,6 +380,8 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         for adapter in adapters:
             check.store, check.control = " ".join(adapter.codes), adapter.control
             for refused in core.run(adapter, source, check).refused:
+                if names_database_head(connection, source, refused):
+                    continue
                 line = refusal_line(refused)
                 named = Finding(refused.code, "", f"{refused.place}: {refused.reason}", "refused")
                 (left_out if line_digest(line) in accepted else check.findings).append(named)
@@ -384,13 +389,18 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         check.extra_rows()
         check.extra_waiting()
         check.sequences(source)
+    way: list = []       # filled when only waiting keeps a gap from being recorded
     connection.execute("UPDATE sw_meta.migration_run SET domains = domains || %s WHERE run_id = %s",
-                       (Jsonb({ci.REMOVAL: _removal(connection, source)}), run_id))
+                       (Jsonb({ci.REMOVAL: _removal(connection, source, way)}), run_id))
+    way_on = ""          # what the owner is told when the trail does not verify
     verdict = trail(connection)         # the verifier's result, or a test's plain answer
     if not getattr(verdict, "ok", verdict):
         broken = getattr(verdict, "broken_id", 0)
         check.findings.append(Finding("", "audit.event", ci._canonical([broken]) if broken else "", "chain"))
-    holes = [note for note in getattr(verdict, "notes", ()) if "file store's retention" in note]
+        from . import event_import
+
+        way_on = event_import.stop_words(broken or 0, way)
+    holes = [note for note in getattr(verdict, "notes", ()) if "the file store's record accounts for them" in note]
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
         "SELECT choices FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()[0]}
     findings = [f for f in check.findings
@@ -401,7 +411,7 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
             "UPDATE sw_meta.migration_run SET report_revision = report_revision + 1, domains = domains || %s,"
             " updated_at = clock_timestamp() WHERE run_id = %s RETURNING report_revision",
             (Jsonb({ci.REPORT: collisions}), run_id)).fetchone()[0]
-    return Report(revision, findings, left_out, holes)
+    return Report(revision, findings, left_out, holes, way_on)
 
 
 def validate_frozen(connection: Any, run: Any, adapters=import_registry.ADAPTERS,

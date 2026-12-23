@@ -70,6 +70,7 @@ _BAD_CHARS = re.compile("[^\u0009\u000a\u000d -퟿-�\U00010000-\U0010ffff]"
 _END = b"</event>\n"
 FILE_MODE = int(FileMode.PUBLIC_FILE)
 CHAIN_FILE = "chain-head.xml"
+PRUNE_FILE = "pruned.xml"               # what retention removed: the last chained event of each removed month (M11)
 ZERO_HASH = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _NOTE = re.compile(r"^[a-z][a-z-]{0,40}\.xml$")

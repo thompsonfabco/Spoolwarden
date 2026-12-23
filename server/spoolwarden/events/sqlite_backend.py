@@ -24,6 +24,7 @@ from .schema import (
     LIMIT_DEFAULT,
     LIMIT_MAX,
     POLL,
+    PRUNE_FILE,
     REPLACE_PAUSE,
     REPLACE_TRIES,
     RETRY_REPLACE,
@@ -910,6 +911,38 @@ class EventStore:
         return key in {e["condition"]["key"] for e in self.conditions()}
 
     # ---- retention
+    def _note_removal(self, d: _Dir, old: list[str], keep_days: int, at: datetime) -> None:
+        """Write `pruned.xml` before the month files `old` go: per month the last chained event it holds, so the note
+        fits wherever a stop leaves the deletion. Of the earlier entries the one the kept files start after stays."""
+        removed, first = [], 0       # the entries of this removal; the oldest chained id still in the files
+        for name in self._months(d):
+            if first and name not in old:
+                continue
+            try:
+                chained = [e for e in _read_file(d, name) if e.get("entry_hash")]
+            except (OSError, EventError, ValueError, ET.ParseError):
+                log.warning("%s cannot be read; the removal note leaves it out", name, exc_info=True)
+                continue
+            if not chained:
+                continue
+            first = first or min(e["id"] for e in chained)
+            if name in old:
+                last = max(chained, key=lambda e: e["id"])
+                removed.append({"id": str(last["id"]), "hash": last["entry_hash"], "keep-days": str(keep_days),
+                                "at": _iso(at)})
+        if not removed:
+            return
+        prior = self._read_note(d, PRUNE_FILE)
+        before = [e for e in (prior if prior is not None else ())
+                  if e.get("id", "").isdigit() and int(e.get("id")) < first]
+        el = ET.Element("pruned", {"version": VERSION})
+        if before:
+            ET.SubElement(el, "removal", max(before, key=lambda e: int(e.get("id"))).attrib)
+        for entry in removed:
+            ET.SubElement(el, "removal", entry)
+        self._atomic(self.root / PRUNE_FILE, _dump(el) + b"\n", d)
+        d.sync()
+
     def prune(self, keep_days: int = KEEP_DAYS, now: datetime | None = None) -> list[str]:
         """Delete whole month files that ended more than `keep_days` ago (30 to 3650; out of range is clamped),
         nothing else. Returns the file names deleted. The daily job calls it with the setting events.keep_days."""
@@ -926,6 +959,7 @@ class EventStore:
                 if old:
                     with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                         self._atomic(self.root / "high-water", f"{self._counter(d) - 1}\n".encode("ascii"), d)
+                        self._note_removal(d, old, keep_days, _utc(now))
                         for name in old:                     # the highest id is recorded first: ids are never reused
                             d.unlink_name(name)
                             _cache.pop(str(d.path / name), None)

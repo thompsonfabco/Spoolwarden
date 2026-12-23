@@ -17,6 +17,10 @@ REMOVED_MIN_DAYS = 30   # the file store's retention never removes a month that 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
+class SwitchOnStopped(RuntimeError):
+    """The switch on would leave a trail that does not verify; nothing of it is kept. The text tells the owner."""
+
+
 def _read_all_file_events(file_store: events.EventStore) -> list[dict[str, Any]]:
     """Read all kept events directly from the XML month files, oldest id first."""
     out: list[dict[str, Any]] = []
@@ -253,45 +257,105 @@ def _upsert_condition(cur: Any, ev: dict[str, Any]) -> None:
     )
 
 
-def removal(cur: Any, trail: tuple | None, keep_days: int, trail_holds: Callable[[], bool]) -> dict[str, str] | None:
+def _ranges(ids: list[int]) -> str:
+    """Ascending ids as "8-10,12"."""
+    spans: list[list[int]] = []
+    for i in ids:
+        if spans and i == spans[-1][1] + 1:
+            spans[-1][1] = i
+        else:
+            spans.append([i, i])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in spans)
+
+
+def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool],
+            way: list | None = None) -> dict[str, str] | None:
     """The values of the `audit.pruned` record for the events the file store's retention removed between the database's
     trail and the kept files (`trail`: `import_adapters.events.file_trail`), None when nothing is to be recorded or a
     condition is missing: the verifier then reports the gap. Read before the file events are imported. `trail_holds`
     verifies the database's own trail.
 
-    Without a database trail only the start is recorded (partition `events-files`). Behind one (`events-hole`) all of
-    this must hold: every kept file event is newer than the database's newest id; the first chained one follows a hash
-    the database does not hold; the high-water mark covers every missing id; at least one whole month lies between, and
-    each such month ended more than `keep_days` (at least 30) ago; the database's trail, which holds the event before
-    the gap, verifies."""
+    The high-water mark covers every missing id, and where the prune's note has an entry older than the first kept
+    chained event, that event follows exactly the hash of one. Without a database trail only the start is recorded
+    (partition `events-files`). Behind one (`events-hole`) also: every kept file event is newer than the database's
+    newest id; the first chained one follows a hash the database does not hold; the database's trail, which holds the
+    event before the gap, verifies. A Hub that pruned before the note existed has no such entry: then the month of the
+    first kept chained event began more than `keep_days` (at least 30) ago, after the event before the gap. When that
+    alone is missing, `way` gets (that event's id, the day from which it holds, the days that hold today)."""
     if trail is None:
         return None
-    (oldest, oldest_at), (first_chained, after), high_water = trail
     cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head")
     row = cur.fetchone()
     last_id, chain_id, chain_hash = (int(row[0]), int(row[1]), bytes(row[2]).hex()) if row else (0, 0, events.ZERO_HASH)
-    if not _HEX64.match(after) or after == events.ZERO_HASH:
+    after = trail.after
+    if not _HEX64.match(after) or after == events.ZERO_HASH or trail.high_water < trail.first - 1:
+        return None
+    speaking = [e for e in trail.note if e[0] < trail.first]       # what the note says lies before the kept files
+    noted = next((e for e in speaking if e[1] == after and e[0] > chain_id), None)
+    if speaking and noted is None:
         return None
     if not chain_id:
-        if last_id or first_chained <= 1 or high_water < first_chained - 1:
+        if last_id or trail.first <= 1:
             return None
-        return {"anchor_hash": after, "below_id": str(first_chained - 1), "keep_days": "0",
+        return {"anchor_hash": after, "below_id": str(trail.first - 1), "keep_days": "0",
                 "partition": "events-files", "removed": "0"}
-    first, last = last_id + 1, oldest - 1
-    if first > last or high_water < last or after == chain_hash:
+    first, last = chain_id + 1, trail.first - 1
+    if trail.oldest <= last_id or after == chain_hash:
         return None
     cur.execute("SELECT 1 FROM audit.event WHERE hash = %s", (bytes.fromhex(after),))
     if cur.fetchone() is not None:
         return None
     cur.execute("SELECT at FROM audit.event WHERE id = %s AND hash = %s", (chain_id, bytes.fromhex(chain_hash)))
     before_row = cur.fetchone()
-    month = _parse_ev_at(oldest_at).replace(day=1, hour=0, minute=0, second=0, microsecond=0)   # the oldest kept month
-    keep = max(int(keep_days), REMOVED_MIN_DAYS)
-    if (before_row is None or before_row[0] >= month or month > datetime.now(timezone.utc) - timedelta(days=keep)
-            or not trail_holds()):
+    cur.execute("SELECT id FROM audit.event WHERE id >= %s AND id <= %s ORDER BY id", (first, last))
+    kept = sorted({int(r[0]) for r in cur.fetchall()} | {i for i in trail.unchained if first <= i <= last})
+    removed = last - first + 1 - len(kept)
+    if before_row is None or removed <= 0 or not trail_holds():
         return None
-    return {"anchor_hash": after, "before_hash": chain_hash, "below_id": str(last), "first_id": str(first),
-            "keep_days": str(keep), "partition": "events-hole", "removed": str(last - first + 1)}
+    keep = max(noted[2] if noted else int(keep_days), REMOVED_MIN_DAYS)
+    if noted is None:
+        month = _parse_ev_at(trail.at).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if before_row[0] >= month:
+            return None
+        now = datetime.now(timezone.utc)
+        if month > now - timedelta(days=keep):
+            if way is not None:
+                way.append((trail.first, month + timedelta(days=keep), (now - month).days))
+            return None
+    values = {"anchor_hash": after, "before_hash": chain_hash, "below_id": str(last), "first_id": str(first),
+              "keep_days": str(keep), "partition": "events-hole", "removed": str(removed)}
+    if kept:
+        values["unchained"] = _ranges(kept)
+    return values
+
+
+def stop_words(event_id: int, way: list) -> str:
+    """Why the trail does not verify and the way on that is true for it. `way`: what `removal` filled."""
+    if way and way[0][0] == event_id:
+        _first, day, days = way[0]
+        text = (f"The event trail stops verifying at event {event_id}: the events before it are missing, and they are "
+                "not yet old enough for the file store's retention to account for them.")
+        if days >= REMOVED_MIN_DAYS:
+            text += f" Set events.keep_days to {days} or less, as it was before it was raised, or wait."
+        return text + f" It passes from {day:%Y-%m-%d} (UTC)."
+    where = f"stops verifying at event {event_id}" if event_id else "does not verify"
+    return (f"The event trail {where}: an event is missing with nothing that accounts for it, or the trail was "
+            "changed. Do not change the event files; ask for support.")
+
+
+def check_switch_on(conn: Any, *, events_dir: Path | None = None) -> None:
+    """The import of a switch on, rolled back: SwitchOnStopped before the switch on has changed anything. Other
+    failures are left to the import itself, which comes after the sessions have ended."""
+    import psycopg
+
+    try:
+        with conn.transaction() as trial:
+            import_from_files(conn, events_dir=events_dir)
+            raise psycopg.Rollback(trial)
+    except SwitchOnStopped:
+        raise
+    except Exception:  # noqa: BLE001 - whatever else fails, fails again in the import
+        log.debug("The trial import failed; the import reports it", exc_info=True)
 
 
 def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
@@ -301,6 +365,9 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
     `audit.chain_head` to the file store's head. On re-enable, imports only file events with
     `id > audit.chain_head.last_id`; if the file chain diverged from the database head (after
     an unreachable disable), appends an `audit.chain_merge` v2 security event committing both heads.
+
+    Where the database holds a trail that the file events do not follow on directly, the trail this leaves is verified,
+    and SwitchOnStopped undoes the import when it does not hold.
 
     Returns the number of file events imported.
     """
@@ -327,14 +394,18 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             _verify_file_events(to_import, chain_starts)
             _refuse_owner_kinds(cur, to_import)
 
+            from ...import_adapters.events import file_trail
+            from .conversion_validate import _database_trail, _verdict
+
             hole = None     # the record of a gap the file store's retention left behind the database's trail
+            way: list = []  # filled when only waiting keeps that gap from being recorded
+            trail = None
+            if (db_chain_id or db_last_id == 0) and to_import:
+                trail = file_trail(file_store.root)
             if db_chain_id and to_import:       # only then: a first switch on reads no settings here
                 from ... import config, watch
-                from ...import_adapters.events import file_trail
-                from .conversion_validate import _database_trail
 
-                hole = removal(cur, file_trail(file_store.root), watch.keep_days_now(config.load()),
-                               lambda: _database_trail(conn))
+                hole = removal(cur, trail, watch.keep_days_now(config.load()), lambda: _database_trail(conn), way)
 
             backup_role = _backup_role_name(cur)
             ensured_months: set[tuple[int, int]] = set()
@@ -368,7 +439,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             first_prev = str(chained_imported[0].get("prev_hash") or "") if chained_imported else ""
             files_pruned_below = 0
             if db_last_id == 0 and _HEX64.match(first_prev) and first_prev != events.ZERO_HASH:
-                if high_water < int(chained_imported[0]["id"]) - 1:
+                said = [e for e in trail.note if e[0] < trail.first] if trail else []
+                if high_water < int(chained_imported[0]["id"]) - 1 or (said and first_prev not in {e[1] for e in said}):
                     log.warning("the imported file trail starts at event %s after a hash nothing in the file store "
                                 "accounts for; it is not recorded as a prune", chained_imported[0]["id"])
                 else:
@@ -476,6 +548,11 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                         "partition": "events-files", "removed": "0"}
             if hole:
                 append_pruned(cur, hole, ensured_months, backup_role)
+            if db_chain_id and (hole or needs_merge):
+                verdict = _verdict(conn)
+                if not verdict.ok:
+                    raise SwitchOnStopped("Enterprise was not switched on and no event was imported. "
+                                          + stop_words(verdict.broken_id, way))
 
     return len(to_import)
 
