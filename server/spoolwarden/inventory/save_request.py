@@ -62,11 +62,7 @@ def save(sm, items, rules, uid, *, save: tuple[str, str] | None, history: dict, 
     own, which protects this one request against a stop, and the answer is what such a client always got."""
     if save is not None:
         if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
-            scope, save_id = save
-            done = save_intent.before_the_move(sm, items, uid, save_id=save_id, scope=scope, keep_sealed=keep_sealed,
-                                               history=history)
-            if done is not None:
-                return done             # only the station's one-spool save has a place among the intents
+            scope, save_id = save       # only the station's one-spool save is made there
             return save_intent.save(sm, items, rules, uid, save_id=save_id, scope=scope, keep_sealed=keep_sealed,
                                     history=history, tag_check=tag_check)
         return _once(sm, items, rules, uid, save, history, keep_sealed, tag_check)

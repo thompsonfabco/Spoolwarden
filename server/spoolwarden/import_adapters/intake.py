@@ -601,7 +601,21 @@ def _read_oauth(source: core.Source) -> Iterator[core.Row | core.Refused]:
             yield from rows
 
 
-# ---- I30: intake-saves/<key>.xml, so that a station that repeats a finished save makes no second spool
+# ---- I30: intake-saves/<key>.xml, so that a save from before the move is answered as before and makes no second spool
+
+def _save_row(records, key: str, digest: str, spool_id: int, registered: str | None, uid: str = "",
+              keep_sealed: bool = False, linked: bool = False, stamp: int = 0) -> core.Row:
+    """One finished save as an intent. `spool_id` 0: it is not one spool with its tag, and `registered` says what it is."""
+    return core.Row("inventory.save_intent", (records.IMPORTED, key), {
+        "producer": records.IMPORTED, "save_id": key, "request_digest": digest, "dataset_generation": 0,
+        "spool_id": spool_id, "spool_registered": registered, "pending_uid": uid, "keep_sealed": keep_sealed,
+        "link_state": "linked" if linked else "conflict", "created_at": datetime.fromtimestamp(stamp, timezone.utc)})
+
+
+def _ended(**facts) -> str:
+    """What `save_intent` answers a repeat from, when the row is not one spool with its tag."""
+    return json.dumps(facts, sort_keys=True, separators=(",", ":"))
+
 
 def _read_saves(source: core.Source) -> Iterator[core.Row | core.Refused]:
     from ..inventory import save_records as records     # not at the top: it needs defusedxml
@@ -612,13 +626,16 @@ def _read_saves(source: core.Source) -> Iterator[core.Row | core.Refused]:
     except core.Unreadable as error:
         yield core.Refused("I30", records.FOLDER, str(error), stops=True)
         return
+    recorded = set()                    # the keys of the saves that still have a record
     for name in names:
         if records.ASIDE_FILE.fullmatch(name):
-            yield _refuse("I30", name, "a damaged record that was set aside")
+            yield _refuse("I30", name, "a damaged record that was set aside: a repeat of its save is answered from its "
+                                       "spools, without what became of its tag")
             continue
         match = records.FILE.fullmatch(name)
         if not match:
             continue    # tag reservations, the list of removed records and what a stopped write left
+        recorded.add(match[1])
         try:
             rec = records._parse(core.read_bytes(folder / name, MAX_SAVE), match[1])
         except (core.Unreadable, ValueError) as error:
@@ -629,25 +646,28 @@ def _read_saves(source: core.Source) -> Iterator[core.Row | core.Refused]:
             yield core.Refused("I30", name, "this save is not finished: let the Hub finish it, or give it up",
                                stops=True)
             continue
-        rows = rec["rows"]
-        if len(rows) != 1 or not rec["uid"] or rec["tag"] == "none" or rec["outcome"] == "replaced":
-            yield _refuse("I30", name, "a save without a tag to link; a repeat of it is answered from its spools")
-            continue
-        yield core.Row("inventory.save_intent", (records.IMPORTED, match[1]), {
-            "producer": records.IMPORTED, "save_id": match[1], "request_digest": rec["digest"],
-            "dataset_generation": 0, "spool_id": rows[0]["id"], "spool_registered": rows[0]["registered"],
-            "pending_uid": rec["uid"], "keep_sealed": rec["keep_sealed"],
-            "link_state": "linked" if rec["tag"] == "linked" else "conflict",
-            "created_at": datetime.fromtimestamp(rec["stamp"], timezone.utc)})
+        rows, outcome = rec["rows"], rec["outcome"]
+        if (len(rows) == 1 and rec["uid"] and rec["tag"] in ("linked", "refused")
+                and outcome not in ("partly", "given up", "replaced")):
+            yield _save_row(records, match[1], rec["digest"], rows[0]["id"], rows[0]["registered"], rec["uid"],
+                            rec["keep_sealed"], rec["tag"] == "linked", rec["stamp"])
+        else:
+            yield _save_row(records, match[1], rec["digest"], 0, _ended(
+                ended=outcome, authority=rec["authority"], rows=rows, total=rec["total"], refusal=rec["refusal"]),
+                stamp=rec["stamp"])
     try:
-        if (core.read_bytes(folder / records.FINISHED, MAX_SAVE) or b"").split():
-            yield _refuse("I30", records.FINISHED, "saves whose records were removed after 30 days are not carried over")
+        removed = {key.decode("ascii", "replace")
+                   for key in (core.read_bytes(folder / records.FINISHED, MAX_SAVE) or b"").split()}
     except core.Unreadable as error:
         yield _refuse("I30", records.FINISHED, error)
+        removed = set()
+    for key in sorted(removed - recorded):
+        if records.FILE.fullmatch(f"{key}.xml"):        # not a line that a stop cut off
+            yield _save_row(records, key, "", 0, _ended(ended=records.REMOVED_RECORD))
 
 
 ADAPTERS: tuple[core.Adapter, ...] = (  # parents before children inside each; none depends on another's rows
-    core.Adapter(("I30",), 1, ("inventory.save_intent",), _read_saves),
+    core.Adapter(("I30",), 2, ("inventory.save_intent",), _read_saves),
     core.Adapter(("S10",), 1, ("intake.read_stamp",), _read_stamps),
     core.Adapter(("S12",), 1, ("intake.order_line",), _read_orders),
     core.Adapter(("S13",), 1, ("intake.failed_read", "intake.failed_read_photo"), _read_failed),

@@ -15,6 +15,8 @@ from .. import datastore_mode, demo, output
 from .common import _err_line
 from .registry import ArgSpec, CommandSpec
 
+NAMED = 3  # how many save records of one reason the question names
+
 
 def _require_root() -> bool:
     from . import context
@@ -294,6 +296,24 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
     return 1
 
 
+def _left_out(lines) -> list[str]:
+    """The question's list of what is left out: many saves left out for one reason are one line."""
+    saves: dict[str, list[str]] = {}    # reason -> the names of the save files
+    shown = []
+    for line in lines:
+        place, _, reason = line.partition(": ")
+        if place.startswith("I30 "):
+            saves.setdefault(reason, []).append(place[4:])
+        else:
+            shown.append(line)
+    for reason, names in saves.items():
+        if len(names) <= NAMED:
+            shown += [f"I30 {name}: {reason}" for name in names]
+        else:
+            shown.append(f"I30 {len(names)} save records, such as {', '.join(names[:NAMED])}: {reason}")
+    return shown
+
+
 def _handle_migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from ..enterprise.store import activation_archive, conversion_recovery
@@ -327,7 +347,7 @@ def _handle_migrate(args, **_kw) -> int:
 
         def confirm(lines) -> bool:
             print(f"These {len(lines)} records will be left out, and you were not asked about them yet:")
-            for line in lines:
+            for line in _left_out(lines):
                 print(f"  {line}")
             return context._confirm("Go on without them?", "Converting", yes=args.yes) is None
 
@@ -335,7 +355,7 @@ def _handle_migrate(args, **_kw) -> int:
             print("These units stop until the conversion ends: " + ", ".join(report.writers))
             if report.listed:
                 print(f"These {len(report.listed)} records will be left out:")
-                for line in report.listed:
+                for line in _left_out(report.listed):
                     print(f"  {line}")
             for line in report.notes:
                 print(f"Note: {line}")
