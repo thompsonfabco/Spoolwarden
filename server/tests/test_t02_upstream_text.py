@@ -208,7 +208,11 @@ def test_an_edit_during_maintenance_says_so(edit, real):
     method, path, body, field = EDITS[edit]
     with work_admission.lease(work_admission.inventory_lock(database), exclusive=True):
         refused = send(method, path, body)
-    assert refused.status_code == 502 and refused.json()[field].endswith("Inventory maintenance is in progress")
+    if edit.startswith("phone"):     # the phone app gets a plain answer; the setup page shows the service's words
+        assert refused.status_code == 503 and refused.json()[field] == (
+            "The inventory is being maintained. Try again in a minute."), refused.text
+    else:
+        assert refused.status_code == 502 and refused.json()[field].endswith("Inventory maintenance is in progress")
     assert send(method, path, body).status_code == 200
 
 

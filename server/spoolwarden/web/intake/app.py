@@ -244,6 +244,11 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
             return JSONResponse({"error": exc.message, "read_id": exc.read_id}, 502)
         if self._is_store_unavailable(exc):
             return self._db_unavailable_json(exc)
+        from ...api.middleware import maintenance_text
+
+        busy = maintenance_text(exc)
+        if busy is not None:
+            return JSONResponse({"error": busy, "code": "inventory_maintenance"}, 503)
         from ... import http_body
 
         if isinstance(exc, http_body.BodyTooLarge):

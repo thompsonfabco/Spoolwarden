@@ -161,15 +161,27 @@ if [ "${1:-}" = inventory ]; then
             ;;
     esac
 fi
+# `alerts set`, `test` and `rules` refuse unless root; `alerts` and `alerts list` read as the user below.
+if [ "${1:-}" = alerts ]; then
+    case "${2:-}" in
+        set | test | rules) run_as_root "$@" ;;
+    esac
+fi
+# `demo on` and `off` (and `demo start`) refuse unless root; `demo status` reads as the user.
+if [ "${1:-}" = demo ]; then
+    case "${2:-}" in
+        on | off) run_as_root "$@" ;;
+    esac
+fi
 # `demo start` fills an empty Hub; `print-management` keeps `status` for the user and runs its other commands as root;
-# `tag-reader new-token` and `revoke` are the old names of `reader token` and `revoke`.
+# `tag-reader new-token`, `revoke` and `flash` are `reader token`, `revoke` and `setup` under their other name.
 if [ "${1:-}" = demo ] && [ "${2:-}" = start ]; then
     run_as_root "$@"
 fi
 if [ "${1:-}" = print-management ] && [ -n "${2:-}" ] && [ "${2:-}" != status ]; then
     run_as_root "$@"
 fi
-if [ "${1:-}" = tag-reader ] && { [ "${2:-}" = new-token ] || [ "${2:-}" = revoke ]; }; then
+if [ "${1:-}" = tag-reader ] && { [ "${2:-}" = new-token ] || [ "${2:-}" = revoke ] || [ "${2:-}" = flash ]; }; then
     run_as_root "$@"
 fi
 # `label-reader corrections` (list, remove, retry, package, send) uses the reader's root-owned token; `status` and
