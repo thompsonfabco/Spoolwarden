@@ -712,7 +712,8 @@ def _slow_station(monkeypatch, late_starts: int) -> tuple[list[str], list[str]]:
                 state.append("activating")
                 raise subprocess.TimeoutExpired(cmd, timeout)
             state.append("active")
-        return subprocess.CompletedProcess(cmd, 0 if state[-1] == "active" else 3, stdout=state[-1] + "\n")
+        code = 3 if cmd[1] == "is-active" and state[-1] != "active" else 0
+        return subprocess.CompletedProcess(cmd, code, stdout=state[-1] + "\n")
     monkeypatch.setattr(reader_usb, "_station_stopped", lambda real=reader_usb._station_stopped: real(run))
     return log, state
 
