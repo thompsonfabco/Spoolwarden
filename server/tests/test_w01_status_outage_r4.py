@@ -1,9 +1,10 @@
 """An outage event that was not kept, the mark of an open outage, rows held one by one, and what is said of them; no
 database. The same against a real cluster and a really full disk: at02/outage_cases.py."""
-import errno
 import logging
 import os
 import threading
+import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -22,11 +23,15 @@ def folders(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
         monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setattr(database_ask, "_HEARD", [])     # what an earlier test left of this process's answers
+    monkeypatch.setattr(database_ask, "_LAST", [])
+    monkeypatch.setattr(pool, "_POOLED_ASK", {})
 
 
 def _asked(failed=False, answered=False, uses=True, mode=dm.ENTERPRISE_PG):
     held = database_ask.Ask()
     held.failed, held.answered, held.uses, held.mode = failed, answered, uses, mode
+    held.clock = (datetime.now(timezone.utc), time.monotonic())
     return held
 
 
@@ -36,11 +41,13 @@ class _Store:
     def __init__(self):
         self.kept: dict = {}  # event id -> the state it says
         self.room = True  # whether an event can be kept
+        self.refuses: set = set()  # states that are not kept for now
 
     def keep(self, _kind, _subject, _actor, data, *, event_id, **_kwargs):
-        if self.room:
-            self.kept.setdefault(event_id, data["state"])
-        return self.room
+        if not self.room or data["state"] in self.refuses:
+            return False
+        self.kept.setdefault(event_id, data["state"])
+        return True
 
 
 def _away(loop):
@@ -51,17 +58,16 @@ def _back(loop):
     loop._note_database(_asked(answered=True))
 
 
-@pytest.mark.parametrize("full", ["start", "end", "both"])
+@pytest.mark.parametrize("full", [("unreachable",), ("reachable",), ("unreachable", "reachable")])
 def test_an_event_that_was_not_kept_is_tried_again(full):
     sink = _Store()
     loop = watch.Loop(sink)
-    sink.room = full == "end"
+    sink.refuses = set(full)
     _away(loop)
     _away(loop)
-    sink.room = full == "start"
     _back(loop)
     _back(loop)
-    sink.room = True
+    sink.refuses = set()
     _back(loop)
     _back(loop)
     assert list(sink.kept.values()) == ["unreachable", "reachable"]
@@ -73,27 +79,7 @@ def _spool_files():
     return list(directory.glob("2*.xml")) if directory.is_dir() else []
 
 
-@pytest.mark.parametrize("room", [True, False])
-def test_the_real_sink_says_whether_the_event_is_kept(monkeypatch, room):
-    def away():
-        raise StoreUnavailable("no", reason="connect_failed")
-
-    def full(**_kwargs):
-        raise OSError(errno.ENOSPC, "no space left")
-    (config.paths().state / "enterprise").mkdir()      # an installed Hub has it
-    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
-    monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
-    if not room:
-        monkeypatch.setattr(audit_spool, "spool_event", full)
-    sink = event_sink.StoreSink(events.PgEventStore())
-    loop = watch.Loop(sink)
-    _away(loop)
-    _away(loop)
-    assert loop._outage["kept"] is room
-    assert len(_spool_files()) == int(room)
-
-
-def test_the_same_event_waits_in_the_spool_once(monkeypatch):
+def test_the_real_sink_says_that_an_event_is_not_stored_and_spools_none(monkeypatch):
     def away():
         raise StoreUnavailable("no", reason="connect_failed")
     (config.paths().state / "enterprise").mkdir()      # an installed Hub has it
@@ -101,11 +87,8 @@ def test_the_same_event_waits_in_the_spool_once(monkeypatch):
     monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
     loop = watch.Loop(event_sink.StoreSink(events.PgEventStore()))
     _away(loop)
-    (first,) = _spool_files()
-    written = first.read_bytes()
-    loop._outage["kept"] = False       # killed before the mark said the event is kept
-    _away(loop)
-    assert _spool_files() == [first] and first.read_bytes() == written     # written again it would break the chain
+    _back(loop)
+    assert loop._outage["closing"] and watch._outage_mark().exists() and not _spool_files()
 
 
 class _Killed(BaseException):
@@ -113,7 +96,7 @@ class _Killed(BaseException):
 
 
 @pytest.mark.parametrize("side", ["before", "after"])
-@pytest.mark.parametrize("number", range(1, 7))
+@pytest.mark.parametrize("number", range(1, 6))
 def test_a_kill_at_any_point_leaves_one_start_and_one_end(monkeypatch, number, side):
     sink, made = _Store(), []  # one entry per write of the mark or of an event
 
@@ -154,8 +137,8 @@ def test_a_left_over_mark_writes_no_lone_end(left, tmp_path):
     elif left == "folder":
         mark.mkdir()
     elif left.endswith("a_mark"):     # a good note, but not by a file of its own
-        text = statexml.dumps(watch.OUTAGE_MARK, {"id": str(uuid4()), "at": "2026-01-02T03:04:05Z", "kept": True,
-                                                  "closing": ""})
+        text = statexml.dumps(watch.OUTAGE_MARK, {"id": str(uuid4()), "at": "2026-01-02T03:04:05Z", "boot": "",
+                                                  "run": 1.0})
         other.write_bytes(text)
         try:
             os.link(other, mark) if left.startswith("hard") else mark.symlink_to(other)
@@ -195,8 +178,9 @@ def test_ten_outages_are_ten_starts_and_ten_ends():
 
 
 def test_the_mark_is_not_backed_up():
+    folder = next(key for key, names in policy.EXCLUDE.items() if "database-away" in names)  # the state folder
     for name in ("database-away", ".database-away.ab12.tmp"):
-        assert policy._excluded("var/lib/filament-kit", name), name
+        assert policy._excluded(folder, name), name
 
 
 class _Raised:

@@ -1,14 +1,15 @@
 """One question decides whether the database is away (D661): each kind of failure over several rounds, the short
-settings, the row that is made last, an impossible start time and the times of the outage events; no database.
+settings and the row that is made last; no database.
 
 Real states of a test server, the full disk and the missing file among them: at02/outage_cases.py."""
 import contextlib
 import logging
-from uuid import uuid4
+import time
+from datetime import datetime, timezone
 
 import pytest
 
-from spoolwarden import cli, config, database_ask, datastore_mode as dm, events, moved_store, status, watch
+from spoolwarden import cli, config, database_ask, datastore_mode as dm, moved_store, status, watch
 from spoolwarden.core import maintenance
 from spoolwarden.enterprise.store import pool
 from spoolwarden.enterprise.store.errors import (RestorePendingError, RoleCheckError, SchemaIncompatibleError,
@@ -22,6 +23,9 @@ def folders(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
         monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setattr(database_ask, "_HEARD", [])     # what an earlier test left of this process's answers
+    monkeypatch.setattr(database_ask, "_LAST", [])
+    monkeypatch.setattr(pool, "_POOLED_ASK", {})
 
 
 class _Server:
@@ -38,6 +42,7 @@ class _Server:
         self.asked += 1
         if self.down is not None:
             raise self.down
+        return datetime.now(timezone.utc)
 
 
 class _Sink:
@@ -126,7 +131,7 @@ def test_a_server_that_does_not_take_the_question_is_away(monkeypatch, reason):
     loop = _loop(monkeypatch, sink, _failing([]))
     for _ in range(3):
         loop.tick()
-    assert [state for state, _at in sink.outage] == ["unreachable"] and not sink.raised and server.asked == 3
+    assert watch._outage_mark().exists() and not sink.outage and not sink.raised and server.asked == 3
     server.down = None
     loop.tick()
     assert [state for state, _at in sink.outage] == ["unreachable", "reachable"] and sink.raised == {"a.other"}
@@ -141,7 +146,7 @@ def test_a_server_that_goes_in_mid_round_is_asked_once_more_and_is_away(monkeypa
         database_ask.missed(StoreUnavailable(reason="OperationalError"))
         return [status.Row(status.FAIL, "unrelated", key="a.other")]
     _loop(monkeypatch, sink, rows).tick()
-    assert server.asked == 2 and [state for state, _at in sink.outage] == ["unreachable"] and not sink.raised
+    assert server.asked == 2 and watch._outage_mark().exists() and not sink.outage and not sink.raised
 
 
 @pytest.mark.parametrize("error, word", [(RestorePendingError(), "restore"), (SchemaIncompatibleError("new"), "schema"),
@@ -185,58 +190,11 @@ def test_the_row_that_alerts_wait_is_made_last(monkeypatch):
     assert [r.key for r in found].count("hub.alerts-waiting") == 1 and found[-1].key == "hub.alerts-waiting"
 
 
-def _mark(at):
-    watch._write_mark({"id": str(uuid4()), "at": at, "kept": False, "closing": ""})
-
-
 def _note(loop, *, away):
     held = database_ask.Ask()
     held.failed, held.answered, held.uses = away, not away, True
+    held.clock = (datetime.now(timezone.utc), time.monotonic())
     loop._note_database(held)
-
-
-@pytest.mark.parametrize("at", ["1970-01-01T00:00:00Z", "2999-01-01T00:00:00Z"])
-def test_an_impossible_start_time_is_replaced_and_said_once(monkeypatch, caplog, at):
-    monkeypatch.setattr(watch, "_now", lambda: "2026-05-05T05:05:05Z")
-    sink = _Sink()
-    sink.room = False
-    _mark(at)
-    loop = watch.Loop(sink)
-    with caplog.at_level(logging.WARNING, logger=watch.log.name):
-        for _ in range(3):
-            _note(loop, away=False)
-        sink.room = True
-        _note(loop, away=False)
-    assert sink.outage == [("unreachable", "2026-05-05T05:05:05Z"), ("reachable", "2026-05-05T05:05:05Z")]
-    assert len([r for r in caplog.records if "cannot be true" in r.getMessage()]) == 1
-
-
-def _clock(monkeypatch):
-    times = iter(f"2026-05-05T05:00:{n:02d}Z" for n in range(60))  # one second on at each reading
-    now = ["2026-05-05T05:00:00Z"]  # the time the watcher reads until the next `tick`
-    monkeypatch.setattr(watch, "_now", lambda: now[0])
-    return lambda: now.__setitem__(0, next(times)) or now[0]
-
-
-def test_the_events_carry_the_time_each_change_was_first_seen(monkeypatch):
-    tick, sink = _clock(monkeypatch), _Sink()
-    loop = watch.Loop(sink)
-    sink.room = False
-    began = tick()
-    _note(loop, away=True)
-    tick()
-    _note(loop, away=True)
-    sink.room, sink.refuses = True, ("reachable",)
-    tick()
-    _note(loop, away=False)     # the end is tried and not kept
-    tick()
-    _note(loop, away=True)      # away again: that end did not happen
-    ended = tick()
-    _note(loop, away=False)
-    sink.refuses = ()
-    tick()
-    _note(loop, away=False)
-    assert sink.outage == [("unreachable", began), ("reachable", ended)]
 
 
 def test_no_end_is_written_without_a_kept_start():
@@ -247,18 +205,6 @@ def test_no_end_is_written_without_a_kept_start():
     for _ in range(3):
         _note(loop, away=False)
     assert not sink.outage
-
-
-@pytest.mark.parametrize("room", [True, False])
-def test_an_unplaced_event_says_whether_it_waits_in_the_spool(monkeypatch, room):
-    from spoolwarden.enterprise.store import audit_spool
-
-    def spool(**_kwargs):
-        if not room:
-            raise OSError("full")
-    monkeypatch.setattr(audit_spool, "spool_event", spool)
-    assert events.spool_unplaced("enterprise.db_state", {"type": "hub"}, {"type": "hub"},
-                                 {"state": "unreachable"}) is room
 
 
 @pytest.mark.parametrize("error", [InventoryError("no answer"), InventoryError("down", status=503)])

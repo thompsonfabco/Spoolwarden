@@ -52,6 +52,11 @@ class _Hub:
 
     def stop(self):
         self.rig._stop_cluster(self.bins["pg_ctl"], self.data, mode="fast")
+        self.silent()
+
+    def silent(self):
+        """As if HEARD_WITHIN seconds had passed since the server's last answer."""
+        database_ask._HEARD.clear()
 
     def start(self):
         self.rig._start_cluster(self.bins["pg_ctl"], self.data, self.sock, self.port)
@@ -68,6 +73,7 @@ class _Hub:
                     self.frozen.append(int(stat.parent.name))
             except (OSError, ValueError):
                 continue
+        self.silent()
 
     def thaw(self):
         for pid in reversed(self.frozen):
@@ -90,6 +96,7 @@ class _Hub:
         threading.Thread(target=accept, daemon=True).start()
         self.holes.append((listener, accepted))
         point_at(self.root, listener.getsockname()[1])
+        self.silent()
 
     def hang(self, how):
         if how == "frozen":
@@ -172,7 +179,7 @@ def test_an_outage_is_one_event_at_each_end(hub):
     hub.stop()
     for _ in range(3):
         loop.tick()
-    assert len(list(audit_spool.spool_dir("service").glob("2*.xml"))) == 1
+    assert watch._outage_mark().exists() and not list(audit_spool.spool_dir("service").glob("2*.xml"))
     hub.start()
     loop.tick()
     assert hub.events() - before == Counter({"enterprise.db_state": 2})
@@ -476,7 +483,7 @@ def test_a_restarted_hub_keeps_one_event_at_each_end(hub, back):
 # a Hub's watcher in its own user and mount namespace, its state folder on a disk of 512 KiB; one command a line
 _ON_A_SMALL_DISK = r"""
 import os, shutil, subprocess, sys
-from spoolwarden import config, event_sink, watch
+from spoolwarden import config, database_ask, event_sink, watch
 from spoolwarden.enterprise.store import audit_spool
 state = config.paths().state
 aside = state.with_name("state-aside")
@@ -502,6 +509,7 @@ for line in sys.stdin:
     elif command == "drain":
         list(audit_spool.drain(source="service"))
     else:
+        database_ask._HEARD.clear()     # the rounds here stand minutes apart, not milliseconds
         loop.tick()
     print("done", flush=True)
 """
@@ -797,20 +805,91 @@ def test_a_refusal_with_a_living_connection_is_no_outage(hub, how, words):
     assert not (hub.events() - before)["enterprise.db_state"]
 
 
-def test_a_refused_login_with_no_connection_is_an_outage(hub):
+def test_a_refused_login_with_no_connection_is_no_outage(hub):
     loop = _loop()
     loop.tick()
     loop.tick()
     before = hub.events()
     store.reset_for_tests()
+    hub.silent()
     back = _refuse_logins(hub)
     try:
-        loop.tick()
-        loop.tick()
+        for _ in range(2):
+            loop.tick()
+        with database_ask.once():
+            database_ask.ask()
+            said = [row.text for row in status.waiting_rows() if row.key == "hub.database-refuses"]
+        assert said and "pg_hba.conf" in said[0] and not watch._outage_mark().exists(), said
     finally:
         back()
     loop.tick()
-    assert (hub.events() - before)["enterprise.db_state"] == 2
+    assert not (hub.events() - before)["enterprise.db_state"]
+
+
+@contextlib.contextmanager
+def _held(pool_name):
+    """Every connection of one of the service's pools held by other threads."""
+    stop, taken, plain = threading.Event(), [], getattr(store.get("service"), pool_name).plain
+
+    def keep():
+        with contextlib.suppress(Exception), plain():
+            taken.append(1)
+            stop.wait(120)
+    threads = [threading.Thread(target=keep, daemon=True) for _ in range(40)]
+    for one in threads:
+        one.start()
+    time.sleep(1.5)
+    try:
+        assert taken
+        yield
+    finally:
+        stop.set()
+        for one in threads:
+            one.join(20)
+
+
+@pytest.mark.parametrize("case", ["pages", "read_full", "write_full", "both_full", "one_hangs"])
+def test_a_living_database_that_refuses_logins_is_never_away(hub, case):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    for pool_name in ("read", "write"):     # each pool has a connection open
+        with getattr(store.get("service"), pool_name).plain() as conn:
+            conn.execute("SELECT 1")
+    before = hub.events()
+    stop = threading.Event()
+
+    def page():
+        while not stop.is_set():
+            status.collect()
+    pages = [threading.Thread(target=page, daemon=True) for _ in range(2 if case == "pages" else 0)]
+    with contextlib.ExitStack() as held:
+        if case in ("read_full", "both_full"):
+            held.enter_context(_held("read"))
+        if case in ("write_full", "both_full"):
+            held.enter_context(_held("write"))
+        if case == "one_hangs":
+            with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+                backend = conn.execute("SELECT max(pid) FROM pg_stat_activity WHERE datname = 'spoolwarden' "
+                                       "AND pid <> pg_backend_pid()").fetchone()[0]
+        back = _refuse_logins(hub)
+        try:
+            if case == "one_hangs":
+                os.kill(backend, signal.SIGSTOP)
+                hub.frozen.append(backend)
+            for one in pages:
+                one.start()
+            for _ in range(3):
+                loop.tick()
+                assert not watch._outage_mark().exists()
+        finally:
+            stop.set()
+            for one in pages:
+                one.join(60)
+            hub.thaw()
+            back()
+    loop.tick()
+    assert not (hub.events() - before)["enterprise.db_state"]
 
 
 def test_a_server_that_is_starting_is_away(hub):
@@ -1003,9 +1082,9 @@ def _kill_at(monkeypatch, number, side) -> list:
 
 
 @pytest.mark.parametrize("side", ["before", "after"])
-@pytest.mark.parametrize("number", range(1, 7))
+@pytest.mark.parametrize("number", range(1, 6))
 def test_a_hub_killed_between_an_event_and_its_mark_stores_each_once(hub, number, side, monkeypatch):
-    # the writes of one outage: mark, start, mark, then closing mark, end, mark removed
+    # the writes of one outage: mark, then the mark with both times, start, end, mark removed
     loop = _loop()
     loop.tick()
     before = hub.events()

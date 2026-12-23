@@ -1,9 +1,10 @@
 """One command, or one watcher round, asks a database that does not answer only once (D589).
 
 Inside `once()` one plain question decides whether the database is away: put up front, and once more after a read or
-write has failed (D661). The database is away only when the Hub cannot use it at all (D673): a new connection fails and
-no connection a pool already has answers either. Then every later connection in the same context is refused at once,
-before it waits. A failure the database answers around is remembered for what it hit, so the watcher leaves that alone
+write has failed (D661). A server that refuses a new connection in words of its own, other than that it is starting or
+stopping, is there (D697). Without such words it is away, unless this process had an answer within HEARD_WITHIN seconds
+or a connection of a pool answers. Then every later connection in the same context is refused at once, before it
+waits. A failure the database answers around is remembered for what it hit, so the watcher leaves that alone
 and compares the rest (D611). Outside it nothing changes: each caller connects and waits as before."""
 from __future__ import annotations
 
@@ -25,9 +26,9 @@ _TIMEOUTS = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled"})
 _WHOLE = frozenset({"no_write_role", "pool_closed", "restore_incomplete", "schema_incompatible", "schema_unknown",
                     "policy_missing"})
 POOLED_LIMIT = 5.0  # seconds a connection a pool already has may take to answer: the connect timeout of a new one
-# the database's clock as last read: (its time, the monotonic time then). It outlives a scope, so that a wrong clock of
-# this machine is still seen, and a time still known, while the database is away
-_CLOCK: list[tuple[datetime, float]] = []
+HEARD_WITHIN = 15.0  # seconds for which an answer of the server still says that it is there
+_HEARD: list[float] = []  # the monotonic time of the last answer this process had
+_LAST: list[datetime] = []  # the database's clock as this process last read it
 
 
 class Ask:
@@ -45,9 +46,18 @@ class Ask:
         self.answers = False  # it was answered then: the database is there, whatever failed
         self.uses: bool | None = None  # whether this mode reads rows from the database; None: not known
         self.mode = ""  # the database mode at the up-front question
-        self.spoke = False  # a statement was answered on a connection the product used
         self.refusal = ""  # the server's words when it refused a new connection and is there all the same
         self.short = False  # the settings could not be read: the short ones over the defaults are in use
+        self.clock: tuple[datetime, float] | None = None  # the database's clock as read here, and when (monotonic)
+
+    def server_now(self) -> datetime | None:
+        """The database's time now; after a refused new connection a pool's one is asked for it. None when not had."""
+        if self.clock is None:
+            _pooled_answers()
+        if self.clock is None:
+            return None
+        then, at = self.clock
+        return then + timedelta(seconds=time.monotonic() - at)
 
 
 _ASK: contextvars.ContextVar[Ask | None] = contextvars.ContextVar("database_ask", default=None)  # the open scope
@@ -104,10 +114,8 @@ def misses() -> int:
 
 
 def heard() -> None:
-    """A statement was answered."""
-    held = _ASK.get()
-    if held is not None:
-        held.spoke = True
+    """The server answered a statement."""
+    _HEARD[:] = [time.monotonic()]
 
 
 def refusal() -> str:
@@ -129,17 +137,17 @@ def short() -> bool:
     return held is not None and held.short
 
 
-def server_now() -> datetime | None:
-    """The database's time now, from its last answer and the time passed since; None before any answer."""
-    if not _CLOCK:
-        return None
-    then, at = _CLOCK[-1]
-    return then + timedelta(seconds=time.monotonic() - at)
+def last_answer() -> datetime | None:
+    """The database's clock when this process last read it; None when it never did."""
+    return _LAST[-1] if _LAST else None
 
 
 def _read_clock(now: datetime | None) -> None:
-    if now is not None:
-        _CLOCK[:] = [(now, time.monotonic())]
+    if now is None:
+        return
+    _LAST[:] = [now]
+    if (held := _ASK.get()) is not None:
+        held.clock = (now, time.monotonic())
 
 
 def step() -> None:
@@ -234,9 +242,9 @@ def _pooled_answers() -> bool:
     """A connection a pool of this process already has answers a statement in time."""
     from .enterprise import store
     from .enterprise.store import pool
-    answered, now = pool.ask_pooled(store.open_stores(), POOLED_LIMIT)
+    now = pool.ask_pooled(store.open_stores(), POOLED_LIMIT)
     _read_clock(now)
-    return answered
+    return now is not None
 
 
 def _server_words(exc: BaseException) -> str:
@@ -245,8 +253,7 @@ def _server_words(exc: BaseException) -> str:
 
 
 def _put(held: Ask) -> bool:
-    """The question; whether the database is there for the reads after it. When the new connection fails, a pool's
-    connection is asked too, and a statement answered before counts where the server itself refused (D673)."""
+    """The question; whether the database is there for the reads after it (D697)."""
     from .enterprise.store.errors import RoleCheckError, StoreUnavailable
     try:
         _question()
@@ -256,8 +263,11 @@ def _put(held: Ask) -> bool:
                          or reason in datastore_mode.REASONS)
         if no_answer:
             said = str(exc)     # a server that is starting or stopping refuses everybody
-            if _pooled_answers() or (held.spoke and "FATAL:" in said and "the database system is" not in said):
+            if "FATAL:" in said and "the database system is" not in said:
                 held.answers, held.refusal = True, _server_words(exc)
+                return True
+            if _HEARD and time.monotonic() - _HEARD[-1] <= HEARD_WITHIN or _pooled_answers():
+                held.answers = True
                 return True
             held.failed = True
         missed(exc)         # whole or one read, as any answer

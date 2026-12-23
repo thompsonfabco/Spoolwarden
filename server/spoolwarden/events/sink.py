@@ -114,13 +114,11 @@ def enterprise_log() -> bool:
 
 
 def spool_unplaced(kind: str, subject, actor, data: dict | None = None, *, severity: str | None = None,
-                   key: str | None = None, now: datetime | None = None, undo_of: int | None = None,
-                   spool_id=None) -> bool:
+                   key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> None:
     """Keep an event whose store cannot be chosen (`_use_pg` refused it: the settings cannot be read on a Hub with an
     Enterprise database) in this process's audit spool; the drain writes it to the database. An event that is not
     valid, or a spool that cannot be written either, is logged as an error. Never raises. Never called for a
-    database mode refusal (a DatastoreRefused is not an EventError): a refused action's event is not spooled. True when
-    the event waits in the spool."""
+    database mode refusal (a DatastoreRefused is not an EventError): a refused action's event is not spooled."""
     from .. import iso_time
     from ..enterprise.store import audit_spool
 
@@ -137,12 +135,9 @@ def spool_unplaced(kind: str, subject, actor, data: dict | None = None, *, sever
             undo_of=ev.get("undo_of"),
             at=iso_time.parse_utc(ev["at"]),
             source="root" if _is_root() else "service",
-            spool_id=spool_id,
         )
     except Exception as exc:  # noqa: BLE001 - the caller's change must not fail; the loss is logged
         log.error("event %s could not be stored or spooled: %s", kind, exc)
-        return False
-    return True
 
 
 def _fmt_pg_at(dt: datetime) -> str:
@@ -286,8 +281,7 @@ class PgEventStore:
     def _pg_commit(self, ev: dict, *, spool: bool = True, spool_id=None) -> dict:
         """Store `ev`. When the database does not answer, a copy waits in the audit spool and the error is raised;
         `spool=False` for a caller that keeps the event itself and sends it again (it would arrive twice). `spool_id`
-        names the event: stored or spooled again with the same one, it is not doubled. The raised error's `spooled` says
-        that the copy waits."""
+        names the event: stored again with the same one, it is not doubled."""
         from .. import iso_time
         from ..enterprise.store import audit_spool
         from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
@@ -370,9 +364,7 @@ class PgEventStore:
                     undo_of=ev.get("undo_of"),
                     at=at_dt,
                     source="root" if _is_root() else "service",
-                    spool_id=spool_id,
                 )
-                exc.spooled = True
             except Exception as exc:  # noqa: BLE001 - best-effort spool fallback
                 log.error("event %s could not be spooled while DB unavailable: %s", ev["kind"], exc)
                 if no_database is not None:     # neither stored nor waiting: the caller is told, never dropped quietly
@@ -433,14 +425,9 @@ class PgEventStore:
         return self._pg_commit(ev)
 
     def keep(self, kind: str, subject, actor, data: dict | None, *, severity: str, event_id, at: datetime) -> bool:
-        """`write` that says whether the event is kept: True when it is stored or waits in the spool; a refusal is
-        raised. `event_id` names it, so that asking again stores nothing twice."""
-        ev = self._prepare(kind, subject, actor, data, severity, None, at)
-        try:
-            self._pg_commit(ev, spool_id=event_id)
-        except Exception as exc:
-            if not getattr(exc, "spooled", False):
-                raise
+        """`write` for an event that is not spooled: True once it is stored, else it raises. `event_id` names it, so
+        that asking again stores nothing twice."""
+        self._pg_commit(self._prepare(kind, subject, actor, data, severity, None, at), spool=False, spool_id=event_id)
         return True
 
     def write_many(self, items: list[dict]) -> list[int]:

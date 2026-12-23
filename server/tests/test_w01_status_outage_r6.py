@@ -1,91 +1,120 @@
-"""The database is away only when nothing answers, short settings mark what is made from them, a time that cannot be
-true waits, and a lock is not "unreachable" (D673); no database.
+"""Away or not, and the times of an outage (D697), with what stays of D673: short settings mark what is made from
+them; no database.
 
 Real states of a test server: at02/outage_cases.py."""
+import errno
+import logging
+import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from spoolwarden import database_ask, moved_store, status, watch
+from spoolwarden import backup_io, database_ask, elapsed, moved_store, status, watch
 from spoolwarden.enterprise.store import pool
 from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable
 
 from test_w01_status_outage_r5 import _Server, _Sink, _failing, _loop, folders  # noqa: F401 - folders is a fixture
 
 
-@pytest.fixture(autouse=True)
-def no_leftovers(monkeypatch):
-    monkeypatch.setattr(database_ask, "_CLOCK", [])
-    monkeypatch.setattr(pool, "_POOLED_ASK", [])
-
-
 def _refused(words):
     return StoreUnavailable(f"connection failed: FATAL:  {words}", reason="connect_failed")
 
 
-def _waiting():
-    return {row.key: row.text for row in status.waiting_rows()}
+def _silent():
+    return StoreUnavailable("connection timeout expired", reason="connect_failed")
 
 
-def test_a_pool_connection_that_answers_means_no_outage(monkeypatch):
+# the server's words or None for none, seconds since its last answer or None -> away
+_AWAY = {"login refused": ("no pg_hba.conf entry for host", None, False),
+         "slots taken": ("sorry, too many clients already", None, False),
+         "starting": ("the database system is starting up", None, True),
+         "stopping": ("the database system is shutting down", None, True),
+         "stopping, just answered": ("the database system is shutting down", 1.0, False),
+         "silence": (None, None, True),
+         "silence, just answered": (None, 1.0, False),
+         "silence, answered 16 s ago": (None, database_ask.HEARD_WITHIN + 1, True)}
+
+
+@pytest.mark.parametrize("case", list(_AWAY))
+def test_away_is_no_word_of_the_server_and_no_answer_lately(monkeypatch, case):
+    words, ago, away = _AWAY[case]
     server, sink = _Server(monkeypatch), _Sink()
-    server.down = _refused("could not write init file: No space left on device")
-    monkeypatch.setattr(pool, "ask_pooled", lambda *_a: (True, None))
-    loop = _loop(monkeypatch, sink, _failing([]))
-    for _ in range(3):
+    server.down = _silent() if words is None else _refused(words)
+    loop = _loop(monkeypatch, sink, _failing([]))     # no pool at all
+    for _ in range(2):
+        if ago is not None:
+            database_ask._HEARD[:] = [time.monotonic() - ago]
         loop.tick()
-    assert not sink.outage and sink.raised == {"a.other"}
+    assert watch._outage_mark().exists() is away and not sink.outage
+    assert sink.raised == (set() if away else {"a.other"})
     with database_ask.once():
         database_ask.ask()
-        said = _waiting()["hub.database-refuses"]
-    assert "could not write init file: No space left on device" in said, said
-
-
-@pytest.mark.parametrize("words, spoke, away", [
-    ("sorry, too many clients already", True, False),
-    ("sorry, too many clients already", False, True),
-    ("the database system is shutting down", True, True),
-    ("", True, True)])      # no word from the server: nothing answered
-def test_what_was_answered_in_the_round_counts_only_beside_a_refusal_of_the_server(monkeypatch, words, spoke, away):
-    server = _Server(monkeypatch)
-    server.down = _refused(words) if words else StoreUnavailable("timeout expired", reason="connect_failed")
-    monkeypatch.setattr(pool, "ask_pooled", lambda *_a: (False, None))
-    with database_ask.once() as held:
-        held.answered = True     # up front it answered
-        if spoke:
-            database_ask.heard()
-        database_ask.missed(StoreBusy())     # a read failed: the question is put
-        assert database_ask.away() is away
+        said = [row.text for row in status.waiting_rows() if row.key == "hub.database-refuses"]
+    refused = words is not None and "the database system is" not in words
+    assert (words in said[0]) if refused else not said, said
 
 
 class _Connector:
-    """A pool's connection: it answers, or hangs until let go."""
+    """A pool's connection: it answers after `takes` seconds; `full` none is free; `hang` until let go."""
 
-    def __init__(self, hang=None):
-        self.hang, self.asked = hang, 0  # the event a hung answer waits for; how often it was asked
+    def __init__(self, takes=0.0, full=False, hang=None):
+        self.takes, self.full, self.hang = takes, full, hang  # seconds; no free one; the event a hung answer waits for
+        self.asked = 0  # how often it was asked
 
-    def ask(self, _limit):
+    def ask(self, limit):
         self.asked += 1
+        if self.full:
+            time.sleep(limit)
+            raise StoreBusy()
         if self.hang is not None:
             self.hang.wait(30)
+        time.sleep(self.takes)
         return datetime.now(timezone.utc)
 
 
 class _Store:
-    def __init__(self, connector):
-        self._read_connector, self._write_connector = connector, None  # as a Store holds them
+    def __init__(self, read, write=None):
+        self._read_connector, self._write_connector = read, write  # as a Store holds them
 
 
-def test_a_pool_connection_that_hangs_is_waited_for_once(monkeypatch):
-    assert pool.ask_pooled([_Store(_Connector())], 1.0)[0]
+def test_who_comes_while_a_question_runs_gets_its_answer():
+    """Two pages beside the watcher."""
+    connector, got = _Connector(takes=0.5), []
+    callers = [threading.Thread(target=lambda: got.append(pool.ask_pooled([_Store(connector)], 5.0)))
+               for _ in range(3)]
+    for one in callers:
+        one.start()
+    for one in callers:
+        one.join(10)
+    assert len(got) == 3 and all(got) and connector.asked == 1, (got, connector.asked)
+
+
+@pytest.mark.parametrize("full", ["read", "write", "both"])
+def test_a_pool_in_full_use_does_not_hide_the_other(full):
+    read, write = _Connector(full=full in ("read", "both")), _Connector(full=full in ("write", "both"))
+    began = time.monotonic()
+    found = pool.ask_pooled([_Store(read, write)], 1.0)
+    took = time.monotonic() - began
+    assert (found is None) if full == "both" else (found is not None and took < 0.8), (found, took)
+
+
+def test_a_connection_that_hangs_holds_back_no_other_and_no_later_question():
     let_go = threading.Event()
-    hung = _Connector(let_go)
+    hung, fine = _Connector(hang=let_go), _Connector()
     try:
-        assert pool.ask_pooled([_Store(hung)], 0.2) == (False, None)
-        assert pool.ask_pooled([_Store(hung)], 0.2) == (False, None) and hung.asked == 1
+        for _ in range(3):
+            assert pool.ask_pooled([_Store(hung, fine)], 1.0) is not None
+        assert hung.asked == 1 and fine.asked == 3
     finally:
         let_go.set()
+
+
+def test_an_answer_of_a_pool_counts_as_heard():
+    assert not database_ask._HEARD
+    pool.ask_pooled([_Store(_Connector())], 1.0)
+    assert database_ask._HEARD
 
 
 def test_short_settings_mark_what_is_made_from_them(monkeypatch):
@@ -104,116 +133,147 @@ def test_short_settings_mark_what_is_made_from_them(monkeypatch):
         assert not getattr(list(status._marked([row]))[0], "unread", False)
 
 
-_REAL = datetime  # the clock that is not patched
-_NOW = {"1970": datetime(1970, 1, 2, tzinfo=timezone.utc), "1999": datetime(1999, 6, 1, tzinfo=timezone.utc),
-        "+3": timedelta(days=3), "+400": timedelta(days=400)}  # a wrong clock: a date, or how far ahead
+class _Times(_Sink):
+    """Keeps the times of the outage events as moments."""
+
+    def keep(self, _kind, _subject, _actor, data, *, at, **_kwargs):
+        self.outage.append((data["state"], at))
+        return True
 
 
-class _Taking(_Sink):
-    """Keeps every time it was asked to keep or spool."""
+class _World:
+    """The true time runs as `ran` says; the database's clock and the Hub's may each be off it."""
 
-    def __init__(self):
-        super().__init__()
-        self.tried: list = []  # the time of each attempt
-        self.early = 0  # attempts made while this machine's clock was wrong
-        self.shift = [timedelta()]  # the clock's, once `_clock` gives it
+    def __init__(self, monkeypatch):
+        self.true = datetime.now(timezone.utc).replace(microsecond=0)  # when the test begins
+        self.ran = 0.0  # seconds since then, on the clock no setting moves
+        self.db = self.wall = timedelta()  # how far the two clocks are off
+        self.boot = "one"  # the id of this boot
+        self.sink, self.monkeypatch = _Times(), monkeypatch
+        self.server = _Server(monkeypatch)
+        world = self
 
-    def keep(self, *args, at, **kwargs):
-        self.tried.append(at)
-        self.early += bool(self.shift[0])
-        return super().keep(*args, at=at, **kwargs)
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return world.true + timedelta(seconds=world.ran) + world.wall
+
+        def question(process):
+            self.server.question(process)
+            return self.true + timedelta(seconds=self.ran) + self.db
+        monkeypatch.setattr(watch, "datetime", Clock)
+        monkeypatch.setattr(watch, "_boot", lambda: self.boot)
+        monkeypatch.setattr(elapsed, "seconds", lambda: self.ran)
+        monkeypatch.setattr(pool, "ask_database", question)
+        self.restart()
+
+    def restart(self):
+        database_ask._LAST.clear()
+        self.loop = _loop(self.monkeypatch, self.sink, _failing([]))
+
+    def round(self, *, down=False, later=0.0):
+        self.ran += later
+        self.server.down = _silent() if down else None
+        self.loop.tick()
+
+    def stored(self):
+        """The states and, in seconds after the test began, their times."""
+        return [(state, round((at - self.true).total_seconds())) for state, at in self.sink.outage]
 
 
-def _clock(monkeypatch, sink):
-    shift = sink.shift  # how far this machine's clock is off
-
-    class Clock(_REAL):
-        @classmethod
-        def now(cls, tz=None):
-            return _REAL.now(tz) + shift[0]
-
-    monkeypatch.setattr(watch, "datetime", Clock)
-
-    def set_to(wrong):
-        value = _NOW.get(wrong, timedelta())
-        shift[0] = value - _REAL.now(timezone.utc) if isinstance(value, _REAL) else value
-    return set_to
+def _is_an_hour(stored, start=600, end=4200):
+    assert [state for state, _at in stored] == ["unreachable", "reachable"], stored
+    assert abs(stored[0][1] - start) <= 3 and abs(stored[1][1] - end) <= 3, stored
 
 
-# S the server stops, U it is up, T a round, w the clock goes wrong, r it is right, R the Hub restarts
-_CLOCKS = {"start_away": "wSTTrTUTT", "start_up": "SwTUTrTT", "end": "STUwTTrTT", "end_restart": "STUwTRTrRTT",
-           "both_restart": "SwTRTUTRrTT", "throughout": "wSTUTrTT", "cold": "RwSTTrTUTT", "cold_end": "STRwTUTrTT"}
+# a wrong clock: how far off it is
+_WRONG = {"-400d": timedelta(days=-400), "-3d": timedelta(days=-3), "-2h": timedelta(hours=-2),
+          "+2h": timedelta(hours=2), "+3d": timedelta(days=3)}
 
 
-@pytest.mark.parametrize("wrong", list(_NOW))
-@pytest.mark.parametrize("steps", list(_CLOCKS))
-def test_a_time_that_cannot_be_true_is_never_stored_or_spooled(monkeypatch, steps, wrong):
-    server, sink = _Server(monkeypatch), _Taking()
-    set_to = _clock(monkeypatch, sink)
-    monkeypatch.setattr(pool, "ask_database", lambda _process: _answer(server))
-    loop = _loop(monkeypatch, sink, _failing([]))
-    began = _REAL.now(timezone.utc)
-    for step in "T" + _CLOCKS[steps]:
-        if step in "SU":
-            server.down = _refused("") if step == "S" else None
-        elif step == "T":
-            loop.tick()
-        elif step == "R":       # a new process: no answer of the database to go by
-            database_ask._CLOCK.clear()
-            loop = _loop(monkeypatch, sink, _failing([]))
-        else:
-            set_to(wrong if step == "w" else None)
-    assert [state for state, _at in sink.outage] == ["unreachable", "reachable"], sink.outage
-    assert all(began - timedelta(seconds=2) <= at <= _REAL.now(timezone.utc) + timedelta(seconds=2)
-               for at in sink.tried), sink.tried
-    assert not sink.early, "kept or spooled while the clock was wrong"
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("when", ["start", "end", "both"])
+@pytest.mark.parametrize("wrong", list(_WRONG))
+def test_a_wrong_clock_of_the_hub_moves_no_time(monkeypatch, wrong, when, restart):
+    world = _World(monkeypatch)
+    world.round()
+    world.wall = _WRONG[wrong] if when != "end" else timedelta()
+    world.round(down=True, later=600)
+    if restart:
+        world.restart()
+    world.wall = _WRONG[wrong] if when != "start" else timedelta()
+    world.round(down=True, later=1800)
+    assert not world.sink.outage, "written while away"
+    world.round(later=1800)
+    _is_an_hour(world.stored())
     assert not watch._outage_mark().exists()
 
 
-def _answer(server):
-    server.question(None)
-    return _REAL.now(timezone.utc)
+@pytest.mark.parametrize("wrong", ["-400d", "+3d"])
+def test_a_clock_of_the_database_set_right_leaves_no_trace(monkeypatch, wrong):
+    """Both on one machine: wrong before and at the start, right when the database is back."""
+    world = _World(monkeypatch)
+    world.db = world.wall = _WRONG[wrong]
+    world.round()
+    world.round(down=True, later=600)
+    world.db = world.wall = timedelta()
+    world.round(later=3600)
+    _is_an_hour(world.stored())
 
 
-@pytest.mark.parametrize("kept", [False, True])
-def test_an_event_with_no_answer_to_go_by_waits_for_the_clock(monkeypatch, kept):
-    """A change of mode ends an outage without any answer of the database."""
-    sink = _Taking()
-    set_to = _clock(monkeypatch, sink)
-    watch._write_mark({"id": "6f1c1f2e-0000-4000-8000-000000000002", "at": "2026-05-05T05:05:05Z", "kept": kept,
-                       "closing": ""})
+# the wall clock at the start -> the start stored after a reboot, in seconds after the test began (the last answer: 0)
+_REBOOTED = {"right": (timedelta(), 600), "behind": (timedelta(days=-400), 0), "ahead": (timedelta(days=400), 4200)}
+
+
+@pytest.mark.parametrize("case", list(_REBOOTED))
+def test_after_a_reboot_the_wall_clock_counts_between_the_last_answer_and_the_end(monkeypatch, case):
+    wrong, start = _REBOOTED[case]
+    world = _World(monkeypatch)
+    world.round()
+    world.wall = wrong
+    world.round(down=True, later=600)
+    world.boot, world.wall = "two", timedelta()
+    world.restart()
+    world.round(later=3600)
+    _is_an_hour(world.stored(), start=start)
+
+
+@pytest.mark.parametrize("note", ["folder", "link", "not_writable", "disk_full", "unwritable_value"])
+def test_a_note_that_cannot_be_kept_stops_no_end(monkeypatch, caplog, tmp_path, note):
+    mark, sink, server = watch._outage_mark(), _Sink(), _Server(monkeypatch)
     loop = _loop(monkeypatch, sink, _failing([]))
-    loop._outage = watch._read_mark()
-    set_to("1970")
-    loop._keep_end({"state": "reachable"}, "ok")
-    assert not sink.tried and watch._outage_mark().exists()
-    set_to(None)
-    loop._keep_end({"state": "reachable"}, "ok")
-    assert [at.year for at in sink.tried][-1] == datetime.now().year and loop._outage is None
+
+    def refused(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "no space left") if note == "disk_full" else ValueError("no")
+    if note == "folder":
+        (mark / "held").mkdir(parents=True)
+    elif note == "link":
+        try:
+            mark.symlink_to(tmp_path / "other")
+        except OSError:
+            pytest.skip("no symbolic links here")
+    elif note == "not_writable":
+        if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            pytest.skip("permissions do not stop this user")
+        monkeypatch.setattr(backup_io, "write_atomic", _in_a_closed_folder(backup_io.write_atomic, mark.parent))
+    else:
+        monkeypatch.setattr(backup_io, "write_atomic", refused)
+    with caplog.at_level(logging.WARNING, logger=watch.log.name):
+        server.down = _silent()
+        loop.tick()
+        server.down = None
+        loop.tick()
+    assert [state for state, _at in sink.outage] == ["unreachable", "reachable"]
+    said = [r for r in caplog.records if r.getMessage().startswith("the note of the open database outage")]
+    assert not any(r.exc_info for r in said) and (said or note in ("folder", "link")), caplog.text
 
 
-def test_a_start_seen_under_a_wrong_clock_takes_the_database_s_time(monkeypatch):
-    server, sink = _Server(monkeypatch), _Taking()
-    set_to = _clock(monkeypatch, sink)
-    said = _REAL.now(timezone.utc) - timedelta(minutes=10)     # what the database's clock says: told apart from ours
-    monkeypatch.setattr(pool, "ask_database", lambda _process: _answer(server) - timedelta(minutes=10))
-    loop = _loop(monkeypatch, sink, _failing([]))
-    loop.tick()
-    set_to("1970")
-    server.down = _refused("")
-    loop.tick()
-    set_to(None)
-    loop.tick()
-    assert [state for state, _at in sink.outage] == ["unreachable"]
-    assert abs(sink.tried[-1] - said) < timedelta(minutes=1), sink.tried
-
-
-@pytest.mark.parametrize("at", ["1970-01-01T00:00:00Z", "2999-01-01T00:00:00Z"])
-def test_a_noted_end_that_cannot_be_true_is_mended_and_tried_anew(monkeypatch, at):
-    server, sink = _Server(monkeypatch), _Taking()
-    watch._write_mark({"id": "6f1c1f2e-0000-4000-8000-000000000001", "at": "2026-05-05T05:05:05Z", "kept": True,
-                       "closing": at})
-    server.down = None
-    _loop(monkeypatch, sink, _failing([])).tick()
-    assert [state for state, _at in sink.outage] == ["reachable"] and sink.tried[-1].year == datetime.now().year
-    assert not watch._outage_mark().exists()
+def _in_a_closed_folder(real, folder):
+    def write(*args, **kwargs):
+        was = folder.stat().st_mode
+        folder.chmod(0o500)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            folder.chmod(was)
+    return write

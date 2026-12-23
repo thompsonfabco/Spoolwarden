@@ -43,8 +43,8 @@ class NullSink:
         return 0
 
     def keep(self, kind, subject, actor, data, *, severity: str, event_id, at) -> bool:
-        """`write` for a caller that must know: False when the event is neither stored nor waiting to be. `event_id`
-        and `at` name it, so that asking again stores nothing twice. A sink with no store has nothing to lose."""
+        """`write` for a caller that must know: False when the event is not stored. `event_id` and `at` name it, so
+        that asking again stores nothing twice. A sink with no store has nothing to lose."""
         self.write(kind, subject, actor, data, severity=severity)
         return True
 
@@ -121,10 +121,6 @@ class StoreSink(NullSink):
     def keep(self, kind, subject, actor, data, *, severity: str, event_id, at) -> bool:
         try:
             st = self.store
-        except events.EventError as e:
-            log.error("event %s goes to the audit spool: %s", kind, e)
-            return events.spool_unplaced(kind, subject, actor, data, severity=severity, now=at, spool_id=event_id)
-        try:
             if isinstance(st, events.PgEventStore):
                 return st.keep(kind, subject, actor, data, severity=severity, event_id=event_id, at=at)
             if event_kinds.is_security(kind):

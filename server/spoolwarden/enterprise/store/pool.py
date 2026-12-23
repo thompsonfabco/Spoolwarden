@@ -6,6 +6,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from concurrent.futures import Future, TimeoutError as NoneInTime, as_completed
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -1015,7 +1016,8 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
 
 
 _ASK_TIME = "SELECT pg_catalog.statement_timestamp()"  # the question's statement: its answer is the server's clock
-_POOLED_ASK: list[threading.Thread] = []  # the last question on a pool's connection; a hung one is not joined by more
+_POOLED_ASK: dict[Any, Future] = {}  # connector -> the question last put to it; one not answered yet is shared
+_POOLED_LOCK = threading.Lock()  # guards _POOLED_ASK
 
 
 def ask_database(process: ProcessName) -> datetime | None:
@@ -1033,6 +1035,7 @@ def ask_database(process: ProcessName) -> datetime | None:
         if translated is not None:
             raise translated from exc
         raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+    database_ask.heard()
     try:
         return conn.execute(_ASK_TIME).fetchone()[0]
     except Exception:  # noqa: BLE001 - the connection was had: that is the answer
@@ -1041,29 +1044,36 @@ def ask_database(process: ProcessName) -> datetime | None:
         conn.close()
 
 
-def ask_pooled(stores: list[Store], limit: float) -> tuple[bool, datetime | None]:
-    """Whether a connection one of `stores` already has answers within `limit` seconds, and the server's time. It runs
-    on a thread of its own, because a server that has stopped answering would hold the caller without limit."""
-    if _POOLED_ASK and _POOLED_ASK[-1].is_alive():      # the last one still waits for its answer
-        return False, None
-    found: list[datetime] = []  # the answer, once there is one
+def _asking(connector: Any, limit: float) -> Future:
+    """The question running on `connector`, or a new one, on a thread of its own: a server that has stopped answering
+    would hold the caller."""
+    with _POOLED_LOCK:
+        running = _POOLED_ASK.get(connector)
+        if running is not None and not running.done():
+            return running
+        asked = _POOLED_ASK[connector] = Future()
 
     def run() -> None:
-        for store in stores:
-            for connector in (store._read_connector, store._write_connector):
-                try:
-                    now = connector.ask(limit) if connector is not None else None
-                except Exception:  # noqa: BLE001 - this connection does not answer: the next one is asked
-                    continue
-                if now is not None:
-                    found.append(now)
-                    return
+        try:
+            asked.set_result(connector.ask(limit))
+        except Exception:  # noqa: BLE001 - this pool gives no answer
+            asked.set_result(None)
 
-    asked = threading.Thread(target=run, name="database-ask", daemon=True)
-    _POOLED_ASK[:] = [asked]
-    asked.start()
-    asked.join(limit)
-    return (True, found[0]) if found else (False, None)
+    threading.Thread(target=run, name="database-ask", daemon=True).start()
+    return asked
+
+
+def ask_pooled(stores: list[Store], limit: float) -> datetime | None:
+    """The server's time from the first connection of `stores`' pools that answers within `limit` seconds, each pool
+    asked at the same time; None when none does."""
+    asked = [_asking(connector, limit) for store in stores
+             for connector in {store._read_connector, store._write_connector} - {None}]
+    with suppress(NoneInTime):
+        for one in as_completed(asked, timeout=limit):
+            if (now := one.result()) is not None:
+                database_ask.heard()
+                return now
+    return None
 
 
 def open_store(

@@ -3,6 +3,8 @@
 The same states against a real cluster: at02/outage_cases.py."""
 import contextlib
 import threading
+import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -18,6 +20,9 @@ def folders(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
         monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setattr(database_ask, "_HEARD", [])     # what an earlier test left of this process's answers
+    monkeypatch.setattr(database_ask, "_LAST", [])
+    monkeypatch.setattr(pool, "_POOLED_ASK", {})
 
 
 @pytest.mark.parametrize("error, why", [
@@ -151,6 +156,7 @@ class _Sink:
 def _asked(failed=False, answered=False, uses=True, mode=dm.ENTERPRISE_PG):
     held = database_ask.Ask()
     held.failed, held.answered, held.uses, held.mode = failed, answered, uses, mode
+    held.clock = (datetime.now(timezone.utc), time.monotonic())
     return held
 
 
@@ -175,7 +181,7 @@ def test_reachable_is_said_only_after_an_answer_and_a_mode_without_the_database_
     loop._note_database(_asked(failed=True))
     loop._note_database(_asked())                       # not answered: an unfinished restore
     loop._note_database(_asked(uses=None, mode=""))     # the mode could not be read
-    assert sink.states == ["unreachable"]
+    assert sink.states == []
     loop._note_database(_asked(uses=False, mode=dm.HOME))
     assert sink.states == ["unreachable", "not used"]
 
