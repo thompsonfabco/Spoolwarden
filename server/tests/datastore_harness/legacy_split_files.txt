@@ -358,3 +358,4 @@ test_w01_t04_10.py
 test_w01_linked_debit_rollback.py
 test_w01_linked_return_attempts.py
 test_w01_undo_commit_fault.py
+test_w01_t08_2_sql.py
