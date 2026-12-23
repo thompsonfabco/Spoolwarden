@@ -165,7 +165,7 @@ def build_template_db(
                         "INSERT INTO ops.schema_migration (version, name, kind, sha256, release) "
                         "VALUES (%s, %s, %s, %s, %s) "
                         "ON CONFLICT (version) DO NOTHING",
-                        (ver, path.name, kind, digest, release),
+                        (ver, path.stem.split("_", 1)[1], kind, digest, release),   # named as migrate.py does
                     )
 
             if max_ver > 0:
