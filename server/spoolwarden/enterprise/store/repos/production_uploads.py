@@ -57,8 +57,8 @@ def read_chunk(tx, upload_id, offset):
 
 
 def publish(tx, upload_id, seconds):
-    # The copy grows with the file. SET LOCAL ends with this transaction; every other keeps the role's limit.
-    tx.cur.execute(f"SET LOCAL statement_timeout = '{int(seconds)}s'")
+    # The copy grows with the file. Set local to this transaction; every other keeps the role's limit.
+    tx.cur.execute("SELECT set_config('statement_timeout', %s, true)", (f"{int(seconds)}s",))
     tx.cur.execute("SELECT api.production_upload_publish(%s)", (upload_id,))
     return tx.cur.fetchone()[0]
 
