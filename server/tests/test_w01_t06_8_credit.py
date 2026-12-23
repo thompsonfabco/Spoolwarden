@@ -5,6 +5,7 @@ The states are made on the filled source Hub by its own undo, through the real p
 then imported and the Hub runs on PostgreSQL with the native service."""
 from __future__ import annotations
 
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -30,6 +31,8 @@ from test_w01_t06_5b import RUN, SERIAL, _every_compared_store, connection  # no
 from test_w01_t06_8_usage import FIXTURES, _plan, _row
 
 GRAMS = 12.5        # what every entry of these tests took off its spool
+pytestmark = pytest.mark.skipif(      # every test here runs the converted Hub
+    sys.platform == "win32", reason="a conversion runs on Linux only: Windows keeps no database mode record")
 
 
 def _now() -> str:
