@@ -182,7 +182,6 @@ def test_at03_6_no_method_is_served_that_the_list_does_not_have(moved_pg, tmp_pa
     try:
         app = nis.create_app(tmp_path / "inventory.db", provider=provider)
         with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
-            _seed_records(client, inventory_api)
             for bare, path in asked.items():
                 for method in METHODS:
                     if (method, bare) in listed:
