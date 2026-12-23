@@ -237,7 +237,7 @@ def _census(source: core.Source, adapters, seeded: import_registry.Seeded):
                     listed.append(line)
                     continue
                 user_data = True
-                if item.code in OWN_REFUSALS:
+                if item.code in OWN_REFUSALS and (item.stops or item.code != "I30"):    # a left-out save is asked about
                     continue
                 stopped_print = item.code == "I27" and item.reason.startswith(STOPPED_PRINT)
                 if damaged(item):           # D514; what to do: D519

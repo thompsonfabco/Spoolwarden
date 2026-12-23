@@ -44,6 +44,7 @@ EXCLUDE = {
         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
         "enterprise/audit-spool", ROOT_MFA, "test-fault",
+        "enterprise/db-ca.pem",     # made again by apply from the CA file the owner named
     ),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
                              "inventory-upload", "inventory-file.db", "inventory-import-request.xml",
@@ -73,6 +74,7 @@ EXCLUDE_GLOB = {
 HOST_FILES = (
     "enterprise/database.xml", "enterprise/csr_key.pem", "enterprise/acme_csr_key.pem",
     "enterprise/mtls_ca.pem", "enterprise/network-lkg.xml", "enterprise/break-glass.xml",
+    "enterprise/db-ca.pem",    # the restore's own connections need it before apply could make it again
 )
 HOST_FILES_GLOB = re.compile(r"enterprise/mtls_client\.[^/]+")
 BASE_HOST_FILES = ("cert.pem", "key.pem", "setup_code", "setup_code.plain", "setup_trusted.xml", "setup_lockout.xml")

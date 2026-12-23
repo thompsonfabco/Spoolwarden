@@ -386,6 +386,16 @@ def _collect_health_snapshot() -> dict[str, Any]:
     if disk_percent is None and mode == "local":
         disk_percent = _measure_disk_percent(mode)
 
+    ca_problem: str | None = None
+    ca_differs = False
+    if mode == "remote":
+        from .. import server_ca
+        ca_problem = server_ca.problem()
+        differs = server_ca.differs(str(db_cfg["server"].get("sslrootcert") or ""))
+        if differs is None and connected:     # the named file is root's alone: root's maintenance run compared
+            differs = _read_ops_note_float(store, "db_ca_differs") == 1
+        ca_differs = bool(differs)
+
     default_major = _distro_default_pg_major() if mode == "local" else None
 
     return {
@@ -413,4 +423,6 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "bloat_percent": bloat_percent,
         "roles_missing": roles_missing,
         "lock_limit": lock_limit,
+        "ca_problem": ca_problem,
+        "ca_differs": ca_differs,
     }
