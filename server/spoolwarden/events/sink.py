@@ -278,9 +278,10 @@ class PgEventStore:
     def _prepare(self, kind, subject, actor, data, severity, key, now, undo_of=None) -> dict:
         return EventStore._prepare(EventStore(), kind, subject, actor, data, severity, key, now, undo_of)
 
-    def _pg_commit(self, ev: dict, *, spool: bool = True) -> dict:
+    def _pg_commit(self, ev: dict, *, spool: bool = True, spool_id=None) -> dict:
         """Store `ev`. When the database does not answer, a copy waits in the audit spool and the error is raised;
-        `spool=False` for a caller that keeps the event itself and sends it again (it would arrive twice)."""
+        `spool=False` for a caller that keeps the event itself and sends it again (it would arrive twice). `spool_id`
+        names the event: stored again with the same one, it is not doubled."""
         from .. import iso_time
         from ..enterprise.store import audit_spool
         from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
@@ -331,6 +332,7 @@ class PgEventStore:
                     condition=cond_tuple,
                     undo_of=ev.get("undo_of"),
                     data=ev["data"],
+                    spool_id=spool_id,
                 )
                 if event_id is not None and event_kinds.is_security(ev["kind"]):
                     # Reuse the existing fresh read before the first (throttled) note publication.
@@ -421,6 +423,12 @@ class PgEventStore:
               key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> dict:
         ev = self._prepare(kind, subject, actor, data, severity, key, now, undo_of)
         return self._pg_commit(ev)
+
+    def keep(self, kind: str, subject, actor, data: dict | None, *, severity: str, event_id, at: datetime) -> bool:
+        """`write` for an event that is not spooled: True once it is stored, else it raises. `event_id` names it, so
+        that asking again stores nothing twice."""
+        self._pg_commit(self._prepare(kind, subject, actor, data, severity, None, at), spool=False, spool_id=event_id)
+        return True
 
     def write_many(self, items: list[dict]) -> list[int]:
         """Store a hand-over. The web unit keeps it until it is confirmed, so nothing of it is spooled here. Each event

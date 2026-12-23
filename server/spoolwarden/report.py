@@ -19,7 +19,7 @@ import socket
 import subprocess
 import time
 
-from . import __version__, config, redact
+from . import __version__, config, database_ask, redact
 from .core.registry import ContributionRegistry
 from typing import Callable
 from itertools import islice
@@ -404,11 +404,18 @@ def module_report_contributors(cfg: dict) -> tuple[tuple[str, ReportContributor]
 
 def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str:
     """Build and return the redacted plain-text Hub report."""
+    with database_ask.once():
+        database_ask.ask()
+        return _build(cfg, journal_fn, contributors)
+
+
+def _build(cfg: dict | None, journal_fn, contributors) -> str:
+    unread = False  # the settings did not read: which features are on is not known
     if cfg is None:
         try:
             cfg = config.load()
         except Exception:  # noqa: BLE001
-            cfg = {}
+            cfg, unread = {}, True
     known = redact.known_values(cfg)
     names = _name_map(cfg)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -419,7 +426,12 @@ def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str
     sections = []
     for title in registry.keys():
         try:
-            lines = registry.get(title)(deepcopy(cfg), journal_fn)
+            if unread and title == "Features on":
+                lines = ["could not be read"]
+            elif unread and title == "Settings":
+                lines = ["(unavailable)"]
+            else:
+                lines = registry.get(title)(deepcopy(cfg), journal_fn)
             # Bound contributed output and avoid leaking exception messages.
             if title in {name for name, _ in contributors}:
                 lines = [str(line)[:4096] for line in islice(lines, 500)]

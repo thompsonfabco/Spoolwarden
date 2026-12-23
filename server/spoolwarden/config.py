@@ -421,14 +421,21 @@ def load_for_start(own: Path | None = None) -> dict:
         logging.getLogger("spoolwarden.config").warning(
             "starting without the settings in the database: %s", type(e).__name__)
         START_SHORT.set()
-        boot = load_bootstrap()
-        if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG and not _load_files():
-            from . import modules
-            modules.native_settings(boot)       # lost files name no inventory: not a 0.7.x file that names Spoolman
-        return _merge(boot, _last_known(own))
+        return load_short(own)
     if _in_database():
         _keep_start_copy(own, cfg)
     return cfg
+
+
+def load_short(own: Path | None = None) -> dict:
+    """The settings there are while the database does not give the rest: the bootstrap keys and the last known copy of
+    what a start needs. It writes nothing; `own` as in `load_for_start`."""
+    from . import datastore_mode
+    boot = load_bootstrap()
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG and not _load_files():
+        from . import modules
+        modules.native_settings(boot)       # lost files name no inventory: not a 0.7.x file that names Spoolman
+    return _merge(boot, _last_known(paths().state if own is None else own))
 
 
 def _load_files() -> dict:

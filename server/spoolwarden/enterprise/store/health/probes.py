@@ -20,7 +20,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, datastore_mode
+from .... import config, database_ask, datastore_mode
 from .. import audit_spool, break_glass
 from ..types import DrillResult
 
@@ -52,6 +52,13 @@ def _reset_health_state_for_tests() -> None:
         _UNREACHABLE_SINCE = None
 
 
+def _unread_refusal(reason: str) -> dict[str, str]:
+    """The `store_refusal` of a database that answers and could not be read: it is busy, or one read failed."""
+    why, fix = database_ask.say_unread(reason)
+    return {"reason": reason or database_ask.unread(),
+            "message": f"The Enterprise database could not be read: {why}", "action": fix}
+
+
 def _note_unreachable(now: datetime | None = None) -> str:
     global _UNREACHABLE_SINCE
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -60,6 +67,15 @@ def _note_unreachable(now: datetime | None = None) -> str:
             _UNREACHABLE_SINCE = ts
         since = _UNREACHABLE_SINCE
     return _fmt_utc(since)
+
+
+def _unreachable_since(own: object = None) -> str:
+    """Since when the database has not answered: the start of the outage the watcher noted, so that the page says what
+    the events will; until there is a note, `own`, else the time this process first found it so."""
+    from .... import watch
+    first = _note_unreachable()     # kept also while the note is used
+    began = watch.outage_began()
+    return _fmt_utc(began) if began else str(own or first)
 
 
 def _clear_unreachable() -> None:
@@ -334,7 +350,12 @@ def _collect_health_snapshot() -> dict[str, Any]:
                 elif compatible_from is not None and compatible_from > req_ver:
                     schema_new = (schema_version, compatible_from)
         elif role_failed is None and not info.get("restore_incomplete"):     # a refusal is not an outage
-            unreachable_since = str(info.get("unreachable_since") or _note_unreachable())
+            reason = str(info.get("reason") or "")
+            if not database_ask.away() and (reason == "pool_exhausted" or database_ask.timed_out(reason)
+                                            or database_ask.answers()):
+                store_refusal = _unread_refusal(reason)      # busy, or one read failed: not unreachable
+            else:
+                unreachable_since = _unreachable_since(info.get("unreachable_since"))
     except datastore_mode.DatastoreRefused as exc:
         connected = False
         store_refusal = datastore_mode.refusal_fields(exc)
@@ -359,7 +380,12 @@ def _collect_health_snapshot() -> dict[str, Any]:
     except (StoreUnavailable, OSError, RuntimeError, ImportError) as exc:
         log.debug("enterprise DB health check unreachable: %s", exc)
         connected = False
-        unreachable_since = _note_unreachable()
+        reason = str(getattr(exc, "reason", ""))
+        # a lock while the store opens: the server answered; a refused login is no outage either
+        if database_ask.timed_out(reason) or database_ask.shut():
+            store_refusal = _unread_refusal(reason)
+        else:
+            unreachable_since = _unreachable_since()
 
     if unreachable_since is not None:
         try:
