@@ -395,7 +395,8 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
                 return _fail(dirs, echo, f"{_unread_words(e)}{_also(e)}", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
-                return _fail(dirs, echo, f"{type(e).__name__}: {e}{_also(e)}", "crash", cfg, token, role=role)
+                why = client.hub_text(store.plain_text(e))  # one clean line, whatever the error holds
+                return _fail(dirs, echo, f"{type(e).__name__}: {why}{_also(e)}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:
         if echo:
             echo("Another sync run is in progress.")
@@ -455,7 +456,7 @@ def _differ_line(variant: str, names, key: str | None = None) -> None:
     names = [n for n in names or [] if isinstance(n, str)]
     if names:
         more = f", and {len(names) - 20} more" if len(names) > 20 else ""
-        how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name <preset>)" if key
+        how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name=\"<preset>\")" if key
                else "; to take the generated ones: sudo spoolwarden presets accept-updates")
         _out(f"Kept, differ:    {variant}: {len(names)} ({', '.join(names[:20])}{more}){how}")
 

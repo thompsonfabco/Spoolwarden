@@ -23,7 +23,6 @@ from ..types import ChainHeadRecord, DumpManifest
 
 DEFAULT_MARKER_REL = Path("enterprise") / "restore-pending.xml"
 WORK_KEEP_DAYS = 7
-_SUBPROCESS_TIMEOUT_S = 600
 _PG_VERSION_RE = re.compile(r"\b(\d+)(?:\.\d+)?\b")
 _MONTH_PART_RE = re.compile(r"^(.+)_y(\d{4})m(\d{2})$")
 _ISO_YM_RE = re.compile(r"^(\d{4})-(\d{2})")

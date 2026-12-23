@@ -77,7 +77,8 @@ class _Writer:
 
     def stream(self, name: str, src, mtime: float, mode: int) -> tuple[str, int]:
         zi = bio.ZipInfo(name, date_time=max(time.localtime(max(mtime, 0))[:6], (1980, 1, 1, 0, 0, 0)))
-        zi.compress_type = bio.ZIP_DEFLATED
+        # the database dump is compressed already: stored, not compressed again
+        zi.compress_type = bio.ZIP_STORED if name == "enterprise/spoolwarden.dump" else bio.ZIP_DEFLATED
         zi.external_attr = (0o100000 | (mode & 0o777)) << 16
         h = hashlib.sha256()
         with bio.member(self.zf, zi, "w", force_zip64=True) as out:
@@ -240,7 +241,9 @@ class _TarWriter:
         self._add(META_MEMBER, src, like)
 
     def enterprise_db(self, src, manifest) -> None:
+        self.tf.fileobj.level(0)       # compressed already: stored in the archive, not compressed again
         self._add("enterprise/spoolwarden.dump", src)
+        self.tf.fileobj.level(9)
         meta = bio.enterprise_dump_manifest_bytes(manifest)
         ti = bio.TarInfo("enterprise/spoolwarden.dump.manifest.xml")
         ti.type = bio.REGTYPE
@@ -750,6 +753,9 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
             w.storage_capture.finish()
 
 
+_NIGHTLY_END = "spoolwarden-end"  # a nightly's last member, announced in the first one's pax comment
+
+
 def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> None:
     """Write to the reserved destination. The final archive path supplies only the name for epoch warnings."""
     with bio.open_trunc(dest) as fh:
@@ -758,8 +764,10 @@ def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> 
             capture = str(int(time.time())).encode("ascii")
             stamp = bio.TarInfo("spoolwarden-capture-time")
             stamp.size = len(capture)
+            stamp.pax_headers = {"comment": _NIGHTLY_END}      # GNU tar and older readers pass over it
             w.tf.addfile(stamp, bio.BytesIO(capture))
             _capture_inventory_and_state(w, scratch, lambda _step: None, archive_path or dest)
+            w.tf.addfile(bio.TarInfo(_NIGHTLY_END))
         except BaseException:
             # Close gzip while its sink is still open. A second failure must
             # not replace the reason the caller must discard this temporary tar.
@@ -782,6 +790,7 @@ def from_daily(tar_path: Path, out) -> None:
     dump_size = 0
     captured_at = None
     dump_el = None
+    end_due = ended = False     # an archive cut where a gzip member ends reads as whole; the end mark tells
     with bio.open_tar(tar_path) as tf:
         for m in tf:
             name = m.name[2:] if m.name.startswith("./") else m.name
@@ -794,6 +803,10 @@ def from_daily(tar_path: Path, out) -> None:
                 if len(raw) != m.size or not raw.isdigit():
                     raise BackupError("invalid nightly backup capture timestamp")
                 captured_at = int(raw)
+                end_due = m.pax_headers.get("comment") == _NIGHTLY_END
+                continue
+            if name == _NIGHTLY_END:
+                ended = True
                 continue
             if name == "spoolman.db" and m.isfile():
                 w.spoolman(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
@@ -840,6 +853,8 @@ def from_daily(tar_path: Path, out) -> None:
                     json_mods = []
                 data = bio.BytesIO(raw)
             w.file(root, rel, data, m.mtime, m.mode, m.uname, m.gname)
+    if end_due and not ended:
+        raise BackupError("the nightly backup is cut short: its last part is missing")
     if dump_sha is not None:
         if dump_el is None:
             dump_el = bio.Element("enterprise-db", version="1")

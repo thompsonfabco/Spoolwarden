@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -44,14 +45,6 @@ _ORDER = (hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_I
           hostlayout.STATION_UNIT)      # then whatever else ran: the timers and paths
 
 
-def _sync_folder(folder: Path) -> None:
-    fd = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _digest(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -60,12 +53,114 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _refused(code: str, where: Path, info: os.stat_result, found: str, run: str) -> freezer.FreezeRefused:
+    """The refusal of the way to the archive: what was found bad, its owner and mode, and the command that is right."""
+    return freezer.FreezeRefused(code, f"{where} (owner uid {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o}): "
+                                 f"{found}. Run `{run}`, then try again")
+
+
+def _not_root(where: Path, info: os.stat_result) -> freezer.FreezeRefused:
+    """A link or folder on a linked way that another than root owns or can write to."""
+    name, link = shlex.quote(str(where)), stat.S_ISLNK(info.st_mode)
+    run = f"sudo chown -h root {name}" if link else f"sudo chown root {name} && sudo chmod go-w {name}"
+    found = ("a link on the way to the archive goes through this " +
+             ("link, so it has to be root's" if link else "folder, so it has to be root's and closed to group and others"))
+    return _refused("link", where, info, found, run)
+
+
+def _trusted(folder: Path) -> Path:
+    """`folder` with the links on its way followed (D634). A link counts only where it is root's and nobody else can
+    change it or where it leads: every folder on both ways is root's and closed to others, the one it ends in too.
+    FreezeRefused otherwise, each time (D670), and also for what is not a folder and for a link to a missing place.
+    Without a link on the way only what is not a folder is refused."""
+    if os.name == "nt":
+        return folder
+    mine = safe_fs.owners()
+    at = Path("/")
+    chain = [os.lstat(at)]                                  # one for each folder from / down to `at`
+    holders = mine | {chain[0].st_uid}      # in a user namespace the real root, owner of /, shows as another number
+    todo = list(Path(os.path.abspath(folder)).parts[1:])    # still to walk
+    own = len(todo)                                         # how many at the end of `todo` are `folder`'s own parts
+    followed = 0                                            # links followed so far
+    first = link = at                                       # the first and the last link followed
+
+    def check(way: Path) -> None:
+        """Every folder of `chain` (the ones on `way`) is root's and lets nobody else replace the next one."""
+        for depth, (above, entry) in enumerate(zip(chain, chain[1:]), 1):
+            if above.st_uid not in holders:
+                raise _not_root(Path(*way.parts[:depth]), above)
+            if not above.st_mode & 0o022:
+                continue
+            if not above.st_mode & stat.S_ISVTX:
+                raise _not_root(Path(*way.parts[:depth]), above)
+            if entry.st_uid not in holders:     # in a sticky folder only the entry's owner can replace it
+                raise _not_root(Path(*way.parts[:depth + 1]), entry)
+
+    missing = None      # where a link leads and nothing is
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            if len(chain) > 1:
+                at, chain = at.parent, chain[:-1]
+            continue
+        try:
+            info = os.lstat(at / part)
+        except (FileNotFoundError, NotADirectoryError):      # missing, or a file where a folder was looked for
+            at = at.joinpath(part, *todo)
+            if followed and len(todo) >= own:                # the missing part is named by a link
+                missing = Path(os.path.normpath(Path(*at.parts[:len(at.parts) - own])))
+            break
+        if not stat.S_ISLNK(info.st_mode):
+            at, chain = at / part, [*chain, info]
+            continue
+        link, followed, own = at / part, followed + 1, min(own, len(todo))
+        if followed == 1:
+            first = link
+        if info.st_uid not in mine:
+            raise _not_root(link, info)
+        chain.append(info)
+        check(link)
+        chain.pop()
+        if followed > 40:
+            raise _refused("link", first, os.lstat(first), "a link on the way to the archive that leads through more "
+                           "than 40 links, or in a circle", f"sudo rm {shlex.quote(str(first))}")
+        target = Path(os.readlink(link))
+        if target.is_absolute():
+            at, chain = Path("/"), chain[:1]
+            todo[:0] = target.parts[1:]
+        else:
+            todo[:0] = target.parts
+    end = chain[-1]     # the last thing that exists: what is made or removed next lies in it
+    last = Path(*at.parts[:len(chain)])
+    if followed:
+        check(last)
+        if stat.S_ISDIR(end.st_mode) and (end.st_uid not in holders or end.st_mode & 0o022):
+            raise _not_root(last, end)
+    if not stat.S_ISDIR(end.st_mode):
+        name = shlex.quote(str(last))
+        raise _refused("archive", last, end, "not a folder, where the archive needs one",
+                       f"sudo mv --backup=numbered -T {name} {shlex.quote(f'{last}.aside')} && "
+                       f"sudo install -d -m 700 {name}")
+    if missing is not None:
+        raise _refused("archive", link, os.lstat(link), f"a link on the way to the archive that leads to {missing}, "
+                       "which is not there; if a disk belongs there, mount it instead of running the command",
+                       f"sudo install -d -m 700 {shlex.quote(str(missing))}")
+    return at
+
+
+def _sync_folder(folder: Path) -> None:
+    """The folder on the disk. safe_fs refuses a folder that is itself a link, so a trusted one is followed first."""
+    safe_fs.fsync_dir(_trusted(folder))
+
+
 def _make(folder: Path) -> None:
     """The folder, root only, and every folder above it that was missing, each on the disk in its parent."""
     missing = []
     while not folder.exists():
         missing.append(folder)
         folder = folder.parent
+    if not folder.is_dir():     # a file, or a link to one
+        raise NotADirectoryError(errno.ENOTDIR, "not a folder", str(folder))
     for made in reversed(missing):
         made.mkdir(mode=0o700, exist_ok=True)
         _sync_folder(made.parent)
@@ -229,7 +324,9 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
                  today: date | None = None) -> Path:
     """Every sealed store of the run into the archive; the run's archive folder is answered."""
     archive = archive or ARCHIVE
+    _trusted(archive)
     folder = archive / run.cutover_id
+    _trusted(folder)
     _make(folder)
     for part in (archive, folder):
         os.chmod(part, 0o700)
@@ -345,6 +442,7 @@ def drop_snapshot(snapshot: Path, kept: Path) -> tuple[bool, str]:
 def expire(archive: Path | None = None, today: date | None = None) -> list[Path]:
     """Delete the finished archives whose retention date has passed. One whose journal or date cannot be read stays."""
     gone = []
+    _trusted(archive or ARCHIVE)
     for folder in sorted((archive or ARCHIVE).glob("*")):
         if folder.name.endswith(_GOING):        # a removal that was stopped
             shutil.rmtree(folder)
@@ -369,6 +467,7 @@ def check_archivable(live: core.Source, seals: tuple[dict[str, str], ...], snaps
     """D496, before the commit: the archive's place can be made, every file the move will read can be read, and there
     is room. FreezeRefused("archive") otherwise, while abandon is still possible."""
     archive = archive or ARCHIVE
+    _trusted(archive)
     try:
         _make(archive)
         need = sum(p.lstat().st_size for p in snapshot.rglob("*") if not p.is_dir())
@@ -462,7 +561,9 @@ def _from_journal(folder: Path, cutover: str) -> freezer.Conversion:
 
 def record_run(run: freezer.Conversion, archive: Path | None = None) -> None:
     """Before the commit: what finishing needs, kept beside the archive too."""
+    _trusted(archive or ARCHIVE)
     folder = (archive or ARCHIVE) / run.cutover_id
+    _trusted(folder)
     _make(folder)
     journal = _Journal(folder, run.cutover_id, date.today())
     journal.root.set("run_id", run.run_id)
@@ -482,6 +583,7 @@ def _move_activated(live: core.Source, run_units, is_active, archive: Path | Non
                     work: Path) -> tuple[freezer.Conversion | None, list[str]]:
     """Step 5 under the caller's transition lock: the activated run and the stores it sealed, all moved; or no run and
     the line that says why there is nothing to do."""
+    _trusted(archive or ARCHIVE)
     run = freezer.load_run()
     state = dm.read_mode()
     cutover = state.record.cutover_id.replace("-", "") if state.record else ""
@@ -500,6 +602,7 @@ def _move_activated(live: core.Source, run_units, is_active, archive: Path | Non
         raise freezer.FreezeRefused("order", f"the record says {state.mode}, not this run's activation: nothing is "
                                     "moved or started")
     kept = (archive or ARCHIVE) / run.cutover_id
+    _trusted(kept)      # the run's own folder, before a unit stops
     if _Journal(kept, run.cutover_id, date.today()).root.get("moved") != "yes":
         for unit in run.active:     # one started by a reboot would write into the folders being moved
             run_units(["systemctl", "stop", unit])

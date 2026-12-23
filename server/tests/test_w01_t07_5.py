@@ -4,7 +4,7 @@ A settings file that says Enterprise off, or cannot be read, neither drops the d
 update check nor lets them run unencrypted. HOME and LEGACY_SPLIT keep the module-flag rule."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -195,6 +195,18 @@ def test_a_converted_hub_with_no_backup_result_shows_it(hub, monkeypatch):
     monkeypatch.setattr(events, "read", lambda **_kw: {"events": []})
     row, = status.backup_rows()
     assert row.state == status.FAIL
+
+
+@pytest.mark.parametrize("hours, state", [(23, status.INFO), (25, status.FAIL)], ids=["first-day", "later"])
+def test_no_backup_result_is_a_note_on_the_first_day(hub, monkeypatch, hours, state):
+    """F76: the row names the command, as a note until the database has been bound for a day."""
+    hub(dm.ENTERPRISE_PG, False)
+    at = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record = dm.Record(dm.ENTERPRISE_PG, generation=1, changed_at=at)
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG, record=record))
+    monkeypatch.setattr(events, "read", lambda **_kw: {"events": []})
+    row, = status.backup_rows()
+    assert row.state == state and "sudo spoolwarden backup create" in (row.text if state == status.INFO else row.fix)
 
 
 @pytest.mark.parametrize("mode", [dm.RECOVERY_REQUIRED, dm.MIGRATING])

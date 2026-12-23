@@ -68,7 +68,7 @@ return {before,label,visible,start,lang:document.documentElement.lang,reads:wind
 @pytest.mark.parametrize("lang",["en","de","ru"])
 @pytest.mark.parametrize("status",[403,503])
 def test_detail(hub,tmp_path,lang,status):
-    cat=json.loads((ROOT/'strings'/f'{lang}.json').read_text())
+    cat=json.loads((ROOT/'strings'/f'{lang}.json').read_text(encoding='utf-8'))
     want=dict(lang=lang,retry=cat['common_try_again'],heading=cat['enterprise_error'].replace('{reason}','').strip())
     detail=cat["ent_perm_na_title" if status==403 else "ent_db_unavailable_banner"]
     body={"error":"insufficient permission"} if status==403 else dict(error="ent_db_unavailable",code="ent_db_unavailable",message="Enterprise database is unavailable. Sign-in and changes are paused until it returns.")
