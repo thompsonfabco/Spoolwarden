@@ -41,13 +41,15 @@ async def roles_upsert(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         role_id = re.sub(r"[^a-z0-9_-]+", "_", name.lower()).strip("_-")[:64]
         if not role_id:
             raise Refused(400, "id or name is required", field="id")
+    if role_id in rbac.BUILTIN_ROLES or role_id in rbac.DEVICE_ROLES:
+        raise Refused(400, f"built-in role {role_id!r} cannot be changed; make a custom role instead", field="id")
     sections = _valid_perm_map(body.get("sections"), "sections")
     if sections is None:
         raise Refused(400, "sections must map section ids to NA, RO, or RW", field="sections")
     raw_fns = body.get("functions") if "functions" in body else body.get("overrides")
     functions = _valid_perm_map(raw_fns, "functions")
     existing = await anyio.to_thread.run_sync(rbac.get_role, role_id)
-    action = "update" if existing is not None and not existing.get("builtin") else "create"
+    action = "update" if existing is not None else "create"
     merged_sections = (
         {**dict(existing.get("sections") or {}), **sections}
         if action == "update" and existing is not None
@@ -66,11 +68,6 @@ async def roles_upsert(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         cand_perms = _effective_candidate_perms(merged_sections, merged_functions)
         if not await anyio.to_thread.run_sync(rbac.is_subset_of, cand_perms, caller.get("role", "")):
             raise Refused(403, "cannot grant permissions exceeding your own role")
-        if caller.get("role") != "administrator" and (
-            role_id == "administrator"
-            or (existing is not None and existing["id"] == "administrator")
-        ):
-            raise Refused(403, "only an administrator may create or change an administrator-class role")
     baseline = body.get("baseline")
     if action == "update" or "baseline" in body:
         if action != "update" or not isinstance(baseline, str) or not re.fullmatch(r"[0-9a-f]{64}", baseline):

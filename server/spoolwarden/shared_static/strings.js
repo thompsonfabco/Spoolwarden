@@ -5633,6 +5633,7 @@ window.SW_TEXT = Object.freeze({
   "ent_role_delete_text": "Delete role {role}?",
   "ent_role_saved": "Role saved.",
   "ent_role_deleted": "Role deleted.",
+  "ent_role_builtin_hint": "Built-in role: it cannot be changed. To set other permissions, make a custom role with Add role.",
   "ent_perm_master": "Section master",
   "ent_perm_na": "NA",
   "ent_perm_ro": "RO",

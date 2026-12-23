@@ -6067,6 +6067,7 @@
   "ent_role_delete_text": "Rolle {role} löschen?",
   "ent_role_saved": "Rolle gespeichert.",
   "ent_role_deleted": "Rolle gelöscht.",
+  "ent_role_builtin_hint": "Integrierte Rolle: Sie kann nicht geändert werden. Für andere Rechte lege mit „Rolle hinzufügen“ eine eigene Rolle an.",
   "ent_perm_master": "Bereichs-Master",
   "ent_perm_na": "NA",
   "ent_perm_ro": "RO",

@@ -8,15 +8,15 @@ from .studio import OrcaFolders, StudioFolders
 
 def tree_changed(snap: Path, live: Path) -> bool:
     """Return True if any generated preset in `snap` differs from `live` by `inapp.diff` or is missing."""
-    if not snap.is_dir():
+    if not store.win_long_path(snap).is_dir():
         return False
-    for p in sorted(snap.glob("*.json")):
+    for p in sorted(store.win_long_path(snap, tree=True).glob("*.json")):
         try:
             old = inapp.load(p)
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         target = live / p.name
-        if not target.exists():
+        if not store.win_long_path(target).exists():
             return True
         try:
             now = inapp.load(target)
@@ -59,7 +59,7 @@ def snapshot_owner(
     """Return the folder that owns the install snapshot, or None if no folder holds any of its presets."""
     bambu = sync_slicers.get_adapter("bambu")
     snap = sync_slicers.snapshot_preset_dir(bambu, dirs.installed)
-    files = sorted(snap.glob("*.json")) if snap.is_dir() else []
+    files = sorted(store.win_long_path(snap, tree=True).glob("*.json")) if store.win_long_path(snap).is_dir() else []
     if not files or not others:
         return primary
 
@@ -68,7 +68,7 @@ def snapshot_owner(
         live_dir = sync_slicers.live_preset_dir(bambu, folder.user_filament)
         for p in files:
             live = live_dir / p.name
-            if not live.is_file():
+            if not store.win_long_path(live).is_file():
                 continue
             present += 1
             try:
@@ -161,7 +161,7 @@ def installs_unknown_to_hub(state: dict, server: dict, dirs: store.AppDirs) -> s
     if record is None and not state.get("installed"):           # an older Sync's install, and its state is gone
         meta = statexml.read(dirs.installed / "BUILD.json")
         stamp = meta.get("stamp") if isinstance(meta, dict) else None
-        stamps = {t: stamp for t in sync_io.TREES if isinstance(stamp, str) and (dirs.installed / t).is_dir()}
+        stamps = {t: stamp for t in sync_io.TREES if isinstance(stamp, str) and store.win_long_path(dirs.installed / t).is_dir()}
     rows = server.get("installed_trees")
     for tree, stamp in stamps.items():
         row = rows.get(tree) if isinstance(rows, dict) else server.get("installed")
@@ -176,7 +176,7 @@ def orca_went_in(state: dict, dirs: store.AppDirs, stamp: str) -> bool:
     inst = state.get("installed") or {}
     if inst.get("stamp") == stamp and isinstance(inst.get("trees"), list):
         return "orca" in inst["trees"] or inst.get("orca_synced") is True
-    return (dirs.installed / "orca").is_dir()
+    return store.win_long_path(dirs.installed / "orca").is_dir()
 
 
 def unapplied_secondary_accepted(state: dict, stamp: str, accept: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -193,11 +193,11 @@ def unapplied_secondary_accepted(state: dict, stamp: str, accept: dict[str, list
 def find_edited_presets(build_tree: Path, live_tree: Path, backup_tree: Path | None) -> list[str]:
     """Return stems of presets in `build_tree` modified in `live_tree` since `backup_tree`."""
     edited: list[str] = []
-    for p in sorted(build_tree.glob("*.json")):
+    for p in sorted(store.win_long_path(build_tree, tree=True).glob("*.json")):
         now = sync_io.read_bytes(live_tree / p.name)
         if now == p.read_bytes():
             continue
-        if backup_tree is not None and backup_tree.is_dir() and now == sync_io.read_bytes(backup_tree / p.name):
+        if backup_tree is not None and store.win_long_path(backup_tree).is_dir() and now == sync_io.read_bytes(backup_tree / p.name):
             continue
         edited.append(p.stem)
     return edited

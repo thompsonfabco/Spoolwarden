@@ -6357,6 +6357,7 @@
   "ent_role_delete_text": "Удалить роль {role}?",
   "ent_role_saved": "Роль сохранена.",
   "ent_role_deleted": "Роль удалена.",
+  "ent_role_builtin_hint": "Встроенная роль: изменить её нельзя. Чтобы задать другие права, создайте свою роль кнопкой «Добавить роль».",
   "ent_perm_master": "Общий доступ к разделу",
   "ent_perm_na": "NA",
   "ent_perm_ro": "RO",

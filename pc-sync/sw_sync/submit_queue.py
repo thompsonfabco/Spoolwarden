@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import client, submit_client, submit_store
+from .store import win_long_path
 
 DEFAULT_WATCH_EXTENSIONS = frozenset({".gcode", ".bgcode", ".3mf"})  # supported printable artifact suffixes
 TEMP_SUFFIXES = frozenset({".tmp", ".part", ".crdownload", ".swp"})  # in-progress export suffixes skipped by watcher
@@ -105,7 +106,7 @@ def enqueue(
 ) -> submit_store.SubmitRecord:
     """Stage an artifact for offline-resilient submission with duplicate suppression and change confirmation."""
     src = Path(file_path)
-    if not src.is_file():
+    if not win_long_path(src).is_file():
         raise FileNotFoundError(f"artifact not found: {src}")
     dest, dest_kind = _resolve_destination(destination, pool_id=pool_id, printer_id=printer_id)
     sha256_hex, size_bytes = submit_store.sha256_file(src)
@@ -186,7 +187,7 @@ def process_item(
         return submit_store.update_record(dirs, queue_id, _mark_expired, now=now)
 
     staged = Path(rec.staged_path)
-    if not staged.is_file():
+    if not win_long_path(staged).is_file():
         def _mark_missing(r: submit_store.SubmitRecord) -> None:
             r.status = "failed"
             r.last_error = "staged_artifact_missing"
@@ -300,7 +301,7 @@ def new_order(
     if old is None:
         raise KeyError(f"unknown queue_id {queue_id}")
     staged = Path(old.staged_path)
-    if not staged.is_file():
+    if not win_long_path(staged).is_file():
         raise FileNotFoundError(f"staged artifact missing for {queue_id}")
 
     p_id, pr_id = _destination_args(old.destination, destination_kind=old.destination_kind)
@@ -365,14 +366,14 @@ def watch_folder(
 
     while max_ticks is None or ticks < max_ticks:
         now_mono = time.monotonic()
-        if watch_dir.is_dir():
-            for entry in sorted(watch_dir.iterdir()):
-                if not entry.is_file():
+        if win_long_path(watch_dir).is_dir():
+            for entry in sorted(watch_dir / found.name for found in win_long_path(watch_dir, tree=True).iterdir()):
+                if not win_long_path(entry).is_file():
                     continue
                 suffix = entry.suffix.lower()
                 if suffix in TEMP_SUFFIXES or suffix not in extensions:
                     continue
-                st = entry.stat()
+                st = win_long_path(entry).stat()
                 sig = (st.st_size, st.st_mtime_ns)
                 prev = seen_stats.get(entry)
                 if prev is None or prev[:2] != sig:
