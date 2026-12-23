@@ -132,6 +132,35 @@ def test_the_search_is_there_in_database_mode_only_at_every_change(folder):
     assert got == {name: [state, state] for name, state in wanted.items()}      # after the write, and after apply
 
 
+@needs_accounts
+@pytest.mark.parametrize("first", ["revoke", "grant"])
+def test_no_change_of_an_entry_widens_what_the_owner_tightened(folder, first):
+    got, printed = _drive("tightened", folder, {"INVENTORY_ACCESS_FIRST": first})
+    before = got["before"]
+    assert before["modes"] == {"cert.pem": 0o600, "enterprise": 0o700, "bambu_hardware.xml": 0o600}
+    assert before["web"] == [False, False] and before["tells"] is False
+    for step in ("revoke", "grant"):
+        assert got[step] == before, step            # modes, every other entry in effect, both accounts
+    assert "enterprise gives its group no search" in printed and got["opened"] is True
+
+
+@needs_accounts
+def test_a_read_only_mount_hears_nothing_where_the_entries_are_right(folder):
+    got, _ = _drive("read_only", folder)
+    assert got["right"] == ""
+    assert got["missing"].count("warning:") == 1 and "Read-only file system" in got["missing"]
+
+
+@pytest.mark.parametrize("keep", [False, True], ids=["another's grant", "kept mask"])
+def test_a_grant_leaves_the_others_as_they_were_in_effect(keep):
+    narrowed = [(acl.USER_OBJ, 6, acl.UNDEFINED), (acl.USER, 6, 11), (acl.GROUP_OBJ, 4, acl.UNDEFINED),
+                (acl.MASK, 0, acl.UNDEFINED), (acl.OTHER, 0, acl.UNDEFINED)]     # an entry and group, then chmod 0600
+    after = acl._with_users(narrowed, {12: 6}, keep_mask=keep)
+    mask = next(perm for tag, perm, _ in after if tag == acl.MASK)
+    held = {(tag, eid): perm & mask for tag, perm, eid in after if tag in (acl.USER, acl.GROUP_OBJ)}
+    assert held == {(acl.USER, 11): 0, (acl.GROUP_OBJ, acl.UNDEFINED): 0, (acl.USER, 12): 0 if keep else 6}
+
+
 @pytest.fixture
 def follows(monkeypatch):
     """The modes the record's writer handed to the access, each with the units started by then."""
@@ -241,6 +270,22 @@ def test_a_failed_migration_takes_the_entries_back(calls, monkeypatch):
     assert calls == [("revoke", config.paths().etc)]
 
 
+def test_entries_that_cannot_be_taken_back_do_not_fail_the_recovery(monkeypatch, capsys):
+    def fail(etc):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(inventory_access, "revoke", fail)
+    _failing_migration(monkeypatch)                  # it still ends in "the change was reverted"
+    assert "was not taken back (read-only)" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_a_record_written_elsewhere_leaves_this_hubs_entries_alone(hub, follows, tmp_path):
+    with dm.record_lock():
+        dm.write_record(dm.transition(None, dm.HOME), tmp_path / "another-record.xml")
+    assert follows.seen == []
+
+
 @pytest.fixture
 def entry_calls(monkeypatch, tmp_path):
     """grant and revoke on a made settings folder, with the ACL writes listed in order."""
@@ -253,7 +298,7 @@ def entry_calls(monkeypatch, tmp_path):
     seen = []  # (function, path below the settings folder)
     monkeypatch.setattr(inventory_access, "_uid", lambda: 4321)
     for name in ("grant", "revoke"):
-        monkeypatch.setattr(acl, name, lambda path, *args, name=name: seen.append((name, str(path.relative_to(etc)))))
+        monkeypatch.setattr(acl, name, lambda path, *args, name=name, **kw: seen.append((name, str(path.relative_to(etc)))))
     return SimpleNamespace(etc=etc, seen=seen)
 
 
@@ -274,6 +319,8 @@ def _fresh(tmp_path, monkeypatch) -> core.Source:
     """A first install's files: _first_install's, then what the Hub's first start, the first call that names it and
     apply's `first_build` write."""
     monkeypatch.setattr(event_sink, "_weight_hook", event_sink._weight_hook, raising=False)
+    with dm.record_lock():                      # a first install is a HOME Hub; this file's tests start split
+        dm.write_record(dm.transition(dm.read_mode().record, dm.HOME))
     source = _first_install(tmp_path, monkeypatch, enterprise=False)
     storage.migrate_at_start()
     pairing.hub_id()

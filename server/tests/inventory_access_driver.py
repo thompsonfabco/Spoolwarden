@@ -272,6 +272,105 @@ def each_mode(base: Path) -> dict:
     return out
 
 
+WEB = 997                                       # the web unit's account in the namespace
+TIGHTENED = {"cert.pem": 0o600, "enterprise": 0o700, "bambu_hardware.xml": 0o600}    # the owner's own chmods
+
+
+def effective(path: Path) -> dict:
+    """What every entry of `path` but the inventory user's may do, the mask applied."""
+    from spoolwarden import acl
+    held = acl._read(path, acl.ACCESS)
+    if held is None:
+        mode = path.stat().st_mode
+        return {"owner": mode >> 6 & 7, "group": mode >> 3 & 7, "other": mode & 7}
+    mask = next((perm for tag, perm, _ in held if tag == acl.MASK), 7)
+    names = {acl.USER_OBJ: "owner", acl.GROUP_OBJ: "group", acl.OTHER: "other"}
+    found = {}
+    for tag, perm, eid in held:
+        if tag == acl.USER and eid != UID:
+            found[f"user {eid}"] = perm & mask
+        elif tag in names:
+            found[names[tag]] = perm & mask if tag == acl.GROUP_OBJ else perm
+    return found
+
+
+def as_web(path: Path) -> list:
+    """Whether the web unit's user can read and write `path`."""
+    pid = os.fork()
+    if pid == 0:
+        os.setgroups([])
+        os.setgid(WEB)
+        os.setuid(WEB)
+        os._exit(os.access(path, os.R_OK) + 2 * os.access(path, os.W_OK))
+    code = os.waitpid(pid, 0)[1] >> 8
+    return [bool(code & 1), bool(code & 2)]
+
+
+def tightened(base: Path) -> dict:
+    """The owner's chmod on three paths that hold entries, then the account's entries taken back and given again, in
+    the order INVENTORY_ACCESS_FIRST names first."""
+    from spoolwarden import acl
+    etc = base / "etc"
+    os.environ["SPOOLWARDEN_ETC"] = str(etc)
+    own_record(base)
+    make_settings(etc)
+    reachable(etc)
+    run("enable")
+    acl.grant(etc / "bambu_hardware.xml", {WEB: acl.R | acl.W})
+    for name, mode in TIGHTENED.items():
+        os.chmod(etc / name, mode)
+
+    def state() -> dict:
+        return {"modes": {n: (etc / n).stat().st_mode & 0o7777 for n in TIGHTENED},
+                "others": {n: effective(etc / n) for n in TIGHTENED},
+                "web": as_web(etc / "bambu_hardware.xml"), "tells": marker_state(etc) is None}
+
+    out = {"before": state()}
+    steps = [("revoke", "disable"), ("grant", "enable")]
+    if os.environ["INVENTORY_ACCESS_FIRST"] == "grant":
+        steps.reverse()
+    for name, kind in steps:
+        run(kind)
+        out[name] = state()
+    os.chmod(etc / "enterprise", 0o750)             # the owner opens the folder again
+    run("enable")
+    out["opened"] = marker_state(etc) is None
+    return out
+
+
+def read_only(base: Path) -> dict:
+    """The record written again over settings on a read-only mount, as the backup unit sees them: what is printed."""
+    import contextlib
+    import io
+
+    from spoolwarden import acl
+    etc = base / "etc"
+    os.environ["SPOOLWARDEN_ETC"] = str(etc)
+    own_record(base)
+    make_settings(etc)
+    reachable(etc)
+    run("enable")
+
+    def mount(*how: str) -> None:
+        subprocess.run(["mount", *how, str(etc)], check=True)
+
+    def written() -> str:
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            record(datastore_mode.ENTERPRISE_PG)
+        return said.getvalue()
+
+    mount("--bind", str(etc))
+    mount("-o", "remount,bind,ro")
+    out = {"right": written()}
+    mount("-o", "remount,bind,rw")
+    acl.revoke(etc / "enterprise", {UID})
+    mount("-o", "remount,bind,ro")
+    out["missing"] = written()
+    subprocess.run(["umount", str(etc)], check=True)
+    return out
+
+
 def modes(etc: Path) -> dict:
     return {str(p.relative_to(etc)): p.stat().st_mode for p in [etc, *etc.rglob("*")]}
 
@@ -372,5 +471,6 @@ if __name__ == "__main__":
         import spoolwarden_record_hook
         spoolwarden_record_hook.install()
     accounts(folder)
-    result = {"access": access, "no_acl": no_acl, "ready": ready, "modes": each_mode}[case](folder)
+    result = {"access": access, "no_acl": no_acl, "ready": ready, "modes": each_mode,
+              "tightened": tightened, "read_only": read_only}[case](folder)
     print("RESULT " + json.dumps(result))
