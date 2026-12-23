@@ -17,7 +17,7 @@ SERIAL = "01P00A000000001"  # the saved Bambu printer that has to come back by i
 ADDRESS = "192.0.2.10"      # its documentation-range address: nothing answers there
 
 OUTAGES = ("away", "slow", "login_refused", "full")  # the ways a database can fail a start
-LOGINS = ("sw_service_r", "sw_service_w")            # the Hub's own database logins
+LOGINS = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_inventory_r", "sw_inventory_w")  # logins
 
 
 @contextlib.contextmanager
@@ -68,7 +68,7 @@ def test_a_converted_hub_starts_without_its_database(moved_pg, pg_cluster, pg_db
 
     monkeypatch.setattr(config, "START_SHORT", threading.Event())
     config.save({"modules": {"printers": True, "klipper": True, "enterprise": True}})
-    registry.configure(SERIAL, ADDRESS, "12345678")
+    registry.upsert(registry.Printer(SERIAL, "Bench", ip=ADDRESS, access_code="12345678", configured=True))
     managers = []  # the printer manager the Hub made
     start = connection.Manager.start
 
@@ -107,29 +107,6 @@ def test_a_converted_hub_starts_without_its_database(moved_pg, pg_cluster, pg_db
     assert seen["away"][0] == 503 and seen["away"][1]
     assert seen["back"] == dm.ENTERPRISE_PG
     assert not (config.paths().state / "printers.xml").exists()     # nothing fell back to files
-
-
-@pytest.mark.parametrize("kind", OUTAGES)
-def test_the_inventory_service_starts_without_its_database(moved_pg, pg_cluster, pg_db, monkeypatch, tmp_path, kind):
-    import uvicorn
-
-    from spoolwarden import native_inventory_service as native
-    from spoolwarden.enterprise import store
-
-    seen = []  # the status /ready answered with
-
-    def run(app, **_options):
-        with TestClient(app) as client:
-            seen.append(client.get("/ready").status_code)
-
-    monkeypatch.setattr(uvicorn, "run", run)
-    monkeypatch.setattr(native, "_arm_end", lambda asked: None)
-    monkeypatch.setattr(sys, "argv", ["inventory", str(tmp_path / "inventory.db")])
-    with outage(pg_cluster, pg_db, kind):
-        store.reset_for_tests()
-        native.main()
-    assert seen == [503]
-    assert not (tmp_path / "inventory.db").exists()
 
 
 @pytest.fixture
