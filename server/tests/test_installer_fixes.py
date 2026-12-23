@@ -1,5 +1,6 @@
 """v0.3.0 installer fixes: pairing on a station, `modules enable web` asking for its address, the passphrase line of
 `web status`, quiet probes during an apply, and `spoolwarden uninstall`."""
+import functools
 import io
 import json
 import os
@@ -11,12 +12,12 @@ from pathlib import Path
 import pytest
 
 from fakes.hub_settings import hub_modules
-from spoolwarden import apply, cli, config, modules, release, updates
+from spoolwarden import apply, cli, config, modules, output, release, updates
 from spoolwarden.cli import cmd_core
 from spoolwarden.apply import Action
 from spoolwarden.apply import systemd_units as apply_systemd_units
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]    # the repository, holding install.sh and server/
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +206,23 @@ def test_uninstall_runs_the_kept_releases_uninstall_sh(tmp_path, fake_release):
     assert text == "# 1.2.0\n"                       # the running version's copy
     assert not Path(cmd[1]).exists()                 # its temporary folder is gone again
     assert str(updates.store()) not in cmd[1]        # run from outside /opt, which it removes
+
+
+def test_uninstall_passes_a_purges_proof_on_with_the_paths_made_whole(tmp_path, fake_release, monkeypatch, capsys):
+    _kept(tmp_path, "1.2.0")
+    monkeypatch.chdir(tmp_path)
+    ran = []
+    monkeypatch.setattr(cmd_core, "cmd_uninstall", functools.partial(cmd_core.cmd_uninstall,
+                                                                     run=lambda cmd: ran.append(cmd) or 0))
+    assert cli.main(["uninstall", "--purge", "--yes", "--backup", "hub.zip.enc", "--backup-password-file", "word",
+                     "--accept-older", "2026-01-02T03:04:05Z"]) == 0
+    assert ran[0][2:] == ["--purge", "--backup", str(tmp_path / "hub.zip.enc"), "--backup-password-file",
+                          str(tmp_path / "word"), "--accept-older", "2026-01-02T03:04:05Z"]
+    capsys.readouterr()
+    for name in ("--backup", "--backup-password-file", "--accept-older"):
+        assert cli.main(["uninstall", "--yes", name, "x"]) == output.USAGE
+        assert "belong to --purge" in capsys.readouterr().err
+    assert len(ran) == 1
 
 
 def test_uninstall_falls_back_to_the_newest_kept_release_and_says_so(tmp_path, fake_release, capsys):

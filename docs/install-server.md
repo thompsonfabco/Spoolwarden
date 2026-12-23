@@ -468,8 +468,9 @@ sudo spoolwarden uninstall
 This runs the uninstaller of the release copy Spoolwarden kept in `/opt/filament-kit/releases/`. It removes the
 programs and keeps your spools, settings and backups, so a later install picks up where you left off.
 `sudo spoolwarden uninstall --purge` deletes those too; it asks you to type `purge` first. A Hub on PostgreSQL, or
-one whose database record cannot be read, refuses this: run `sudo ./uninstall.sh --purge --backup FILE` from the
-release folder, see [Proof before a purge](enterprise.md#proof-before-a-purge). If there is no kept
+one whose database record cannot be read, refuses this until you name a proof:
+`sudo spoolwarden uninstall --purge --backup FILE`, with `--backup-password-file FILE` for an encrypted backup, see
+[Proof before a purge](enterprise.md#proof-before-a-purge). If there is no kept
 copy, it says where to download the release file; unpack it (`tar xzf spoolwarden-<version>.tar.gz`) and run
 `sudo ./uninstall.sh` (or with `--purge`) in its folder instead. If you turned on remote
 access, nginx and certbot stay installed; remove them with `apt` if nothing else uses them.

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse as _argparse
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -247,10 +249,18 @@ def _run_removal(cmd: list[str], stdin_file: Path | None) -> tuple[int, str]:
         return proc.wait(), last
 
 
-def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
+def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None = None,
+                  password_file: str | None = None, accept_older: str | None = None) -> int:
     """Remove Spoolwarden from this machine."""
     from .. import release, updates
 
+    proof = [word for name, value in (("--backup", backup), ("--backup-password-file", password_file))
+             if value is not None for word in (name, os.path.abspath(value))]   # the script runs elsewhere
+    if accept_older is not None:
+        proof += ["--accept-older", accept_older]
+    if proof and not purge:
+        output.error("--backup, --backup-password-file and --accept-older belong to --purge.")
+        return output.USAGE
     if not context._no_systemd() and not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden uninstall"))
     kept = _kept_release()
@@ -259,7 +269,7 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
         output.error(
             "no copy of a release is kept, so there is no removal script to run.",
             f"download spoolwarden-{ver}.tar.gz from the releases page, unpack it, then in its folder run:",
-            cmd="sudo ./uninstall.sh" + (" --purge" if purge else ""),
+            cmd=shlex.join(["sudo", "./uninstall.sh", *(["--purge"] if purge else []), *proof]),
         )
         return 1
     msg = (
@@ -278,7 +288,7 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
     work = Path(tempfile.mkdtemp(prefix="filament-kit-uninstall-"))
     try:
         root = release.extract(tarball, ver, work)
-        cmd = ["bash", str(root / "uninstall.sh")] + (["--purge"] if purge else [])
+        cmd = ["bash", str(root / "uninstall.sh")] + (["--purge"] if purge else []) + proof
         if run is not None:
             rc, last = run(cmd), ""
         else:
@@ -328,7 +338,7 @@ def _handle_update(args, **_kw) -> int:
     return updates.rollback(cfg) if args.rollback else updates.update(cfg, scheduled=args.scheduled)
 
 
-COMMANDS: tuple[CommandSpec, ...] = (
+COMMANDS: tuple[CommandSpec, ...] = (    # this module's commands, in the order help lists them
     CommandSpec(
         path=("status",),
         help="check services, the built-in inventory, key, certificate",
@@ -382,9 +392,13 @@ COMMANDS: tuple[CommandSpec, ...] = (
         args=(
             ArgSpec(("--purge",), {"action": "store_true", "help": "also delete settings, spool data, paired phones, backups"}),
             ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to both questions, the typed word of --purge included"}),
+            ArgSpec(("--backup",), {"metavar": "FILE", "help": "with --purge on a Hub on PostgreSQL: an encrypted backup with the database, or an export's export-report.json"}),
+            ArgSpec(("--backup-password-file",), {"metavar": "FILE", "help": "the file that holds the backup's password; this command cannot ask for it"}),
+            ArgSpec(("--accept-older",), {"metavar": "TIME", "help": "go on with a proof older than the database: the snapshot's time, as the refusal shows it"}),
         ),
         requires_root=True,
-        handler=lambda a, **_kw: cmd_uninstall(a.purge, yes=a.yes),
+        handler=lambda a, **_kw: cmd_uninstall(a.purge, yes=a.yes, backup=a.backup,
+                                               password_file=a.backup_password_file, accept_older=a.accept_older),
     ),
     *cmd_features.COMMANDS,
 )

@@ -56,10 +56,13 @@ def hub(tmp_path):
                           encoding="utf-8")
         python.chmod(0o755)
 
+    owner = {"uid": os.getuid() if os.name == "posix" else 0}      # whom the script takes for root as the record's owner
+
     def run(*args: str, typed: str = "purge\n", tail: str = "echo REACHED\n"):
         head = _head()
         for old, new in ((f"={hostlayout.OPT_DIR}\n", f"={tmp_path}/opt\n"),       # where the program is
-                         ('[ "$(id -u)" -eq 0 ] ||', "true ||")):
+                         ('[ "$(id -u)" -eq 0 ] ||', "true ||"),
+                         ('%u\' -- "$f")" = 0 ]', f'%u\' -- "$f")" = {owner["uid"]} ]')):
             assert old in head
             head = head.replace(old, new)
         return subprocess.run(["bash", "-c", head + tail, "uninstall.sh", *args], env=env, input=typed,
@@ -71,7 +74,7 @@ def hub(tmp_path):
     def record() -> None:
         (tmp_path / "authority" / dm.RECORD_NAME).write_text("x", encoding="utf-8")
 
-    return SimpleNamespace(path=tmp_path, env=env, run=run, program=program, cluster=cluster, record=record,
+    return SimpleNamespace(path=tmp_path, env=env, run=run, program=program, cluster=cluster, record=record, owner=owner,
                            asked=tmp_path / "asked", note=tmp_path / "trust" / "purge-started")
 
 
@@ -171,11 +174,83 @@ def test_a_plain_uninstall_says_how_to_install_again(hub):
     start = next(n for n, ln in enumerate(lines) if "Run again with --purge to delete them too." in ln)
     block = "\n".join(lines[start + 1:lines.index("    fi", start) + 1])
     record = hub.path / "authority" / dm.RECORD_NAME
-    env = {**hub.env, "MODE_RECORD": str(record)}
+    env = {**hub.env, "MODE_RECORD": str(record), "NEEDS_PROOF": "1"}
     assert subprocess.run(["bash", "-euc", block], env=env, capture_output=True, text=True).stdout == ""
     hub.record()
     out = subprocess.run(["bash", "-euc", block], env=env, capture_output=True, text=True).stdout
     assert "sudo ./install.sh" in out and f"binds to the kept database record\n({record})" in out
+    assert "needs that install, to check a backup" in out
+    out = subprocess.run(["bash", "-euc", block], env={**env, "NEEDS_PROOF": "0"}, capture_output=True, text=True).stdout
+    assert "sudo ./install.sh" in out and "check a backup" not in out
+
+
+# ---------------------------------------------------------------- the script's own reading of the record
+
+def _write_record(hub, data: bytes) -> Path:
+    path = hub.path / "authority" / dm.RECORD_NAME
+    path.write_bytes(data)
+    path.chmod(0o644)
+    return path
+
+
+def _rendered(mode: str) -> bytes:
+    extra = {"earlier_mode": dm.HOME} if mode == dm.MIGRATING else {}
+    return dm.render(dm.Record(mode, generation=3, changed_at="2026-01-02T03:04:05Z", release="1.2.0", **extra))
+
+
+@posix
+@pytest.mark.parametrize("program", [False, True])
+@pytest.mark.parametrize("mode", dm.MODES)
+def test_the_script_itself_reads_the_mode_and_only_a_hub_on_files_purges_as_before(hub, mode, program):
+    _write_record(hub, _rendered(mode))
+    hub.cluster()
+    if program:
+        hub.program(answer=1)
+    done = hub.run("--purge")
+    files = mode in (dm.HOME, dm.LEGACY_SPLIT)
+    assert done.returncode == (0 if files else 1), done.stdout + done.stderr
+    assert ("REACHED" in done.stdout) is files
+    assert hub.asked.exists() is (program and not files) and not (files and hub.note.exists())
+
+
+_HOME = _rendered(dm.HOME)                      # a Hub on files' record, as the Hub writes it
+_MODE_LINE = b"  <mode>HOME</mode>\n"           # its one mode element
+_DAMAGED = {                                    # each is the record of a Hub on files with one thing wrong
+    "second mode element": _HOME.replace(_MODE_LINE, _MODE_LINE + b"  <mode>ENTERPRISE_PG</mode>\n"),
+    "second on one line": _HOME.replace(b"  <earlier-mode />", b"  <mode>ENTERPRISE_PG</mode>"),
+    "changed mode": _HOME.replace(b">HOME<", b">LEGACY_SPLIT<"),
+    "wrong checksum": _HOME.replace(b"<generation>3<", b"<generation>4<"),
+    "cut": _HOME[:-20],
+    "no last newline": _HOME[:-1],
+    "a byte of nothing": _HOME.replace(_MODE_LINE, b"  <mode>HOME</mode>\0\n"),
+    "a comment": _HOME.replace(_MODE_LINE, b"  <!-- <mode>HOME</mode> -->\n"),
+    "a line more": _HOME + b"<mode>HOME</mode>\n",
+    "not xml": b"HOME\n",
+    "empty": b"",
+}
+
+
+@posix
+@pytest.mark.parametrize("damage", [*_DAMAGED, "link", "linked folder", "not root's", "writable by others", "folder"])
+def test_a_record_that_is_not_exactly_the_hubs_counts_as_unreadable(hub, damage):
+    path = _write_record(hub, _DAMAGED.get(damage, _HOME))
+    assert damage not in _DAMAGED or _DAMAGED[damage] != _HOME
+    if damage == "link":
+        path.replace(hub.path / "elsewhere.xml")
+        path.symlink_to(hub.path / "elsewhere.xml")
+    elif damage == "linked folder":
+        path.parent.rename(hub.path / "real")
+        path.parent.symlink_to(hub.path / "real")
+    elif damage == "not root's":
+        hub.owner["uid"] += 1
+    elif damage == "writable by others":
+        path.chmod(0o666)
+    elif damage == "folder":
+        path.unlink()
+        path.mkdir()
+    done = hub.run("--purge")
+    assert done.returncode == 1 and "REACHED" not in done.stdout, done.stdout
+    assert "Nothing was stopped or removed." in done.stderr
 
 
 @posix
@@ -330,6 +405,23 @@ def test_newer_events_and_a_silent_database_need_the_time_typed(exported, capsys
     assert exported.run() == 1
     assert "cannot be asked" in capsys.readouterr().err
     assert exported.run("--accept-older", stamp) == 0
+
+
+@posix
+def test_what_the_hub_writes_when_it_stops_and_starts_does_not_make_a_proof_older(exported, capsys):
+    from spoolwarden import event_sink, events
+
+    store = events.store()
+    for kind in pp.START_EVENTS:
+        data = {"key": "printer-offline:p1"} if kind == "condition.cleared" else {}    # that kind names what it clears
+        store.write(kind, {"type": "hub", "id": "h1"}, event_sink.HUB, data)
+    assert exported.run() == 0, capsys.readouterr().err
+    capsys.readouterr()
+    store.write("check.ok", {"type": "hub", "id": "h1"}, "user")   # the same kind, caused by a person
+    store.write("printer.online", {"type": "printer", "id": "p1"}, event_sink.HUB)       # the Hub notes it, a printer caused it
+    store.write("print.finished", {"type": "printer", "id": "p1"}, event_sink.HUB)
+    assert exported.run() == 1
+    assert "holds 3 events newer than the snapshot" in capsys.readouterr().err
 
 
 @posix

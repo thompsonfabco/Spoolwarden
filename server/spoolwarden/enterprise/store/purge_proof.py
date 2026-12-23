@@ -25,6 +25,9 @@ from . import reverse_export as rx
 MOUNTS = Path("/proc/self/mountinfo")           # the kernel's table of what is mounted where
 CHAIN_FILE = "native/audit.chain_head.json"     # the export's file that names the last event of its snapshot
 OWN_EVENT = "backup.finished"                   # written after the snapshot by the backup itself: it holds no data
+START_EVENTS = (                                # what the Hub alone writes about itself when its services stop and start
+    "hub.started", "check.failed", "check.ok", "condition.cleared", "storage.low", "storage.ok", "device.down",
+    "device.up", "cert.expiring")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"                    # the form a snapshot's time is shown in and typed back in
 NOT_DONE = "Nothing was stopped or removed."    # begins every refusal
 WAY_ON = ("Make a proof that the purge does not remove, then name it:\n"          # how to go on, said when refused
@@ -189,8 +192,10 @@ def _fresh(connection: Any | None, stamp: str, last: int | None, accept: str | N
     newer = None
     if connection is not None and last is not None:
         try:
-            newer = connection.execute("SELECT count(*) FROM audit.event WHERE id > %s AND kind <> %s",
-                                       (last, OWN_EVENT)).fetchone()[0]
+            newer = connection.execute(
+                "SELECT count(*) FROM audit.event WHERE id > %s AND kind <> %s "
+                "AND NOT (actor_type = 'hub' AND kind = ANY(%s))",
+                (last, OWN_EVENT, list(START_EVENTS))).fetchone()[0]
         except Exception:  # noqa: BLE001 - the database went away or holds no events table
             newer = None
     if newer == 0:

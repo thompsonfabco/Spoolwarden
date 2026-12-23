@@ -90,12 +90,45 @@ for d in "$PG_ETC"/*/spoolwarden; do
         case "$folder" in /?*) PURGE_DATA+=("$folder") ;; esac
     done
 done
-# Without a mode record and without Enterprise there is nothing only this Hub holds.
+# The mode the kept record says, read here so that a Hub on files is purged without any program. Nothing is guessed:
+# one plain file of root's, written exactly as datastore_mode.render writes it, its checksum right. Else: no answer.
+record_mode() {
+    local f=$MODE_RECORD lines n=2 tag value rest mode="" sum="version=1"$'\n'
+    [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "${f%/*}" ] || return 0
+    [ "$(stat -c '%u' -- "$f")" = 0 ] && [ -z "$(find -L "$f" -perm /022)" ] && [ "$(stat -c '%s' -- "$f")" -le 65536 ] \
+        || return 0
+    mapfile -t lines < "$f" || return 0
+    [ "${#lines[@]}" -eq 14 ] && printf '%s\n' "${lines[@]}" | cmp -s - "$f" || return 0
+    [ "${lines[0]}" = '<?xml version="1.0" encoding="utf-8"?>' ] && [ "${lines[1]}" = '<datastore-mode version="1">' ] \
+        && [ "${lines[13]}" = '</datastore-mode>' ] || return 0
+    for tag in mode earlier-mode reason generation cutover-id system-identifier database-name epoch changed-at release
+    do
+        value=""
+        if [ "${lines[n]}" != "  <$tag />" ]; then
+            rest=${lines[n]#"  <$tag>"}
+            value=${rest%"</$tag>"}
+            [ "$rest" != "${lines[n]}" ] && [ "$value" != "$rest" ] || return 0
+            case "$value" in *['<>&']*) return 0 ;; esac
+        fi
+        sum+="${tag//-/_}=$value"$'\n'
+        [ "$tag" != mode ] || mode=$value
+        n=$((n + 1))
+    done
+    rest=$(printf '%s' "$sum" | sha256sum)
+    [ "${lines[12]}" = "  <checksum algorithm=\"sha256\">${rest%% *}</checksum>" ] || return 0
+    echo "$mode"
+}
+# A Hub on files is purged as it always was. Without a mode record and without Enterprise there is nothing only this
+# Hub holds.
 NEEDS_PROOF=0
-if [ -e "$MODE_RECORD" ] || [ -L "$MODE_RECORD" ] || [ "${#PURGE_DATA[@]}" -gt 0 ] \
-        || [ -e "$SETTINGS_DIR/enterprise/database.xml" ]; then
-    NEEDS_PROOF=1
-fi
+case "$(record_mode)" in
+    HOME|LEGACY_SPLIT) ;;
+    *)
+        if [ -e "$MODE_RECORD" ] || [ -L "$MODE_RECORD" ] || [ "${#PURGE_DATA[@]}" -gt 0 ] \
+                || [ -e "$SETTINGS_DIR/enterprise/database.xml" ]; then
+            NEEDS_PROOF=1
+        fi ;;
+esac
 if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
     if [ "$HAS_PROVER" -eq 1 ]; then
         proof_args=(--record "$MODE_RECORD" --trust "$EXPORT_TRUST_DIR")
@@ -864,7 +897,8 @@ else
     echo "Run again with --purge to delete them too."
     if [ -e "${MODE_RECORD:-}" ]; then
         echo "To install again, run sudo ./install.sh from the release file: it binds to the kept database record"
-        echo "($MODE_RECORD) and uses the same data. A later --purge needs that install, to check a backup."
+        echo "($MODE_RECORD) and uses the same data."
+        [ "$NEEDS_PROOF" -eq 0 ] || echo "A later --purge needs that install, to check a backup."
     fi
 fi
 if [ -n "$REMOTE_DBA_DROP" ]; then
