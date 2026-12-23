@@ -48,6 +48,7 @@ ARCHIVE = "archive.zip"            # in work_dir: the opened (decrypted) archive
 FOLDER = "restore-files"           # beside the journal, root only: staged files, prior versions and their state
 STATE = "state.xml"                # in FOLDER: every file of the restore and how far it is
 SKIPPED = "skipped.txt"            # in FOLDER: what `prepare` left out of the restore, said when it ends
+MADE_MARKER = "made-split-marker"    # in FOLDER: the settings marker was not there before the bind
 CLOSING = "restore-closing.xml"    # beside the journal: the closing lines, kept until the journal goes
 
 _ETC, _STATE, _WEB, _STATION = (name for name, _ in policy.roots())    # the archive's names of the four roots
@@ -482,6 +483,8 @@ def give_back(journal: Journal) -> None:
         if entries:
             _save(entries)
         if is_new_machine(journal):
+            if (_own_folder() / MADE_MARKER).exists():
+                (config.paths().etc / config.SPLIT_MARKER).unlink(missing_ok=True)
             _unseal_new(journal)
     except OSError as exc:
         raise Refused("files", f"a file could not be given back: {exc}") from exc
@@ -934,6 +937,17 @@ def _admit_new(manifest: DumpManifest, state: dm.ModeState) -> None:
                       "nothing was changed")
 
 
+def _ask_archive() -> None:
+    """The activation archive's own question, before the database swap: its stores go there later."""
+    live = core.Source.installed()
+    seals = tuple({"path": str(path)} for _name, path in conversion_seals.places(live))
+    try:
+        activation_archive.check_archivable(live, seals, _own_folder() / "nothing")
+    except conversion_freeze.FreezeRefused as exc:
+        why = str(exc.__cause__) if exc.__cause__ else exc.message.split(", so nothing is activated")[0]
+        raise Refused("archive", f"the Hub's own stores could not be archived, so nothing was changed: {why}") from exc
+
+
 def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
                 with_host_files: bool = False) -> list[str]:
     """`bound_run.start` for a new machine: the same steps to a proven scratch database, then the swap, the seals, the files
@@ -943,6 +957,7 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
         state = dm.read_mode()
         _admit_new(manifest, state)
         bound_run._services_stopped()
+        _ask_archive()
         live = conninfo.load_config().dbname
         journal = Journal(manifest.sha256, str(manifest.cutover_id), state.record.mode, "", state.record.generation,
                           live, f"{live}_restore", f"{live}_before_restore", host_files=with_host_files)
@@ -974,6 +989,8 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                     key_check.check_key_opens(scratch, manifest)
                     journal = restore_journal.completed(journal)
                     journal = restore_journal.intend(journal, "target-verified")
+                    found = scratch.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone()
+                    journal = replace(journal, target_epoch=found[0] if found else -1)
                     lines = [NEW_MACHINE_LINE, *target.make_inert(scratch, work_dir / "artifacts").lines()]
                     with scratch.transaction(), scratch.cursor() as cur:
                         db_verifier.verify_audit_chain(cur)
@@ -1060,6 +1077,8 @@ def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
             cur.execute("SELECT max(sw_meta.raise_datastore_epoch()) FROM pg_catalog.generate_series(1, %s)", (steps,))
             epoch = cur.fetchone()[0]
         conn.commit()
+    if not os.path.lexists(config.paths().etc / config.SPLIT_MARKER) and _own_folder().is_dir():
+        conversion_seals._write(_own_folder() / MADE_MARKER, b"", 0o600)    # an abandon takes it away again
     bio.write_atomic(config.paths().etc / config.SPLIT_MARKER, b"split\n", _perm(_ETC, config.SPLIT_MARKER).mode)
     with dm.record_lock():
         dm.forget_cache()

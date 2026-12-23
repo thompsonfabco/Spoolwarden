@@ -100,13 +100,13 @@ RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason
     "migration_interrupted": ACTIONS["migration_interrupted"],
     "stale_dataset": "`sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, "
                      "`sudo spoolwarden datastore rebind`",
-    RESTORE_INTERRUPTED: ACTIONS[RESTORE_INTERRUPTED],
 }
 
 # ---- the record ----
 AUTHORITY_DIR = Path("/etc/spoolwarden-authority")    # root-owned 0755, outside every restore root; no override
 RECORD_NAME = "datastore-mode.xml"         # the record's file name in AUTHORITY_DIR
 TRANSITION_LOCK_NAME = "transition.lock"   # the mode-transition lock's file name (root-only, 0600)
+_RESTORE_FILES_NAME = "restore-files"    # restore/files.FOLDER: what a restore staged, beside the record
 _RESTORE_JOURNAL_NAME = "restore-journal.xml"   # restore/journal.NAME: beside the record while a database restore is open
 RECORD_LOCK_NAME = "record.lock"           # the innermost record lock's file name (root-only, 0600)
 FORMAT_VERSION = 1                         # the record format this code reads and writes
@@ -162,7 +162,7 @@ class DatastoreRefused(Exception):
         self.reason = reason                    # the reason code (REASONS key)
         self.detail = detail                    # what was found, for the log and the Checks row
         self.mode = mode                        # the mode the refusal was decided in
-        self.action = action if action is not None else ACTIONS.get(reason, "")   # the one action that helps
+        self.action = action if action is not None else action_text(reason)   # the one action that helps
         text = REASONS.get(reason, reason)
         super().__init__(f"{text}{' (' + detail + ')' if detail else ''}")
 
@@ -316,7 +316,7 @@ class ModeState:
 
     @property
     def action(self) -> str:
-        return self.record_action or ACTIONS.get(self.reason, "")
+        return self.record_action or action_text(self.reason)
 
     def refusal(self) -> DatastoreRefused:
         return DatastoreRefused(self.reason or "recovery_required", self.detail, mode=self.mode,
@@ -1093,6 +1093,24 @@ def establish(*, recompute: bool = False, path: Path | None = None,
     return Outcome(_current(p), message="the record changed while the facts were read; it was left as it is")
 
 
+def _restore_holds(p: Path, facts: Facts, mode: str, reason: str) -> tuple[str, str]:
+    """(mode, reason) to write instead, when a database restore left something behind."""
+    if _restore_journal_there(p):
+        return RECOVERY_REQUIRED, RESTORE_INTERRUPTED
+    if not facts.enterprise_installed:
+        return mode, reason
+    try:
+        from .enterprise.store.restore import situation
+    except ImportError:
+        return mode, reason
+    trace = situation.database_trace()
+    if trace == "restore":
+        return RECOVERY_REQUIRED, RESTORE_INTERRUPTED
+    if trace == "kept" and mode in FILE_MODES:
+        return RECOVERY_REQUIRED, "cutover_row"
+    return mode, reason
+
+
 def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_leftover: bool) -> Outcome:
     from . import config
     if cur.reason == "record_unreadable":
@@ -1110,6 +1128,7 @@ def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_lefto
         return Outcome(cur, message=f"the mode was not worked out, nothing was written: {facts.unreadable}")
     if rec is not None and rec.mode == mode:
         return Outcome(cur, message=f"mode {mode} is unchanged")
+    mode, reason = _restore_holds(p, facts, mode, reason)    # a boot never writes a file mode over a restore (D667)
     new = transition(rec, mode, reason=reason)
     write_record(new, p)
     state = _current(p)
@@ -1119,16 +1138,54 @@ def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_lefto
                                                  + (f"; reason {reason}" if reason else ""))
 
 
+_asking = False    # set while the held words are worked out, so that a refusal on the way asks nothing again
+
+
+def action_text(reason: str) -> str:
+    """The one action for `reason`; for a held restore only the word that goes on (D667)."""
+    global _asking
+    if reason != RESTORE_INTERRUPTED or _asking:
+        return ACTIONS.get(reason, "")
+    _asking = True
+    try:
+        held = restore_held_text()
+    finally:
+        _asking = False
+    return held.removeprefix(REASONS[reason]).strip() or ACTIONS[reason]
+
+
 def restore_held_text() -> str:
-    """What an update or a removal refuses with while an unfinished database restore holds the record; "" otherwise."""
-    if read_mode().reason != RESTORE_INTERRUPTED:
+    """What an update or a removal refuses with while a database restore is unfinished; "" otherwise. It asks the
+    record, the restore's files and, where the record does not say, the databases: a question that fails refuses."""
+    if windows():
         return ""
-    return f"{REASONS[RESTORE_INTERRUPTED]} {ACTIONS[RESTORE_INTERRUPTED]}"
+    state = read_mode()
+    p = record_path()
+    traces = state.reason == RESTORE_INTERRUPTED or _restore_journal_there(p)
+    unsure = state.record is None and state.reason == "record_unreadable" or state.mode == RECOVERY_REQUIRED
+    if not traces and not (unsure and _enterprise_installed()):
+        return ""
+    try:
+        from .enterprise.auth import helper_client
+        from .enterprise.store.restore import situation
+    except ImportError:     # without the Enterprise packages nothing can be asked
+        return f"{REASONS[RESTORE_INTERRUPTED]} {ACTIONS[RESTORE_INTERRUPTED]}" if traces else ""
+    if not traces and not helper_client.root_process():    # only root can ask the databases
+        return ""
+    decision = situation.decide_now()
+    if decision.none:
+        return ""
+    return f"{REASONS[RESTORE_INTERRUPTED]} {situation.advice_of(decision)}"
+
+
+def _enterprise_installed() -> bool:
+    from . import config
+    return os.path.lexists(config.paths().etc / "enterprise" / "database.xml")
 
 
 def _restore_journal_there(p: Path) -> bool:
     """Whether a database restore's journal, sound or damaged, is beside the record at `p`."""
-    return os.path.lexists(p.parent / _RESTORE_JOURNAL_NAME)
+    return any(os.path.lexists(p.parent / name) for name in (_RESTORE_JOURNAL_NAME, _RESTORE_FILES_NAME))
 
 
 def revalidate_blocker(facts: Facts, mode: str | None) -> str:
@@ -1173,7 +1230,7 @@ def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, s
     blocker = revalidate_blocker(facts, mode)
     if blocker:
         raise DatastoreRefused(reason or "recovery_required", blocker, mode=before.mode,
-                               action=RECORD_ACTIONS.get(reason) or ACTIONS.get(reason or "recovery_required", ""))
+                               action=RECORD_ACTIONS.get(reason) or action_text(reason or "recovery_required"))
     ensure_folder(p.parent)
     with _record_lock_at(p):
         cur = _current(p)
@@ -1493,8 +1550,7 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
         if out.state.reason == RESTORE_INTERRUPTED:
             return 0, f"{out.message}; {restore_held_text()}" + _restore_leftovers()
         if _restore_journal_there(p):
-            return 0, (f"{out.message}; a database restore is unfinished: sudo spoolwarden restore --resume (or "
-                       "--abandon)" + _restore_leftovers())
+            return 0, f"{out.message}; {restore_held_text()}" + _restore_leftovers()
         return 0, out.message + _restore_leftovers()
     except Exception as e:  # noqa: BLE001 - the boot is never failed by this check
         log.error("datastore check-start: %s: %s", type(e).__name__, e)
@@ -1573,7 +1629,7 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
     if cur.mode == RECOVERY_REQUIRED and cur.reason != "record_missing":
         blocker = revalidate_blocker(facts, want)
         if _restore_journal_there(p) or cur.reason == RESTORE_INTERRUPTED:
-            lines.append(f"fix: {ACTIONS[RESTORE_INTERRUPTED]}")
+            lines.append(f"fix: {action_text(RESTORE_INTERRUPTED)}")
         elif cur.reason in ("migration_interrupted", "stale_dataset"):
             lines.append(f"fix: {cur.action}")
         elif not blocker:

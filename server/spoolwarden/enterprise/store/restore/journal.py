@@ -41,6 +41,7 @@ class Journal:
     start_epoch: int = 0        # the record's epoch then; the re-bind writes a higher one
     host_files: bool = False    # the owner asked for --with-host-files: kept after the staged files are gone
     abandoning: bool = False    # an abandon began: from then on only an abandon goes on
+    target_epoch: int = -1      # the loaded dump's epoch on a new machine; -1: not noted
 
 
 def path() -> Path:
@@ -72,6 +73,7 @@ def load(target: Path | None = None) -> Journal | None:
         found = dict(ET.parse(target).getroot().attrib)
         for name in _NUMBERS:
             found[name] = int(found[name])
+        found["target_epoch"] = int(found.get("target_epoch", -1))
         found["done"] = {"True": True, "False": False}[found["done"]]
         for name in ("host_files", "abandoning"):     # not in a journal of an earlier release
             found[name] = {"True": True, "False": False}[found.get(name, "False")]
@@ -81,8 +83,8 @@ def load(target: Path | None = None) -> Journal | None:
     except FileNotFoundError:
         return None
     except (OSError, ET.ParseError, KeyError, TypeError, ValueError) as exc:
-        raise Refused("journal", f"the restore journal {target} cannot be read, so nothing is changed: it is left as "
-                      "it is") from exc
+        raise Refused("journal", f"the restore journal {target} cannot be read, so nothing is changed: `sudo "
+                      "spoolwarden datastore verify` says which word writes it again") from exc
     return journal
 
 

@@ -53,7 +53,7 @@ def _record(database_name: str) -> dm.Record:
         raise _refuse(f"the record says {state.mode}", reason="recovery_required",
                       action="only a RECOVERY_REQUIRED record is re-bound; nothing was changed")
     if record.reason == dm.RESTORE_INTERRUPTED:
-        raise _refuse("a database restore is unfinished", reason=record.reason, action=dm.ACTIONS[record.reason])
+        raise _refuse("a database restore is unfinished", reason=record.reason, action=dm.action_text(record.reason))
     if record.reason == "migration_interrupted":
         raise _refuse("a conversion stopped", reason="migration_interrupted",
                       action=dm.ACTIONS["migration_interrupted"])

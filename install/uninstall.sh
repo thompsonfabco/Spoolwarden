@@ -36,9 +36,20 @@ esac
 [ "$(id -u)" -eq 0 ] || { echo "error: run as root: sudo ./uninstall.sh" >&2; exit 1; }
 
 # An unfinished database restore holds the Hub: nothing is removed (the installed program says so, in its own words).
+# A question that fails refuses too, on a Hub whose record or restore files say a database may be in use.
 held=""
+AUTHORITY_DIR=${AUTHORITY_DIR:-/etc/spoolwarden-authority}
+unsure='It cannot be told whether a database restore is unfinished, so nothing is removed: run `sudo spoolwarden datastore verify`'
+traces=""
+[ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] || traces=1
+grep -qs '<reason>restore_interrupted</reason>' "$AUTHORITY_DIR/datastore-mode.xml" && traces=1
 if [ -x "$FK_VENV/bin/python" ]; then
-    held=$("$FK_VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(d.restore_held_text())' 2>/dev/null) || held=""
+    if ! held=$("$FK_VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(getattr(d, "restore_held_text", str)())' 2>/dev/null); then
+        held=""
+        if [ -n "$traces" ] || grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$AUTHORITY_DIR/datastore-mode.xml"; then held=$unsure; fi
+    fi
+elif [ -n "$traces" ]; then
+    held=$unsure
 fi
 if [ -n "$held" ]; then
     echo "error: $held" >&2

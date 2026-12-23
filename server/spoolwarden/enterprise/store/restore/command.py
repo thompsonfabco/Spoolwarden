@@ -17,7 +17,7 @@ from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
-from . import bound_run, files, key_check, leftovers, lost_key
+from . import bound_run, files, key_check, leftovers, lost_key, situation
 from . import journal as restore_journal
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
@@ -128,11 +128,8 @@ def _manifest(found: verifier.Manifest) -> DumpManifest | None:
 
 def _start_services(run: Callable[[list[str]], int], out) -> bool:
     """Start the Hub's services again, unless a restore is left unfinished. False when they did not start."""
-    journal = restore_journal.load()
-    if journal is not None:
-        way = "--abandon" if journal.abandoning else "--resume (or --abandon)"
-        out("The Hub's services stay stopped until the restore is finished or taken back: sudo spoolwarden restore "
-            f"{way}.")
+    if os.path.lexists(restore_journal.path()):
+        out(f"The Hub's services stay stopped until the restore is finished or taken back. {situation.advice()}.")
         return True
     was = os.environ.get(executor.NO_FRESH_ACTIVATION)
     os.environ[executor.NO_FRESH_ACTIVATION] = "1"      # a new Hub whose restore failed stays ready for the next one
@@ -175,14 +172,11 @@ def _database_errors() -> tuple[type[BaseException], ...]:
 def _unfinished_note() -> str:
     """The way on, added to a failure that left a journal behind."""
     try:
-        journal = restore_journal.load()
-        if journal is None:
+        if restore_journal.load() is None:
             return ""
-    except Refused as e:        # a damaged journal
-        return f" {e.message}"
-    if journal.abandoning:
-        return " The restore is being abandoned: sudo spoolwarden restore --abandon."
-    return " The restore is unfinished: sudo spoolwarden restore --resume (or --abandon)."
+    except Refused:
+        pass    # a damaged journal: the facts say the way on
+    return f" The restore is unfinished. {situation.advice()}."
 
 
 def _reported(action: Callable[[], int], out) -> int:
@@ -277,6 +271,9 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
     other: list[str | None] = []
 
     def not_ours(opened_with: str | None) -> int:
+        held = dm.restore_held_text() if disaster or without_sealed_secrets else ""
+        if held:
+            raise Refused("journal", f"{held}. Nothing was changed.")
         if without_sealed_secrets:
             raise Refused("option", "--without-sealed-secrets is for the backup of a Hub on PostgreSQL only; nothing "
                           "was changed.")
@@ -345,18 +342,33 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
 
 
 def _unfinished_restore() -> None:
+    """Before the services are stopped: with nothing unfinished they are left running."""
     _require_open()
-    if restore_journal.load() is None:
+    if not os.path.lexists(restore_journal.path()) and situation.decide_now(connect).none:
         raise Refused("journal", "no restore is unfinished. Nothing was changed.")
+
+
+def _step(word: str, run_word: Callable[[], list[str]]) -> Callable[[], list[str]]:
+    """The word, after the facts allow it and a lost note is written again."""
+    def step() -> list[str]:
+        with dm.transition_lock():
+            said, ended = situation.make_ready(connect, word)
+        return said if ended else [*said, *run_word()]
+
+    return step
 
 
 def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
         _unfinished_restore()
-        journal = restore_journal.load()
-        certificate = _certificate_lines() if files.is_new_machine(journal) and not journal.host_files else []
-        rc = _with_services_stopped(lambda: [*bound_run.resume(connect), *certificate], run, out)
+
+        def forward() -> list[str]:
+            journal = restore_journal.load()
+            certificate = (_certificate_lines() if files.is_new_machine(journal) and not journal.host_files else [])
+            return [*bound_run.resume(connect), *certificate]
+
+        rc = _with_services_stopped(_step(situation.RESUME, forward), run, out)
         leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it
         return rc
 
@@ -374,7 +386,7 @@ def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
                 return ["The restore was abandoned: the Hub is as it was before, except for the following.", *newer]
             return ["The restore was abandoned: the Hub is as it was before."]
 
-        rc = _with_services_stopped(back, run, out)
+        rc = _with_services_stopped(_step(situation.ABANDON, back), run, out)
         leftovers.remove()
         return rc
 

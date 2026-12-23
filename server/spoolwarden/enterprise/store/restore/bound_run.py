@@ -102,9 +102,10 @@ def _none_unfinished() -> None:
     journal = restore_journal.load()
     if journal is None:
         return
-    if journal.abandoning:
-        raise Refused("journal", "a restore is being abandoned: run `sudo spoolwarden restore --abandon`")
-    raise Refused("journal", "a restore is unfinished: `restore --resume` or `restore --abandon`")
+    from . import situation
+
+    state = "being abandoned" if journal.abandoning else "unfinished"
+    raise Refused("journal", f"a restore is {state}, so nothing new is begun. {situation.advice()}")
 
 
 def _not_abandoning(journal: Journal) -> None:
@@ -271,7 +272,9 @@ def abandon(connect: Connect) -> list[str]:
         journal = _unfinished()
         restore_journal.recheck(journal, None, dm.read_mode())
         _services_stopped()
-        bound = _bound(journal)
+        from . import situation
+        # the databases decide, not the notes alone (D667): a live one bound after the kept one stays
+        bound = _bound(journal) or situation.decide(situation.look(connect)).bound
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             restore_journal.abandon_steps(journal, swap.database_names(admin), bound=bound)    # refuses first
             journal = restore_journal.abandoning(journal)     # on the disk before the first change

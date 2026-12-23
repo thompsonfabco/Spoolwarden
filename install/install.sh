@@ -168,8 +168,19 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
 
 # An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
 refuse_held_restore() {
-    grep -qs '<reason>restore_interrupted</reason>' "$AUTHORITY_DIR/datastore-mode.xml" || return 0
-    die 'A restore of the database is not finished. The only ways on are `sudo spoolwarden restore --resume` and `sudo spoolwarden restore --abandon`'
+    local traces="" words="" record="$AUTHORITY_DIR/datastore-mode.xml"
+    local unsure='It cannot be told whether a database restore is unfinished, so nothing is installed: run `sudo spoolwarden datastore verify`'
+    [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] || traces=1
+    grep -qs '<reason>restore_interrupted</reason>' "$record" && traces=1
+    if [ -x "$VENV/bin/python" ]; then    # the installed program knows which word goes on, and asks the databases
+        if words=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(getattr(d, "restore_held_text", str)())' 2>/dev/null); then
+            [ -z "$words" ] || die "$words"
+            return 0
+        fi
+        if [ -n "$traces" ] || grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record"; then die "$unsure"; fi
+        return 0
+    fi
+    [ -z "$traces" ] || die "$unsure"
 }
 
 # A Hub whose data is in its database refuses a release older than the oldest that database allows, when this
