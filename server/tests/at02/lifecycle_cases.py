@@ -80,12 +80,16 @@ def evidence():
     return rows
 
 
-def test_at02_7b_and_16(evidence):
-    assert evidence["toggle"]["network_login"] is False
-    row = evidence["bound-off"]
+def check_bound_off(row):
     assert row["disable_refused"] is True and row["settings_unchanged"] is True
     # the product schema holds the identity table, so a full apply on a bound Hub ends normally and keeps the binding
     assert row["apply_rc"] == 0 and row["full_apply"] == "PASSED" and row["binding_unchanged"] is True
+    assert row["ready"] == 200
+
+
+def test_at02_7b_and_16(evidence):
+    assert evidence["toggle"]["network_login"] is False
+    check_bound_off(evidence["bound-off"])
 
 
 @pytest.mark.parametrize("case", ["boot-missing", "boot-unreadable", "boot-failed"])

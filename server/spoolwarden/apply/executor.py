@@ -156,6 +156,21 @@ def _user(ex: _Exec, arg) -> None:
     ex.cmd(cmd + [name])
 
 
+def _inventory_access(ex: _Exec, unit: str, *, on: bool = True) -> None:
+    """For the native inventory's own unit: before it runs, give its account the search in the settings folder that
+    the database mode asks for (only while the database holds the data or is being moved to, D657), and take it back
+    when the unit is switched off (inventory_access, D642). Other units: nothing."""
+    from .. import datastore_mode, inventory_access
+    from ..inventory_backends import NATIVE_UNIT
+    if unit != NATIVE_UNIT or ex.dry:
+        return
+    etc = _under(ex.root, str(config.paths().etc))
+    if on:
+        inventory_access.follow(etc, datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path()))).mode)
+    else:
+        inventory_access.revoke(etc)
+
+
 NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory unit runs
 NATIVE_USER = "spoolwarden-inventory"  # the inventory service's user
 ROOT_UID = 0  # the owner a lock made by a root-run migration has
@@ -1017,6 +1032,7 @@ def _step(ex: _Exec, a: Action) -> None:
         _native_init(ex, arg)
     elif k == "install_unit":
         ex.write(f"/etc/systemd/system/{arg}", (ex.resources / "systemd" / arg).read_bytes(), int(FileMode.PUBLIC_FILE))
+        _inventory_access(ex, arg)      # a migration's run installs the unit and starts it outside this plan
     elif k == "install_file":
         dest, content, mode, owner = arg
         old = _read_text(_under(ex.root, dest)) if dest == DROPIN else None
@@ -1058,6 +1074,7 @@ def _step(ex: _Exec, a: Action) -> None:
         # "Failed to disable unit ... does not exist" on every apply. Its failure stays harmless.
         if _under(ex.root, f"/etc/systemd/system/{arg}").exists():
             ex.ok(["systemctl", "disable", "--now", arg])
+        _inventory_access(ex, arg, on=False)
     elif k == "native_meta_init":
         _native_init(ex, arg, meta=True)
     elif k == "retire_spoolman":
@@ -1065,6 +1082,7 @@ def _step(ex: _Exec, a: Action) -> None:
     elif k == "daemon_reload":
         ex.cmd(["systemctl", "daemon-reload"])
     elif k == "enable":
+        _inventory_access(ex, arg)      # the enterprise folder of a first install exists by now
         _enable(ex, arg)
     elif k == "wait_http":
         _wait_http(ex, arg)
