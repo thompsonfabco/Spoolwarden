@@ -689,9 +689,9 @@ def test_a_start_that_fails_is_reported_not_raised(monkeypatch, capsys):
         if cmd[1] == "start":
             raise subprocess.TimeoutExpired("systemctl", 60)
         return real(cmd, check, timeout)
-    with reader_usb._station_stopped(flaky):
+    with reader_usb._station_stopped(flaky) as late:
         pass
-    assert "could not start" in capsys.readouterr().err
+    assert late and "still starting" in capsys.readouterr().err
 
 
 def test_a_lone_board_is_not_probed_or_flashed_when_the_station_will_not_stop(tmp_path, monkeypatch, capsys):

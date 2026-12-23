@@ -84,8 +84,8 @@ def _restart_service() -> bool:
         res = subprocess.run(["systemctl", "restart", "filament-kit"], check=False,
                              timeout=hostlayout.UNIT_START_TIMEOUT_S)
     except subprocess.TimeoutExpired:       # the setting is saved and systemd goes on with the restart
-        output.note(hostlayout.still_starting("filament-kit"))
-        return True
+        output.error(hostlayout.still_starting("filament-kit"))
+        return False
     except (OSError, subprocess.SubprocessError) as e:
         output.error(f"could not restart Spoolwarden: {e}")
         return False

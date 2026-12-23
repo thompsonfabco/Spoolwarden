@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 
-from .. import config, datastore_mode, demo, modules, output
+from .. import config, datastore_mode, demo, hostlayout, modules, output
 from . import context, enterprise_ops
 from .common import _err_line
 from .enterprise_ops import (
@@ -131,14 +131,20 @@ def _mfa_enrol_code(args, users) -> int:
     return 0
 
 
-def _restart_web_for_its_key() -> None:
-    """The web unit reads its key when it starts, so a new master key reaches it with a restart."""
+def _restart_web_for_its_key() -> bool:
+    """The web unit reads its key when it starts, so a new master key reaches it with a restart. True when that
+    restart had not finished within the wait."""
     if not hasattr(os, "geteuid") or os.geteuid() != 0 or not shutil.which("systemctl"):
-        return
+        return False
     try:
-        subprocess.run(["systemctl", "try-restart", "filament-kit-web.service"], check=True, timeout=120)
+        subprocess.run(["systemctl", "try-restart", "filament-kit-web.service"], check=True,
+                       timeout=hostlayout.UNIT_START_TIMEOUT_S)
+    except subprocess.TimeoutExpired:       # systemd goes on with it
+        output.error(hostlayout.still_starting("filament-kit-web.service"))
+        return True
     except (OSError, subprocess.SubprocessError):
         _err_line("Restart filament-kit-web.service so that it gets its new key.")
+    return False
 
 
 def _rotate_master_key(args, users) -> int:
@@ -156,10 +162,10 @@ def _rotate_master_key(args, users) -> int:
         committed = True
     finally:
         secrets_store.finish_key_rotation(committed=committed)
-    _restart_web_for_its_key()
+    late = _restart_web_for_its_key()
     output.emit({"rotated": True, "secrets_count": count})
     output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
-    return 0
+    return output.FAILED if late else 0
 
 
 def _clear_allowlist(args, policy) -> int:
