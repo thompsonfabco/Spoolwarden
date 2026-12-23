@@ -55,7 +55,8 @@ KEY_FILES = re.compile(
     r"enterprise/(master\.key|key_mode|restore-pending\.xml)(\..*)?|enterprise/(master|key_mode)\.lock"
 )
 EXCLUDE_GLOB = {
-    "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
+    "var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),
+                             re.compile(r"\.spoolwarden-copy-[^/]*(/.*)?")),  # a stopped copy's folder
     "etc/filament-kit": (KEY_FILES, re.compile(re.escape(config.PRINT_MANAGEMENT_MARKER) + r"(?:\..*)?"),
                          re.compile(re.escape(config.PRINT_ADMISSION_ANCHOR) + r"(?:\..*)?")),
 }
