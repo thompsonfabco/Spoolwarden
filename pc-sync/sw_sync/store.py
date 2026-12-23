@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -329,6 +330,8 @@ def load_user_session(dirs: AppDirs) -> dict | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict) or not data.get("token"):
+        return None
+    if not re.fullmatch(r"[!-~]{1,512}", str(data["token"])):  # one that no request can carry is no sign-in
         return None
     return data
 

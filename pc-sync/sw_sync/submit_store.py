@@ -29,6 +29,7 @@ DEFAULT_QUEUE_MAX_ITEMS = 64  # default maximum number of queued submission item
 DEFAULT_QUEUE_MAX_BYTES = 512 * 1024 * 1024  # default 512 MiB staging quota for offline submissions
 JOURNAL_LOCK = "journal.lock"  # file in submit-queue/ whose lock serialises every journal change across processes
 JOURNAL_LOCK_WAIT = 60.0  # seconds a queue command waits for another one's journal change before it gives up
+UPLOADS_FILE = "uploads.json"  # in submit-queue/: the uploads begun at the Hub for files that are not queued yet
 
 IMMUTABLE_IDENTITY_FIELDS = (
     "artifact_sha256",
@@ -318,6 +319,57 @@ def get_record(dirs: SubmitDirs, queue_id: str) -> SubmitRecord | None:
     return None
 
 
+def load_uploads(dirs: SubmitDirs) -> list[dict]:
+    """The uploads not yet queued: account, sha256, project, path, upload_id, offset and, once stored, artifact_id.
+    A file that cannot be read counts as empty."""
+    with _journal_lock(dirs):
+        return _load_uploads_raw(dirs)
+
+
+def _load_uploads_raw(dirs: SubmitDirs) -> list[dict]:
+    try:
+        data = json.loads(store.win_long_path(dirs.queue_dir / UPLOADS_FILE).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return []
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+def _save_uploads_raw(dirs: SubmitDirs, rows: list[dict]) -> None:
+    store._write_atomic(dirs.queue_dir / UPLOADS_FILE, json.dumps(rows, sort_keys=True, indent=2).encode("utf-8"),
+                        mode=0o600)
+
+
+def put_upload(dirs: SubmitDirs, entry: dict) -> None:
+    """Remember one upload, in place of the one for the same file content and project."""
+    with _journal_lock(dirs):
+        rows = [r for r in _load_uploads_raw(dirs)
+                if (r.get("sha256"), r.get("project")) != (entry["sha256"], entry["project"])]
+        _save_uploads_raw(dirs, [*rows, entry])
+
+
+def drop_upload(dirs: SubmitDirs, sha256: str, project: str) -> None:
+    """Forget the upload of one file content in one project."""
+    with _journal_lock(dirs):
+        rows = _load_uploads_raw(dirs)
+        kept = [r for r in rows if (r.get("sha256"), r.get("project")) != (sha256, project)]
+        if len(kept) != len(rows):
+            _save_uploads_raw(dirs, kept)
+
+
+def check_room(dirs: SubmitDirs, size_bytes: int, max_items: int = DEFAULT_QUEUE_MAX_ITEMS,
+               max_bytes: int = DEFAULT_QUEUE_MAX_BYTES) -> None:
+    """QuotaExceeded when the queue has no room for one more file of this size."""
+    _check_quota(list_records(dirs), size_bytes, max_items, max_bytes)
+
+
+def _check_quota(records: list[SubmitRecord], size_bytes: int, max_items: int, max_bytes: int) -> None:
+    active_items = [r for r in records if r.status not in ("submitted", "superseded")]
+    if len(active_items) >= max_items:
+        raise QuotaExceeded(f"submit queue item quota exceeded ({max_items})")
+    if sum(r.size_bytes for r in active_items) + size_bytes > max_bytes:
+        raise QuotaExceeded(f"submit queue byte quota exceeded ({max_bytes} bytes)")
+
+
 def _stage_artifact_atomic(src: Path, dest: Path) -> None:
     """Copy src into a temporary file next to dest, fsync, chmod 0600, and atomically replace dest."""
     store.win_long_path(dest.parent).mkdir(parents=True, exist_ok=True)
@@ -371,12 +423,7 @@ def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, 
                   now: float | None) -> SubmitRecord:
     """stage_submission's work; the caller holds the journal lock."""
     records = [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
-    active_items = [r for r in records if r.status not in ("submitted", "superseded")]
-    if len(active_items) >= max_items:
-        raise QuotaExceeded(f"submit queue item quota exceeded ({max_items})")
-    used_bytes = sum(r.size_bytes for r in active_items)
-    if used_bytes + size_bytes > max_bytes:
-        raise QuotaExceeded(f"submit queue byte quota exceeded ({max_bytes} bytes)")
+    _check_quota(records, size_bytes, max_items, max_bytes)
 
     queue_id = str(uuid.uuid4())
     safe_name = Path(source_path).name

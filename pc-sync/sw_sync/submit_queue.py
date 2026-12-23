@@ -1,6 +1,7 @@
 """Opt-in offline submission queue and explicit folder watcher for companion CLI."""
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from pathlib import Path
@@ -13,7 +14,10 @@ DEFAULT_WATCH_EXTENSIONS = frozenset({".gcode", ".bgcode", ".3mf"})  # supported
 TEMP_SUFFIXES = frozenset({".tmp", ".part", ".crdownload", ".swp"})  # in-progress export suffixes skipped by watcher
 STOPS_EVERY_FILE = (401, 403)  # sign-in lost, pairing or device revoked, not allowed: the watcher ends
 FILE_REFUSED = (400, 413, 422)  # the Hub refuses this content: the watcher does not send it again
-WATCH_RETRY_SECONDS = 60.0  # wait before the watcher sends a file again after any other refusal
+LATER_CODES = ("inspection_too_large",)  # among FILE_REFUSED's statuses, the codes where a later try may work
+WATCH_RETRY_SECONDS = 60.0  # wait after the first failed try of a file; each further one waits twice as long
+WATCH_RETRY_MAX_SECONDS = 3600.0  # longest wait between two tries of a file
+WATCH_GIVE_UP_SECONDS = 86400.0  # after this long without success a file is left until the watch starts again
 
 
 class ConfirmationRequired(Exception):
@@ -136,7 +140,10 @@ def enqueue(
         if sc is None:
             raise ValueError("either a SubmitClient or pre-issued admission context is required")
         p_id, pr_id = _destination_args(dest, pool_id=pool_id, printer_id=printer_id)
-        fin = sc.upload_file(src, sha256=sha256_hex, project=project_id)
+        # What can be known without the file is asked before it is sent.
+        submit_store.check_room(dirs, size_bytes, max_items, max_bytes)
+        sc.check_destination(project_id=project_id, pool_id=p_id, printer_id=pr_id)
+        fin = sc.upload_file(src, sha256=sha256_hex, project=project_id, remember=dirs)
         artifact_id = client.hub_text(fin.get("artifact_id") or "")
         if not artifact_id:
             raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
@@ -166,6 +173,7 @@ def enqueue(
             lambda r: setattr(r, "artifact_id", artifact_id),
             now=now,
         )
+        submit_store.drop_upload(dirs, sha256_hex, project_id)
     return rec
 
 
@@ -188,10 +196,14 @@ def process_item(
     if rec.status in ("submitted", "superseded", "reconciliation_required"):
         return rec
 
-    if submit_store.is_expired(rec, now=now):
+    try:
+        overdue = "context_expired_30d" if submit_store.is_expired(rec, now=now) else ""
+    except ValueError:  # an issue date that is none, as an older version may have kept it
+        overdue = "context_date_unreadable"
+    if overdue:
         def _mark_expired(r: submit_store.SubmitRecord) -> None:
             r.status = "reconciliation_required"
-            r.last_error = "context_expired_30d"
+            r.last_error = overdue
 
         return submit_store.update_record(dirs, queue_id, _mark_expired, now=now)
 
@@ -206,7 +218,7 @@ def process_item(
     try:
         artifact_id = rec.artifact_id
         if not artifact_id:
-            fin = sc.upload_file(staged, sha256=rec.artifact_sha256, project=rec.project_id)
+            fin = sc.upload_file(staged, sha256=rec.artifact_sha256, project=rec.project_id, remember=dirs)
             artifact_id = client.hub_text(fin.get("artifact_id") or "")
             if not artifact_id:
                 raise client.ApiError(200, "bad_response", "missing artifact_id after upload finalize")
@@ -216,6 +228,7 @@ def process_item(
                 r.status = "uploaded"
 
             rec = submit_store.update_record(dirs, queue_id, _mark_uploaded, now=now)
+            submit_store.drop_upload(dirs, rec.artifact_sha256, rec.project_id)
 
         p_id, pr_id = _destination_args(rec.destination, destination_kind=rec.destination_kind)
         resp = sc.submit_job(
@@ -358,6 +371,29 @@ def new_order(
     )
 
 
+def _drop_uploads_of_gone_files(dirs: submit_store.SubmitDirs, sc: submit_client.SubmitClient, folder: Path) -> None:
+    """Cancel what was begun for a file that is no longer in the watched folder; tried again later when that fails."""
+    for entry in submit_store.load_uploads(dirs):
+        path = Path(str(entry.get("path") or ""))
+        if str(path.parent) != os.path.abspath(folder) or win_long_path(path).is_file():
+            continue
+        try:
+            sc.discard_upload(dirs, entry)
+        except (client.Offline, client.ApiError, OSError) as exc:
+            if getattr(exc, "status", None) in STOPS_EVERY_FILE:
+                raise
+
+
+def _give_up(dirs: submit_store.SubmitDirs, sc: submit_client.SubmitClient, sha256: str, project: str) -> None:
+    """Free the place a given-up file still holds at the Hub. What cannot be cancelled expires there."""
+    for entry in submit_store.load_uploads(dirs):
+        if (entry.get("sha256"), entry.get("project")) == (sha256, project) and not entry.get("artifact_id"):
+            try:
+                sc.discard_upload(dirs, entry)
+            except (client.Offline, client.ApiError):
+                pass
+
+
 def watch_folder(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -378,36 +414,42 @@ def watch_folder(
 ) -> list[submit_store.SubmitRecord]:
     """Watch an explicit export folder, staging files only after atomic write completion.
 
-    A refusal of one file is told once through `say` and the watch goes on; one that stops every file is raised."""
+    A refusal of one file is told once through `say` and the watch goes on; one that stops every file is raised.
+    A file that failed is tried again after longer waits, and left after a day."""
     watch_dir = Path(folder)
     if seen_stats is None:
         seen_stats = {}
     enqueued_digests: set[str] = {r.artifact_sha256 for r in submit_store.list_records(dirs)}
     staged_records: list[submit_store.SubmitRecord] = []
     ticks = 0
-    refused: dict[tuple[Path, str], float] = {}  # (file, digest) told as refused -> when it may be sent again
+    failed: dict[tuple[Path, str], tuple[float, float, float]] = {}  # (file, digest) -> (next try, wait, first failure)
+    next_tidy = 0.0  # when the uploads of files that are gone are looked at again
 
     while max_ticks is None or ticks < max_ticks:
         now_mono = time.monotonic()
         if win_long_path(watch_dir).is_dir():
+            if now_mono >= next_tidy:
+                _drop_uploads_of_gone_files(dirs, sc, watch_dir)
+                next_tidy = now_mono + retry_seconds
             for entry in sorted(watch_dir / found.name for found in win_long_path(watch_dir, tree=True).iterdir()):
                 if not win_long_path(entry).is_file():
                     continue
                 suffix = entry.suffix.lower()
                 if suffix in TEMP_SUFFIXES or suffix not in extensions:
                     continue
-                st = win_long_path(entry).stat()
-                sig = (st.st_size, st.st_mtime_ns)
-                prev = seen_stats.get(entry)
-                if prev is None or prev[:2] != sig:
-                    seen_stats[entry] = (sig[0], sig[1], now_mono)
-                    continue
-                if (now_mono - prev[2]) < settle_seconds:
-                    continue
-                sha_hex, _ = submit_store.sha256_file(entry)
-                if sha_hex in enqueued_digests or now_mono < refused.get((entry, sha_hex), 0.0):
-                    continue
+                sha_hex = ""
                 try:
+                    st = win_long_path(entry).stat()
+                    sig = (st.st_size, st.st_mtime_ns)
+                    prev = seen_stats.get(entry)
+                    if prev is None or prev[:2] != sig:
+                        seen_stats[entry] = (sig[0], sig[1], now_mono)
+                        continue
+                    if (now_mono - prev[2]) < settle_seconds:
+                        continue
+                    sha_hex, _ = submit_store.sha256_file(entry)
+                    if sha_hex in enqueued_digests or time.monotonic() < failed.get((entry, sha_hex), (0.0,))[0]:
+                        continue
                     rec = enqueue(
                         dirs,
                         sc,
@@ -418,15 +460,29 @@ def watch_folder(
                         printer_id=printer_id,
                         confirm=confirm,
                     )
-                except (client.Offline, ConfirmationRequired):
+                except ConfirmationRequired:
                     continue
-                except (client.ApiError, submit_store.QuotaExceeded) as exc:
+                except (client.Offline, client.ApiError, submit_store.QuotaExceeded, OSError, ValueError,
+                        TypeError) as exc:
                     status = getattr(exc, "status", None)
                     if status in STOPS_EVERY_FILE:
                         raise
-                    if say is not None and (entry, sha_hex) not in refused:
-                        say(f"{entry.name}: not queued: {exc}")
-                    refused[entry, sha_hex] = float("inf") if status in FILE_REFUSED else now_mono + retry_seconds
+                    ended = time.monotonic()  # the wait counts from the end of the try
+                    _due, waited, first = failed.get((entry, sha_hex), (0.0, 0.0, ended))
+                    wait = min(waited * 2 or retry_seconds, WATCH_RETRY_MAX_SECONDS)
+                    due = ended + wait
+                    why = client.hub_text(exc) if isinstance(exc, (OSError, ValueError, TypeError)) else str(exc)
+                    note = None if waited else f"{entry.name}: not queued: {why}"
+                    if status in FILE_REFUSED and getattr(exc, "code", "") not in LATER_CODES:
+                        due = float("inf")
+                    elif ended - first >= WATCH_GIVE_UP_SECONDS:
+                        due = float("inf")
+                        note = (f"{entry.name}: still not queued after a day; left until the watch is started again: "
+                                f"{why}")
+                        _give_up(dirs, sc, sha_hex, project_id)
+                    if say is not None and note:
+                        say(note)
+                    failed[entry, sha_hex] = (due, wait, first)
                     continue
                 enqueued_digests.add(sha_hex)
                 staged_records.append(rec)

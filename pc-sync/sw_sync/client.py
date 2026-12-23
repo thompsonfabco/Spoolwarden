@@ -14,6 +14,7 @@ import json
 import re
 import socket
 import ssl
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Callable
@@ -29,12 +30,26 @@ HOST_PORT_FORM = re.compile(r"spoolwarden:\d+")  # `spoolwarden:8710`: a Hub nam
 
 
 HUB_TEXT_MAX = 500  # Most characters of one text from the Hub that are kept or shown.
+NO_NAME = "(no name)"  # Shown for a Hub or user name with nothing to see in it.
+_LINE_ENDS = frozenset("\t\n\v\f\r\x1c\x1d\x1e\x85\u2028\u2029")  # Each becomes a space, so a text stays one line.
+_DIRECTION_MARKS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")  # Removed.
 
 
 def hub_text(value: object) -> str:
-    """A text from the Hub made safe to keep and print: one line, no control characters or lone surrogates, capped."""
-    printable = "".join(ch if ch.isprintable() else " " for ch in str(value))
-    return " ".join(printable.split())[:HUB_TEXT_MAX]
+    """A text from the Hub made safe to keep and print: one line, no control characters, direction marks or lone
+    surrogates, capped. Joined emoji, no-break and double spaces stay."""
+    kept = "".join(
+        " " if ch in _LINE_ENDS
+        else "" if ch in _DIRECTION_MARKS or (not ch.isprintable() and unicodedata.category(ch) in ("Cc", "Cs"))
+        else ch
+        for ch in str(value).replace("\r\n", "\n"))
+    return kept.strip(" ")[:HUB_TEXT_MAX]
+
+
+def shown_name(value: object) -> str:
+    """hub_text for a name: one with nothing visible in it is shown as NO_NAME."""
+    text = hub_text(value)
+    return text if any(unicodedata.category(ch) not in ("Cf", "Zs", "Mn") for ch in text) else NO_NAME
 
 
 class Offline(Exception):
@@ -285,22 +300,24 @@ class Client:
     # --- routes -----------------------------------------------------------------------------
 
     def info(self) -> dict:
-        res = self._request("GET", "/api/info", auth=False)
-        if isinstance(res, dict) and "name" in res:  # the Hub's name is logged and printed: cleaned as it arrives
+        res = _object(self._request("GET", "/api/info", auth=False))
+        if "name" in res:  # the Hub's name is logged and printed: cleaned as it arrives
             if isinstance(res["name"], str):
-                res["name"] = hub_text(res["name"])
+                res["name"] = shown_name(res["name"])
             else:
                 del res["name"]
+        if not isinstance(res.get("enterprise", {}), dict):
+            del res["enterprise"]
         return res
 
     def enterprise_info(self) -> dict:
         res = self.info()
-        ent = res.get("enterprise") if isinstance(res, dict) else None
+        ent = res.get("enterprise")
         if isinstance(ent, dict):
             return {
                 "enabled": bool(ent.get("enabled")),
                 "login_required": bool(ent.get("login_required")),
-                "methods": list(ent.get("methods") or ()),
+                "methods": ent["methods"] if isinstance(ent.get("methods"), list) else [],
             }
         return {"enabled": False, "login_required": False, "methods": []}
 
@@ -345,11 +362,11 @@ class Client:
         return token
 
     def state(self) -> dict:
-        return self._request("GET", "/api/sync/state")
+        return _object(self._request("GET", "/api/sync/state"))
 
     def pairing_state(self) -> dict:
         """Confirm the paired identity before Enterprise user login."""
-        return self._request("GET", "/api/sync/state?pairing=1")
+        return _object(self._request("GET", "/api/sync/state?pairing=1"))
 
     def upload(self, kind: str, data: bytes, user_id: str | None = None, partial: str | None = None,
                fresh: bool = False) -> dict:
@@ -420,6 +437,13 @@ class Client:
         return self._request("POST", "/api/sync/installed", json.dumps(body).encode(), "application/json")
 
 
+def _object(res) -> dict:
+    """An answer that has to be an object, or ApiError."""
+    if not isinstance(res, dict):
+        raise ApiError(200, "bad_response", "the Hub's answer is not an object")
+    return res
+
+
 def _complete_session(res) -> dict:
     """A sign-in answer that is a complete session, or ApiError: an answer that asks for another step (multi-factor,
     password change, factor enrolment, any restriction) never counts as a sign-in, and its token is not handed out."""
@@ -442,13 +466,15 @@ def _complete_session(res) -> dict:
     token = res.get("token")
     if not isinstance(token, str) or not token:
         raise ApiError(200, "bad_response", "the Hub did not return a token")
+    if not _TOKEN.fullmatch(token):
+        raise ApiError(200, "bad_response", "the Hub returned a sign-in token that cannot be used")
     # The user's name, role and permissions are kept in the session and shown.
     user = res.get("user")
     if isinstance(user, dict):
         if user.get("username") is not None:
-            res["user"] = {**user, "username": hub_text(user["username"])}
+            res["user"] = {**user, "username": shown_name(user["username"])}
     elif user:
-        res["user"] = hub_text(user)
+        res["user"] = shown_name(user)
     if res.get("role") is not None:
         res["role"] = hub_text(res["role"])
     if res.get("permissions"):

@@ -9,13 +9,15 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import re
 import ssl
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Callable
 
-from . import __version__, client
+from . import __version__, client, submit_store
 from .store import win_long_path
 
 DEFAULT_CHUNK_BYTES = 1024 * 1024  # 1 MiB chunk size for resumable artifact uploads
@@ -27,6 +29,28 @@ UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]+")  # an upload id goes into the request 
 UPLOAD_QUOTA_MSG = ("The Hub has no room for this upload now; wait and try again. Room is held by uploads still running "
                     "or left unfinished (at most four per user, freed after 24 hours) and by stored files, which count "
                     "against the user's and the project's space and the Hub's disk.")  # Words for 429 upload_quota.
+PROBE_ARTIFACT_ID = "00000000-0000-0000-0000-000000000000"  # no artifact: asks about the destination before an upload
+REFUSAL_WORDS = {  # PC Sync's words, by code, for a refusal the Hub sends without any.
+    "invalid_declaration": "The Hub does not take this file: only .gcode and .3mf files with a plain name, up to the "
+                           "Hub's size limit.",
+    "artifact_rejected": "The Hub checked the file and rejected its content.",
+    "inspection_busy": "The Hub is busy checking other files.",
+    "inspection_in_progress": "The Hub is still checking this file.",
+    "inspection_unavailable": "The Hub could not check the file just now.",
+    "storage_unavailable": "The Hub's storage is not available just now.",
+    "unavailable": "The Hub is not available for this just now.",
+    "submission_reconciliation_required": "The Hub does not take this submission now: it does not know the printer or "
+                                          "pool, is not taking submissions, or holds it for a person to decide.",
+    "offset_conflict": "The Hub holds another part of this upload than expected.",
+    "upload_closed": "The Hub has closed this upload.",
+    "upload_incomplete": "The Hub does not have the whole file yet.",
+    "not_found": "The Hub does not know it.",
+    "forbidden": "This sign-in is not allowed to do that.",
+    "denied": "This sign-in is not allowed to do that.",
+    "invalid_request": "The Hub does not take this request.",
+    "request_too_large": "The request is too large for the Hub.",
+}
+NO_WORDS = "The Hub gave no reason."  # for a code that has no words above
 
 
 class ReconciliationRequired(client.ApiError):
@@ -35,6 +59,10 @@ class ReconciliationRequired(client.ApiError):
     def __init__(self, status: int, code: str, message: str, reconciliation_id: str | None = None):
         super().__init__(status, code, message)
         self.reconciliation_id = reconciliation_id
+
+
+class _UploadGone(Exception):
+    """A remembered upload that the Hub no longer takes."""
 
 
 class _TlsConnection(http.client.HTTPSConnection):
@@ -205,10 +233,11 @@ class SubmitClient:
                     rec_id = parsed.get("reconciliation_id")
             except ValueError:
                 pass
+            if not message:
+                message = (UPLOAD_QUOTA_MSG if status == 429 and code == "upload_quota"
+                           else REFUSAL_WORDS.get(code, NO_WORDS))
             if status == 409 and code == "submission_reconciliation_required":
                 raise ReconciliationRequired(status, code, message, reconciliation_id=rec_id)
-            if status == 429 and code == "upload_quota" and not message:
-                message = UPLOAD_QUOTA_MSG
             raise client.ApiError(status, code, message)
         try:
             parsed = json.loads(data) if data else {}
@@ -249,6 +278,26 @@ class SubmitClient:
             ctype="application/json",
         )
 
+    def account_key(self) -> str:
+        """Which Hub and sign-in a remembered upload belongs to (a digest: the token is not kept)."""
+        return hashlib.sha256(f"{self.host}:{self.port}:{self._token}".encode("utf-8")).hexdigest()[:16]
+
+    def cancel_upload(self, upload_id: str) -> None:
+        """Free an unfinished upload's place; one the Hub no longer holds open is left as it is."""
+        try:
+            self._request("POST", f"/api/production/v1/uploads/{upload_id}/finalize", b'{"cancel": true}',
+                          ctype="application/json")
+        except client.ApiError as exc:
+            if exc.status != 404 and exc.code != "upload_closed":
+                raise
+
+    def discard_upload(self, dirs: submit_store.SubmitDirs, entry: dict) -> None:
+        """Cancel a remembered upload that is not finished, then forget it. One of another account is only forgotten."""
+        upload_id = str(entry.get("upload_id") or "")
+        if not entry.get("artifact_id") and entry.get("account") == self.account_key() and UPLOAD_ID.fullmatch(upload_id):
+            self.cancel_upload(upload_id)
+        submit_store.drop_upload(dirs, entry.get("sha256"), entry.get("project"))
+
     def upload_file(
         self,
         path: Path,
@@ -256,8 +305,12 @@ class SubmitClient:
         sha256: str | None = None,
         project: str = "",
         chunk_size: int = DEFAULT_CHUNK_BYTES,
+        remember: submit_store.SubmitDirs | None = None,
     ) -> dict:
-        """Create, stream chunks for, and finalize an artifact upload."""
+        """Create, stream chunks for, and finalize an artifact upload.
+
+        With `remember`, a file has at most one upload at the Hub: a try that stopped is taken up again with the same
+        upload, a stored one is not sent again, and the upload of the file's earlier content is cancelled first."""
         file_path = Path(path)
         size = win_long_path(file_path).stat().st_size
         if sha256 is None:
@@ -267,6 +320,25 @@ class SubmitClient:
                     digest.update(block)
             sha256 = digest.hexdigest()
 
+        if remember is not None:
+            earlier = submit_store.load_uploads(remember)
+            where = os.path.abspath(file_path)  # the same file however the folder was typed
+            for old in earlier:
+                if old.get("path") == where and old.get("sha256") != sha256:
+                    self.discard_upload(remember, old)
+            for old in earlier:
+                if (old.get("sha256"), old.get("project"), old.get("account")) != (sha256, project, self.account_key()):
+                    continue
+                if old.get("artifact_id"):
+                    return {"artifact_id": old["artifact_id"]}
+                upload_id, offset = str(old.get("upload_id") or ""), old.get("offset")
+                if UPLOAD_ID.fullmatch(upload_id) and type(offset) is int and 0 <= offset <= size:
+                    try:
+                        return self._send_upload(file_path, size, dict(old), chunk_size, remember, resumed=True)
+                    except _UploadGone:
+                        pass
+                submit_store.drop_upload(remember, sha256, project)
+
         created = self.create_upload(size=size, sha256=sha256, filename=file_path.name, project=project)
         upload_id = str(created.get("upload_id") or created.get("id") or "")
         if not upload_id:
@@ -274,16 +346,64 @@ class SubmitClient:
         if not UPLOAD_ID.fullmatch(upload_id):
             raise client.ApiError(200, "bad_response", "the Hub sent an upload id that cannot be used "
                                                        "(only letters, digits, - and _ are taken)")
+        offset = created.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset <= size:
+            raise client.ApiError(200, "bad_response", "the Hub sent an upload position that cannot be used")
+        entry = {"account": self.account_key(), "sha256": sha256, "project": project, "path": os.path.abspath(file_path),
+                 "upload_id": upload_id, "offset": offset, "artifact_id": ""}  # what submit_store.put_upload keeps
+        if remember is not None:
+            submit_store.put_upload(remember, entry)
+        return self._send_upload(file_path, size, entry, chunk_size, remember, resumed=False)
 
-        offset = int(created.get("offset") or 0)
-        with open(win_long_path(file_path), "rb") as fh:
-            if offset:
+    def _send_upload(self, file_path: Path, size: int, entry: dict, chunk_size: int,
+                     remember: submit_store.SubmitDirs | None, *, resumed: bool) -> dict:
+        """Send what the Hub does not have yet and finalize. _UploadGone: a taken-up upload cannot be used any more."""
+        upload_id, offset = entry["upload_id"], entry["offset"]
+        skip = resumed  # the reply to the last chunk may be what was lost: the Hub then holds one chunk more
+        try:
+            with open(win_long_path(file_path), "rb") as fh:
                 fh.seek(offset)
-            while chunk := fh.read(chunk_size):
-                self.upload_chunk(upload_id, offset, chunk)
-                offset += len(chunk)
+                while offset < size and (chunk := fh.read(chunk_size)):
+                    try:
+                        self.upload_chunk(upload_id, offset, chunk)
+                    except client.ApiError as exc:
+                        if not (skip and exc.code == "offset_conflict"):
+                            raise
+                    skip = False
+                    offset += len(chunk)
+                    if remember is not None:
+                        submit_store.put_upload(remember, {**entry, "offset": offset})
+            done = self.finalize_upload(upload_id)
+        except client.ApiError as exc:
+            lost = exc.status == 404 or exc.code == "upload_closed"
+            unusable = resumed and exc.code in ("offset_conflict", "upload_incomplete")
+            refused = exc.status in (400, 413, 422)
+            if remember is not None and (lost or unusable or refused):
+                self.discard_upload(remember, entry)
+            if resumed and (lost or unusable):
+                raise _UploadGone from None
+            raise
+        artifact_id = client.hub_text(done.get("artifact_id") or "")
+        if remember is not None and artifact_id:
+            submit_store.put_upload(remember, {**entry, "offset": offset, "artifact_id": artifact_id})
+        return done
 
-        return self.finalize_upload(upload_id)
+    def check_destination(self, *, project_id: str = "", pool_id: str | None = None,
+                          printer_id: str | None = None) -> None:
+        """Ask, before an upload, whether the Hub takes a submission to this printer or pool now; ApiError when not.
+
+        An admission context for no artifact, under one key for each project and destination: the Hub makes at most
+        one for it. A refusal that names a held one comes after those two checks, so it counts as yes."""
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f"spoolwarden-check\n{project_id}\n{pool_id or ''}\n{printer_id or ''}")
+        try:
+            self.create_admission_context(PROBE_ARTIFACT_ID, project_id=project_id, pool_id=pool_id,
+                                          printer_id=printer_id, idempotency_key=str(key))
+        except ReconciliationRequired as exc:
+            if exc.reconciliation_id is None:
+                raise
+        except client.ApiError as exc:
+            if exc.code != "conflict":
+                raise
 
     def create_admission_context(
         self,
@@ -294,6 +414,7 @@ class SubmitClient:
         printer_id: str | None = None,
         plates: list[dict[str, object]] | None = None,
         schema_version: int = ADMISSION_SCHEMA_VERSION,
+        idempotency_key: str = "",
     ) -> dict:
         """Mint an epoch-bound admission context via POST /api/production/v1/admission-contexts."""
         plate_list = [dict(p) for p in plates] if plates else [dict(p) for p in DEFAULT_PLATES]
@@ -308,6 +429,8 @@ class SubmitClient:
             payload["pool_id"] = pool_id
         elif printer_id:
             payload["printer_id"] = printer_id
+        if idempotency_key:
+            payload["idempotency_key"] = idempotency_key
         return self._request(
             "POST",
             "/api/production/v1/admission-contexts",
