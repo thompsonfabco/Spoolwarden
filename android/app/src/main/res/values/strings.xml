@@ -52,6 +52,14 @@
     <string name="prod_status_unavailable">The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.</string>
     <!-- 1=pending 2=admitted 3=uncertain -->
     <string name="prod_drain_counts">Pending: %1$s, Admitted: %2$s, Uncertain: %3$s.</string>
+    <string name="prod_drain_end">End drain</string>
+    <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
+    <string name="prod_drain_end_running">Ending the drain…</string>
+    <string name="prod_drain_ended">The drain is ended. Job intake stays closed until you open it on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
+    <string name="prod_drain_ended_observe">The drain is ended. This profile only observes, so job intake stays closed.</string>
+    <string name="prod_drain_end_refused">The drain cannot be ended yet: a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Finish or reconcile the open work here, or run on the Hub for the steps: `sudo spoolwarden print-management end-drain`.</string>
+    <string name="prod_drain_end_unknown">The drain cannot be ended: the database could not be asked about open work. Try again when it answers.</string>
+    <string name="prod_intake_closed">Job intake is closed. To open it, run on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
     <!-- 1=cap -->
     <string name="prod_perm_missing">Missing permission: %1$s</string>
     <string name="prod_queue">Production queue</string>
