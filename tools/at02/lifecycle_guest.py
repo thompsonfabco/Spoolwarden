@@ -12,8 +12,8 @@ rules_sha256 and the three successful checks (active, lan_denied, verified_befor
 deliberate reboot. Use a separate disposable clone per case and install this script as
 /root/at02/lifecycle_guest.py. Supply the candidate release unpacked into /root/at02/release (install.sh,
 wheels and systemd units). The baseline for update-* is a prior installation in the named layout with no
-record. Boot cases and toggle start with the candidate in HOME. bound-off requires the real cutover fixture
-and a matching reachable PostgreSQL target. No guest may contain production settings, pairings or data.
+record. Boot cases and toggle start with the candidate in HOME. bound-off starts with Enterprise enabled on the local
+cluster (LEGACY_SPLIT); call it with prepare as third argument to bind that cluster, then without it to measure. No guest may contain production settings, pairings or data.
 
 After verifying the inventory and firewall, the controller writes a 0600 root-owned /root/at02/permit.json
 with guest (short hostname), case, host, folder, revision (full tested Git id), and isolated (true). Invoke
@@ -55,6 +55,33 @@ WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.se
            f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
+# The cutover row alone: the product's migration already made sw_meta, so the contract DDL must not run again.
+BIND_SQL = ("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
+            "VALUES ('{cutover}', {generation}, 1);")
+# Runs under the installed interpreter; the argument is BIND_SQL. Only the guest's managed local cluster is eligible.
+BIND = """
+import subprocess, sys, uuid
+from spoolwarden import datastore_mode as dm
+from spoolwarden.enterprise.store import conninfo
+cfg = conninfo.load_config()
+if (cfg.mode, cfg.socket_dir, cfg.cluster, cfg.dbname) != ("local", "/run/spoolwarden-db", "spoolwarden", "spoolwarden"):
+    raise RuntimeError("not the disposable local cluster")
+with dm.transition_lock(), dm.record_lock():
+    old = dm.read_mode().record
+    if not old or old.mode != dm.LEGACY_SPLIT:
+        raise RuntimeError("wrong starting record")
+    cutover = uuid.uuid4().hex
+    sql = ("BEGIN; SET ROLE sw_owner; " + sys.argv[1].format(cutover=cutover, generation=old.generation + 1)
+           + " RESET ROLE; SELECT current_database(), system_identifier::text FROM pg_control_system(); COMMIT;")
+    result = subprocess.check_output(["runuser", "-u", "postgres", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                                      "-h", cfg.socket_dir, "-p", str(cfg.port), "-d", cfg.dbname],
+                                     input=sql, text=True, cwd="/")
+    database, system = result.strip().split("|")
+    if database != cfg.dbname or not system.isdigit() or dm.probe_database(conninfo.database_xml_path())[0] != dm.DB_ROW:
+        raise RuntimeError("missing local binding")
+    dm.write_record(dm.transition(old, dm.ENTERPRISE_PG, database_name=database, system_identifier=system,
+                                  cutover_id=cutover, epoch=1))
+"""
 
 
 def require(ok, message):
@@ -230,6 +257,14 @@ def observed(expected):
     return {"expected_writers": sorted(required), "before_start": samples}
 
 
+def bind():
+    """The bound-off fixture: the singleton row and the matching mode record. It does not prove a migration."""
+    mode("LEGACY_SPLIT")
+    require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
+    command(PYTHON, "-I", "-B", "-c", BIND, BIND_SQL)
+    mode("ENTERPRISE_PG")
+
+
 def toggles(case):
     if case == "toggle":
         mode("HOME")
@@ -249,8 +284,9 @@ def toggles(case):
     rc, _output = command(CLI, "modules", "apply", "--no-pair", timeout=1200)
     require(record == RECORD.read_bytes(), "the apply changed the mode record")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
+    require(hub("/api/ready")["ready"] is True, "the Hub is not ready")  # hub() accepts status 200 only
     return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True, "settings_unchanged": True,
-            "apply_rc": rc, "full_apply": "PASSED", "binding_unchanged": True}
+            "apply_rc": rc, "full_apply": "PASSED", "binding_unchanged": True, "ready": 200}
 
 
 def boot(case, firewall, phase):
@@ -347,6 +383,8 @@ def main():
         require(firewall["boot"] == BOOT_ID.read_text().strip(), "firewall evidence from another boot")
     if case.startswith("boot-"):
         result = boot(case, firewall, *extra)
+    elif case == "bound-off" and extra == ["prepare"]:
+        result = bind()
     elif case in ("toggle", "bound-off"):
         result = toggles(case)
     else:
