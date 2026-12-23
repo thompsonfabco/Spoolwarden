@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import inapp, statexml, studio
-from .store import AppDirs
+from .store import AppDirs, plain_text, win_long_path
 from .studio import OrcaFolders, StudioFolders
 
 KEEP_BACKUPS = 5
@@ -107,11 +107,12 @@ class InstallResult:
 
 def read_info(path: Path) -> dict:
     d = {}
-    if path.exists():
+    plp = win_long_path(path)
+    if plp.exists():
         try:
-            text = path.read_text(encoding="utf-8")
+            text = plp.read_text(encoding="utf-8")
         except UnicodeDecodeError:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = plp.read_text(encoding="utf-8", errors="replace")
         for line in text.splitlines():
             if "=" in line:
                 k, v = line.split("=", 1)
@@ -124,24 +125,26 @@ def _key(v) -> str:
 
 
 def _names(folder: Path) -> list[str]:
-    if not folder.is_dir():
+    flp = win_long_path(folder, tree=True)
+    if not flp.is_dir():
         return []
-    return sorted(p.stem for p in folder.iterdir() if p.suffix.casefold() == ".json" and p.is_file())
+    return sorted(p.stem for p in flp.iterdir() if p.suffix.casefold() == ".json" and p.is_file())
 
 
 def _load_or_none(path: Path) -> dict | None:
     """The preset at path, None when missing; Refused when present but unreadable."""
-    if not path.exists():
+    plp = win_long_path(path)
+    if not plp.exists():
         return None
     try:
-        return inapp.load(path)
+        return inapp.load(plp)
     except (OSError, UnicodeDecodeError, ValueError) as e:
-        raise Refused(f"could not read {path}: {e}") from None
+        raise Refused(f"could not read {path}: {plain_text(e)}") from None
 
 
 def _bytes_or_none(path: Path) -> bytes | None:
     try:
-        return path.read_bytes()
+        return win_long_path(path).read_bytes()
     except FileNotFoundError:
         return None
 
@@ -193,24 +196,26 @@ def _write_record(path: Path, record: dict) -> None:
 def save_record(dirs: AppDirs, record: dict, snapshot: bool = False) -> None:
     """`snapshot`: its copy too (an install writes that one with the snapshot)."""
     _write_record(dirs.edits, record)
-    if snapshot and dirs.installed.is_dir():
+    if snapshot and win_long_path(dirs.installed).is_dir():
         _write_record(dirs.installed / EDITS, record)
 
 
 def recover_snapshot(dirs: AppDirs) -> None:
     """A stop between the two renames of _replace_installed left no snapshot: the finished one is put in place."""
-    for work in sorted(dirs.base.glob(".installed.*.tmp")):
-        if (work / "old").is_dir() and (work / "installed").is_dir() and not dirs.installed.exists():
-            (work / "installed").rename(dirs.installed)
+    installed_lp = win_long_path(dirs.installed)
+    for work in sorted(win_long_path(dirs.base, tree=True).glob(".installed.*.tmp")):
+        if (work / "old").is_dir() and (work / "installed").is_dir() and not installed_lp.exists():
+            (work / "installed").rename(installed_lp)
         shutil.rmtree(work, ignore_errors=True)
 
 
 def drop_snapshot_tree(dirs: AppDirs, tree: str) -> None:
     """Remove one slicer's part of the snapshot, in one step."""
-    if (dirs.installed / tree).is_dir():
-        work = Path(tempfile.mkdtemp(prefix=".installed.", suffix=".tmp", dir=dirs.base))
-        (dirs.installed / tree).rename(work / tree)
-        shutil.rmtree(work, ignore_errors=True)
+    tree_lp = win_long_path(dirs.installed / tree)
+    if tree_lp.is_dir():
+        work = Path(tempfile.mkdtemp(prefix=".installed.", suffix=".tmp", dir=win_long_path(dirs.base, tree=True)))
+        tree_lp.rename(win_long_path(work / tree))
+        shutil.rmtree(win_long_path(work), ignore_errors=True)
     if tree == "base":
         statexml.unlink(dirs.installed / KEPT)
 
@@ -222,12 +227,13 @@ def trusted_gcode(system_filament: Path, *more: Path) -> set[str]:
     owner has, never bring new G-code in."""
     ok = set()
     for folder in (system_filament, *more):
-        if not folder.is_dir():
+        flp = win_long_path(folder, tree=True)
+        if not flp.is_dir():
             continue
-        for f in folder.iterdir():
+        for f in flp.iterdir():
             if f.suffix.casefold() == ".json" and f.is_file():
                 try:
-                    d = inapp.load(f)
+                    d = inapp.load(win_long_path(f))
                 except (OSError, UnicodeDecodeError, ValueError):
                     continue
                 ok.update(_key(v) for k, v in d.items() if "gcode" in k.lower())
@@ -256,24 +262,24 @@ def untrusted_gcode(new: dict, live: dict | None, trusted: set[str]) -> list[str
 
 def _backup(user_filament: Path, backups: Path, stamp: str, prune: bool = True) -> Path:
     """Copy user_filament to backups/<stamp>[-n]; `prune` then keeps the KEEP_BACKUPS newest."""
-    backups.mkdir(parents=True, exist_ok=True)
+    win_long_path(backups).mkdir(parents=True, exist_ok=True)
     dest, n = backups / stamp, 1
-    while dest.exists():
+    while win_long_path(dest).exists():
         n += 1
         dest = backups / f"{stamp}-{n}"
     try:
-        shutil.copytree(user_filament, dest)
+        shutil.copytree(win_long_path(user_filament, tree=True), win_long_path(dest, tree=True))
     except OSError as e:
-        shutil.rmtree(dest, ignore_errors=True)  # a partial backup must not count as one of the 5
-        raise Refused(f"could not back up {user_filament} to {dest} ({e}); nothing was installed") from None
+        shutil.rmtree(win_long_path(dest, tree=True), ignore_errors=True)  # a partial backup must not count as one of the 5
+        raise Refused(f"could not back up {user_filament} to {dest} ({plain_text(e)}); nothing was installed") from None
     if prune:
         _prune(backups)
     return dest
 
 
 def _prune(backups: Path) -> None:
-    for old in sorted(p for p in backups.iterdir() if p.is_dir())[:-KEEP_BACKUPS]:
-        shutil.rmtree(old)
+    for old in sorted(p for p in win_long_path(backups, tree=True).iterdir() if p.is_dir())[:-KEEP_BACKUPS]:
+        shutil.rmtree(win_long_path(old, tree=True))
 
 
 def _write_live(target: Path, data: bytes, expected=ANY) -> bool:
@@ -281,19 +287,20 @@ def _write_live(target: Path, data: bytes, expected=ANY) -> bool:
     content the install was planned with (None: no file); when the file holds something else by now, it stays, and
     the result is False."""
     tmp = target.with_name(f".{target.name}{TMP_SUFFIX}")
+    tmp_lp, target_lp = win_long_path(tmp), win_long_path(target)
     try:
-        with open(tmp, "wb") as f:
+        with open(tmp_lp, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         if expected is not ANY and _bytes_or_none(target) != expected:
-            tmp.unlink()
+            tmp_lp.unlink()
             return False
-        os.replace(tmp, target)
+        os.replace(tmp_lp, target_lp)
         return True
     except BaseException:
         try:
-            tmp.unlink()
+            tmp_lp.unlink()
         except OSError:
             pass
         raise
@@ -305,7 +312,7 @@ def _info_bytes(d: dict) -> bytes:
 
 def _remove_leftover_tmp(live: Path) -> None:
     """Temp files a crashed earlier run left behind (only ours: dot-prefixed, .fktmp)."""
-    for p in live.iterdir():
+    for p in win_long_path(live, tree=True).iterdir():
         if p.name.startswith(".") and p.name.endswith(TMP_SUFFIX) and p.is_file():
             p.unlink()
 
@@ -318,29 +325,30 @@ def _replace_installed(build_dir: Path, dirs: AppDirs, skip: tuple[str, ...] = (
     installed here) keeps the previous snapshot's copy, if any: it is still what the app holds (the server's
     Orca snapshot too, ). `record`: the record of the owner's edits, saved with it."""
     dirs.ensure()
-    work = Path(tempfile.mkdtemp(prefix=".installed.", suffix=".tmp", dir=dirs.base))
+    work = Path(tempfile.mkdtemp(prefix=".installed.", suffix=".tmp", dir=win_long_path(dirs.base, tree=True)))
     try:
         new = work / "installed"
-        top = Path(build_dir)
-        shutil.copytree(build_dir, new, ignore=lambda d, names: [n for n in names if Path(d) == top and n in skip])
+        top = win_long_path(build_dir, tree=True)
+        shutil.copytree(top, win_long_path(new), ignore=lambda d, names: [n for n in names if Path(d) == top and n in skip])
         for tree in skip:
-            if (dirs.installed / tree).is_dir():
-                shutil.copytree(dirs.installed / tree, new / tree)
+            prev_tree = win_long_path(dirs.installed / tree, tree=True)
+            if prev_tree.is_dir():
+                shutil.copytree(prev_tree, win_long_path(new / tree))
         for t in targets:
             for name, data in t.merged.items():
-                (new / t.tree / f"{name}.json").write_bytes(data)
+                win_long_path(new / t.tree / f"{name}.json").write_bytes(data)
             for name in t.deleted:                          # the owner's deletion, kept in the sync's own record
                 for suffix in (".json", ".info"):
-                    (new / t.tree / f"{name}{suffix}").unlink(missing_ok=True)
+                    win_long_path(new / t.tree / f"{name}{suffix}").unlink(missing_ok=True)
             for name, fname in sorted(t.write.items()):    # an accepted update written over another file
                 if not _own_copy(name, fname):
                     for suffix in (".json", ".info"):
-                        (new / t.tree / f"{name}{suffix}").unlink(missing_ok=True)
+                        win_long_path(new / t.tree / f"{name}{suffix}").unlink(missing_ok=True)
             for name, fname in sorted(t.kept.items()):
                 for suffix in (".json", ".info"):
-                    (new / t.tree / f"{name}{suffix}").unlink(missing_ok=True)
+                    win_long_path(new / t.tree / f"{name}{suffix}").unlink(missing_ok=True)
                 if _own_copy(name, fname) and fname in t.seen:
-                    (new / t.tree / fname).write_bytes(t.seen[fname])
+                    win_long_path(new / t.tree / fname).write_bytes(t.seen[fname])
         for t in targets:                                   # whose each snapshot copy is (an accepted update may
             if t.tree == "base":                            # only replace one the kit wrote, in a secondary)
                 own = sorted(n for n in t.kept if n not in t.proven)
@@ -348,16 +356,17 @@ def _replace_installed(build_dir: Path, dirs: AppDirs, skip: tuple[str, ...] = (
         if record is not None:
             _write_record(new / EDITS, record)
         old = work / "old"
-        if dirs.installed.exists():
-            dirs.installed.rename(old)
+        installed_lp, old_lp, new_lp = win_long_path(dirs.installed), win_long_path(old), win_long_path(new)
+        if installed_lp.exists():
+            installed_lp.rename(old_lp)
         try:
-            new.rename(dirs.installed)
+            new_lp.rename(installed_lp)
         except OSError:
-            if old.exists() and not dirs.installed.exists():
-                old.rename(dirs.installed)
+            if old_lp.exists() and not installed_lp.exists():
+                old_lp.rename(installed_lp)
             raise
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(win_long_path(work), ignore_errors=True)
 
 
 @dataclass
@@ -393,14 +402,15 @@ def fold(name: str) -> str:
 def _existing(folder: Path) -> tuple[dict[str, str], dict[str, str]]:
     """({folded file stem: real file name}, {folded preset `name`: real file name}) of the .json files in a folder."""
     by_file, by_name = {}, {}
-    if not folder.is_dir():
+    flp = win_long_path(folder, tree=True)
+    if not flp.is_dir():
         return by_file, by_name
-    for p in sorted(folder.iterdir()):
+    for p in sorted(flp.iterdir()):
         if p.suffix.casefold() != ".json" or not p.is_file():
             continue
         by_file.setdefault(fold(p.stem), p.name)
         try:
-            n = inapp.load(p).get("name")
+            n = inapp.load(win_long_path(p)).get("name")
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         if isinstance(n, str) and n:
@@ -432,7 +442,7 @@ def _live_preset(t: _Target, name: str) -> dict | None:
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except (OSError, UnicodeDecodeError, ValueError) as e:
-        raise Refused(f"could not read {path}: {e}") from None
+        raise Refused(f"could not read {path}: {plain_text(e)}") from None
     t.seen[path.name] = raw
     return data
 
@@ -480,7 +490,7 @@ def _differing(t: _Target) -> list[str]:
             out.append(name)
             continue
         try:
-            live = inapp.load(t.live / fname)
+            live = inapp.load(win_long_path(t.live / fname))
         except (OSError, UnicodeDecodeError, ValueError):
             out.append(name)
             continue
@@ -542,14 +552,14 @@ def _check(t: _Target, trusted: set[str], record: dict, restored: set[str], unsa
     t.keep_edits and no snapshot of the slicer nothing proves what was written here: each other value is an edit then
     (t.unproven)."""
     known = known or {}
-    lost = t.keep_edits and not t.snap.is_dir()
+    lost = t.keep_edits and not win_long_path(t.snap).is_dir()
     known_edits, known_deleted = known.get("edited") or {}, set(known.get("deleted") or [])
     known_unproven = known.get("unproven") or {}
     for name in t.staged:
         try:
-            t.new[name] = inapp.load(t.stage / f"{name}.json")
+            t.new[name] = inapp.load(win_long_path(t.stage / f"{name}.json"))
         except (OSError, UnicodeDecodeError, ValueError) as e:
-            raise Refused(f"build preset {name} is not valid JSON: {e}") from None
+            raise Refused(f"build preset {name} is not valid JSON: {plain_text(e)}") from None
     before = _names(t.snap)
     live_names = _names(t.live)
     owners = _read_kept(t.snap.parent) if t.tree == "base" else set()
@@ -581,7 +591,7 @@ def _check(t: _Target, trusted: set[str], record: dict, restored: set[str], unsa
                 else:
                     stop.append(f"{name}: deleted in {t.app} after the build was made")
             continue
-        part = _load_or_none(t.half / f"{name}.json") if t.half.is_dir() else None
+        part = _load_or_none(t.half / f"{name}.json") if win_long_path(t.half).is_dir() else None
         seen = record.get(name, {})
         targets = _fitted_to(old, t.new, name)
         was = known_edits.get(name) or {}           # an edit that the owner took back is none any more
@@ -685,7 +695,7 @@ def write_preset(live: Path, fname: str, src_json: Path, src_info: Path, own_use
     primary's cloud setting_id, only the folder's own one when the preset already had it). `data`: written in place
     of `src_json`'s content. `expected` and the result: as _write_live (False: nothing was written)."""
     stem = Path(fname).stem
-    src_bytes = src_json.read_bytes() if data is None else data
+    src_bytes = win_long_path(src_json).read_bytes() if data is None else data
     info, old_info = read_info(src_info), read_info(live / f"{stem}.info")
     if own_user is not None:
         info = local_info(info, own_user)
@@ -697,7 +707,7 @@ def write_preset(live: Path, fname: str, src_json: Path, src_info: Path, own_use
 def _copy_in(t: _Target, own_user: str | None = None) -> None:
     """Step 6 for one target: copy the presets planned for writing (write_preset). One that was changed, made or
     deleted in the slicer since the checks read it stays so (t.kept): the next run sees it as a change."""
-    t.live.mkdir(parents=True, exist_ok=True)
+    win_long_path(t.live).mkdir(parents=True, exist_ok=True)
     _remove_leftover_tmp(t.live)
     for name, fname in list(t.write.items()):
         if not write_preset(t.live, fname, t.stage / f"{name}.json", t.stage / f"{name}.info", own_user,
@@ -754,7 +764,7 @@ def install(build_dir: Path, folders: StudioFolders | None, dirs: AppDirs, *,
              if folders is not None else None)
     targets = [bambu] if bambu is not None else []
     o = None
-    if orca is not None and (build_dir / "orca").is_dir():
+    if orca is not None and win_long_path(build_dir / "orca").is_dir():
         o = _Target(ORCA, "orca", build_dir / "orca", orca.user_filament, dirs.installed / "orca",
                     dirs.partial / "orca", staged=_names(build_dir / "orca"))
         targets.append(o)
@@ -787,10 +797,10 @@ def install(build_dir: Path, folders: StudioFolders | None, dirs: AppDirs, *,
         raise Refused(f"the build is older than your latest {apps} changes; a rebuild is asked for: "
                       + "; ".join(stop[:20]), "stale_build")
 
-    if folders is not None and not folders.user_filament.is_dir():
+    if folders is not None and not win_long_path(folders.user_filament).is_dir():
         raise Refused(f"the Bambu Studio user filament folder {folders.user_filament} does not exist; open Bambu "
                       "Studio once (and sign in, if you use an account), then run the sync again")
-    if o is not None and not orca.user_filament.is_dir():
+    if o is not None and not win_long_path(orca.user_filament).is_dir():
         raise Refused(f"the Orca Slicer user filament folder {orca.user_filament} does not exist; open Orca "
                       "Slicer once, then run the sync again")
 
@@ -816,7 +826,7 @@ def install(build_dir: Path, folders: StudioFolders | None, dirs: AppDirs, *,
         try:
             save_record(dirs, _record(known, targets, stamp, done=False))
         except OSError as e:
-            raise Refused(f"could not save the record of your own preset changes ({e}); nothing was installed") from None
+            raise Refused(f"could not save the record of your own preset changes ({plain_text(e)}); nothing was installed") from None
 
     # 5. backups (the Orca one under the same name, so a marker naming one finds both)
     #    old backups are pruned only once both exist, so a failed Orca backup costs no Bambu one
@@ -824,11 +834,11 @@ def install(build_dir: Path, folders: StudioFolders | None, dirs: AppDirs, *,
         backup = _backup(folders.user_filament, dirs.backups, stamp_now, prune=False)
         backup_orca = None
         if o is not None:
-            shutil.rmtree(dirs.orca_backups / backup.name, ignore_errors=True)  # ours, from an attempt in the same second
+            shutil.rmtree(win_long_path(dirs.orca_backups / backup.name, tree=True), ignore_errors=True)  # ours, from an attempt in the same second
             try:
                 backup_orca = _backup(orca.user_filament, dirs.orca_backups, backup.name, prune=False)
             except Refused:
-                shutil.rmtree(backup, ignore_errors=True)
+                shutil.rmtree(win_long_path(backup, tree=True), ignore_errors=True)
                 raise
             _prune(dirs.orca_backups)
         _prune(dirs.backups)

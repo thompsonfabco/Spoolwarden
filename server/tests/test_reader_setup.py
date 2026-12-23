@@ -14,11 +14,17 @@ from pathlib import Path
 import pytest
 
 from spoolwarden.cli import cmd_reader, reader_usb
-from spoolwarden import cli, config, pairing, reader_setup as rs, reader_tokens
+from spoolwarden import cli, config, hostlayout, output, pairing, reader_setup as rs, reader_tokens
 
 TOKEN = "A" * 20 + "b-c_d" + "9" * 18                          # the shape token_urlsafe(32) makes: 43 characters
 KEY = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEabc+/=\nxyz=\n-----END PUBLIC KEY-----\n"
 BASE = "https://kit.example.net/filament/reader"
+
+
+@pytest.fixture(autouse=True)
+def _no_station_owed(monkeypatch):
+    monkeypatch.setattr(reader_usb, "_owed", [])
+    monkeypatch.setattr(reader_usb, "_failed", [])
 
 
 def test_c_strings_escape_everything_that_could_end_or_bend_the_literal():
@@ -599,7 +605,7 @@ def test_ctrl_c_at_the_prompt_flashes_nothing(tmp_path, monkeypatch, capsys):
 
 def test_the_station_is_stopped_around_the_probe_and_the_flash_and_restarted_after(tmp_path, monkeypatch):
     log = []
-    def run(cmd, check=False, timeout=None):
+    def run(cmd, check=False, timeout=None, **kwargs):
         log.append(cmd[1])
         return subprocess.CompletedProcess(cmd, 0)
     real = reader_usb._station_stopped
@@ -610,20 +616,20 @@ def test_the_station_is_stopped_around_the_probe_and_the_flash_and_restarted_aft
     monkeypatch.setattr(rs, "flash", lambda *a, **k: log.append("flash") or 0)
     assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
                                 ask_secret=_secret("password1", "password1")) == 0
-    assert log == ["is-active", "stop", "probe", "start", "is-active", "stop", "flash", "start"]
+    assert log == ["is-active", "stop", "probe", "start", "is-active", "is-active", "stop", "flash", "start", "is-active"]
 
 
 def test_the_station_is_started_again_when_the_block_fails(monkeypatch):
     log = []
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    def run(cmd, check=False, timeout=None):
+    def run(cmd, check=False, timeout=None, **kwargs):
         log.append(cmd[1])
         return subprocess.CompletedProcess(cmd, 0)
     with pytest.raises(KeyboardInterrupt):
         with reader_usb._station_stopped(run):
             raise KeyboardInterrupt
-    assert log == ["is-active", "stop", "start"]
+    assert log == ["is-active", "stop", "start", "is-active"]
 
 
 def _systemctl(monkeypatch, stop_rc=0, active_rc=0, stop_exc=None, active_exc=None):
@@ -631,7 +637,7 @@ def _systemctl(monkeypatch, stop_rc=0, active_rc=0, stop_exc=None, active_exc=No
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     log = []
-    def run(cmd, check=False, timeout=None):
+    def run(cmd, check=False, timeout=None, **kwargs):
         assert timeout, "every systemctl call needs a timeout"
         log.append(cmd[1])
         exc = {"stop": stop_exc, "is-active": active_exc}.get(cmd[1])
@@ -658,14 +664,14 @@ def test_a_failed_stop_restarts_what_was_running(monkeypatch):
     with pytest.raises(reader_usb._StationBusy):
         with reader_usb._station_stopped(run):
             pass
-    assert log == ["is-active", "stop", "start"]
+    assert log == ["is-active", "stop", "start", "is-active"]
 
 
 def test_a_service_that_is_not_loaded_is_fine_and_missing_systemctl_is_skipped(monkeypatch):
     run, log = _systemctl(monkeypatch, stop_rc=5, active_rc=3)
     with reader_usb._station_stopped(run):
         log.append("body")
-    assert log == ["is-active", "stop", "body"]
+    assert log == ["is-active", "list-jobs", "stop", "body"]
     run, log = _systemctl(monkeypatch, active_exc=FileNotFoundError("systemctl"))
     with reader_usb._station_stopped(run):
         log.append("body")
@@ -685,13 +691,144 @@ def test_without_root_it_says_the_service_is_not_stopped(monkeypatch, capsys):
 def test_a_start_that_fails_is_reported_not_raised(monkeypatch, capsys):
     run, log = _systemctl(monkeypatch)
     real = run
-    def flaky(cmd, check=False, timeout=None):
+    def flaky(cmd, check=False, timeout=None, **kwargs):
         if cmd[1] == "start":
             raise subprocess.TimeoutExpired("systemctl", 60)
         return real(cmd, check, timeout)
-    with reader_usb._station_stopped(flaky):
+    with reader_usb._station_stopped(flaky) as late:
         pass
-    assert "could not start" in capsys.readouterr().err
+    assert late and "still starting" in capsys.readouterr().err
+
+
+def _slow_station(monkeypatch, late_starts: int) -> tuple[list[str], list[str]]:
+    """A station whose first `late_starts` starts run past the wait and leave it starting. Answers the verbs asked
+    and the unit's states, the last being the current one."""
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    log: list[str] = []                 # the systemctl verbs
+    state = ["active"]                  # what the unit has been
+    left = [late_starts]                # starts still to run out
+    def run(cmd, check=False, timeout=None, **kwargs):
+        log.append(cmd[1])
+        if cmd[1] == "stop":
+            state.append("inactive")
+        if cmd[1] == "start":
+            if left[0]:
+                left[0] -= 1
+                state.append("activating")
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            state.append("active")
+        code = 3 if cmd[1] == "is-active" and state[-1] != "active" else 0
+        return subprocess.CompletedProcess(cmd, code, stdout=state[-1] + "\n")
+    monkeypatch.setattr(reader_usb, "_station_stopped", lambda real=reader_usb._station_stopped: real(run))
+    return log, state
+
+
+@pytest.mark.parametrize("given", [False, True])            # a secrets.h made earlier, or made by this run
+@pytest.mark.parametrize("late_starts,code", [(1, 0), (2, output.FAILED)])
+def test_a_station_still_starting_after_the_board_question_is_started_again_after_the_flash(
+        tmp_path, monkeypatch, capsys, given: bool, late_starts: int, code: int):
+    _flash_env(monkeypatch, tmp_path, rc=0)
+    log, state = _slow_station(monkeypatch, late_starts)
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: False)
+    extra = {}                          # the arguments of the earlier secrets.h
+    if given:
+        secrets = tmp_path / "secrets.h"
+        secrets.write_text("x")
+        extra["secrets"] = str(secrets)
+    args = _args(source=str(_source(tmp_path)), port="/dev/ttyACM0", **extra)
+    assert cmd_reader.cmd_reader_setup(args, ask=lambda p: "y", ask_secret=_secret("password1", "password1")) == code
+    assert log == ["is-active", "stop", "start", "is-active", "stop", "start"] + ["is-active"] * (code == 0)
+    assert state[-1] == ("active" if code == 0 else "activating")
+    assert f"{hostlayout.STATION_UNIT} is still starting" in capsys.readouterr().err
+
+
+def _unit(monkeypatch, state: str, jobs: str = "", start_rc: int = 0, after: str = "active") -> tuple[list[str], list[str]]:
+    """A station in `state` with the queued `jobs`; a start ends with `start_rc` and leaves it `after`. Answers the
+    verbs asked and the unit's states, the last being the current one."""
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    log: list[str] = []                 # the systemctl verbs
+    states = [state]                    # what the unit has been
+    def run(cmd, check=False, timeout=None, **kwargs):
+        log.append(cmd[1])
+        out, code = "", 0
+        if cmd[1] == "is-active":
+            out, code = states[-1] + "\n", 0 if states[-1] == "active" else 3
+        elif cmd[1] == "list-jobs":
+            out = jobs
+        elif cmd[1] == "stop":
+            states.append("inactive")
+        elif cmd[1] == "start":
+            code = start_rc
+            states.append(after)
+        return subprocess.CompletedProcess(cmd, code, stdout=out)
+    monkeypatch.setattr(reader_usb, "_station_stopped", lambda _run=None, real=reader_usb._station_stopped: real(run))
+    return log, states
+
+
+@pytest.mark.parametrize("job", ["start", "restart"])
+def test_a_station_waiting_with_a_queued_start_is_started_again(monkeypatch, job: str):
+    log, states = _unit(monkeypatch, "inactive", jobs=f"12 {hostlayout.STATION_UNIT} {job} waiting\n")
+    with reader_usb._station_stopped() as late:
+        pass
+    assert states[-1] == "active" and late == [] and "start" in log
+
+
+@pytest.mark.parametrize("jobs", ["", f"12 {hostlayout.STATION_UNIT} stop running\n"])
+def test_a_station_stopped_on_purpose_stays_off(monkeypatch, capsys, jobs: str):
+    log, states = _unit(monkeypatch, "inactive", jobs=jobs)
+    with reader_usb._station_stopped() as late:
+        pass
+    assert states[-1] == "inactive" and late == [] and "start" not in log
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("start_rc,after,words", [
+    (1, "inactive", "did not start again (systemctl exit 1)"),
+    (0, "failed", "is not running again (failed)"),
+])
+def test_a_station_that_does_not_run_again_is_said_by_name_and_fails(tmp_path, monkeypatch, capsys, start_rc: int,
+                                                                     after: str, words: str):
+    _flash_env(monkeypatch, tmp_path, rc=0)
+    _unit(monkeypatch, "active", start_rc=start_rc, after=after)
+    args = _args(source=str(_source(tmp_path)), port="/dev/ttyACM0")
+    assert cmd_reader.cmd_reader_setup(args, ask=lambda p: "y",
+                                       ask_secret=_secret("password1", "password1")) == output.FAILED
+    said = " ".join(capsys.readouterr().err.split())
+    assert f"{hostlayout.STATION_UNIT} {words}" in said
+    assert f"sudo systemctl start {hostlayout.STATION_UNIT}" in said
+
+
+def test_a_start_that_failed_at_the_board_question_still_fails_the_command(tmp_path, monkeypatch, capsys):
+    _flash_env(monkeypatch, tmp_path, rc=0)
+    codes = [1, 0]                      # the exit codes of the two starts
+    real = reader_usb._station_stopped
+    log, states = _unit(monkeypatch, "active")
+    def run(cmd, check=False, timeout=None, **kwargs):
+        if cmd[1] == "start":
+            code = codes.pop(0)
+            states.append("active" if code == 0 else "failed")
+            return subprocess.CompletedProcess(cmd, code)
+        return subprocess.CompletedProcess(cmd, 0 if states[-1] == "active" else 3, stdout=states[-1] + "\n")
+    monkeypatch.setattr(reader_usb, "_station_stopped", lambda: real(run))
+    args = _args(source=str(_source(tmp_path)), port="/dev/ttyACM0")
+    assert cmd_reader.cmd_reader_setup(args, ask=lambda p: "y",
+                                       ask_secret=_secret("password1", "password1")) == output.FAILED
+    assert states[-1] == "active" and f"sudo systemctl start {hostlayout.STATION_UNIT}" in capsys.readouterr().err
+
+
+def test_a_station_late_at_the_board_question_and_failed_by_the_flash_is_started(tmp_path, monkeypatch, capsys):
+    _flash_env(monkeypatch, tmp_path, rc=0)
+    log, state = _slow_station(monkeypatch, 1)
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: False)
+    answers = _secret("password1", "password1")
+    def ask_secret(prompt):             # between the board question and the flash
+        state.append("failed")
+        return answers(prompt)
+    args = _args(source=str(_source(tmp_path)), port="/dev/ttyACM0")
+    assert cmd_reader.cmd_reader_setup(args, ask=lambda p: "y", ask_secret=ask_secret) == 0
+    assert state[-1] == "active" and log.count("start") == 2
 
 
 def test_a_lone_board_is_not_probed_or_flashed_when_the_station_will_not_stop(tmp_path, monkeypatch, capsys):

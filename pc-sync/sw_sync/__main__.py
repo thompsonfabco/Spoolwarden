@@ -41,7 +41,7 @@ def _locked_file(e: PermissionError) -> str:
     name = e.filename2 or e.filename
     if not name:
         return "a preset file"
-    p = Path(str(name))
+    p = store.plain_path(str(name))
     if p.name.startswith(".") and p.name.endswith(installer.TMP_SUFFIX):
         p = p.with_name(p.name[1:-len(installer.TMP_SUFFIX)])
     return str(p)
@@ -49,7 +49,7 @@ def _locked_file(e: PermissionError) -> str:
 
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
-        print(msg, end=end, flush=True)
+        print(store.plain_text(msg), end=end, flush=True)
 
 
 def _ask(prompt: str) -> str:
@@ -172,7 +172,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
         old = store.load_config(dirs)
     except ValueError:
         pass
-    had_old = store.pair_waiting(dirs) or (bool(old.get("host")) and dirs.token.exists())
+    had_old = store.pair_waiting(dirs) or (bool(old.get("host")) and store.win_long_path(dirs.token).exists())
     for key in ("variant", "user_id", "orca_user_id", "orca_install", "secondaries", "role", "slicer_paths"):  # survive re-pairing
         if key in old and key not in cfg:
             cfg[key] = old[key]
@@ -476,6 +476,7 @@ def _fail(dirs: store.AppDirs, echo, msg: str, kind: str, cfg: dict | None = Non
           role: str = "auto") -> int:
     """Log it, keep it for `status`, and when the Hub can be told, tell it the class: never `msg`, which can hold a
     path with the Bambu Studio user folder. `cfg`/`token` are left out for a failure that means it can't be told."""
+    msg = store.plain_text(msg)
     store.log(dirs, f"error: {msg}")
     if echo:
         echo(f"error: {msg}")
@@ -590,6 +591,8 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         note = (st.get("orca") or {}).get("note")
         if note:
             _out(f"Orca Slicer:     {note}")
+    for name in st.get("left_out") or []:
+        _out(f"Not uploaded:    {name} (the Hub does not accept this name; the file stays on this PC)")
     failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
     if failed:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(failed.get("at") or 0)))
@@ -678,7 +681,7 @@ def cmd_unpair(dirs: store.AppDirs, yes: bool = False) -> int:
                 cfg = store.load_config(dirs)
             except ValueError:
                 cfg = {}
-            dirs.token.unlink(missing_ok=True)
+            store.win_long_path(dirs.token).unlink(missing_ok=True)
             store.clear_user_session(dirs)
             slicer_paths = cfg.get("slicer_paths")
             if slicer_paths:
@@ -1207,7 +1210,7 @@ def _old_program(exe_dir: Path | None) -> Path | None:
     if exe_dir is None:
         return None
     old = exe_dir / f"{OLD_APP}.exe" if sys.platform == "win32" else exe_dir.parent / OLD_APP / OLD_APP
-    return old if old.is_file() else None
+    return old if store.win_long_path(old).is_file() else None
 
 
 def _retire_old_program() -> None:
@@ -1235,7 +1238,7 @@ def _retire_locked(exe_dir: Path, data_parent: Path) -> None:
             link.unlink()
             link.symlink_to(_self_exe())
         shutil.rmtree(gone, ignore_errors=True)
-    (data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
+    store.win_long_path(data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -1285,18 +1288,18 @@ def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bo
     mark = data_parent / store.DATA_NAME / store.ROLLED_BACK
     old = _old_program(exe_dir)
     if old is not None:
-        if mark.parent.is_dir():                # no copy, nothing for a later uninstall to leave behind
+        if store.win_long_path(mark.parent).is_dir():                # no copy, nothing for a later uninstall to leave behind
             with contextlib.suppress(OSError):
-                mark.touch()
+                store.win_long_path(mark).touch()
         if _old_program(exe_dir) is None:       # install-timer retired the old program meanwhile: not rolled back
-            mark.unlink(missing_ok=True)
+            store.win_long_path(mark).unlink(missing_ok=True)
         if not quiet:
             _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
         return True
-    if not mark.exists():
+    if not store.win_long_path(mark).exists():
         return False
-    if not (data_parent / store.OLD_DATA_NAME).exists():
-        shutil.rmtree(data_parent / store.DATA_NAME, ignore_errors=True)
+    if not store.win_long_path(data_parent / store.OLD_DATA_NAME).exists():
+        shutil.rmtree(store.win_long_path(data_parent / store.DATA_NAME, tree=True), ignore_errors=True)
     _drop_schedule()
     if not quiet:
         _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing, "
