@@ -109,6 +109,15 @@ def _until(gen: Any, conn: Any) -> Any:
         return done.value
 
 
+def _forget_gone_callers(pool: Any) -> None:
+    """Take the callers that gave up out of the queue of the psycopg pool `pool`. The library leaves them there until a
+    connection is made and counts them against max_waiting: after enough of them it turns everybody away before queueing,
+    and only a queued caller makes it connect again, so without connections it stayed so until a restart."""
+    with pool._lock:
+        for gone in [caller for caller in pool._waiting if caller.error]:    # it can be given no connection any more
+            pool._waiting.remove(gone)
+
+
 def _commit_unanswered() -> CommitUnknown:
     """Note a commit without an answer, for the log and for the request that asked for it."""
     log.warning("no answer to a commit: the change may have been stored; it is not run again")
@@ -671,10 +680,14 @@ class _PooledConnector:
 
     def ask(self, limit: float) -> datetime | None:
         """The server's time over a connection of this pool, without `connection()`'s checks and notes."""
-        if self._closed or self._pool is None:
+        pool = self._pool
+        if self._closed or pool is None:
             return None
-        with self._pool.connection(timeout=limit) as conn:
-            return conn.execute(_ASK_TIME).fetchone()[0]
+        try:
+            with pool.connection(timeout=limit) as conn:
+                return conn.execute(_ASK_TIME).fetchone()[0]
+        finally:
+            _forget_gone_callers(pool)
 
     @contextmanager
     def connection(self) -> Iterator[Any]:
@@ -683,8 +696,9 @@ class _PooledConnector:
         _check_before_connect()
         self._checkout.pending = None
         held = False  # whether this caller got a connection
+        pool = self._pool  # the psycopg pool asked here, also when close() drops it meanwhile
         try:
-            with self._pool.connection(timeout=self._spec.timeout) as conn:
+            with pool.connection(timeout=self._spec.timeout) as conn:
                 with self._taken_lock:
                     self._taken += 1
                 held = True
@@ -722,6 +736,8 @@ class _PooledConnector:
             if held:
                 with self._taken_lock:
                     self._taken -= 1
+            else:
+                _forget_gone_callers(pool)
 
     def stats(self) -> dict[str, int]:
         if self._closed or self._pool is None:
