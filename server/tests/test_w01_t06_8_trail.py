@@ -18,7 +18,7 @@ from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixtu
 from test_w01_t06_6 import Database, _dump, _interrupted, database  # noqa: F401 - database is a fixture
 from test_w01_t06_8_chain import RUN, History, _edit, chain_findings, connection, history, superuser  # noqa: F401
 
-from spoolwarden import backup, config, datastore_mode as dm, event_kinds, events, hostlayout, inventory_backends
+from spoolwarden import alerts_api, backup, config, datastore_mode as dm, event_kinds, events, hostlayout, inventory_backends
 from spoolwarden.enterprise import db_cli, siem
 from spoolwarden.enterprise.siem import formatters
 from spoolwarden.enterprise.store import activation, admin_ops, cluster, event_import, migrate
@@ -238,6 +238,15 @@ def test_a_record_of_a_gap_the_trail_does_not_have_fails():
               "anchor_hash": "ab" * 32, "before_hash": one["entry_hash"]}
     assert siem.verify_chain([one, two], whole=True)
     assert not siem.verify_chain([one, two, _row(6, two["entry_hash"], "audit.pruned", values)], whole=True)
+
+
+def test_a_gap_at_a_database_head_needs_no_retention_rule_and_reads_as_a_gap():
+    head = {"partition": "events-head", "keep_days": "0"}
+    assert siem.verify_chain(_trail(head), whole=True)
+    assert not siem.verify_chain(_trail({"keep_days": "0"}), whole=True)    # retention's record keeps its floor
+    data = {"first_id": "2", "below_id": "4", "removed": "3"}
+    assert (alerts_api.words({"kind": "audit.pruned", "data": {**data, **head}})
+            == alerts_api.words({"kind": "audit.pruned", "data": {**data, "partition": "events-hole"}}))
 
 
 def test_an_event_missing_beside_the_gap_fails():
