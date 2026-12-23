@@ -79,9 +79,9 @@ def _shown(name: str) -> str:
 
 
 def _owed_seen(rec: dict) -> dict:
-    """The parts of a further folder's record that any version of the Sync changes when it installs there, or tries to
-    and fails."""
-    return {k: rec[k] for k in ("installed", "error_stamp", "error_at") if rec.get(k) is not None}
+    """What a further folder's record shows of its last install and last failure. An older version of the Sync changes
+    these when it installs there, or fails on another build."""
+    return {k: rec[k] for k in ("installed", "error_stamp") if rec.get(k) is not None}
 
 
 def _save_secondary(sd: store.AppDirs, rec: dict) -> None:
@@ -96,14 +96,16 @@ def _save_secondary(sd: store.AppDirs, rec: dict) -> None:
 
 def _apply_commands(key: str, name: str) -> list[str]:
     """The command that takes preset `name` in folder `key`, as typed on this PC. On Windows one quoting serves cmd and
-    PowerShell unless the name holds a character PowerShell reads inside double quotes; then each gets its own line."""
-    head = f"spoolwarden-sync apply-updates --folder {key} --name "
+    PowerShell unless the name holds a character PowerShell reads inside double quotes; then each gets its own line.
+    Command Prompt replaces %VAR% inside quotes too, so such a name gets the PowerShell line only."""
+    head = f"spoolwarden-sync apply-updates --folder {key} --name="  # joined to the name, which may start with "-"
     if os.name != "nt":
         return [head + shlex.quote(name)]
-    if not set(name) & set("$`\u201c\u201d\u201e"):
+    expands = re.search("%[^%]+%", name) is not None  # Command Prompt would replace it
+    if not expands and not set(name) & set("$`\u201c\u201d\u201e"):
         return [f'{head}"{name}"']
     single = re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", name)  # PowerShell doubles each kind of single quote
-    return [f"(PowerShell) {head}'{single}'", f'(Command Prompt) {head}"{name}"']
+    return [f"(PowerShell) {head}'{single}'"] + ([] if expands else [f'(Command Prompt) {head}"{name}"'])
 
 
 class Run:
@@ -171,6 +173,7 @@ class Run:
                 self.unsaved = True
                 where = f"{self.f.variant} user {self.f.user_id}" if self.f is not None else "Orca Slicer"
                 self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
+            e.first_folder = True  # logged as the first folder's: no further folder is blamed for it
             raise
 
     def _first_writable(self, stamp: str, accept: dict | None = None, give_others: bool = True) -> None:
@@ -1013,13 +1016,23 @@ class Run:
         rec = sync_io.load_state(sd)
         before = dict(rec)
         rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
-        if rec.get("owed_build") and rec.get("owed_seen") != _owed_seen(rec):
-            rec.pop("owed_build")  # an older version has installed or tried since: which build a name is for is unknown
-            rec.pop("owed_seen", None)
+        if rec.get("owed_build"):
+            # an older version has installed since, or failed on another build: which build a name is for is unknown
+            seen, builds = rec.get("owed_seen") or {}, {}
+            if rec.get("installed") == seen.get("installed"):
+                builds = {n: b for n, b in rec["owed_build"].items()
+                          if rec.get("error_stamp") in (seen.get("error_stamp"), b)}
+            if builds:
+                rec["owed_build"] = builds
+            else:
+                rec.pop("owed_build")
+                rec.pop("owed_seen", None)
         owed = (self.st.get("owed_secondaries") or {}).get(studio.folder_key(f))
         if owed:
-            unknown = set(rec.get("owed_accept") or []) - set(rec.get("owed_build") or {})  # noted without a build: stays so
             held = (self.st.get("owed_secondaries_build") or {}).get(studio.folder_key(f), {})
+            # noted without a build: stays so, unless the folder's last failure is on the very build the name is held for
+            unknown = {n for n in set(rec.get("owed_accept") or []) - set(rec.get("owed_build") or {})
+                       if held.get(n) != rec.get("error_stamp")}
             rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(owed))
             builds = {**(rec.get("owed_build") or {}), **{n: b for n, b in held.items() if n not in unknown}}
             if builds:
@@ -1058,8 +1071,12 @@ class Run:
         old = {n for n in rec.get("owed_accept") or [] if builds.get(n, stamp) != stamp}
         marker = sync_io.read_marker(sd)
         marked = set()  # accepted names of an install of another build that was interrupted here
-        if marker is not None and marker.get("stamp") != stamp:
-            marked = set((marker.get("accept") or {}).get("base") or [])
+        if marker is not None:
+            named = set((marker.get("accept") or {}).get("base") or [])  # accepted names that install was to write
+            if marker.get("stamp") != stamp:
+                marked = named
+            elif named & old:  # an older Sync put them there; taken out before the record forgets them
+                sync_io.drop_marker_accept(sd, marker, old)
         lost = sorted((old | marked) - (set(rec.get("owed_accept") or []) - old))
         if old:
             rec["owed_accept"] = [n for n in rec["owed_accept"] if n not in old]
@@ -1117,7 +1134,8 @@ class Run:
                     self._secondary(f, sd, rec, stamp, build_dir, marker)
                 except OSError as e:  # one folder's record does not hold up the ones after it
                     failed = failed or e
-                    self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
+                    if not getattr(e, "first_folder", False):
+                        self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
         finally:
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
@@ -1169,6 +1187,8 @@ class Run:
 
     def check_folder(self) -> None:
         cur = studio.folder_key(self.f)
+        if self.st.get("moving"):  # a change of folder that an earlier run began is finished before anything else
+            self._finish_move()
         rec = self.st.get("folder")
         if isinstance(rec, dict) and rec.get("key"):
             if rec["key"] != cur:
@@ -1182,7 +1202,17 @@ class Run:
         else:
             self._primary_changed(studio.folder_key(old) if old else None, f"{old.variant} user {old.user_id}" if old else "an unknown folder", old)
 
+    def _finish_move(self) -> None:
+        to = self.st["moving"]["new"]  # the folder record of the new first folder
+        self.save()
+        sync_io.migrate_primary_records(self.d, self.st, None, None, self.f, to, self.now)
+        self.log(
+            f"Bambu Studio folder changed to {to['variant']} user {to['user_id']} (begun by an earlier run): this "
+            "is that folder's first sync (its presets are uploaded as they are; nothing in it is replaced)"
+        )
+
     def _primary_changed(self, old_key: str | None, old_desc: str, old: StudioFolders | None) -> None:
+        self.save()  # before anything is moved; a record that cannot be written is named in the log
         sync_io.migrate_primary_records(self.d, self.st, old_key, old, self.f, self._folder_rec(self.f), self.now)
         why = f" because {self.change_reason}" if self.change_reason else ""
         self.log(
