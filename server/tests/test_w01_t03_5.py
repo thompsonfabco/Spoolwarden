@@ -198,7 +198,18 @@ def test_a_window_that_ran_out_is_not_revived_and_its_release_leaves_the_next(mo
     assert _state(pg_role_conn) == ("maintenance", second)
 
 
-def test_a_request_kept_for_another_inventory_is_counted_and_never_sent(moved_pg, monkeypatch):  # noqa: F811
+@pytest.fixture
+def as_hub():
+    """The test's writes use the Hub's role, also when the tests run as root."""
+    before = moved_store._NAMED  # the process name to go back to
+    moved_store.name_process("service")
+    try:
+        yield
+    finally:
+        moved_store.name_process(before)
+
+
+def test_a_request_kept_for_another_inventory_is_counted_and_never_sent(moved_pg, monkeypatch, as_hub):  # noqa: F811
     sent = []       # the requests the service was given
 
     class Service:
@@ -377,7 +388,7 @@ def test_an_update_with_a_new_kit_field_gets_it_after_the_window(moved_pg, tmp_p
 
 @pytest.mark.skipif(datastore_mode.windows(), reason="the Windows Hub has no mode record, so no database-backed Hub")
 def test_requests_kept_before_a_restore_are_set_aside_counted_and_never_sent(moved_pg, pg_role_conn,  # noqa: F811
-                                                                            monkeypatch):
+                                                                            monkeypatch, as_hub):
     """D457 with the database's own identity: the restore raises the selection's generation (as `backup_io` does), and
     the Hub's start sets the kept requests aside; no later send, catch-up or start sends them."""
     sent = []       # the keys the service was given
