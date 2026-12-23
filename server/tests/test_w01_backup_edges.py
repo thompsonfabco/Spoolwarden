@@ -740,7 +740,8 @@ def test_a_file_put_in_the_part_s_place_gets_none_of_the_backup(kit, tmp_path, m
         os.fchown(theirs[0], _OTHER, _OTHER)
 
     monkeypatch.setattr(backup_io, "note_reserved", swap)
-    backup.create(dest)
+    with pytest.raises(backup.BackupError, match="its file was replaced"):
+        backup.create(dest)
     try:
         assert os.fstat(theirs[0]).st_size == 0
     finally:
@@ -877,3 +878,55 @@ def test_a_disk_full_from_the_start_still_says_no_dump_was_kept(kit, own_dumps, 
         migrate._take_pre_migrate_dump(1, 2)
     _nothing_kept()
 
+
+# ---------------------------------------------------------------- the name must still lead to what was written
+
+_PWD = "a-long-backup-password"  # the backup password of the sealed cases
+
+
+def _swapped(monkeypatch, dest: Path, password: str | None, change) -> None:
+    """Run `change(part)` on the `.part` once its content is written, before it gets the final name."""
+    if password:
+        real_encrypt = backup_crypt.encrypt_file
+
+        def encrypt(src, dst, *args, **kwargs):
+            result = real_encrypt(src, dst, *args, **kwargs)
+            change(Path(dst))
+            return result
+
+        monkeypatch.setattr(backup_crypt, "encrypt_file", encrypt)
+    else:
+        real_sync = backup_io.sync_handle
+
+        def sync(fh):
+            real_sync(fh)
+            change(next(dest.glob("*.part")))
+
+        monkeypatch.setattr(backup_io, "sync_handle", sync)
+
+
+@posix_only
+@pytest.mark.parametrize("password", [None, _PWD], ids=["plain", "sealed"])
+@pytest.mark.parametrize("how", ["another-file", "a-second-name", "gone"])
+def test_a_part_that_is_no_longer_the_written_file_fails_the_backup(kit, tmp_path, monkeypatch, password,  # noqa: F811
+                                                                    how):
+    dest = tmp_path / "out"
+    dest.mkdir(mode=0o700)
+    if password:
+        backup.write_password(password)
+
+    def change(part: Path) -> None:
+        if how == "a-second-name":
+            os.link(part, tmp_path / "second-name")
+            return
+        part.unlink()
+        if how == "another-file":
+            part.write_text("theirs")
+
+    _swapped(monkeypatch, dest, password, change)
+    with pytest.raises(backup.BackupError, match="its file was replaced while it was being written"):
+        backup.create(dest)
+    left = sorted(dest.iterdir())      # no finished backup; a file that is not the run's stays as it was
+    assert [p.suffix for p in left] == ([] if how == "gone" else [".part"])
+    if how == "another-file":
+        assert left[0].read_text() == "theirs"

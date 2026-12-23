@@ -31,7 +31,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from defusedxml import ElementTree as SafeET
 
@@ -394,6 +394,40 @@ def sync_handle(fh) -> None:
     """Flush and fsync the open file object `fh`, without opening its name again."""
     fh.flush()
     os.fsync(fh.fileno())
+
+
+def file_replaced_text() -> str:
+    """What a backup says when its file was replaced while it was written."""
+    from .station.page import catalogue_text
+
+    return catalogue_text("backup_file_replaced",
+                          "The backup was not made: its file was replaced while it was being written. "
+                          "The other file was left as it is.")
+
+
+class WrittenFile:
+    """The file a backup was written to, held open until it has its final name: while it is, no other file can get its
+    inode. Where there are no folder descriptors (Windows, where an open file cannot be renamed) nothing is held."""
+
+    def __init__(self) -> None:
+        self.fd: int | None = None  # another descriptor of that file
+
+    def hold(self, fd: int) -> None:
+        """Keep the file open as `fd` open after `fd` is closed."""
+        if safe_fs.supported():
+            self.fd = os.dup(fd)
+
+    def still_at(self, path: Path) -> bool:
+        """The name `path` leads to the held file, and that file has one name (True where nothing is held)."""
+        if self.fd is None:
+            return True
+        st, mine = lstat(path), os.fstat(self.fd)
+        return st is not None and (st.st_dev, st.st_ino, st.st_nlink) == (mine.st_dev, mine.st_ino, 1)
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
 
 
 def open_trunc(path: Path):
@@ -1166,8 +1200,9 @@ def sqlite_scratch(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path)
 
 
-def encrypt_file(src: Path, dst: Path, password: str) -> None:
-    backup_crypt.encrypt_file(src, dst, password)
+def encrypt_file(src: Path, dst: Path, password: str, hold: Callable[[int], None] | None = None) -> None:
+    """`src` encrypted to `dst`; `hold` gets the descriptor of the written file before the file has its name."""
+    backup_crypt.encrypt_file(src, dst, password, on_written=hold)
 
 
 def decrypt_file(src: Path, dst: Path, password: str) -> None:
