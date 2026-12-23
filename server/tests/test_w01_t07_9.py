@@ -1252,12 +1252,12 @@ def test_the_updaters_handed_down_lock_stays_open(tmp_path, monkeypatch, capsys,
         os.close(parent)
 
 
-@pytest.mark.parametrize("first", ["state_files", "audit_spool"])
+@pytest.mark.parametrize("first", ["by_the_command", "with_enterprise_on_again"])
 def test_enterprise_on_again_between_the_event_and_the_clear_gives_no_second_one(tmp_path, monkeypatch, capsys,
                                                                                  first):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
-    if first == "audit_spool":    # cut before the event, then written while Enterprise is on again
+    if first == "with_enterprise_on_again":    # cut before the event, written by a later look
         _stop_at("home_written", env, monkeypatch)
         env.cfg["modules"]["enterprise"] = True
     with monkeypatch.context() as m:
@@ -1265,7 +1265,7 @@ def test_enterprise_on_again_between_the_event_and_the_clear_gives_no_second_one
         m.setattr(enterprise_removal, "clear", _raiser(_PowerCut()))
         m.setattr(cmd_enterprise, "_remove_abort", lambda _found: None)
         with pytest.raises(_PowerCut):
-            datastore_mode.check_start() if first == "audit_spool" else cli.main(_ARGV)
+            datastore_mode.check_start() if first == "with_enterprise_on_again" else cli.main(_ARGV)
     assert _journal().exists() and _all_removed_events(env) == 1
     env.cfg["modules"]["enterprise"] = True
 
@@ -1274,9 +1274,8 @@ def test_enterprise_on_again_between_the_event_and_the_clear_gives_no_second_one
     assert not _journal().exists() and _all_removed_events(env) == 1
 
 
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, reason="POSIX mode, not as root")
 def test_event_files_that_cannot_be_read_get_no_second_event(tmp_path, monkeypatch, capsys):
-    from spoolwarden.events import schema
-
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
     with monkeypatch.context() as m:
@@ -1285,10 +1284,14 @@ def test_event_files_that_cannot_be_read_get_no_second_event(tmp_path, monkeypat
         m.setattr(cmd_enterprise, "_remove_abort", lambda _found: None)
         with pytest.raises(_PowerCut):
             cli.main(_ARGV)
-    with monkeypatch.context() as m:
-        m.setattr(schema, "_read_bytes", _raiser(PermissionError(13, "denied")))
+    month = next((env.state / "events").glob("????-??.xml"))
+    mode = month.stat().st_mode & 0o777
+    month.chmod(0)
+    try:
         _status, line = datastore_mode.check_start()
-        assert "not known" in line and "the event files" in line and _journal().exists()
+    finally:
+        month.chmod(mode)
+    assert "not known" in line and "the event files" in line and _journal().exists()
     assert _all_removed_events(env) == 1
 
     datastore_mode.check_start()
@@ -1315,6 +1318,21 @@ def test_the_database_is_looked_in_before_an_event_is_written(tmp_path, monkeypa
 
     assert written == []
     assert why == "" if database == "holds_it_on_page_two" else "the database" in why
+
+
+def test_an_event_waiting_in_the_audit_spool_counts(tmp_path, monkeypatch, capsys):
+    from spoolwarden.enterprise.store import audit_spool
+
+    env = _setup_split_hub(tmp_path, monkeypatch)
+    _ready(env, monkeypatch)
+    _stop_at("home_written", env, monkeypatch)
+    moved = Path(enterprise_removal.read(_journal())["dest_db_xml"]).name
+    audit_spool.spool_event(kind="enterprise.removed", severity="info", subject={"type": "hub", "id": "enterprise"},
+                            actor={"type": "cli", "id": "0"}, data={"moved_database_xml": moved}, source="root")
+
+    datastore_mode.check_start()
+
+    assert not _journal().exists() and _all_removed_events(env) == 1
 
 
 def test_another_removals_event_does_not_count(tmp_path, monkeypatch, capsys):

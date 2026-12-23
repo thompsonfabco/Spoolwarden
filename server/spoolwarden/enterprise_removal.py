@@ -512,14 +512,33 @@ def record_removed(backup_name: str, moved_name: str, write: Callable[[str, dict
     if unknown:
         return f"it is not known whether the event is stored already, so no second one is written: {unknown}"
     failed = ""    # why the writer refused
+    data = {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME}    # the event's
     try:
-        write(EVENT_KIND, {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME})
+        try:
+            write(EVENT_KIND, data)
+        except datastore_mode.DatastoreRefused:
+            if not _write_to_event_files(data):
+                raise
     except Exception as exc:  # noqa: BLE001 - reported; the journal stays and the next look writes it
         failed = f"{type(exc).__name__}: {exc}"
     found, unknown = _stored(moved_name)
     if found:
         return ""
     return failed or unknown or "the event store did not keep it; the log says why"
+
+
+def _write_to_event_files(data: dict[str, str]) -> bool:
+    """For Enterprise turned on again before it is set up: the writer is refused (the record says HOME, the settings
+    ask for a database that does not exist), and the audit spool with it. HOME's store is the event files; setting
+    Enterprise up imports them. False when that is not the state."""
+    from .cli.enterprise_ops import _cli_enterprise_actor
+    from .events.sink import _no_database_yet
+
+    if not _no_database_yet():
+        return False
+    events.EventStore(config.paths().state / "events").write(
+        EVENT_KIND, {"type": "hub", "id": "enterprise", "name": "Enterprise"}, _cli_enterprise_actor(), data)
+    return True
 
 
 def open_record(journal: Path, why: str) -> str:
