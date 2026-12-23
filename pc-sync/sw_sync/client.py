@@ -509,4 +509,18 @@ def _complete_session(res) -> dict:
     token = res.get("token")
     if not isinstance(token, str) or not token:
         raise ApiError(200, "bad_response", "the Hub did not return a token")
+    if not _TOKEN.fullmatch(token):
+        raise ApiError(200, "bad_response", "the Hub returned a sign-in token that cannot be used")
+    # The user's name, role and permissions are kept in the session and shown.
+    user = res.get("user")
+    if isinstance(user, dict):
+        if user.get("username") is not None:
+            res["user"] = {**user, "username": shown_name(user["username"])}
+    elif user:
+        res["user"] = shown_name(user)
+    if res.get("role") is not None:
+        res["role"] = hub_text(res["role"])
+    if res.get("permissions"):
+        perms = res["permissions"]
+        res["permissions"] = [hub_text(p) for p in perms] if isinstance(perms, list) else []
     return res
