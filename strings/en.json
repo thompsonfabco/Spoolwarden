@@ -3275,6 +3275,7 @@
   "cli_events_not_recorded": "the change was made, but {count} event log entries were not recorded: {reason}",
   "cli_events_not_recorded_fix": "check that the Hub is running (sudo {command} status); the command is not repeated, so the entries stay missing",
   "cli_events_reason_down": "the Hub is not running or does not answer",
+  "cli_events_reason_key": "this command could not read the Hub's key ({detail})",
   "cli_events_reason_refused": "the Hub refused them ({detail})",
   "cli_events_security_not_recorded": "the change was made, but this security event is not in the log: {kinds}",
   "cli_events_unlisted_not_recorded": "the change was made, but this event is not in the log: {kinds}",
