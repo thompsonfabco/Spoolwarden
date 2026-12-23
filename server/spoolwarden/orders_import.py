@@ -337,20 +337,32 @@ def parse_orders(raw: str | bytes, fmt: str = "auto", *, parsers: ContributionRe
     return [_normalize_row(row, idx, imported_at, counts=counts) for idx, row in enumerate(raw_rows, start=1)]
 
 
-def load_orders() -> list[dict[str, Any]]:
-    """Load saved orders from `<state>/orders.json`. Returns `[]` if none are saved yet."""
+def _read_orders() -> list[dict[str, Any]]:
+    """The saved orders, `[]` if none are saved yet. Refuses a file that cannot be read or is damaged."""
     path = orders_path()
-    if not path.is_file():
+    if not path.exists():
         return []
     try:
+        if not path.is_file():
+            raise ValueError("not a file")
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        if isinstance(data, dict):
+            data = data.get("orders")
+        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+            raise ValueError("not a list of orders")
+    except (OSError, ValueError, RecursionError):
+        raise OrderImportError(f"The saved order history {path} is damaged or cannot be read. Nothing was imported "
+                               "and the file was left as it is. Repair it, or move it elsewhere, then import again.",
+                               code="orders_unreadable", status=409) from None
+    return [dict(item) for item in data]
+
+
+def load_orders() -> list[dict[str, Any]]:
+    """Load saved orders from `<state>/orders.json`. Returns `[]` if none are saved yet or the file cannot be read."""
+    try:
+        return _read_orders()
+    except (OSError, OrderImportError):
         return []
-    if isinstance(data, dict) and isinstance(data.get("orders"), list):
-        data = data["orders"]
-    if not isinstance(data, list):
-        return []
-    return [dict(item) for item in data if isinstance(item, dict)]
 
 
 def _save_orders_locked(orders: list[dict[str, Any]]) -> None:
@@ -365,7 +377,9 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
     parsed = parse_orders(raw, fmt=fmt)
     orders_path().parent.mkdir(parents=True, exist_ok=True)
     with pairing.open_lock(_lock_path()):
-        existing = [] if replace else load_orders()
+        existing = _read_orders()  # also before a replace: a damaged file is never written over
+        if replace:
+            existing = []
         seen = {str(o.get("id")) for o in existing if o.get("id")}
         added = 0
         skipped = 0
