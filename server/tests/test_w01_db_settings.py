@@ -135,7 +135,7 @@ def test_null_takes_an_optional_key_back_to_its_default():
 
 def test_a_value_loading_would_refuse_is_not_saved(capsys):
     cfg = config.load()
-    cfg["modules"] = {"server": True, "orders": True}
+    cfg["modules"] = {"server": True, "ai_intake": True, "orders": True}      # orders needs the reader
     cfg["orders"] = {"file": "/srv/orders.json"}
     config.save(cfg)
     assert cmd_config.cmd_config_set("orders.file", "null") == 1
@@ -182,6 +182,7 @@ def _changes():
 
 def test_the_database_is_changed_and_the_event_names_the_key_only(moved_pg, monkeypatch, capsys):
     monkeypatch.setenv("SUDO_USER", "pat")
+    monkeypatch.setattr(events, "_is_root", lambda: True)    # the command runs as root: the database takes a cli actor from the helper's role only
     assert cmd_config.cmd_config_set("slicer_printers", SAMPLES["slicer_printers"][0]) == 0
     assert config.load()["slicer_printers"] == SAMPLES["slicer_printers"][1]
     assert "slicer_printers" not in config.load_files_raw()
