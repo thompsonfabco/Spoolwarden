@@ -327,9 +327,10 @@ def test_legacy_split_asks_before_the_round(hub, how):
     raised, before = _raised(loop), hub.events()
     hub.stop() if how == "stopped" else hub.freeze()
     for _ in range(3):
-        began = time.monotonic()
-        loop.tick()
-        assert time.monotonic() - began < STATUS_LIMIT
+        one = threading.Thread(target=loop.tick, daemon=True)  # a round that hangs fails here, and teardown thaws
+        one.start()
+        one.join(STATUS_LIMIT)
+        assert not one.is_alive(), "the round hangs"
     hub.start() if how == "stopped" else hub.thaw()
     loop.tick()
     assert hub.events() - before == Counter({"enterprise.db_state": 2})
