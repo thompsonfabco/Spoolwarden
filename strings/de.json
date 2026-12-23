@@ -255,6 +255,7 @@
   "backup_assurance_enterprise": "Enterprise-Dump geprüft. Die Datenbankwiederherstellung aus diesem Archiv ist ungeprüft.",
   "backup_drill_prior_ok": "Letzte separate Enterprise-Wiederherstellungsprüfung erfolgreich um {time}.",
   "backup_drill_prior_failed": "Letzte separate Enterprise-Wiederherstellungsprüfung fehlgeschlagen um {time}.",
+  "backup_file_replaced": "Die Sicherung wurde nicht erstellt: Ihre Datei wurde während des Schreibens ersetzt. Die andere Datei blieb unverändert.",
   "inv_report_print": "Bestandsliste drucken",
   "inv_report_export": "Gefilterten Bestand exportieren",
   "inv_report_filament_id": "Filament-ID",

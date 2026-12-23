@@ -592,7 +592,7 @@ ATTRIBUTES = {
             "perms_lookup", "pin_copy", "plain_chmod_chown", "plain_open_file", "plain_put_spoolman_db", "plain_walk",
             "put_spoolman_db", "read_bytes", "read_named_file", "read_nofollow", "remove_legacy_enterprise_sessions",
             "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir", "owned_scratch_dir", "remove_dead_scratch", "note_reserved", "remove_dead_dumps",
-            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "sync_handle", "take_note", "tar_writer", "temp_file",
+            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "WrittenFile", "file_replaced_text", "sync_handle", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
     # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing

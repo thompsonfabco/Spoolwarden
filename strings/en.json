@@ -255,6 +255,7 @@
   "backup_assurance_enterprise": "Enterprise dump integrity checked. Database restore is unverified for this archive.",
   "backup_drill_prior_ok": "Last separate Enterprise restore drill passed at {time}.",
   "backup_drill_prior_failed": "Last separate Enterprise restore drill failed at {time}.",
+  "backup_file_replaced": "The backup was not made: its file was replaced while it was being written. The other file was left as it is.",
   "inv_report_print": "Print inventory sheet",
   "inv_report_export": "Export filtered inventory",
   "inv_report_filament_id": "Filament ID",
