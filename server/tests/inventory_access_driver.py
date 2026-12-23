@@ -1,0 +1,294 @@
+"""Run by test_w01_inventory_access.py as root of its own user and mount namespace (`unshare --map-root-user --map-auto
+--mount`), so the Hub's accounts are real: they are in /etc/passwd there, root can give files to their groups, and a
+forked child can become the inventory service's user. Prints one JSON object. argv: the case, the working folder."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from spoolwarden import apply, inventory_access, inventory_api_clients
+from spoolwarden.enterprise.store import conninfo, pool
+from spoolwarden.inventory_backends import NATIVE_UNIT
+
+UID = GID = 999       # the inventory service's account in the namespace
+KIT = 998             # the kit's group there
+PASSWD = ("root:x:0:0::/root:/bin/sh\nfilament-kit:x:998:998::/nonexistent:/usr/sbin/nologin\n"
+          "spoolwarden-inventory:x:999:999::/nonexistent:/usr/sbin/nologin\n")    # the namespace's accounts
+GROUPS = "root:x:0:\nfilament-kit:x:998:\nspoolwarden-inventory:x:999:\n"          # and their groups
+MARKER = '<?xml version="1.0"?><restore-pending restore_id="r1" step="loaded"/>'    # a restore's own marker
+# The settings folder as install and apply leave it: name -> (mode, group).
+FILES = {"config.xml": (0o640, KIT), "config.json": (0o640, KIT), "key.pem": (0o640, KIT), "cert.pem": (0o644, KIT),
+         "bambu_hardware.xml": (0o644, 0), "inventory-api-clients.xml": (0o644, 0), "reader-ota.pub": (0o644, 0),
+         "anthropic_key": (0o640, KIT), "setup_code": (0o600, 0), "notes.d/owner.txt": (0o644, 0),
+         "enterprise/database.xml": (0o640, KIT), "enterprise/master.key": (0o640, KIT),
+         "enterprise/mtls_ca.pem": (0o644, KIT), "enterprise/db/password": (0o600, 0)}
+# The folders below it (and itself), the same way.
+FOLDERS = {"": (0o2750, KIT), "enterprise": (0o750, KIT), "enterprise/db": (0o700, 0), "notes.d": (0o755, 0)}
+
+
+def accounts(base: Path) -> None:
+    for name, text in (("passwd", PASSWD), ("group", GROUPS)):
+        (base / name).write_text(text)
+        subprocess.run(["mount", "--bind", str(base / name), f"/etc/{name}"], check=True)
+
+
+def reachable(path: Path) -> None:
+    """Let the other account walk the test's own temporary folders down to `path` (search only)."""
+    for folder in path.parents:
+        st = folder.stat()
+        if st.st_uid == 0 and not st.st_mode & 0o001:
+            folder.chmod((st.st_mode & 0o7777) | 0o011)
+
+
+def as_inventory(probe):
+    """What `probe()` returns in a child that is the inventory service's user, with no other group."""
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.close(read)
+            os.setgroups([])
+            os.setgid(GID)
+            os.setuid(UID)
+            with os.fdopen(write, "w") as out:
+                json.dump(probe(), out)
+            code = 0
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+        finally:
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read) as result:
+        text = result.read()
+    if os.waitpid(pid, 0)[1]:
+        raise SystemExit("the probe as the inventory user failed")
+    return json.loads(text)
+
+
+def make_settings(etc: Path) -> None:
+    """The settings folder made anew, as a first install or a restore's swap leaves it: no ACL entries."""
+    subprocess.run(["install", "-d", "-m", "2750", "-o", "root", "-g", "filament-kit", str(etc)], check=True)
+    for name, (mode, group) in FOLDERS.items():
+        (etc / name).mkdir(exist_ok=True)
+        os.chown(etc / name, 0, group)
+        os.chmod(etc / name, mode)
+    for name, (mode, group) in FILES.items():
+        path = etc / name
+        path.write_text(f"content of {name}")
+        os.chown(path, 0, group)
+        os.chmod(path, mode)
+
+
+def run(kind: str) -> None:
+    """The apply step of that kind on the native inventory's unit, through the product's own executor."""
+    apply.execute([apply.Action(kind, NATIVE_UNIT)], run=lambda command: None)
+
+
+def reach(etc: Path) -> dict:
+    """What the inventory user can list, read and look up below `etc`, by the names root knows."""
+    names = sorted(str(p.relative_to(etc)) for p in etc.rglob("*"))
+
+    def probe():
+        listed, read, seen = [], [], []
+        for name in ["", *names]:
+            path = etc / name
+            try:
+                os.lstat(path)
+                seen.append(name)
+            except OSError:
+                pass
+            try:
+                if os.path.isdir(path):
+                    os.listdir(path)
+                    listed.append(name)
+                else:
+                    with open(path, "rb") as handle:
+                        handle.read(1)
+                    read.append(name)
+            except OSError:
+                pass
+        return {"listed": listed, "read": read, "seen": seen}
+
+    return as_inventory(probe)
+
+
+def entries(etc: Path) -> dict:
+    """name -> the permission the inventory user's own ACL entry gives, where there is one."""
+    from spoolwarden import acl
+    found = {}
+    for path in [etc, *etc.rglob("*")]:
+        perm = acl.users_of(path).get(UID)
+        if perm is not None:
+            found["" if path == etc else str(path.relative_to(etc))] = perm
+    return found
+
+
+def marker_state(etc: Path):
+    """What the inventory user's own marker check says: None (no restore), or [restore_id, step]."""
+    marker = etc / "enterprise" / "restore-pending.xml"
+    conninfo.read_restore_pending_file(marker)     # loads what it imports before a child drops its rights
+
+    def probe():
+        os.environ["FK_ETC"] = str(etc)
+        found = conninfo.read_restore_pending_file(marker)
+        try:
+            pool.check_restore_pending_file(marker)
+            stopped = False
+        except pool.RestorePendingError:
+            stopped = True
+        assert stopped == (found is not None)
+        return None if found is None else list(found)
+
+    return as_inventory(probe)
+
+
+def markers(etc: Path) -> dict:
+    """The marker check with no marker, the restore's own, a damaged one, a link and a dangling link."""
+    marker = etc / "enterprise" / "restore-pending.xml"
+    out = {"absent": marker_state(etc)}
+    for name, text in (("present", MARKER), ("damaged", "<restore-pending")):
+        marker.write_text(text)
+        os.chown(marker, 0, KIT)
+        marker.chmod(0o640)
+        out[name] = marker_state(etc)
+        marker.unlink()
+    for name, target in (("linked", etc / "cert.pem"), ("dangling", etc / "nothing")):
+        marker.symlink_to(target)
+        out[name] = marker_state(etc)
+        marker.unlink()
+    return out
+
+
+def access(base: Path) -> dict:
+    etc = base / "etc"
+    os.environ["FK_ETC"] = str(etc)
+    make_settings(etc)
+    reachable(etc)
+    out = {"before": reach(etc), "markers_before": marker_state(etc), "modes_before": modes(etc)}
+    run("enable")                                   # a first install's apply
+    out.update(installed=reach(etc), entries=entries(etc), markers=markers(etc), modes=modes(etc))
+    run("enable")                                   # the same apply again
+    out["twice"] = entries(etc)
+    subprocess.run(["install", "-d", "-m", "2750", "-o", "root", "-g", "filament-kit", str(etc)], check=True)
+    out["after_install_d"] = entries(etc)           # an update: install.sh sets the folder's rights, then applies
+    run("enable")
+    out["updated"] = entries(etc)
+    etc.rename(base / "replaced")                   # a restore swaps new folders in, then applies
+    make_settings(etc)
+    out["swapped"] = marker_state(etc)
+    run("enable")
+    out.update(restored=entries(etc), restored_marker=marker_state(etc))
+    clients = inventory_api_clients.ClientList(
+        "192.0.2.1", (inventory_api_clients.Client("192.0.2.2", "kept-out", inventory_api_clients.READ_ONLY),))
+    inventory_api_clients.save(clients, etc / "inventory-api-clients.xml")   # written while the search is granted
+    out["saved"] = reach(etc)
+    run("disable")                                  # the native inventory removed
+    out.update(removed=entries(etc), removed_reach=reach(etc), removed_marker=marker_state(etc))
+    root, resources = base / "root", base / "resources"   # a migration's run installs the unit and starts it itself
+    nested = root / str(etc).lstrip("/")
+    nested.parent.mkdir(parents=True)
+    make_settings(nested)
+    (resources / "systemd").mkdir(parents=True)
+    (resources / "systemd" / NATIVE_UNIT).write_text("[Unit]\n")
+    apply.execute([apply.Action("install_unit", NATIVE_UNIT)], run=lambda command: None, resources=resources, root=root)
+    out["unit_installed"] = entries(nested)
+    return out
+
+
+def modes(etc: Path) -> dict:
+    return {str(p.relative_to(etc)): p.stat().st_mode for p in [etc, *etc.rglob("*")]}
+
+
+def no_acl(base: Path) -> dict:
+    """The settings on a file system that keeps no ACLs (ramfs)."""
+    held = base / "held"
+    held.mkdir()
+    subprocess.run(["mount", "-t", "ramfs", "ramfs", str(held)], check=True)
+    held.chmod(0o755)
+    etc = held / "etc"
+    os.environ["FK_ETC"] = str(etc)
+    make_settings(etc)
+    reachable(etc)
+    run("enable")
+    run("disable")
+    inventory_access.shield(etc / "cert.pem")
+    return {"reach": reach(etc), "marker": marker_state(etc)}
+
+
+def ready(base: Path) -> dict:
+    """The inventory service itself, as its own user, on the bound database of the calling test: /ready per state of
+    the marker, before and after apply's grant."""
+    from starlette.testclient import TestClient
+
+    from spoolwarden import config, datastore_mode, native_inventory_service
+    from spoolwarden.enterprise import store
+
+    etc = config.paths().etc
+    datastore_mode.seal_roots = lambda: (etc, config.paths().state)
+    socket_dir = Path(os.environ["INVENTORY_ACCESS_SOCKET"])
+    socket_dir.chmod(0o711)
+    credentials = base / "credentials"              # what systemd's LoadCredential gives the unit
+    credentials.mkdir()
+    (credentials / "database.xml").write_bytes((etc / "enterprise" / "database.xml").read_bytes())
+    os.chown(credentials, UID, GID)
+    os.chown(credentials / "database.xml", UID, GID)
+    os.environ["CREDENTIALS_DIRECTORY"] = str(credentials)
+    for path, mode in ((etc, 0o2750), (etc / "enterprise", 0o750)):
+        os.chown(path, 0, KIT)
+        os.chmod(path, mode)
+    for path in (etc / "enterprise" / "database.xml", etc / config.SPLIT_MARKER, etc / "config.json"):
+        if path.exists():
+            os.chown(path, 0, KIT)
+            os.chmod(path, 0o640)
+    record = datastore_mode.record_path()
+    record.chmod(0o644)
+    record.parent.chmod(0o755)
+    for path in (etc, credentials, record):
+        reachable(path)
+    database = base / "inventory" / "inventory.db"
+
+    def answer() -> int:
+        store.reset_for_tests()
+        datastore_mode.forget_cache()
+        provider = native_inventory_service._backend()()
+        try:
+            app = native_inventory_service.create_app(database, provider=provider)
+            with TestClient(app, base_url="http://localhost") as client:
+                return client.get("/ready").status_code
+        finally:
+            provider.close()
+            store.reset_for_tests()
+
+    out = {"root": answer()}                        # also loads every module before a child drops its rights
+    out["before"] = as_inventory(answer)
+    run("enable")
+    marker = etc / "enterprise" / "restore-pending.xml"
+    out["absent"] = as_inventory(answer)
+    for name, text in (("present", MARKER), ("damaged", "<restore-pending")):
+        marker.write_text(text)
+        os.chown(marker, 0, KIT)
+        marker.chmod(0o640)
+        out[name] = as_inventory(answer)
+        marker.unlink()
+    marker.symlink_to(etc / "nothing")
+    out["linked"] = as_inventory(answer)
+    marker.unlink()
+    out["cleared"] = as_inventory(answer)
+    return out
+
+
+if __name__ == "__main__":
+    case, folder = sys.argv[1], Path(sys.argv[2])
+    hook = os.environ.get("INVENTORY_ACCESS_HOOK")
+    if hook:
+        sys.path.insert(0, hook)
+        import spoolwarden_record_hook
+        spoolwarden_record_hook.install()
+    accounts(folder)
+    result = {"access": access, "no_acl": no_acl, "ready": ready}[case](folder)
+    print("RESULT " + json.dumps(result))
