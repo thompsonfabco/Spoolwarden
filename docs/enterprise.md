@@ -179,7 +179,8 @@ or writing the host record.
   and lists what it restored. Unless every source is identical to the snapshot (content, owner, mode), it keeps the snapshot.
   Folders it names at the end (under `/var/lib/spoolwarden-conversion`) may hold
   secrets; the message gives the command that removes them, and `uninstall.sh --purge` removes them too.
-- If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
+- If the installation reports `sealed_source`, use `verify` to list the seals. When an older mode record was put
+  back on a Hub that had moved to PostgreSQL, `datastore migrate --resume` mends it. Revalidation refuses while
   any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
 - When the database is an older copy than the one last used (`stale_dataset`, for example a promoted standby),
   run `sudo spoolwarden datastore rebind`. It shows what it found and asks; what was written after that copy is not
