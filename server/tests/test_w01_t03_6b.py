@@ -399,10 +399,13 @@ def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
     snapshot = tmp_path / "capture.json"
     snapshot.write_text(json.dumps(capture))
     ca = tmp_path / "ca.pem"
-    cfg = dict(usage_cutover.config.DEFAULTS, inventory_backend="native")
+    cfg = dict(usage_cutover.config.DEFAULTS, inventory_backend="native",
+               modules={"server": True, "enterprise": True, "print_management": True},
+               print_management={"profile": "manual_core"})
+    marker = usage_cutover.config.paths().etc / usage_cutover.config.PRINT_MANAGEMENT_MARKER     # the local approval
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(usage_cutover.service.policy_record(cfg))
     monkeypatch.setattr(usage_cutover.context, "_require_root", lambda: True)
-    monkeypatch.setattr(usage_cutover.service, "require_capability", lambda *a, **kw: cfg)
-    monkeypatch.setattr(usage_cutover.service, "capability_enabled", lambda *a, **kw: True)
     monkeypatch.setattr(usage_cutover.config, "load", lambda: cfg)
     monkeypatch.setattr(usage_cutover.ssl, "create_default_context", lambda **kw: None)
     monkeypatch.setattr(usage_cutover.ssl, "PEM_cert_to_DER_cert", lambda pem: b"ca")
@@ -443,6 +446,15 @@ def enrolment(service, pg, pg_role_conn, monkeypatch, tmp_path):  # noqa: F811
     yield run, guarded
 
 
+@pytest.fixture
+def marked(service, pg_role_conn):  # noqa: F811
+    """Every spool saved once through the Hub's edit page: its stored payload carries the save mark."""
+    with pg_role_conn("postgres", autocommit=True) as conn:
+        mark = '{"_sw_save": "m1"}'
+        assert conn.execute("UPDATE inventory.spool SET payload = (payload::jsonb || %s::jsonb)::text",
+                            (mark,)).rowcount == 2
+
+
 def _authority(pg_role_conn):
     return pg_role_conn("postgres", autocommit=True).execute(
         "SELECT generation, verified FROM production.inventory_authority WHERE singleton").fetchone()
@@ -464,3 +476,10 @@ def test_an_enrolment_a_restore_left_unverified_is_renewed(enrolment, pg_role_co
     assert run(2) == 0
     assert _authority(pg_role_conn) == (3, True)
     assert "I01" not in guarded
+
+
+def test_a_spool_saved_through_the_edit_page_does_not_stop_the_enrolment(marked, enrolment, pg_role_conn):
+    run, _guarded = enrolment
+    assert run(0) == 0
+    assert _authority(pg_role_conn) == (1, True)
+    assert _count(pg_role_conn, "SELECT count(*) FROM inventory.spool WHERE payload::jsonb ? '_sw_save'") == 2

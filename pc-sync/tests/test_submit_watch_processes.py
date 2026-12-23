@@ -450,8 +450,16 @@ def test_a_watch_that_finds_another_or_cannot_start_returns_not_0(pc, hub):
     assert code == 1 and "cannot start" in text and "submit-queue" in text, text
 
 
+@pytest.fixture
+def ctrl_c_heard():
+    """The programs this test starts hear Ctrl+C, also when the runner was started ignoring it (a background job)."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)  # a caught signal is the default one in a child
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="folder modes and SIGINT are POSIX")
-def test_an_unreadable_folder_and_ctrl_c_end_without_a_traceback(pc, hub):
+def test_an_unreadable_folder_and_ctrl_c_end_without_a_traceback(pc, hub, ctrl_c_heard):
     if os.geteuid() == 0:
         pytest.skip("root reads every folder")
     os.chmod(pc.folder, 0)

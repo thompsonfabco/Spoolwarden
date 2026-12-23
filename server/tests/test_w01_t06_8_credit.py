@@ -27,12 +27,14 @@ from spoolwarden.inventory_client import UNRECONCILED_CREDIT, InventoryError
 from spoolwarden.inventory_identity import observation
 from spoolwarden.inventory_port import inventory_provider
 from test_setup_page import CODE, HOSTNAME, FakeManager, Helper, client, post
+from test_w01_t03_5 import as_hub  # noqa: F401
 from test_w01_t06_5b import RUN, SERIAL, _every_compared_store, connection  # noqa: F401
 from test_w01_t06_8_usage import FIXTURES, _plan, _row
 
 GRAMS = 12.5        # what every entry of these tests took off its spool
-pytestmark = pytest.mark.skipif(      # every test here runs the converted Hub
-    sys.platform == "win32", reason="a conversion runs on Linux only: Windows keeps no database mode record")
+pytestmark = [pytest.mark.skipif(      # every test here runs the converted Hub
+    sys.platform == "win32", reason="a conversion runs on Linux only: Windows keeps no database mode record"),
+    pytest.mark.usefixtures("as_hub")]  # as root, too, the test's writes take the Hub's database role
 
 
 def _now() -> str:

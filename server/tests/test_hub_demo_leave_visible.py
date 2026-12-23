@@ -28,6 +28,10 @@ const out=[];
 const action=k=>$('[data-action="'+k+'"]');
 async function snap(where){
  await sleep(350);
+ // under load a button can be drawn later than that: wait for the ones this state offers, the list below is still checked whole
+ const want=S.demo?['leave-demo',...(where==='settings'?['settings-leave-demo']:[])]
+  :S.demo_available===true?[{first:'first-run-sample',overview:'start-demo',settings:'settings-try-demo'}[where]]:[];
+ await until(()=>want.every(k=>action(k)?.getClientRects().length),'demo buttons on '+where);
  const seen=['leave-demo','settings-leave-demo','first-run-sample','start-demo','settings-try-demo'].filter(k=>action(k)?.getClientRects().length);
  out.push({where,active:S.demo,flag:S.demo_available??null,seen});
 }

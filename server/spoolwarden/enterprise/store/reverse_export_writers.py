@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
+from psycopg import sql
+
 from ...import_adapters import core
 from ...inventory import import_rows
 from .reverse_export_files import (
@@ -22,6 +24,17 @@ from .reverse_export_hub import (
 )
 
 
+def _names(names) -> sql.Composed:
+    return sql.SQL(", ").join(sql.Identifier(name) for name in names)
+
+
+def _insert(table: str, columns, named: bool = True) -> str:
+    """The SQLite INSERT of one row into `table`; without `named` the columns are not listed."""
+    into = sql.SQL(" ({})").format(_names(columns)) if named else sql.SQL("")
+    values = sql.SQL(", ").join([sql.SQL("?")] * len(columns))
+    return sql.SQL("INSERT INTO {}{} VALUES ({})").format(sql.Identifier(table), into, values).as_string(None)
+
+
 # ---------------------------------------------------------------- writers: inventory
 
 def _w_inventory(data: Data, out: Out) -> None:
@@ -33,11 +46,12 @@ def _w_inventory(data: Data, out: Out) -> None:
         for table, columns in (("vendor", ("id", "payload")), ("filament", ("id", "vendor_id", "payload")),
                                ("spool", ("id", "filament_id", "payload"))):
             for row in data.rows(f"inventory.{table}", "id"):
-                db.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+                db.execute(_insert(table, columns),
                            [row[c] for c in columns])
             sequence = data.connection.execute("SELECT pg_get_serial_sequence(%s, 'id')",
                                                (f"inventory.{table}",)).fetchone()[0]
-            last, called = data.connection.execute(f"SELECT last_value, is_called FROM {sequence}").fetchone()
+            last, called = data.connection.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(
+                sql.SQL(sequence))).fetchone()      # the name as the server itself quoted it
             if called:          # ids the Hub used and deleted are not used again
                 db.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
                 db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, last))
@@ -53,10 +67,10 @@ def _w_meta(data: Data, out: Out) -> None:
         db.execute("INSERT INTO meta VALUES ('format', ?)", (inventory_meta.FORMAT,))
         columns = tuple(import_rows._FIELD_COLUMNS)
         for row in data.rows("inventory.field", "entity, key"):
-            db.execute(f"INSERT INTO field VALUES ({', '.join('?' * len(columns))})", [row[c] for c in columns])
+            db.execute(_insert("field", columns, named=False), [row[c] for c in columns])
         for row in data.rows("inventory.setting", "key"):
             db.execute("INSERT INTO setting VALUES (?, ?)", (row["key"], row["value"]))
-        db.execute(f"PRAGMA user_version={inventory_meta.USER_VERSION}")
+        db.execute(sql.SQL("PRAGMA user_version={}").format(sql.Literal(inventory_meta.USER_VERSION)).as_string(None))
 
 
 def _w_observations(data: Data, out: Out) -> None:
@@ -68,9 +82,10 @@ def _w_observations(data: Data, out: Out) -> None:
         for table, columns, rows in (("tare_v1", tuple(import_rows._TARE_COLUMNS), tare),
                                      ("rating_v1", tuple(import_rows._RATING_COLUMNS), rating)):
             keys = "authority, spool, registered" if table == "tare_v1" else "authority, entry"
-            db.execute(f"CREATE TABLE {table} ({', '.join(columns)}, PRIMARY KEY ({keys}))")
+            db.execute(sql.SQL("CREATE TABLE {} ({}, PRIMARY KEY ({}))").format(
+                sql.Identifier(table), _names(columns), _names(keys.split(", "))).as_string(None))
             for row in rows:
-                db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(columns))})", [row[c] for c in columns])
+                db.execute(_insert(table, columns, named=False), [row[c] for c in columns])
 
 
 def _w_identities(data: Data, out: Out) -> None:
@@ -384,8 +399,8 @@ def _sqlite(table: str, file: str, name: str, schema: str, columns: tuple, conve
         rows = data.rows(table, columns[0])
         if rows:
             with out.database(file) as db:
-                db.execute(f"CREATE TABLE {name} {schema}")
-                db.executemany(f"INSERT INTO {name} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+                db.execute(sql.SQL("CREATE TABLE {} {}").format(sql.Identifier(name), sql.SQL(schema)).as_string(None))
+                db.executemany(_insert(name, columns),
                                [convert(row) for row in rows])
     return write
 

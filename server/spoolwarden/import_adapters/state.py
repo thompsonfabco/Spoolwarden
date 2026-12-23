@@ -454,10 +454,11 @@ def _user_ids():
 
     if not conninfo.database_xml_path().exists():
         return ()
+    from ..enterprise.store.repos import users
     from ..enterprise.store.restore.models import _build_conninfo_for_role, _connect
 
     with _connect(_build_conninfo_for_role("helper_w")[0], autocommit=True) as connection:
-        return tuple(row[0] for row in connection.execute("SELECT id FROM identity.app_user").fetchall())
+        return users.all_ids(connection)
 
 
 def _owners(source):
