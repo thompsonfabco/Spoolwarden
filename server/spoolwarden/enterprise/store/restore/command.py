@@ -173,10 +173,13 @@ def _database_errors() -> tuple[type[BaseException], ...]:
 def _unfinished_note() -> str:
     """The way on, added to a failure that left a journal behind."""
     try:
-        if restore_journal.load() is None:
+        journal = restore_journal.load()
+        if journal is None:
             return ""
     except Refused as e:        # a damaged journal
         return f" {e.message}"
+    if journal.abandoning:
+        return " The restore is being abandoned: sudo spoolwarden restore --abandon."
     return " The restore is unfinished: sudo spoolwarden restore --resume (or --abandon)."
 
 

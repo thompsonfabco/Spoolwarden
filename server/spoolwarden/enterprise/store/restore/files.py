@@ -3,10 +3,11 @@ archive, the new machine, and the database kept from before.
 
 The files are put back one by one, never by swapping a folder, and a seal is never written over or removed by them. The
 caller holds the transition lock and has the services stopped. It calls `prepare` before the swap (nothing live
-changes), `apply` after the swap and before the re-bind, `undo` in an abandon before the databases get their names
-back, and `finish` once bound, before the journal goes. Each may be called again after a stop: `prepare` starts its
+changes), `apply` after the swap and before the re-bind, `apply` also checking what it placed, `give_back` in an abandon
+before the databases get their names back, and `finish` once bound or abandoned, before the journal goes. `undo` is
+`give_back` and `finish` in one, for a restore that stops before its swap. Each may be called again after a stop: `prepare` starts its
 folder anew; `apply` keeps a file's prior version, and says so on the disk, before it writes the file, and never takes
-it a second time; `undo` passes over what is back already; `finish` removes the state file first.
+it a second time; `give_back` passes over what is back already; `finish` removes the state file first.
 
 The archive (its member names included) is not trusted: it is verified as the file restore verifies it, no link is
 followed on the way to a target, and owners and modes come from this program's tables."""
@@ -254,8 +255,11 @@ def _owner(uid: int, gid: int) -> tuple[int, int] | None:
 def apply(journal: Journal) -> None:
     """Put the staged files in place, each with its prior version kept. On a new machine the stores are sealed and the
     empty ones archived first, so that no restored file is taken along. Nothing once the re-bind began: this had ended
-    by then, and the Hub may have run on the restored files since."""
+    by then, and the Hub may have run on the restored files since. Either way `check_restored` then passes, or this
+    refuses."""
     if journal.phase == "rebound":
+        if not journal.done:      # done: it passed before the journal said so
+            check_restored()
         return
     try:
         entries = _load()
@@ -270,6 +274,9 @@ def apply(journal: Journal) -> None:
             if not entry["prior"] and any(dm.is_sealed(place) for place in dm._with_parents(target)):
                 entry["prior"] = "kept"     # nothing is written beside or below a seal
                 _save(entries)
+            if _never(entry["root"], entry["path"]):     # staged by a release that still did: the live one stays
+                _put_back(number, entry)
+                continue
             if entry["prior"] == "kept":
                 continue
             perm = _perm(entry["root"], entry["path"])
@@ -293,39 +300,99 @@ def apply(journal: Journal) -> None:
                 with open(folder / "staged" / str(number), "rb") as data:
                     conversion_files.write(dir_fd, path.name, data, path, mode=perm.mode,
                                            owner=_owner(*perms.ids(perm)))
+        check_restored()
     except OSError as exc:
         raise Refused("files", f"a file could not be restored: {exc}") from exc
 
 
-def undo(journal: Journal) -> None:
-    """Every file as it was before the restore, and on a new machine this restore's seals gone."""
+def _as_before(dir_fd: int | None, path: Path, entry: dict[str, str]) -> bool:
+    """Whether a begun file is as it was before the restore: there or not, content, mode and, for root, owner."""
+    if dir_fd is None:
+        return entry["prior"] == "absent"
+    if _current(dir_fd, path) != entry.get("prior_sha256"):
+        return False
+    if entry["prior"] == "absent":
+        return True
+    info = conversion_files.look(dir_fd, path.name, path)
+    return (stat.S_IMODE(info.st_mode) == int(entry["prior_mode"])
+            and (not _as_root() or (info.st_uid, info.st_gid) == (int(entry["prior_uid"]), int(entry["prior_gid"]))))
+
+
+def _put_back(number: int, entry: dict[str, str]) -> None:
+    """One begun file as it was, and no half-written copy of the backup's left beside it."""
+    if entry["prior"] not in ("absent", "present"):
+        return
+    with _beside(entry["root"], entry["path"], make=entry["prior"] == "present") as (dir_fd, path):
+        if dir_fd is None:
+            return
+        pending = conversion_files.pending_name(path.name)
+        if conversion_files.look(dir_fd, pending, path.with_name(pending)) is not None:     # a planted link is refused
+            safe_fs.unlink_at(dir_fd, pending)
+            conversion_files.sync(dir_fd)
+        if _as_before(dir_fd, path, entry):
+            return
+        if entry["prior"] == "absent":
+            safe_fs.unlink_at(dir_fd, path.name)
+            conversion_files.sync(dir_fd)
+            return
+        with open(_own_folder() / "prior" / str(number), "rb") as data:
+            conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
+                                   owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
+
+
+def give_back(journal: Journal) -> None:
+    """Every file as it was before the restore, checked, and on a new machine this restore's seals gone. The staged
+    files and the prior copies stay until `finish`."""
     try:
         entries = _load()
         if entries is not None:
             _unchanged_by_others(entries)
             for number, entry in enumerate(entries):
+                _put_back(number, entry)
+            for entry in entries:
                 if entry["prior"] not in ("absent", "present"):
                     continue
-                with _beside(entry["root"], entry["path"], make=entry["prior"] == "present") as (dir_fd, path):
-                    if dir_fd is None or _current(dir_fd, path) == entry.get("prior_sha256"):
-                        continue
-                    if entry["prior"] == "absent":
-                        safe_fs.unlink_at(dir_fd, path.name)
-                        conversion_files.sync(dir_fd)
-                        continue
-                    with open(_own_folder() / "prior" / str(number), "rb") as data:
-                        conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
-                                               owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
+                with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
+                    if not _as_before(dir_fd, path, entry):
+                        raise Refused("mixed", f"{path} is not as it was before the restore, so the restore is not "
+                                      "abandoned yet: run `sudo spoolwarden restore --abandon` again")
         if is_new_machine(journal):
             _unseal_new(journal)
-        _clear()
     except OSError as exc:
         raise Refused("files", f"a file could not be given back: {exc}") from exc
 
 
+def check_restored() -> None:
+    """Before a restore is bound: no file is still, or again, as it was before. Nothing once `finish` took the state."""
+    try:
+        entries = _load()
+        behind = []     # the files that are of the side from before
+        for entry in entries or []:
+            if entry["prior"] == "kept" or _never(entry["root"], entry["path"]):
+                continue
+            with _beside(entry["root"], entry["path"], make=False) as (dir_fd, path):
+                found = _current(dir_fd, path)
+            if not entry["prior"] or found != entry["sha256"] and found == entry.get("prior_sha256"):
+                behind.append(str(path))
+    except OSError as exc:
+        raise Refused("files", f"a restored file could not be checked: {exc}") from exc
+    if behind:
+        raise Refused("mixed", f"not restored: {', '.join(behind)}. The restore is not finished: run `sudo spoolwarden "
+                      "restore --abandon`, then restore again")
+
+
+def undo(journal: Journal) -> None:
+    """`give_back`, and nothing of the restore's files left."""
+    give_back(journal)
+    finish(journal)
+
+
 def finish(journal: Journal) -> None:
-    """The restore is bound: the staged files and the prior versions go."""
-    _clear()
+    """The restore is bound or abandoned, and that was checked: the staged files and the prior versions go."""
+    try:
+        _clear()
+    except OSError as exc:
+        raise Refused("files", f"the copies of the restore could not be removed: {exc}") from exc
 
 
 # ---------------------------------------------------------------- the new machine
@@ -547,6 +614,7 @@ def resume_new(connect: bound_run.Connect, archive_sha256: str | None = None) ->
     """`bound_run.resume` for a new machine: its record has no cutover id that could be re-bound."""
     with dm.transition_lock():
         journal = bound_run._unfinished()
+        bound_run._not_abandoning(journal)
         if not is_new_machine(journal):
             raise Refused("mode", "this restore did not begin on a new machine")
         restore_journal.recheck(journal, archive_sha256, dm.read_mode())
@@ -570,10 +638,12 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
         if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
             journal = restore_journal.completed(journal)
         swap.open_database(admin, journal.live_db)      # a stop may have left it closed, whatever the phase says
+        bound_run._proven_swapped(admin, journal)
         apply(journal)
         journal = restore_journal.intend(journal, "rebound")
         _bind_new(connect, journal)
         journal = restore_journal.completed(journal)
+    bound_run._proven_bound(journal)
     finish(journal)
     notes = bound_run._notes()
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []

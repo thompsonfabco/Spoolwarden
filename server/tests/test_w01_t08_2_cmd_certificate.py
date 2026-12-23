@@ -29,7 +29,7 @@ def test_the_notice_is_shown_before_a_confirmation_given_by_yes():
 def test_a_resume_shows_the_notice_on_a_new_machine_only(monkeypatch, new_machine):
     said: list[str] = []                                            # what the owner was shown
     monkeypatch.setattr(command, "_unfinished_restore", lambda: None)
-    monkeypatch.setattr(command.restore_journal, "load", lambda *_a, **_k: object())
+    monkeypatch.setattr(command.restore_journal, "load", lambda *_a, **_k: SimpleNamespace(host_files=False))
     monkeypatch.setattr(command.files, "is_new_machine", lambda _journal: new_machine)
     monkeypatch.setattr(command.bound_run, "resume", lambda _connect: ["finished"])
     monkeypatch.setattr(command, "_certificate_lines", lambda: ["own certificate"])

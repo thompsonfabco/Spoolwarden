@@ -51,7 +51,7 @@ def test_a_bound_restore_is_not_abandoned_and_keeps_its_files(monkeypatch):
     restore_journal.save(restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",
                                                  "spool_before_restore", "rebound", True))
     undone = []
-    monkeypatch.setattr(bound_run.files, "undo", undone.append)
+    monkeypatch.setattr(bound_run.files, "give_back", undone.append)
     monkeypatch.setattr(bound_run, "_services_stopped", lambda: None)
     monkeypatch.setattr(bound_run, "_bound", lambda journal: True)
     monkeypatch.setattr(bound_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
@@ -72,6 +72,8 @@ def test_a_database_left_closed_by_a_stop_is_opened_before_the_re_bind(monkeypat
     done = []
     monkeypatch.setattr(bound_run.swap, "open_database", lambda admin, name: done.append(name))
     monkeypatch.setattr(bound_run.files, "apply", lambda journal: None)
+    monkeypatch.setattr(bound_run, "_proven_swapped", lambda *_a: None)
+    monkeypatch.setattr(bound_run, "_proven_bound", lambda _journal: None)
     monkeypatch.setattr(bound_run.files, "finish", lambda journal: None)
     monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda name, *a, **k: done.append("bind " + name))
     journal = restore_journal.Journal("s", "c1", dm.ENTERPRISE_PG, "c1", 2, "spool", "spool_restore",

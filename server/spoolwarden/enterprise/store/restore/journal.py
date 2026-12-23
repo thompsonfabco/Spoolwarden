@@ -40,6 +40,7 @@ class Journal:
     done: bool = False          # whether that step was seen to hold
     start_epoch: int = 0        # the record's epoch then; the re-bind writes a higher one
     host_files: bool = False    # the owner asked for --with-host-files: kept after the staged files are gone
+    abandoning: bool = False    # an abandon began: from then on only an abandon goes on
 
 
 def path() -> Path:
@@ -72,7 +73,8 @@ def load(target: Path | None = None) -> Journal | None:
         for name in _NUMBERS:
             found[name] = int(found[name])
         found["done"] = {"True": True, "False": False}[found["done"]]
-        found["host_files"] = {"True": True, "False": False}[found.get("host_files", "False")]
+        for name in ("host_files", "abandoning"):     # not in a journal of an earlier release
+            found[name] = {"True": True, "False": False}[found.get(name, "False")]
         journal = Journal(**found)
         if journal.phase not in PHASES:
             raise ValueError("unknown phase")
@@ -97,6 +99,13 @@ def intend(journal: Journal, phase: str, target: Path | None = None) -> Journal:
 def completed(journal: Journal, target: Path | None = None) -> Journal:
     """After a step was seen to hold."""
     journal = replace(journal, done=True)
+    save(journal, target)
+    return journal
+
+
+def abandoning(journal: Journal, target: Path | None = None) -> Journal:
+    """Before the first change of an abandon."""
+    journal = replace(journal, abandoning=True)
     save(journal, target)
     return journal
 

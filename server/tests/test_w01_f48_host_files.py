@@ -49,7 +49,7 @@ def _manifest() -> SimpleNamespace:
 
 
 def _write_archive(dest, members: dict[tuple[str, str], bytes], *, bootstrap: set[tuple[str, str]] | None = None,
-                   unlisted: tuple[tuple[str, str], ...] = ()) -> None:
+                   unlisted: tuple[tuple[str, str], ...] = (), dump: bytes = DUMP) -> None:
     def file_line(root: str, path: str, data: bytes) -> str:
         return (f'<file root={quoteattr(root)} path={quoteattr(path)} sha256="{hashlib.sha256(data).hexdigest()}" '
                 f'size="{len(data)}" mode="0777" owner="nobody" group="nogroup"/>')
@@ -63,10 +63,10 @@ def _write_archive(dest, members: dict[tuple[str, str], bytes], *, bootstrap: se
                 f'</modules><files>{held}</files><bootstrap-files>{boot_xml}</bootstrap-files>'
                 f'<kept-files>{kept_xml}</kept-files>'
                 f'<enterprise-db mode="{dm.ENTERPRISE_PG}" cutover-id="{CUTOVER}" '
-                f'sha256="{hashlib.sha256(DUMP).hexdigest()}" size="{len(DUMP)}"/></spoolwarden-backup>')
+                f'sha256="{hashlib.sha256(dump).hexdigest()}" size="{len(dump)}"/></spoolwarden-backup>')
     with zipfile.ZipFile(dest, "w") as zf:
         zf.writestr("manifest.xml", manifest)
-        zf.writestr("enterprise/spoolwarden.dump", DUMP)
+        zf.writestr("enterprise/spoolwarden.dump", dump)
         for (root, path), data in members.items():
             zf.writestr(f"files/{root}/{path}", data)
 
@@ -351,6 +351,8 @@ def _bound_stand_ins(monkeypatch) -> None:
     monkeypatch.setattr(bound_run.swap, "abandon", lambda *_a, **_kw: None)
     monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *_a, **_kw: None)
     monkeypatch.setattr(bound_run.bound_live, "fence", lambda *_a: None)
+    for proof in ("_proven_swapped", "_proven_bound", "_proven_abandoned"):     # no databases here
+        monkeypatch.setattr(bound_run, proof, lambda *_a: None)
 
 
 @pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")

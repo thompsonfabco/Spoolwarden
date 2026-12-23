@@ -97,6 +97,38 @@ def _unfinished() -> Journal:
     return journal
 
 
+def _not_abandoning(journal: Journal) -> None:
+    if journal.abandoning:
+        raise Refused("abandoning", "this restore is being abandoned, so it is not resumed: run `sudo spoolwarden "
+                      "restore --abandon`")
+
+
+def _proven_swapped(admin, journal: Journal) -> None:
+    """Before the re-bind: the restored database has the Hub's name and the old one is kept."""
+    if restore_journal.swap_state(journal, swap.database_names(admin)) != "done":
+        raise Refused("databases", "the restored database does not have the Hub's name, so nothing is bound: run `sudo "
+                      "spoolwarden restore --abandon`, then restore again")
+
+
+def _proven_bound(journal: Journal) -> None:
+    """Before a restore says it worked: the record names the restored database."""
+    record = dm.read_mode().record
+    if (record is None or record.mode != dm.ENTERPRISE_PG or record.database_name != journal.live_db
+            or (record.epoch or 0) <= journal.start_epoch):
+        raise Refused("binding", "the record does not show the restored database as bound, so the restore is not "
+                      "finished: run `sudo spoolwarden restore --resume`")
+
+
+def _proven_abandoned(admin, journal: Journal) -> None:
+    """Before an abandon says it worked: only the Hub's database is left, and the record names it."""
+    left = swap.database_names(admin) & {journal.live_db, journal.scratch_db, journal.kept_db}
+    record = dm.read_mode().record
+    if left != {journal.live_db} or not files.is_new_machine(journal) and (
+            record is None or record.database_name != journal.live_db):
+        raise Refused("databases", "the database from before the restore is not back alone, so the restore is not "
+                      "abandoned yet: run `sudo spoolwarden restore --abandon` again")
+
+
 def _forget() -> None:
     _notes().unlink(missing_ok=True)
     restore_journal.path().unlink(missing_ok=True)
@@ -176,11 +208,13 @@ def _forward(admin, journal: Journal, connect: Connect | None = None) -> list[st
     if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
         journal = restore_journal.completed(journal)
     swap.open_database(admin, journal.live_db)      # a stop may have left it closed, whatever the phase says
+    _proven_swapped(admin, journal)
     files.apply(journal)        # before the journal says "rebound": from then on it places nothing
     journal = restore_journal.intend(journal, "rebound")
     datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
     bound_live.fence(connect, journal.live_db)
     journal = restore_journal.completed(journal)
+    _proven_bound(journal)
     files.finish(journal)
     lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
     _forget()
@@ -192,6 +226,7 @@ def resume(connect: Connect, archive_sha256: str | None = None) -> list[str]:
         return files.resume_new(connect, archive_sha256)
     with dm.transition_lock(), _drains_excluded():
         journal = _unfinished()
+        _not_abandoning(journal)
         restore_journal.recheck(journal, archive_sha256, dm.read_mode())
         if journal.phase in ("verified", "scratch-created", "loaded") or (journal.phase == "target-verified"
                                                                           and not journal.done):
@@ -221,6 +256,9 @@ def abandon(connect: Connect) -> None:
         bound = _bound(journal)
         with contextlib.closing(connect(_ADMIN_DB, True)) as admin:
             restore_journal.abandon_steps(journal, swap.database_names(admin), bound=bound)    # refuses first
-            files.undo(journal)
+            journal = restore_journal.abandoning(journal)     # on the disk before the first change
+            files.give_back(journal)
             swap.abandon(admin, journal, bound=bound)
+            _proven_abandoned(admin, journal)
+            files.finish(journal)           # the copies stay until both checks have passed
         _forget()
