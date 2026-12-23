@@ -2,6 +2,7 @@
 component that never answers). Made-up folders and units; the database is a stand-in and activation writes the record."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import io
@@ -13,6 +14,7 @@ import urllib.error
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
@@ -415,6 +417,112 @@ def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
             f'<archive retain_until="{until or ""}" finished="{finished}"/>')
     assert [p.name for p in archive.expire(tmp_path, today)] == ["old"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["half", "new", "odd"]
+
+
+# ---- the archive behind a link (D634) ----
+
+def _linked(tmp_path, which):
+    """An archive whose own folder, or whose parent folder, is a link: (the archive's path, the folder behind it)."""
+    disk, place = tmp_path / "disk", tmp_path / "var"
+    for folder in (disk, place):
+        folder.mkdir()
+        folder.chmod(0o755)
+    if which == "folder":
+        link, held = place / "archive", disk
+    else:
+        link, held = place / "lib", disk / "archive"
+    link.symlink_to(disk, target_is_directory=True)
+    return (link if which == "folder" else link / "archive"), held
+
+
+def _a_run(tmp_path):
+    return SimpleNamespace(cutover_id="c1", run_id="r1", active=("a.service",),
+                           source=SimpleNamespace(state=tmp_path / "snapshot" / "state"))
+
+
+def _belongs_to_another(monkeypatch, link):
+    """The link is another user's: given away where this process may, else said so by the look at it."""
+    if os.geteuid() == 0:
+        with contextlib.suppress(OSError):     # a user namespace with one user has no other to give it to
+            os.lchown(link, 1000, 1000)
+            return
+    real = os.lstat
+
+    def seen(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        if os.fspath(path) != os.fspath(link):
+            return info
+        fields = list(info)
+        fields[stat.ST_UID] = os.geteuid() + 1000
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "lstat", seen)
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_an_archive_behind_roots_link_works_at_the_first_try(tmp_path, which):
+    place, held = _linked(tmp_path, which)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    archive.check_archivable(None, (), snapshot, place)
+    archive.record_run(_a_run(tmp_path), place)
+    assert (held / "c1" / archive.JOURNAL).is_file()
+    (held / "c1" / archive.JOURNAL).write_text('<archive retain_until="2000-01-01" finished="yes"/>')
+    assert [p.name for p in archive.expire(place)] == ["c1"] and list(held.iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_an_archive_behind_roots_link_takes_the_sealed_stores_at_the_first_try(hub, activated, tmp_path, which):
+    for folder in ("disk", "var"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder).chmod(0o755)
+    link = tmp_path / "var" / ("archive" if which == "folder" else "lib")
+    link.symlink_to(tmp_path / "disk", target_is_directory=True)
+    place = link if which == "folder" else link / "archive"
+    archive.finish(hub, run_units=activated.run, is_active=activated.active, failing=lambda: [], archive=place)
+    assert list(place.glob(f"*/{archive.JOURNAL}"))
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+@pytest.mark.parametrize("fault", ["a link of another user", "a folder open to others"])
+def test_an_archive_behind_a_link_others_can_change_is_refused_each_time(tmp_path, monkeypatch, which, fault):
+    place, held = _linked(tmp_path, which)
+    link = place if which == "folder" else place.parent
+    if fault == "a link of another user":
+        _belongs_to_another(monkeypatch, link)
+    else:
+        link.parent.chmod(0o777)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    steps = (lambda: archive.check_archivable(None, (), snapshot, place),
+             lambda: archive.record_run(_a_run(tmp_path), place), lambda: archive.expire(place),
+             lambda: archive.move_sources(None, _a_run(tmp_path), place))
+    for step in steps * 2:
+        with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive") as refused:
+            step()
+        assert refused.value.code == "link"
+    assert list((tmp_path / "disk").iterdir()) == []      # nothing was made behind the link
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_a_link_changed_after_the_check_is_looked_at_again(tmp_path, monkeypatch, which):
+    place, held = _linked(tmp_path, which)
+    link = place if which == "folder" else place.parent
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    archive.check_archivable(None, (), snapshot, place)
+    other = tmp_path / "other"
+    other.mkdir()
+    link.unlink()
+    link.symlink_to(other, target_is_directory=True)
+    _belongs_to_another(monkeypatch, link)
+    with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+        archive.record_run(_a_run(tmp_path), place)
+    assert list(other.iterdir()) == []
 
 
 def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():

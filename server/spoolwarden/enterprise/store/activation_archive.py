@@ -52,6 +52,67 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _trusted(folder: Path) -> Path:
+    """`folder` with the links on its way followed (D634). A link counts only where it is root's and nobody else can
+    change it or where it leads: every folder on both ways is root's and closed to others. FreezeRefused("link")
+    otherwise, each time. Without a link on the way nothing is asked."""
+    if os.name == "nt":
+        return folder
+    mine = safe_fs.owners()
+    at = Path("/")
+    chain = [os.lstat(at)]                                  # one for each folder from / down to `at`
+    holders = mine | {chain[0].st_uid}      # in a user namespace the real root, owner of /, shows as another number
+    todo = list(Path(os.path.abspath(folder)).parts[1:])    # still to walk
+    followed = 0                                            # links followed so far
+
+    def closed() -> bool:
+        return all(above.st_uid in holders and (not above.st_mode & 0o022 or
+                   bool(above.st_mode & stat.S_ISVTX) and entry.st_uid in holders)
+                   for above, entry in zip(chain, chain[1:]))
+
+    def refused(where: Path) -> freezer.FreezeRefused:
+        return freezer.FreezeRefused("link", f"{where}: a link on the way to the archive that others than root could "
+                                     "change, so root does not act through it: the link, and every folder above it and "
+                                     "above what it names, have to be root's and closed to others, or make the "
+                                     "archive a plain folder")
+
+    link = at                                               # the last link followed
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            if len(chain) > 1:
+                at, chain = at.parent, chain[:-1]
+            continue
+        try:
+            info = os.lstat(at / part)
+        except FileNotFoundError:
+            at = at.joinpath(part, *todo)
+            break
+        if not stat.S_ISLNK(info.st_mode):
+            at, chain = at / part, [*chain, info]
+            continue
+        link, followed = at / part, followed + 1
+        chain.append(info)
+        ok = followed <= 40 and info.st_uid in mine and closed()
+        chain.pop()
+        if not ok:
+            raise refused(link)
+        target = Path(os.readlink(link))
+        if target.is_absolute():
+            at, chain = Path("/"), chain[:1]
+            todo[:0] = target.parts[1:]
+        else:
+            todo[:0] = target.parts
+    if followed and not closed():
+        raise refused(link)
+    return at
+
+
+def _sync_folder(folder: Path) -> None:
+    """The folder on the disk. safe_fs refuses a folder that is itself a link, so a trusted one is followed first."""
+    safe_fs.fsync_dir(_trusted(folder))
+
+
 def _make(folder: Path) -> None:
     """The folder, root only, and every folder above it that was missing, each on the disk in its parent."""
     missing = []
@@ -60,7 +121,7 @@ def _make(folder: Path) -> None:
         folder = folder.parent
     for made in reversed(missing):
         made.mkdir(mode=0o700, exist_ok=True)
-        safe_fs.fsync_dir(made.parent)
+        _sync_folder(made.parent)
 
 
 class _Journal:
@@ -89,7 +150,7 @@ class _Journal:
             handle.flush()
             os.fsync(handle.fileno())
         self.lines = []
-        safe_fs.fsync_dir(self.folder)
+        _sync_folder(self.folder)
 
     def mark(self, name: str) -> None:
         """A step is complete; the journal is on the disk on return."""
@@ -104,7 +165,7 @@ class _Journal:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(pending, self.path)
-        safe_fs.fsync_dir(self.folder)
+        _sync_folder(self.folder)
 
     def target(self, source: Path) -> Path:
         return self.folder / "files" / source.relative_to(source.anchor)
@@ -144,7 +205,7 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
         pending.unlink()
         raise freezer.FreezeRefused("copy", f"the archived copy of {source} does not match: the source is left there")
     os.replace(pending, target)
-    safe_fs.fsync_dir(target.parent)
+    _sync_folder(target.parent)
     return digest.hexdigest()
 
 
@@ -211,7 +272,7 @@ def _move(live: core.Source, path: Path, journal: _Journal, remove: bool) -> Non
             if not (target.is_symlink() and os.readlink(target) == link):
                 target = _free(target, "")
                 os.symlink(link, target)
-                safe_fs.fsync_dir(target.parent)
+                _sync_folder(target.parent)
             journal.note(source=str(path), sha256="", archived=str(target))
             journal.copied.add(str(path))
         files.sync(dfd)
@@ -221,6 +282,7 @@ def move_sources(live: core.Source, run: freezer.Conversion, archive: Path | Non
                  today: date | None = None) -> Path:
     """Every sealed store of the run into the archive; the run's archive folder is answered."""
     archive = archive or ARCHIVE
+    _trusted(archive)
     folder = archive / run.cutover_id
     _make(folder)
     for part in (archive, folder):
@@ -279,7 +341,7 @@ def _keep(path: Path, name: str, journal: _Journal) -> None:
     if path.is_symlink():
         target.unlink(missing_ok=True)
         os.symlink(os.readlink(path), target)
-        safe_fs.fsync_dir(target.parent)
+        _sync_folder(target.parent)
         digest = ""
     else:
         fd = os.open(path.parent, os.O_RDONLY)
@@ -326,9 +388,9 @@ def drop_snapshot(snapshot: Path, kept: Path) -> tuple[bool, str]:
                            f"archive: {failed}. It holds secrets and the database as it was. `sudo spoolwarden "
                            f"datastore migrate --resume` tries again; if you no longer need it, `sudo rm -rf -- "
                            f"{snapshot}` and then --resume.")
-        safe_fs.fsync_dir(kept)
+        _sync_folder(kept)
         marker.touch(mode=0o600)
-        safe_fs.fsync_dir(marker.parent)
+        _sync_folder(marker.parent)
     if snapshot.exists():
         shutil.rmtree(snapshot)
     return True, f"The conversion's snapshot is removed. What was only in it, the database dump among it, is in {kept}."
@@ -337,6 +399,7 @@ def drop_snapshot(snapshot: Path, kept: Path) -> tuple[bool, str]:
 def expire(archive: Path | None = None, today: date | None = None) -> list[Path]:
     """Delete the finished archives whose retention date has passed. One whose journal or date cannot be read stays."""
     gone = []
+    _trusted(archive or ARCHIVE)
     for folder in sorted((archive or ARCHIVE).glob("*")):
         if folder.name.endswith(_GOING):        # a removal that was stopped
             shutil.rmtree(folder)
@@ -349,7 +412,7 @@ def expire(archive: Path | None = None, today: date | None = None) -> list[Path]
             continue
         if listed.get("finished") == "yes" and until < (today or date.today()):
             going = folder.rename(folder.with_name(folder.name + _GOING))
-            safe_fs.fsync_dir(folder.parent)
+            _sync_folder(folder.parent)
             shutil.rmtree(going)
             log.info("removed the archive %s, kept until %s", folder, until)
             gone.append(folder)
@@ -361,6 +424,7 @@ def check_archivable(live: core.Source, seals: tuple[dict[str, str], ...], snaps
     """D496, before the commit: the archive's place can be made, every file the move will read can be read, and there
     is room. FreezeRefused("archive") otherwise, while abandon is still possible."""
     archive = archive or ARCHIVE
+    _trusted(archive)
     try:
         _make(archive)
         need = sum(p.lstat().st_size for p in snapshot.rglob("*") if not p.is_dir())
@@ -454,6 +518,7 @@ def _from_journal(folder: Path, cutover: str) -> freezer.Conversion:
 
 def record_run(run: freezer.Conversion, archive: Path | None = None) -> None:
     """Before the commit: what finishing needs, kept beside the archive too."""
+    _trusted(archive or ARCHIVE)
     folder = (archive or ARCHIVE) / run.cutover_id
     _make(folder)
     journal = _Journal(folder, run.cutover_id, date.today())
@@ -474,6 +539,7 @@ def _move_activated(live: core.Source, run_units, is_active, archive: Path | Non
                     work: Path) -> tuple[freezer.Conversion | None, list[str]]:
     """Step 5 under the caller's transition lock: the activated run and the stores it sealed, all moved; or no run and
     the line that says why there is nothing to do."""
+    _trusted(archive or ARCHIVE)
     run = freezer.load_run()
     state = dm.read_mode()
     cutover = state.record.cutover_id.replace("-", "") if state.record else ""
