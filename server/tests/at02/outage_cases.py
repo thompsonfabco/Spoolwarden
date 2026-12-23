@@ -265,17 +265,18 @@ def test_status_names_the_mode_it_refuses_in(hub, mode):
 
 
 class _Running:
-    """The loop in its own thread, as in the Hub, counting the rounds that reach the Checks rows."""
+    """The loop in its own thread, as in the Hub, counting its rounds. The count is taken at a step that compares
+    nothing, so it runs in an outage too."""
 
     def __init__(self):
-        self.rounds = 0  # rounds that read the Checks rows
-        self.loop = _loop(self.rows)
+        self.rounds = 0  # rounds that reached the production health step
+        self.loop = _loop()
+        self.loop.production_health = self.count
         self.loop.first = self.loop.every = 0.2
         self.loop.start()
 
-    def rows(self):
+    def count(self):
         self.rounds += 1
-        return status.collect()
 
     def more(self, count=3):
         wanted = self.rounds + count
