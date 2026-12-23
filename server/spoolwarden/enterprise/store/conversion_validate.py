@@ -312,12 +312,23 @@ class _Check:
                 if (last if called else last - 1) < top:
                     self.findings.append(Finding("", table, column, "sequence", str(top), str(last)))
 
-    def file_chain(self) -> None:
-        previous = None
-        for ident, before, after in sorted(self.chain):
-            if previous is not None and before != previous:
-                self.findings.append(Finding("O01", "audit.event", ci._canonical([ident]), "chain"))
-            previous = after
+    def file_chain(self, native=(), pruned=(), forks=()) -> None:
+        """Every file event follows the event before it in the one chain that the files and the database make together
+        (`native`: (id, hash) of the events only the database wrote). A file event may also follow the file event before
+        it (a chain that forked), the base a recorded `audit.chain_merge` names (`forks`: (merge id, base hash)), or
+        the newest security event retention removed between the two (`pruned`: (last removed id, its hash))."""
+        joined = sorted([(ident, 0, None, after) for ident, after in native]
+                        + [(ident, 1, before, after) for ident, before, after in self.chain], key=lambda e: e[:2])
+        last = None             # hash of the event before, of either kind
+        filed = None            # (id, hash) of the file event before
+        for ident, _from_file, before, after in joined:
+            if before is not None:
+                if (filed is not None and before not in (last, filed[1])
+                        and not any(merge > ident and base == before for merge, base in forks)
+                        and not any(filed[0] <= below < ident and anchor == before for below, anchor in pruned)):
+                    self.findings.append(Finding("O01", "audit.event", ci._canonical([ident]), "chain"))
+                filed = (ident, after)
+            last = after
 
 
 def _database_trail(connection: Any) -> bool:
@@ -333,6 +344,23 @@ def _database_trail(connection: Any) -> bool:
 
     store = SimpleNamespace(read=SimpleNamespace(helper=helper))
     return bool(admin_ops.audit_verify(helper_store=store).ok)
+
+
+def _database_links(connection) -> tuple[list, list, list]:
+    """What `_Check.file_chain` needs from the database: its own chained events, the retention anchors and the bases of
+    the recorded merges."""
+    native = [(int(i), bytes(h)) for i, h in connection.execute(
+        "SELECT id, hash FROM audit.event WHERE hash IS NOT NULL AND chain_version = 2").fetchall()]
+    pruned = [(int(i), bytes(h)) for i, h in connection.execute(
+        "SELECT below_id, anchor_hash FROM audit.prune_log WHERE anchor_hash IS NOT NULL").fetchall()]
+    forks = []
+    for ident, names, values in connection.execute(
+            "SELECT id, value_names, value_values FROM audit.event WHERE kind = 'audit.chain_merge'"
+            " AND chain_version = 2").fetchall():
+        base = dict(zip(names or (), values or ())).get("file_base_hash")
+        if base:
+            forks.append((int(ident), bytes.fromhex(base)))
+    return native, pruned, forks
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
@@ -359,7 +387,7 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         check.extra_rows()
         check.extra_waiting()
         check.sequences(source)
-    check.file_chain()
+    check.file_chain(*_database_links(connection))
     if not trail(connection):
         check.findings.append(Finding("", "audit.event", "", "chain"))
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
