@@ -58,7 +58,8 @@ _KEEP_LIVE = {(_STATE, "events/db-high.xml")}    # a high-water mark: one this h
 HOST_CERT_FILES = ("cert.pem", "key.pem")        # host-bound certificate pair offered by --with-host-files (F48)
 # said before a new-machine restore is confirmed and again when it ends: nothing live is there to narrow by
 NEW_MACHINE_LINE = ("Accounts, devices, the inventory client list and phone notification subscriptions come back as the "
-                    "backup had them: check them and remove again any you removed since that backup.")
+                    "backup had them: check them and remove again any you removed since that backup. Certificate pins of "
+                    "paired devices, tag sources and readers come back as the backup had them too: check them.")
 
 
 def is_new_machine(journal: Journal) -> bool:

@@ -23,14 +23,16 @@ LIVE_XML = "live.xml"            # the live state as read, in the work folder
 # the next reader number a database may give: past its counter and every id it holds
 _COUNTER = ("SELECT greatest((SELECT max(next_id) FROM devices.reader_token_counter), "
             "(SELECT max(substr(token_id, 2)::integer) + 1 FROM devices.reader_token), 1)")
+_LAST_READER = 999999            # a reader id is "r" and at most six digits (devices.reader_token)
 # what of the live Hub's paired devices and tokens decides what a restored database may keep
 _DEVICE_READS = {
-    "paired": "SELECT device_id, token_hash FROM devices.paired_device ORDER BY 1",
+    "paired": "SELECT device_id, token_hash, role, scope, name FROM devices.paired_device ORDER BY 1",
     "readers": "SELECT token_id, token_sha256 FROM devices.reader_token ORDER BY 1",
     "counter": _COUNTER,
     "pins": "SELECT device_id, token_hash, jsonb_strip_nulls(jsonb_build_object('fp', body->'fp', 'port', body->'port', "
             "'version', body->'version', 'hello_at', body->'hello_at'))::text FROM devices.paired_device "
             "WHERE body->>'fp' <> '' ORDER BY 1",
+    "endpoint_pins": "SELECT kind, key, fingerprint FROM devices.endpoint_pin ORDER BY 1, 2",
     "api_clients": "SELECT bind, clients::text FROM ops.api_client_list",
     "push": "SELECT endpoint_sha256, coalesce(owner_user_id, '') FROM delivery.push_subscription ORDER BY 1",
     "clients": "SELECT client_id FROM devices.connector_client ORDER BY 1",
@@ -38,6 +40,17 @@ _DEVICE_READS = {
     "spent": "SELECT code_hmac, spent_at FROM devices.pairing_spent_code ORDER BY 1, 2",
     "bindings": "SELECT session_hash FROM devices.pc_sync_binding ORDER BY 1",
 }
+# per table: the live rows it is judged by, the columns of them that count, and the removal of every other row
+_STILL_LIVE = (
+    ("paired", (0, 1), "DELETE FROM devices.paired_device WHERE (device_id, token_hash) NOT IN "
+                       "(SELECT * FROM unnest(%s::text[], %s::text[]))"),
+    ("readers", (0, 1), "DELETE FROM devices.reader_token WHERE (token_id, token_sha256) NOT IN "
+                        "(SELECT * FROM unnest(%s::text[], %s::text[]))"),
+    ("clients", (0,), "DELETE FROM devices.connector_client WHERE client_id NOT IN (SELECT unnest(%s::text[]))"),
+    ("tokens", (0, 1), "DELETE FROM devices.connector_token WHERE (token_hash, kind) NOT IN "
+                       "(SELECT * FROM unnest(%s::text[], %s::text[]))"),
+    ("bindings", (0,), "DELETE FROM devices.pc_sync_binding WHERE session_hash NOT IN (SELECT unnest(%s::text[]))"),
+)
 
 
 def capture(work_dir: Path, *, disaster: bool = False) -> dict[str, Any]:
@@ -75,30 +88,73 @@ def read_counter(connect, database: str) -> int | None:
 
 def raise_reader_counter(cur, live_next: int, gap: int) -> None:
     """A reader number is never given twice: the counter of the restored database goes to the higher of its own and
-    `live_next`, plus `gap`."""
+    `live_next`, plus `gap`. Refused when that leaves no number a new reader could have."""
     cur.execute(_COUNTER)
     top = max(cur.fetchone()[0], live_next) + gap
+    if top > _LAST_READER:
+        raise Refused("counter", "the restore would leave no reader number for a new reader (the reader counter of "
+                      "the backup or of this Hub is too high); nothing was changed")
     cur.execute("INSERT INTO devices.reader_token_counter (singleton, next_id) VALUES (true, %s) "
                 "ON CONFLICT (singleton) DO UPDATE SET next_id = EXCLUDED.next_id", (top,))
 
 
+def _client_list(bind: str | None, text: str, whose: str) -> inventory_api_clients.ClientList:
+    """The client list of a database row; a damaged one is refused."""
+    try:
+        clients = inventory_api_clients._check(      # the column holds an array, by its check constraint
+            [inventory_api_clients.Client(e["address"], e["name"], e["role"]) for e in json.loads(text)])
+        for client in clients:
+            if not isinstance(client.address, str) or client.role not in inventory_api_clients.ROLES:
+                raise ValueError("not an entry")
+            client.network      # raises for an address that is no IPv4 address or network
+    except (ValueError, TypeError, KeyError):
+        raise Refused("clients", f"the inventory client list of {whose} is damaged; nothing was changed") from None
+    return inventory_api_clients.ClientList(bind, clients)
+
+
+def _role_at(listed: inventory_api_clients.ClientList, network) -> str | None:
+    """What `listed` lets the addresses of `network` do, its narrower entries aside."""
+    holding = tuple(c for c in listed.clients if network.subnet_of(c.network))     # the entries that hold all of it
+    return inventory_api_clients.ClientList(None, holding).role_for(str(network.network_address))
+
+
+def _narrower_of(backup: inventory_api_clients.ClientList, live: inventory_api_clients.ClientList) -> list:
+    """The entries under which no address may do more than under `backup`, nor than under `live`. A printer writes
+    only through a read-write entry for its exact address, so that one must be in both."""
+    read, read_write = inventory_api_clients.ROLES
+    named = {c.network: c for c in (*live.clients, *backup.clients)}     # network to entry, the backup's name first
+    out = []
+    for network in dict.fromkeys(c.network for c in (*backup.clients, *live.clients)):
+        roles = {_role_at(backup, network), _role_at(live, network)}
+        if None in roles:
+            continue
+        role = read if read in roles else read_write
+        address = str(network.network_address)
+        if network.prefixlen == 32 and any(side.exact_role(address) != read_write for side in (backup, live)):
+            role = read
+        out.append(inventory_api_clients.Client(named[network].address, named[network].name, role))
+    return out
+
+
 def _narrow_clients(cur, live_rows: list) -> list[str]:
-    """The inventory API client list, which alone decides who is let in: no client the live list lacks, no higher
-    role, no bind the live list has not."""
-    live_bind, live_text = live_rows[0] if live_rows else (None, "[]")
-    allowed = {client["address"]: client["role"] for client in json.loads(live_text)}     # address to live role
+    """The inventory API client list, which alone decides who is let in: judged by what each address may do, not by
+    the entries' text, and no bind the live list has not."""
     cur.execute("SELECT bind, clients::text FROM ops.api_client_list")
     row = cur.fetchone()
     if row is None:
         return []
-    bind, clients = row[0], json.loads(row[1])
-    kept = [{**client, "role": client["role"] if client["role"] == allowed[client["address"]]
-             else inventory_api_clients.ROLES[0]} for client in clients if client["address"] in allowed]
-    kept_bind = bind if bind == live_bind else None
-    if kept == clients and kept_bind == bind:
+    backup = _client_list(row[0], row[1], "the backup")
+    live_bind, live_text = live_rows[0] if live_rows else (None, "[]")
+    kept = _narrower_of(backup, _client_list(live_bind, live_text, "this Hub"))
+    kept_bind = backup.bind if backup.bind == live_bind else None
+    if tuple(kept) == backup.clients and kept_bind == backup.bind:
         return []
+    if len(kept) > inventory_api_clients.MAX_CLIENTS:
+        raise Refused("clients", "the inventory client lists of the backup and of this Hub need more than "
+                      f"{inventory_api_clients.MAX_CLIENTS} entries together: remove some here, then restore again; "
+                      "nothing was changed")
     cur.execute("UPDATE ops.api_client_list SET bind = %s, clients = %s::jsonb, revision = revision + 1",
-                (kept_bind, json.dumps(kept)))
+                (kept_bind, json.dumps([{"address": c.address, "name": c.name, "role": c.role} for c in kept])))
     return ["The inventory client list is no wider than this Hub now has it: check it."]
 
 
@@ -123,18 +179,18 @@ def narrow_devices(cur, live: dict[str, list] | None) -> list[str]:
     cur.execute("DELETE FROM devices.station_request")
     if live is None:
         return ["Accounts, paired devices, readers, tokens, the inventory client list and phone notification "
-                "subscriptions are as the backup had them: check them and remove those you had removed since."]
+                "subscriptions are as the backup had them: check them and remove those you had removed since.",
+                "Certificate pins of paired devices, tag sources and readers are as the backup had them: check them."]
     removed = 0
-    for table, columns, rows in (("paired_device", ("device_id", "token_hash"), live["paired"]),
-                                 ("reader_token", ("token_id", "token_sha256"), live["readers"]),
-                                 ("connector_client", ("client_id",), live["clients"]),
-                                 ("connector_token", ("token_hash", "kind"), [row[:2] for row in live["tokens"]]),
-                                 ("pc_sync_binding", ("session_hash",), live["bindings"])):
-        names = ", ".join(columns)      # fixed names from this list
-        arrays = ", ".join(["%s::text[]"] * len(columns))
-        cur.execute(f"DELETE FROM devices.{table} WHERE ({names}) NOT IN (SELECT * FROM unnest({arrays}))",
-                    [[row[i] for row in rows] for i in range(len(columns))])
+    for name, columns, statement in _STILL_LIVE:
+        cur.execute(statement, [[row[i] for row in live[name]] for i in columns])
         removed += cur.rowcount
+    for device_id, token_hash, role, scope, name in live["paired"]:     # the name decides a scope too ("station")
+        cur.execute("UPDATE devices.paired_device SET role = %s, scope = %s, name = %s "
+                    "WHERE device_id = %s AND token_hash = %s", (role, scope, name, device_id, token_hash))
+    for pin in live["endpoint_pins"]:      # a pinned address is not trusted on first use again
+        cur.execute("INSERT INTO devices.endpoint_pin (kind, key, fingerprint) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (kind, key) DO UPDATE SET fingerprint = EXCLUDED.fingerprint", pin)
     for row in live["spent"]:
         cur.execute("INSERT INTO devices.pairing_spent_code (code_hmac, spent_at) VALUES (%s, %s) "
                     "ON CONFLICT DO NOTHING", row)

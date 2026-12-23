@@ -9,10 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import config, datastore_mode as dm, perms
+from spoolwarden import config, datastore_mode as dm, inventory_api_clients, perms
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import datastore_rebind, restore
-from spoolwarden.enterprise.store.restore import bound_run, journal as restore_journal
+from spoolwarden.enterprise.store.restore import bound_run, command, files, journal as restore_journal
 from spoolwarden.plugins.print_management import admission_anchor
 
 pytestmark = pytest.mark.datastore_record      # the epg fixture binds a record of its own
@@ -96,7 +96,9 @@ def hub(epg, tmp_path, monkeypatch):
         with contextlib.closing(raw(epg.dbname, True)) as conn:
             return conn.execute(query).fetchall()
 
-    run("DELETE FROM sw_meta.import_pending",
+    # rows the epg fixture holds already, which would refuse the restore or blur what comes back
+    run("DELETE FROM sw_meta.import_pending", "DELETE FROM ops.inventory_outbox",
+        "DELETE FROM delivery.push_subscription", "DELETE FROM devices.paired_device WHERE device_id = 'dev1'",
         r"UPDATE ops.schema_migration SET name = regexp_replace(name, '^\d+_(.*)\.sql$', '\1')", *_AT_BACKUP)
     manifest = restore.pg_dump_restore.dump_to_file(tmp_path / "d.dump")
     run("DELETE FROM inventory.save_intent", *_SINCE)
@@ -208,3 +210,193 @@ def test_disaster_brings_lists_back_and_still_reuses_no_reader_number(hub):
     assert _subscriptions(hub) == {_SUB_KEPT, _SUB_GONE, _SUB_MOVED}
     assert "client list" in lines and "notification subscriptions" in lines
     assert "waiting to be sent: 1." in lines
+
+
+# ---------------------------------------------------------------- the client list, by what each address may do
+
+def _entries(*pairs: tuple[str, str]) -> str:
+    return json.dumps([{"address": address, "name": "n", "role": role} for address, role in pairs])
+
+
+def _store_list(entries: str) -> str:
+    return f"UPDATE ops.api_client_list SET bind = NULL, clients = '{entries}'"
+
+
+def _backup_holds(monkeypatch, hub, *statements: str) -> None:
+    """Change the loaded scratch database before the rules run, as if the backup had held it."""
+    real = bound_run.bound_live.apply       # the rules themselves
+
+    def apply(conn, *args):
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+        return real(conn, *args)
+
+    monkeypatch.setattr(bound_run.bound_live, "apply", apply)
+
+
+def _rights(hub, *peers: str) -> dict:
+    """What the restored list lets each peer do: (by its network, by an entry for exactly it)."""
+    bind, clients = hub.read("SELECT bind, clients::text FROM ops.api_client_list")[0]
+    listed = inventory_api_clients.ClientList(bind, tuple(inventory_api_clients.Client(**c)
+                                                         for c in json.loads(clients)))
+    return {peer: (listed.role_for(peer), listed.exact_role(peer)) for peer in peers}
+
+
+_R, _W = "read", "read-write"     # the two roles
+
+
+@pytest.mark.parametrize("backup, live, expected", [
+    pytest.param([("192.168.1.0/24", _W)], [("192.168.1.0/24", _W), ("192.168.1.40", _R)],
+                 {"192.168.1.40": (_R, _R), "192.168.1.41": (_W, None)}, id="narrower-live-inside-wider"),
+    pytest.param([("192.168.1.0/28", _R)], [("192.168.1.0/24", _W)],
+                 {"192.168.1.5": (_R, None), "192.168.1.200": (None, None)}, id="wider-live-around-narrower"),
+    pytest.param([("192.168.1.40", _W)], [("192.168.1.0/24", _W)],
+                 {"192.168.1.40": (_R, _R), "192.168.1.41": (None, None)}, id="no-printer-write-the-live-hub-had-not"),
+    pytest.param([("192.168.0.0/16", _W)], [("192.168.0.0/16", _W), ("192.168.1.0/24", _R), ("192.168.1.40", _W)],
+                 {"192.168.1.40": (_R, _R), "192.168.1.41": (_R, None), "192.168.2.1": (_W, None)},
+                 id="three-deep-live"),
+    pytest.param([("192.168.0.0/16", _W), ("192.168.1.0/24", _R), ("192.168.1.40", _W)],
+                 [("192.168.0.0/16", _R), ("192.168.1.0/24", _W), ("192.168.1.40", _W)],
+                 {"192.168.1.40": (_W, _W), "192.168.1.41": (_R, None), "192.168.2.1": (_R, None)},
+                 id="three-deep-both"),
+    pytest.param([("192.168.1.0/24", _R), ("192.168.1.40", _W)], [("192.168.1.0/24", _W)],
+                 {"192.168.1.40": (_R, _R), "192.168.1.41": (_R, None)}, id="entry-removed-inside-a-network"),
+    pytest.param([("192.168.1.40", _W), ("192.168.1.41", _W)], [("192.168.1.41", _W)],
+                 {"192.168.1.40": (None, None), "192.168.1.41": (_W, _W)}, id="entry-removed"),
+])
+def test_no_address_does_more_than_before_or_than_the_backup_allowed(hub, monkeypatch, backup, live, expected):
+    _backup_holds(monkeypatch, hub, _store_list(_entries(*backup)))
+    hub.run(_store_list(_entries(*live)))
+    hub.start()
+    assert _rights(hub, *expected) == expected
+
+
+@pytest.mark.parametrize("damaged", [
+    '[{"x": 1}]', '["a"]', '[1]', _entries(("192.168.1.40", "admin")), _entries(("fd00::1", _W)),
+    _entries(("::ffff:192.168.1.40", _R)), _entries(("192.168.1.1/24", _R)),
+])
+def test_a_damaged_live_client_list_refuses(hub, damaged):
+    hub.run(_store_list(damaged))
+    assert "client list of this Hub is damaged" in _refused(hub, "clients")
+
+
+def test_an_ipv6_entry_in_the_backup_refuses(hub, monkeypatch):
+    _backup_holds(monkeypatch, hub, _store_list(_entries(("fd00::/64", _W))))
+    assert "client list of the backup is damaged" in _refused(hub, "clients")
+
+
+# ---------------------------------------------------------------- certificate pins, device roles, the reader counter
+
+_PINS = "SELECT kind, key, fingerprint FROM devices.endpoint_pin WHERE key LIKE 'pin-%' ORDER BY 1, 2"   # ours only
+_BACKUP_PIN = "INSERT INTO devices.endpoint_pin (kind, key, fingerprint) VALUES ('tag', 'pin-1', 'old')"  # in the dump
+_LIVE_PINS = (                                    # what the live Hub has pinned since
+    "INSERT INTO devices.endpoint_pin (kind, key, fingerprint) VALUES ('tag', 'pin-1', 'new'), "
+    "('reader', 'pin-2', 'late')")
+
+
+def test_certificate_pins_keep_the_live_value(hub, monkeypatch):
+    _backup_holds(monkeypatch, hub, _BACKUP_PIN)
+    hub.run(_LIVE_PINS)
+    hub.start()
+    assert hub.read(_PINS) == [("reader", "pin-2", "late"), ("tag", "pin-1", "new")]
+
+
+def test_disaster_brings_certificate_pins_back_and_says_to_check_them(hub, monkeypatch):
+    _backup_holds(monkeypatch, hub, _BACKUP_PIN)
+    hub.run(_LIVE_PINS)
+    lines = "\n".join(hub.start(disaster=True))
+    assert hub.read(_PINS) == [("tag", "pin-1", "old")]
+    assert "Certificate pins" in lines and "check them" in lines
+    assert "Certificate pins" in files.NEW_MACHINE_LINE      # the new machine's confirmation and closing text
+
+
+def test_a_device_keeps_the_live_role_scope_and_name(hub):
+    hub.run("UPDATE devices.paired_device SET role = 'viewer', scope = 'station', name = 'station' "
+            "WHERE device_id = 'station'")
+    hub.start()
+    assert hub.read("SELECT role, scope, name FROM devices.paired_device WHERE device_id = 'station'") \
+        == [("viewer", "station", "station")]
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE devices.paired_device SET role = 'web' WHERE device_id = 'station'",
+    "UPDATE devices.paired_device SET scope = 'pc-sync' WHERE device_id = 'station'",
+    "INSERT INTO devices.endpoint_pin (kind, key, fingerprint) VALUES ('tag', 'pin-3', 'x')",
+])
+def test_a_change_of_rights_or_pins_while_loading_stops_the_swap(hub, monkeypatch, statement):
+    _during_the_load(monkeypatch, hub, statement)
+    _refused(hub, "changed")
+
+
+@pytest.mark.parametrize("next_id, disaster", [(2147483647, False), (1000000, False), (999999, True),
+                                               (2147483000, True)])
+def test_a_counter_that_leaves_no_reader_number_refuses(hub, next_id, disaster):
+    hub.run(f"UPDATE devices.reader_token_counter SET next_id = {next_id}")
+    with pytest.raises(restore_journal.Refused) as refused:
+        hub.start(disaster=disaster)
+    assert refused.value.code == "counter" and restore_journal.load() is None
+    assert _counter(hub) == next_id and _devices(hub) == ["station"]     # the live database, not the backup's
+
+
+def test_the_last_reader_number_is_still_allowed(hub):
+    hub.run("UPDATE devices.reader_token_counter SET next_id = 999999")
+    hub.start()
+    assert _counter(hub) == 999999
+
+
+# ---------------------------------------------------------------- what is carried over, and what is said
+
+def test_the_sealed_secret_of_a_removed_subscription_goes(hub, monkeypatch):
+    values = ", ".join(f"('O16', '{key}', 'enc:v1:AAAA', 'p')" for key in (_SUB_KEPT, _SUB_GONE))
+    _backup_holds(monkeypatch, hub,
+                  f"INSERT INTO ops.sealed_secret (store, key, value_enc, updated_by) VALUES {values}")
+    monkeypatch.setattr(bound_run.key_check, "check_key_opens", lambda *a, **k: None)     # the values are stand-ins
+    hub.start()
+    assert hub.read("SELECT key FROM ops.sealed_secret WHERE store = 'O16'") == [(_SUB_KEPT,)]
+
+
+def test_a_pairing_code_used_since_the_backup_stays_used(hub):
+    hub.run(f"INSERT INTO devices.pairing_spent_code (code_hmac, spent_at) VALUES ('{'d' * 64}', now())")
+    hub.start()
+    assert ("d" * 64,) in hub.read("SELECT code_hmac FROM devices.pairing_spent_code")
+
+
+def test_a_connector_token_used_since_the_backup_stays_used(hub):
+    hub.run("INSERT INTO devices.connector_token (token_hash, kind, client_id, body) "
+            "VALUES ('spent', 'used', 'app', '{}')")
+    hub.start()
+    assert hub.read("SELECT token_hash, kind FROM devices.connector_token") == [("spent", "used")]
+
+
+def _backup_found() -> SimpleNamespace:
+    return SimpleNamespace(host="", created="now", kit="0.0.0", summary=lambda: {"files": 1})
+
+
+def test_a_disaster_confirmation_names_the_lists_and_the_waiting_changes():
+    said: list[str] = []      # every line shown before the question
+    command._confirmed(SimpleNamespace(), _backup_found(), yes=True, lost=False, disaster=True,
+                       ask=lambda _prompt: "no", out=said.append)
+    shown = "\n".join(said)
+    assert "paired devices" in shown and "inventory client list" in shown
+    assert "notification subscriptions" in shown and "waiting to be sent are not sent" in shown
+
+
+def test_a_new_machine_confirmation_says_what_comes_back(monkeypatch, tmp_path):
+    for owner, name, value in (
+            (command.demo, "is_on", lambda: False), (command, "database_hub", lambda: True),
+            (command.policy, "_scratch_parent", lambda: tmp_path), (command.leftovers, "remove", lambda: None),
+            (command.restore_flow, "_take_job_password", lambda _path: None),
+            (command.restore_flow, "_copy_in", lambda _source, target: target.write_bytes(b"x") and target),
+            (command.bio, "is_encrypted", lambda _path: False),
+            (command.verifier, "verify", lambda _path, **_kw: _backup_found()),
+            (command.verifier, "refusal", lambda _found: ""), (command, "_manifest", lambda _found: SimpleNamespace()),
+            (command, "_require_open", lambda: None),
+            (command.bio, "open_zip", lambda _path: contextlib.nullcontext()),
+            (command.bio, "extract_member", lambda *_a: None), (command.key_check, "check_key", lambda _m: None),
+            (command.dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT)),
+            (command, "_certificate_lines", lambda: [])):
+        monkeypatch.setattr(owner, name, value)
+    said: list[str] = []      # every line shown before the question
+    command.restore(tmp_path / "in.zip", yes=False, ask=lambda _prompt: "no", out=said.append)
+    assert files.NEW_MACHINE_LINE in said and said[-1] == "Nothing changed."
