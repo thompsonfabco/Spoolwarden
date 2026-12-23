@@ -72,6 +72,13 @@ def test_the_account_gets_search_only_through_every_step(folder):
     assert got["installed"]["listed"] == [] and got["installed"]["read"] == []
     assert "enterprise/restore-pending.xml" not in got["installed"]["seen"]
     assert got["entries"] == {**SEARCH, **CLOSED}
+    # Of names it may now ask about, only ones that exist are answered; the marker is not one of them.
+    assert got["installed"]["seen"] == ["", *sorted(["anthropic_key", "bambu_hardware.xml", "cert.pem", "config.json",
+                                                     "config.xml", "enterprise", "enterprise/database.xml",
+                                                     "enterprise/db", "enterprise/master.key", "enterprise/mtls_ca.pem",
+                                                     "inventory-api-clients.xml", "key.pem", "notes.d",
+                                                     "reader-ota.pub", "setup_code"])]
+    assert got["after_install_d"] == {**SEARCH, **CLOSED}
     assert got["modes"] == got["modes_before"]                   # no mode bit changed: perms.check stays clean
     assert got["markers"] == {"absent": None, "present": ["", "unknown"], "damaged": ["", "unknown"],
                               "linked": ["", "unknown"], "dangling": ["", "unknown"]}
@@ -107,7 +114,7 @@ def test_the_inventory_service_itself_is_ready_only_without_a_marker(hub, folder
     config._invalidate_load_cache()
     store.reset_for_tests()
     sw_pg._clone_database(pg_cluster, pg_template_db, name, psycopg, psycopg.sql)
-    socket_dir = Path(pg_cluster.host)
+    socket_dir = Path(pg_cluster.socket_dir)
     before = socket_dir.stat().st_mode & 0o7777
     try:
         sw_pg.write_database_xml(hub.etc, pg_cluster, name)
@@ -139,10 +146,13 @@ def _fresh(tmp_path, monkeypatch) -> core.Source:
     return source
 
 
-def _a_day_of_the_hub(monkeypatch) -> None:
-    """The Hub's own start steps and its 5-minute round across a day."""
-    from spoolwarden import __main__ as main
+def _a_day_of_the_hub(monkeypatch, state: str = "ok") -> None:
+    """The Hub's own start steps and its 5-minute round across a day. There are no services here, so the Checks rows
+    are one row in `state`."""
+    from spoolwarden import __main__ as main, status
     from spoolwarden.inventory import outbox
+
+    monkeypatch.setattr(status, "collect", lambda *a, **k: [status.Row(state, "the Hub's service", key="hub.api")])
 
     cfg = config.load_for_start()
     storage.migrate_at_start()
@@ -159,11 +169,15 @@ def _a_day_of_the_hub(monkeypatch) -> None:
     builds.run_build(None)
 
 
-def _tables(source) -> set[str]:
-    """The tables of the rows a census does not take as the install's."""
+def _data(source) -> set[str]:
+    """What the apply's own census takes as data here: the tables of such rows, and whether it found any."""
     seeded, found = import_registry.Seeded(source), set()
     for adapter in import_registry.ADAPTERS:
-        core.run(adapter, source, lambda row: seeded.row(row) or found.add(row.table))
+        core.run(adapter, source,
+                 lambda row: seeded.row(row) or row.table in adapter.control or found.add(row.table))
+    user_data, stopping, _listed = conversion_preflight.read_sources(source)
+    if user_data or stopping or not seeded.settle():
+        found.add("the census")
     return found
 
 
@@ -174,8 +188,16 @@ def test_a_fresh_install_counts_as_empty(tmp_path, monkeypatch, day):
         _a_day_of_the_hub(monkeypatch)
     for name in ("storage.xml", "pairing_hub_id.xml", "profiles/build-state.xml"):
         assert (source.state / name).is_file(), name
-    assert _tables(source) == set()
+    assert _data(source) == set()
     assert executor._fresh_census() is not None
+
+
+def test_a_check_that_failed_in_that_day_is_data(tmp_path, monkeypatch):
+    """Not something an install writes: the Hub's own record of a failed check stays data (D642 point 2)."""
+    source = _fresh(tmp_path, monkeypatch)
+    _a_day_of_the_hub(monkeypatch, "fail")
+    assert "audit.event" in _data(source)
+    assert executor._fresh_census() is None
 
 
 def _storage_change(source):

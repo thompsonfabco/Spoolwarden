@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -184,7 +185,7 @@ def access(base: Path) -> dict:
     run("enable")
     out.update(restored=entries(etc), restored_marker=marker_state(etc))
     clients = inventory_api_clients.ClientList(
-        "192.0.2.1", (inventory_api_clients.Client("192.0.2.2", "kept-out", inventory_api_clients.READ_ONLY),))
+        "192.0.2.1", (inventory_api_clients.Client("192.0.2.2", "kept-out", inventory_api_clients.READ),))
     inventory_api_clients.save(clients, etc / "inventory-api-clients.xml")   # written while the search is granted
     out["saved"] = reach(etc)
     run("disable")                                  # the native inventory removed
@@ -279,6 +280,7 @@ def ready(base: Path) -> dict:
     out["linked"] = as_inventory(answer)
     marker.unlink()
     out["cleared"] = as_inventory(answer)
+    shutil.rmtree(credentials)                      # the other account's: the calling test cannot remove it
     return out
 
 
