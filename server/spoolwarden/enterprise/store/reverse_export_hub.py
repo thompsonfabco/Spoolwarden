@@ -280,8 +280,11 @@ def _w_local_library(data: Data, out: Out) -> None:
 # ---------------------------------------------------------------- writers: intake, printers' small files, secrets
 
 def _w_saves(data: Data, out: Out) -> None:
+    """The finished saves of before the move as the records they came from: a row with a spool is a save of one spool
+    with its tag; an ended row (spool 0) holds how the save ended, "removed" being a record that was already gone."""
     from ...inventory import save_records as records
 
+    removed = []        # the keys that go back into the list of removed records
     for r in data.rows("inventory.save_intent", "save_id", "producer = 'import'"):
         key = r["save_id"]
         rec = {"version": records.VERSION, "phase": records.CLOSED, "key": key, "save": key, "authority": "",
@@ -289,9 +292,19 @@ def _w_saves(data: Data, out: Out) -> None:
                "outcome": "saved", "why": "", "tag": "linked" if r["link_state"] == "linked" else "refused",
                "uid": r["pending_uid"], "actor": {}, "total": 1, "stamp": int(sec(r["created_at"])), "looks": 0,
                "keep_sealed": r["keep_sealed"], "lined": True, "audited": True, "exact": {}, "filaments": {},
-               "history": None, "recorded": "done", "result": {}, "placed": [],
-               "rows": [{"number": 1, "id": r["spool_id"], "registered": r["spool_registered"]}], "events": []}
+               "history": None, "recorded": "done", "result": {}, "placed": [], "events": []}
+        if r["spool_id"]:
+            rec["rows"] = [{"number": 1, "id": r["spool_id"], "registered": r["spool_registered"]}]
+        else:
+            was = json.loads(r["spool_registered"])
+            if was["ended"] == records.REMOVED_RECORD:
+                removed.append(key)
+                continue
+            rec.update(outcome=was["ended"], authority=was["authority"], rows=was["rows"], total=was["total"],
+                       refusal=was["refusal"], tag="none", uid="")
         out.file(f"state/{records.FOLDER}/{key}.xml", records.render(rec))
+    if removed:
+        out.file(f"state/{records.FOLDER}/{records.FINISHED}", "".join(f"{key}\n" for key in removed).encode("ascii"))
 
 
 def _w_stamps(data: Data, out: Out) -> None:
