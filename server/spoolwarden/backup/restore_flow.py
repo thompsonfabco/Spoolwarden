@@ -323,22 +323,27 @@ def _carry_host_files(m: Manifest, kept: _HostFiles) -> bool:
     return ok
 
 
-def _revoke_sessions() -> None:
+def _revoke_sessions() -> str:
+    """End the sign-ins and seals from before the restore: "" when done, else what failed."""
     bio.remove_legacy_enterprise_sessions()
     if "enterprise" not in _modules_here():
-        return
+        return ""
     from ..enterprise.store import conninfo
     if not bio.is_file(conninfo.database_xml_path()):
-        return
+        return ""
     from ..enterprise import sessions
+    failed: list[str] = []    # the kind of each failure; the log holds its words
     try:
         sessions.clear_seals(all_seals=True)
     except Exception as e:  # noqa: BLE001
         log.error("restore: the enterprise session seals could not be cleared (%s)", e)
+        failed.append(type(e).__name__)
     try:
         sessions.revoke_all_sessions()
     except Exception as e:  # noqa: BLE001
         log.error("restore: the enterprise sessions could not be revoked (%s)", e)
+        failed.append(type(e).__name__)
+    return ", ".join(dict.fromkeys(failed))
 
 
 def _prompt_password(ask: Callable[[str], str]) -> str:
@@ -980,7 +985,10 @@ def restore(
         _carry_key_mode(kept_key_mode)
         _carry_root_mfa(kept_root_mfa)
         host_carried = _carry_host_files(m, kept_host)
-        _revoke_sessions()
+        unended = _revoke_sessions()
+        if unended:
+            out(f"warning: sign-ins from before the restore may still be valid ({unended}). End them: "
+                "sudo spoolwarden enterprise revoke-all-sessions")
         if ent_dump is None:
             _audit_restore(audit_before)
         if kept_password is not None:

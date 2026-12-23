@@ -14,6 +14,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from ... import config, modules
+from . import server_ca
 from .errors import RoleCheckError, StoreUnavailable
 from .types import ProcessName
 
@@ -534,7 +535,7 @@ def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
         "dbname": cfg.dbname,
         "user": user,
         "sslmode": cfg.sslmode,
-        "sslrootcert": cfg.sslrootcert,
+        "sslrootcert": server_ca.require(),    # the program's copy of the named file (D676)
         "ssl_min_protocol_version": cfg.min_tls or "TLSv1.2",
         "gssencmode": "disable",
         # A read-only login fails libpq's read-write check even on the primary.
