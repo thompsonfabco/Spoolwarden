@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -324,3 +326,69 @@ def test_a_link_is_not_turned_into_a_copy_where_hard_links_are_refused(state_env
         orders_import.import_orders(NEW, fmt="json", replace=True)
     assert err.value.code == "orders_not_saved" and path.is_symlink() and target.read_bytes() == b"damaged"
     assert [p.name for p in path.parent.glob("orders.json*")] == ["orders.json"]
+
+
+@pytest.mark.parametrize("content", [b"damaged", b'[{"id": "old"}]'])
+def test_an_unfinished_copy_is_removed_by_the_next_good_replace(state_env, content):
+    path = orders_import.orders_path()
+    path.write_bytes(content)
+    part = path.with_name("orders.json.copy-0123abcd.part")  # left by a killed replace
+    other = path.with_name("other.part")  # not a copy of the history
+    for left in (part, other):
+        left.write_bytes(b"dam")
+    if content != b"damaged":
+        orders_import.import_orders(NEW, fmt="json")
+    assert part.exists()  # only a replace removes it
+    orders_import.import_orders(NEW, fmt="json", replace=True)
+    assert not part.exists() and other.exists()
+
+
+# a replace that stops before the copy gets its name; argv: the orders, its "here" file, the "go on" file
+PAUSED = """
+import os, sys, time
+from pathlib import Path
+from spoolwarden import orders_import
+
+def refused(*args, **kwargs):  # a file system without hard links
+    raise OSError(1, "Operation not permitted")
+
+real = os.rename
+
+def rename(src, dst):
+    Path(sys.argv[2]).touch()
+    while not os.path.exists(sys.argv[3]):
+        time.sleep(0.02)
+    real(src, dst)
+
+os.link, os.rename = refused, rename
+orders_import.import_orders(sys.argv[1], fmt="json", replace=True)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the lock between processes is POSIX")
+def test_the_copy_of_a_running_replace_is_not_touched(state_env, tmp_path):
+    path = orders_import.orders_path()
+    path.write_bytes(b"damaged")
+    env = dict(os.environ)  # carries the Hub folders to the child
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1]) + os.pathsep + env.get("PYTHONPATH", "")
+    paused, go = tmp_path / "paused", tmp_path / "go"  # the child is mid-replace; it may go on
+    child = subprocess.Popen([sys.executable, "-c", PAUSED, NEW, str(paused), str(go)], env=env)
+    second = threading.Thread(target=orders_import.import_orders, args=(NEW, "json"), kwargs={"replace": True})
+    try:
+        until = time.monotonic() + 30  # for the child to get there
+        while not paused.exists():
+            assert child.poll() is None and time.monotonic() < until
+            time.sleep(0.02)
+        [part] = path.parent.glob("orders.json.copy-*.part")
+        second.start()
+        second.join(1)
+        assert part.exists() and second.is_alive()
+        go.touch()
+        assert child.wait(30) == 0
+    finally:
+        go.touch()
+        child.kill()
+        child.wait()
+        if second.ident:
+            second.join(30)
+    assert [p.read_bytes() for p in path.parent.glob("orders.json.damaged-*")] == [b"damaged"]

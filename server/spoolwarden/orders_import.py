@@ -5,6 +5,7 @@ Provides `load_orders()` for analytics and reorder suggestions, plus `parse_orde
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
 import errno
@@ -458,6 +459,14 @@ def _replace_damaged(orders: list[dict[str, Any]]) -> str:
     return str(kept)
 
 
+def _remove_old_parts() -> None:
+    """Remove the copies a killed replace left unfinished. The caller holds the lock: no replace is running."""
+    path = orders_path()
+    for part in path.parent.glob(f"{path.name}.copy-*.part"):
+        with contextlib.suppress(OSError):  # the new history is saved; a leftover must not fail the import
+            part.unlink()
+
+
 def _save_orders_locked(orders: list[dict[str, Any]], path: Path | None = None) -> None:
     path = path or orders_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,6 +523,8 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False,
                                        f"{orders_path()} was left as it is.", code="orders_not_saved", status=500) from None
         else:
             _save_orders_locked(merged)
+        if replace:
+            _remove_old_parts()
     return {
         "imported": added,
         "skipped": skipped,
