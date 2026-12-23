@@ -48,6 +48,7 @@ async function saveStorage(list, baseline, waiting) {
   const id = newJobId();
   let r = null;
   try { r = await api("settings/storage", { locations: list, base_locations: JSON.parse(baseline), job_id: id, code: theCode() }); } catch (e) {
+    if (SW.isUnconfirmed(e)) throw unknownEnd(SW.unconfirmedText(e));    // it may be stored: never "not saved"
     if (!lostAnswer(e)) throw e;
     waiting(true);
   }

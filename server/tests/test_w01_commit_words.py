@@ -1,5 +1,5 @@
 """A change whose commit got no answer is told as unconfirmed by the helper, the Hub, the web unit, the page and the
-setup console (F31, D706). PostgreSQL stores the commit; the answer to it is lost."""
+setup console. PostgreSQL stores the commit; the answer to it is lost."""
 import io
 import json
 import re
@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,10 +27,12 @@ from spoolwarden import api, config, pairing, setup_code, helper as setup_helper
 from spoolwarden.api.commit_unknown import TellUnconfirmed
 from spoolwarden.enterprise import sessions, users
 from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.store import get as get_store
 from spoolwarden.enterprise.store.errors import note_unconfirmed
 from spoolwarden.helper.dispatch import OPS
 from spoolwarden.setup_page import proxy
-from test_enterprise_c2_c_login import ADMIN_PW, OP_PW, _h, _lockouts, _session, _toggles, api_app  # noqa: F401
+from test_enterprise_c2_c_login import (ADMIN_PW, OP_PW, _h, _lockouts, _session, _toggles, _wrong_code,
+                                        api_app)  # noqa: F401
 
 pytestmark = [pytest.mark.datastore_legacy_split,  # config.json and the database both hold settings here
               pytest.mark.skipif(sys.platform != "linux", reason="the helper listens on a Unix socket")]
@@ -46,6 +49,8 @@ class Helper:
 
     def __init__(self, path: str):
         self.silent = False                  # whether requests stay unanswered
+        self.drop_refusals = False           # whether a refusal is made and its answer is then lost
+        self.checked = 0                     # the codes and passwords the helper was asked to check
         self.held = []                       # the connections left unanswered
         self.replies = []                    # every reply sent
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # the listening socket
@@ -68,8 +73,13 @@ class Helper:
             if self.silent:
                 self.held.append(conn)
                 continue
-            reply = setup_helper.handle(json.loads(data))
+            req = json.loads(data)
+            self.checked += req.get("op") in ("enterprise_factor_verify", "enterprise_factor_step_up")
+            reply = setup_helper.handle(req)
             reply.pop("fd", None)
+            if self.drop_refusals and not reply.get("ok"):
+                conn.close()
+                continue
             self.replies.append(reply)
             with conn:
                 conn.sendall(json.dumps(reply).encode() + b"\n")
@@ -176,7 +186,7 @@ def test_a_lost_sign_in_commit(hub):
     _told(reply)
     _helper_lost(hub)
     assert hub.lossy.rows("auth.session")
-    assert _counted() == counted
+    assert _counted() != counted    # it may have been a guess: it counts
 
 
 def test_a_lost_second_factor_commit(hub):
@@ -189,7 +199,7 @@ def test_a_lost_second_factor_commit(hub):
     hub.lossy.lose("auth.session")
     _told(c.post("/api/auth/mfa/verify", json={"mfa_token": token, "code": codes.pop()}))
     _helper_lost(hub)
-    assert _counted() == counted
+    assert _counted() != counted
 
 
 def test_a_lost_password_commit(hub):
@@ -202,6 +212,83 @@ def test_a_lost_password_commit(hub):
     _helper_lost(hub)
     again = hub.client().post("/api/auth/login", json={"username": "op_c", "password": NEW_PW})
     assert again.status_code == 200, again.text    # the new password was stored
+
+
+def _account_count(user) -> int:
+    """The attempts counted against the account itself."""
+    return max((len(v) for k, v in _lockouts().items() if user["id"] in k or user["username"] in k), default=0)
+
+
+@pytest.mark.parametrize("at_once", [1, 12])
+@pytest.mark.parametrize("kind", ["totp", "recovery", "password"])
+def test_wrong_guesses_with_lost_refusals_are_counted(hub, kind, at_once):
+    user = users.create_user("op_g", "operator", password=OP_PW)
+    secret = "" if kind == "password" else enterprise_seal.enrol_totp(user["id"])[0]
+    _toggles()
+    token = "" if kind == "password" else hub.client().post(
+        "/api/auth/login", json={"username": "op_g", "password": OP_PW}).json()["mfa_token"]
+    hub.helper.checked, hub.helper.drop_refusals = 0, True
+
+    def guess(number):
+        if kind == "password":
+            return hub.client().post("/api/auth/login", json={"username": "op_g", "password": f"wrong-{number}-pw"})
+        wrong = _wrong_code(secret) if kind == "totp" else f"zzzz-{number:04d}"
+        return hub.client().post("/api/auth/mfa/verify", json={"mfa_token": token, "code": wrong})
+
+    with ThreadPoolExecutor(at_once) as pool:
+        statuses = [r.status_code for r in pool.map(guess, range(40 if at_once == 1 else 80))]
+    checked, count = hub.helper.checked, _account_count(user)
+    print(f"ATTEMPTS {kind} at_once={at_once} checked={checked} account={count} "
+          f"statuses={ {c: statuses.count(c) for c in sorted(set(statuses))} }")
+    assert 1 <= checked <= 5, (checked, count, statuses)
+    assert count >= min(checked, 5), (checked, count)
+    if kind != "password":    # the sign-in token is spent
+        hub.helper.drop_refusals = False
+        again = hub.client().post("/api/auth/mfa/verify", json={"mfa_token": token, "code": "000000"})
+        assert again.status_code in (401, 429) and hub.helper.checked == checked, again.text
+
+
+@pytest.mark.parametrize("kind", ["password", "code", "step_up"])
+def test_a_question_that_never_reached_the_helper_does_not_count(hub, monkeypatch, kind):
+    user = users.create_user("op_n", "operator", password=OP_PW)
+    secret = "" if kind == "password" else enterprise_seal.enrol_totp(user["id"])[0]
+    _toggles()
+    c = hub.client()
+    token = c.post("/api/auth/login", json={"username": "op_n", "password": OP_PW}).json()["mfa_token"] \
+        if kind == "code" else ""
+    session = _session(user, satisfied=True) if kind == "step_up" else ""
+    counted = _counted()
+    monkeypatch.setenv("SPOOLWARDEN_SETUP_SOCKET", hub.socket + ".absent")
+    for _ in range(7):
+        if kind == "password":
+            reply = c.post("/api/auth/login", json={"username": "op_n", "password": "wrong-guess-pw"})
+        elif kind == "code":
+            reply = c.post("/api/auth/mfa/verify", json={"mfa_token": token, "code": _wrong_code(secret)})
+        else:
+            reply = c.post("/api/auth/step-up/verify", headers=_h(session),
+                           json={"provider": "totp", "proof": {"code": _wrong_code(secret)}})
+        assert reply.status_code == 503, reply.text    # never locked, the sign-in never spent
+    assert _counted() == counted
+
+
+def test_the_revocation_question_commits_nothing(hub, monkeypatch):
+    import psycopg
+
+    user = users.create_user("op_r", "operator", password=OP_PW)
+    assert sessions.sessions_revoked_at(user["id"]) == 0.0
+    sessions.note_sessions_revoked(user["id"])
+    noted = sessions.sessions_revoked_at(user["id"])
+
+    real = psycopg.Connection.commit
+
+    def no_commit(self):    # a commit with no transaction open sends nothing
+        if self.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            raise psycopg.OperationalError("no commit is expected here")
+        real(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg.Connection, "commit", no_commit)
+        assert noted > 0 and sessions.sessions_revoked_at(user["id"]) == noted
 
 
 @pytest.mark.parametrize("path, body, table", [
@@ -305,8 +392,8 @@ def test_the_web_units_approval_page(hub, tmp_path, monkeypatch):
     _helper_lost(hub)
     assert page.status_code == 500 and SENTENCE in page.text, page.text
     assert "did not accept" not in page.text
-    assert lockout.fails == [] and not oauth.pending["r1"].get("approved")
-    assert _counted() == counted
+    assert lockout.fails == [] and not oauth.pending["r1"].get("approved")    # the web unit's own count
+    assert _counted() != counted                                              # the Hub's
 
 
 def test_the_web_units_approval_question(monkeypatch):
@@ -344,6 +431,11 @@ def _part(name: str, start: str, end: str) -> str:
     return re.sub(r"(?m)^export ", "", part)
 
 
+def _sentence_js() -> str:
+    """The shared function that gives the sentence, over the English strings."""
+    return _part("shared_static/components-core.js", "const UNCONFIRMED", "export class HubError")
+
+
 def test_the_page_shows_the_sentence_without_a_try_again(hub):
     users.create_user("op_d", "operator", password=OP_PW)
     _toggles()
@@ -368,6 +460,9 @@ const SW = {{ t: (k) => window.SW_TEXT[k] || k, HubError, isHeldGrant: () => fal
   errorState: (o) => (shown = o) }};
 const hooks = {{ trustGone() {{}} }}, location = {{}}, entDbBannerText = () => "", reauthAtIdp = () => false;
 const fill = () => {{}}, hubText = (t) => t, enterpriseReadText = () => null;
+const t = (k) => window.SW_TEXT[k] || k;
+{_sentence_js()}
+Object.assign(SW, {{ isUnconfirmed, unconfirmedText }});
 {one}
 {page}
 {offer}
@@ -383,3 +478,98 @@ process.stdout.write(JSON.stringify({{ page: says(hubError), button: offer(hubEr
   console: setup.message, retried, other: offer(other, () => {{}}) !== undefined }}));
 """)
     assert got == {"page": SENTENCE, "button": None, "console": SENTENCE, "retried": False, "other": True}, got
+
+
+# a line that reads the `error` word of a Hub answer
+_READS_ERROR = re.compile(r"\.data(?:\?)?\.error\b|\b(?:d|data|j)(?:\?)?\.error\b|\.json\(\)\)?\.error\b")
+# lines that read it and show nothing of it, or show another kind of record: file -> text on the line
+_NOT_SHOWN = {
+    "setup_static/setup_backup.js": ("const err = x.data && x.data.error;", "reject(hubError("),
+    "setup_static/setup_core.js": ('data.error === "bad origin"', ": data.error || `HTTP", "data.error) throw"),
+    "setup_static/setup_enterprise_auth.js": ("const code = (err && err.data", "data.error) throw"),
+    "setup_static/setup_logs.js": ("const err = e.data && e.data.error",),
+    "setup_static/setup_printer_live_slots.js": ("const raw = e.data && e.data.error",),
+    "setup_static/setup_spools.js": ("const raw = e.data && e.data.error",),
+    "setup_static/setup_start.js": ("(data && data.error)) {",),
+    "setup_static/setup_storage.js": ("j.error",),    # the job's own record, never the answer
+    "web/static/app-core.js": ("(e.data.error || e.data.message)",),    # whether the Hub said anything
+    "web/static/app-offline.js": ("(d.error || d.message)",),            # the same
+    "shared_static/alerts.js": ("d.text || d.error",),                   # a printer's alert, not an answer
+    "web/static/printers-live.js": ("d.error",),      # the camera's stream, which changes nothing
+    "shared_static/components-core.js": ("data.error) {", "error: data && data.error"),
+}
+# a file that sets such a word aside to show it later says the sentence on the line that shows it
+_SHOWN_LATER = {
+    "setup_static/setup_backup.js": ('say(res, SW.unconfirmedText(x) ||', 'SW.result(result, "bad", SW.unconfirmedText(x) ||'),
+    "setup_static/setup_logs.js": ("say(said, SW.unconfirmedText(e) ||",),
+    "setup_static/setup_printer_live_slots.js": ("if (SW.isUnconfirmed(e)) SW.toast(SW.unconfirmedText(e)",),
+    "setup_static/setup_spools.js": ("if (SW.isUnconfirmed(e)) SW.toast(SW.unconfirmedText(e)",),
+    "setup_static/setup_enterprise_auth.js": ("new Error(SW.unconfirmedText(data) ||",),
+    "setup_static/setup_start.js": ("sw().unconfirmedText(data) ||",),
+}
+# what only asks about the word and shows nothing: a comparison, or a list it is looked up in
+_ASKS = re.compile(r"""[\w.?]*\.error\s*[!=]==|[!=]==\s*[\w.?]*\.error\b|\[[^\]]*\]\.(?:includes|find)\(""")
+
+
+def _scripts():
+    for folder in ("setup_static", "web/static", "shared_static"):
+        for path in sorted((PKG / folder).glob("*.js")):
+            if not path.name.endswith((".bundle.js", ".min.js")) and path.name != "strings.js":
+                yield f"{folder}/{path.name}", path.read_text(encoding="utf-8")
+
+
+def test_no_form_shows_a_bare_code():
+    bare = []    # the lines that could show the code itself
+    for name, source in _scripts():
+        for number, line in enumerate(source.splitlines(), 1):
+            if not _READS_ERROR.search(_ASKS.sub("", line)) or "unconfirmedText" in line:
+                continue
+            if not any(t in line for t in _NOT_SHOWN.get(name, ())):
+                bare.append(f"{name}:{number}: {line.strip()[:120]}")
+    assert bare == []
+    text = dict(_scripts())
+    for name, lines in _SHOWN_LATER.items():
+        for wanted in lines:
+            assert wanted in text[name], (name, wanted)
+    for name, count in (("setup_static/setup_backup.js", 3), ("setup_static/setup_features.js", 2)):
+        assert text[name].count("unconfirmedText") == count, name
+
+
+def test_each_form_gets_the_sentence():
+    texts = (PKG / "shared_static" / "strings.js").read_text(encoding="utf-8")
+    auth = _part("setup_static/setup_enterprise_auth.js", "export function entAuthErrorText", "function passkeyEnvProblem")
+    post = _part("setup_static/setup_enterprise_auth.js", "async function postAuthJson", "async function handleSignInOutcome")
+    hub_error = re.search(r"(?s)(export class HubError.*?\n\})",
+                          (PKG / "shared_static/components-core.js").read_text(encoding="utf-8")).group(1)
+    undo = _part("web/static/app-hub.js", "const undoWhy", "export async function undoEvent")
+    unsure = _part("setup_static/setup_inventory_screens.js", "const unsureSave", "// The fields of one entity")
+    end = _part("setup_static/setup_storage.js", "const unknownEnd", "// The job stopped")
+    save = _part("setup_static/setup_storage.js", "const newJobId", "function stFull")
+    got = _node(f"""
+const window = {{}};
+{texts}
+const t = (k) => window.SW_TEXT[k] || k, SW = {{ t }}, tt = t;
+{_sentence_js()}
+Object.assign(SW, {{ isUnconfirmed, unconfirmedText }});
+{hub_error.replace("export ", "")}
+const answer = {{ error: "ent_db_unconfirmed", code: "ent_db_unconfirmed", message: "English words" }};
+globalThis.fetch = async () => ({{ ok: false, status: 500, json: async () => answer }});
+const api = async () => {{ throw new HubError({{ status: 500, error: answer.error, data: answer }}); }};
+const theCode = () => "", lostAnswer = (e) => !!e.unreachable, hubText = (m) => m;
+{auth}
+{post}
+{undo}
+{unsure}
+{end}
+{save}
+(async () => {{
+  const posted = await postAuthJson("auth/change-password", {{}}).catch((e) => e);
+  const stored = await saveStorage([], "[]", () => {{}}).catch((e) => e);
+  const refused = await api().catch((e) => e);
+  process.stdout.write(JSON.stringify({{ console: entAuthErrorText(posted), undo: undoWhy(refused),
+    unsure: unsureSave(refused), storage: [stored.message, !!stored.unknown], shared: refused.text(""),
+    bare: unconfirmedText("ent_db_unconfirmed"), other: unconfirmedText({{ error: "boom" }}) }}));
+}})();
+""")
+    assert got == {"console": SENTENCE, "undo": SENTENCE, "unsure": True, "storage": [SENTENCE, True],
+                   "shared": SENTENCE, "bare": SENTENCE, "other": ""}, got

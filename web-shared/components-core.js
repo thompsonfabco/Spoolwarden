@@ -133,8 +133,14 @@ export function guard(what, run, onCancel) {
 }
 
 // ----- the Hub request helper: api(path, {method, body, form, code, signal, timeout}) -----
+// The Hub's answer for a change that may have been stored: an answer, an Error made from one, or the bare code.
+const UNCONFIRMED = "ent_db_unconfirmed"; // the Hub's word for it
+export const isUnconfirmed = (x) => !!x && [x, x.error, x.code, x.message, x.data?.error, x.data?.code].includes(UNCONFIRMED);
+// the one place that gives its sentence, for the console and the page: "" for any other answer
+export const unconfirmedText = (x) => (isUnconfirmed(x) ? t(UNCONFIRMED) : "");
+
 export class HubError extends Error {
-  constructor(o) { super(o.message || o.error || ""); Object.assign(this, o); }
+  constructor(o) { super(o.message || o.error || ""); Object.assign(this, o); if (isUnconfirmed(o)) this.message = unconfirmedText(o); }
   text(fallback) { return this.timeout ? (this.message || t("common_timeout")) : this.unreachable ? t("common_hub_no_answer") : this.message || this.error || fallback; }
 }
 

@@ -59,8 +59,10 @@ class HelperRefused(RuntimeError):
         *,
         code: str = "",
         extra: dict[str, Any] | None = None,
+        never_reached: bool = False,
     ) -> None:
         super().__init__(str(error))
+        self.never_reached = never_reached  # the question never reached the helper: nothing was checked
         self.status = int(status)
         self.error = str(error)
         self.code = str(code or "")
@@ -108,6 +110,7 @@ def _unix_call(req: dict[str, Any], timeout: float) -> dict[str, Any]:
             503,
             "setup helper Unix socket is not available on this platform",
             code="helper_unavailable",
+            never_reached=True,
         )
     sock_path = env_for_old("FK_SETUP_SOCKET", DEFAULT_SOCKET_PATH)
     sent = False    # whether the whole request went out
@@ -143,12 +146,13 @@ def _unix_call(req: dict[str, Any], timeout: float) -> dict[str, Any]:
             503,
             "the setup helper is unavailable",
             code="helper_unavailable",
+            never_reached=not sent,
         ) from exc
 
 
 def _unconfirmed(error: str = UNCONFIRMED_TEXT, extra: dict[str, Any] | None = None) -> HelperRefused:
-    """The refusal for a change that may have been stored. Inside the Hub it stays a 503, so every caller treats it as
-    an outage (no attempt is counted), and the note makes the request's answer say it (api/commit_unknown.py)."""
+    """The refusal for a change that may have been stored. Inside the Hub it stays a 503; a code or password that was
+    asked about counts as an attempt all the same (the helper may have checked it), and the note makes the request's answer say it (api/commit_unknown.py)."""
     note_unconfirmed()
     return HelperRefused(503, error, code=UNCONFIRMED_CODE, extra=extra)
 
