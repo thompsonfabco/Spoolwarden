@@ -345,7 +345,7 @@ def note_sessions_revoked(user_id: str, *, tx: Any = None) -> float:
 
 def sessions_revoked_at(user_id: str, *, tx: Any = None) -> float:
     """When the Hub last revoked every session of `user_id` (or `"*"` everyone's) via `api.revoked_at` on the
-    write handle (`sw_service_w` only per Plan Review 2 change 3). Fails closed to `time.time()` on error (F-069)."""
+    write role (`sw_service_w` only per Plan Review 2 change 3), without a commit. Fails closed to `time.time()` on error (F-069)."""
     from . import store
     from .store.errors import StoreError
     from .store.repos import sessions as sessions_repo
@@ -356,7 +356,7 @@ def sessions_revoked_at(user_id: str, *, tx: Any = None) -> float:
             u_at = sessions_repo.revoked_at(tx, subject)
             all_at = sessions_repo.revoked_at(tx, "*") if subject != "*" else None
         else:
-            with store.get("service").write.task("maintenance") as wtx:
+            with store.get("service").write.look("maintenance") as wtx:
                 u_at = sessions_repo.revoked_at(wtx, subject)
                 all_at = sessions_repo.revoked_at(wtx, "*") if subject != "*" else None
     except (StoreError, OSError, SessionError):

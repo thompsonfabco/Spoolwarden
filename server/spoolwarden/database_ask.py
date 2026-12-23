@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Iterator
@@ -263,6 +264,28 @@ def _pooled_answers() -> bool:
 def _server_words(exc: BaseException) -> str:
     """What the server, or else the driver, said of a refused connection, on one line."""
     return " ".join(str(exc).split("FATAL:")[-1].split()).rstrip(".")[:200]
+
+
+# what the server says when it refuses a login -> the code an event stores for it; its own words are not stored: they
+# can name an address or a role
+_REFUSALS = (
+    ("password authentication failed", "password"),
+    ("pg_hba.conf", "rules"),
+    ("is not permitted to log in", "login_off"),
+    ("role  does not exist", "no_role"),
+    ("database  does not exist", "no_database"),
+    ("permission denied for database", "no_permission"),
+    ("connection slots", "slots"),
+    ("too many clients", "slots"),
+    ("too many connections", "slots"),
+    ("not currently accepting connections", "closed"),
+)
+
+
+def refusal_code(words: str) -> str:
+    """The code of a refused login in the server's `words`, "other" when they are not known."""
+    said = re.sub('"[^"]*"', "", words).lower()     # without the names it quotes
+    return next((code for part, code in _REFUSALS if part in said), "other")
 
 
 def _put(held: Ask) -> bool:

@@ -91,7 +91,7 @@ DIR then holds:
   PostgreSQL takes them: Enterprise and the modules that need it are off there, and the report names them.
 - `native/`: one versioned JSON file for each database table, with the columns the program lists as safe to write. Password
   hashes, second-factor seeds, session keys, the hashes of codes and tokens and sealed values are left out; each file
-  names the columns it leaves out.
+  names the columns it leaves out. The hashes a Hub without PostgreSQL needs are in its own files (see below).
 - `backup/`: an encrypted backup with everything in it, password hashes too, made and verified before the files were
   written. Its password is not in the folder: keep it, and keep the folder as safe as the Hub.
 - `export-report.json` and `export-report.sig`: the hash, mode and owner of every file, signed with this installation's
@@ -99,8 +99,10 @@ DIR then holds:
 
 **What a Hub without PostgreSQL does not get.** It does not read `native/`, so these are only there: saves made after the
 move, users and roles, the sign-in policy, production records and inventory receipts. These are in no file outside `backup/`:
-password hashes, second-factor seeds, session keys, the hashes of codes and tokens, sealed Enterprise settings, pairing
-codes and unfinished uploads. The command and the report say the same.
+password hashes, second-factor seeds, session keys, sealed Enterprise settings, pairing codes and unfinished uploads.
+The hashes of codes and tokens are left out of `native/` only: the ones a Hub without PostgreSQL needs are in
+`state/devices.json`, `state/pc-sync-bindings.json`, `state/web/reader_tokens`, `state/reads.json` and
+`web/oauth.json`. The command and the report say the same.
 
 A backup password must be set first. A folder that holds `UNFINISHED` is not a finished export: remove it and run the
 command again. `sudo spoolwarden datastore export-legacy --check DIR` checks a folder against its report with the public

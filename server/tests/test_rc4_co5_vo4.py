@@ -55,7 +55,7 @@ class HubError extends Error {
 }
 const calls = [], toasts = [], results = [];
 let answers = {};
-const SW = { HubError, t: (k) => k, icon: () => null, swatch: () => null, uid: (p) => p + Math.random().toString(36).slice(2, 7),
+const SW = { isUnconfirmed: () => false, unconfirmedText: () => "", HubError, t: (k) => k, icon: () => null, swatch: () => null, uid: (p) => p + Math.random().toString(36).slice(2, 7),
   busy: () => true, idle: () => {},
   result: (line, kind, text, o) => { results.push([kind, kind ? String(text) : null]); line.state = kind; line.said = kind ? String(text) : null; },
   toast: (text, kind, o) => { toasts.push([String(text), kind || "ok", o && o.action ? o.action.label : null]); },

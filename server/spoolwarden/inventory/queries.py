@@ -142,10 +142,12 @@ class ViewContext:
 
 
 def view_context() -> ViewContext:
-    from .. import alerts
+    from .. import alerts, moved_store
     from ..bridge import registry, status
     rows = []
-    for pid, p in registry.load().items():
+    # The web unit never has the printer registry: the files are root and Hub only, and `sw_web_r` has no right on
+    # the schema (a row holds the printer's address, its id is the serial). Its spools name no printer.
+    for pid, p in ({} if moved_store.web_unit() else registry.load()).items():
         name = registry.display_name(p)
         rows.append((f"{name} {status.DASH} " + ("" if p.family == "klipper" else "AMS "), pid, name, p.family))
     rows.sort(key=lambda r: -len(r[0]))

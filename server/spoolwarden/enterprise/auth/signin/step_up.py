@@ -226,6 +226,10 @@ def step_up_verify(
                 enterprise_session=str(proof_map.get("enterprise_session") or ""),
             )
         except HelperRefused as exc:
+            if exc.never_reached:    # nothing was checked
+                with st.write.task("signin") as tx:
+                    _refund_attempt(tx, reservation, clear_key=False)
+                return helper_client.map_refusal_to_outcome(exc)
             _record_step_up_failure(exc.code or "step_up_failed")
             return helper_client.map_refusal_to_outcome(exc)
         except store_unavail:

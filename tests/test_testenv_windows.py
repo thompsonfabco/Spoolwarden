@@ -366,7 +366,7 @@ def test_concurrent_real_cold_cache_build(tmp_path):
         assert result.returncode == 0, result.stdout
         assert not scratch(result.stdout).exists()
         xml = ET.parse(report(result.stdout) / "pc-sync.xml")
-        assert len(xml.findall(".//testcase")) == 3
+        assert len(xml.findall(".//testcase")) == 12
         assert not xml.findall(".//failure") and not xml.findall(".//error")
         assert not xml.findall(".//skipped")
     assert sum(result.stdout.count("==> building the test venv") for result in results) == 1

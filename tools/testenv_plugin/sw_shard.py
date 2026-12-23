@@ -7,10 +7,33 @@ shard so far), with the name as the tie-break: line count, not bytes, so CRLF an
 as a whole, or in the browser lane (sw_lanes.py), weighs nothing: the audit job runs its tests. The weight is a rough stand-in for run time; it only has to keep the shards in
 the same ballpark, and a file that grows moves to another shard by itself.
 """
+import json
+import statistics
 import sys
 from pathlib import Path
 
 from sw_lanes import is_browser_file
+
+# Measured seconds per test file, {"server": {file: s}, "audit": {file: s}}, written by sw_timings.py from the junit XML of a CI run.
+# Absent, empty or unreadable: the shards are balanced by line count, as before. A file the table does not know is estimated from its
+# line count at the median seconds-per-line of the files it does know, so a new file still lands somewhere sensible.
+TIMINGS_FILE = Path(__file__).with_name("sw_timings.json")
+
+
+def load_timings(path=None):
+    try:
+        data = json.loads(Path(path or TIMINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {g: {k: float(v) for k, v in t.items() if isinstance(v, (int, float))}
+            for g, t in data.items() if isinstance(t, dict)} if isinstance(data, dict) else {}
+
+
+def _timed(lines_of, known):
+    """A weight per file name: its measured seconds, else lines at the median seconds-per-line of the measured files."""
+    rates = [known[f] / lines_of[f] for f in known if f in lines_of and lines_of[f] > 0 and known[f] > 0]
+    rate = statistics.median(rates) if rates else 0.0
+    return {f: known.get(f, n * rate) for f, n in lines_of.items()}
 
 
 def all_files(test_dir):
@@ -32,15 +55,24 @@ def _is_browser(name: str) -> bool:
     return is_browser_file(name)
 
 
-def shards(test_dir, n):
-    """The n shards, as lists of file names: shards(d, n)[i - 1] is shard i."""
+def shards(test_dir, n, timings=None):
+    """The n shards, as lists of file names: shards(d, n)[i - 1] is shard i. `timings` is the table of load_timings (default: the file)."""
     weight = {name: _weight((Path(test_dir) / name).read_bytes().replace(b"\r\n", b"\n"), name) for name in all_files(test_dir)}
+    known = (load_timings() if timings is None else timings).get("server") or {}
+    priority = None
+    if known:
+        # measured seconds weigh the load; the demo file still sorts first, so the browser files keep out of its shard
+        priority = {name: (w + 20000 if name == "test_demo_sealed.py" else w) for name, w in weight.items()}
+        counted = {name: w for name, w in weight.items() if w}       # a browser lane file weighs nothing here, measured or not
+        timed = _timed({name: weight[name] - (20000 if name == "test_demo_sealed.py" else 0) for name in counted}, known)
+        weight = {name: timed.get(name, 0.0) for name in weight}
     out, load = [[] for _ in range(n)], [0] * n
     # Invariant: test_demo_sealed.py has weight > 20000 and browser files have weight 0, so descending
     # sort always places test_demo_sealed.py (setting demo_idx) before any _is_browser(name) file.
     # For n >= 2, browser files therefore never share a shard with test_demo_sealed.py.
     demo_idx = None
-    for name in sorted(weight, key=lambda f: (-weight[f], f)):
+    order = priority or weight
+    for name in sorted(weight, key=lambda f: (-order[f], f)):
         choices = [k for k in range(n) if not (n >= 2 and _is_browser(name) and k == demo_idx)]
         i = min(choices, key=lambda k: load[k])
         if name == "test_demo_sealed.py":
@@ -56,7 +88,7 @@ def shard(test_dir, i, n):
     return shards(test_dir, n)[i - 1]
 
 
-def audit_shards(test_dir, n):
+def audit_shards(test_dir, n, timings=None):
     """Partition every file, including mixed-marker files; pytest selects audit tests."""
     if n < 1:
         raise ValueError("shard count must be positive")
@@ -64,6 +96,10 @@ def audit_shards(test_dir, n):
     for name in all_files(test_dir):
         data = (Path(test_dir) / name).read_bytes()
         weights[name] = max(1, data.count(b"\n")) if is_browser_file(name) or b"browser_audit" in data else 0
+    known = (load_timings() if timings is None else timings).get("audit") or {}
+    if known:
+        counted = {name: w for name, w in weights.items() if w}
+        weights.update(_timed(counted, known))
     out, load = [[] for _ in range(n)], [0] * n
     for name in sorted(weights, key=lambda f: (-weights[f], f)):
         i = min(range(n), key=lambda k: (load[k], len(out[k]), k))

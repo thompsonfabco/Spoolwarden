@@ -23,7 +23,7 @@ const api = async (path, opts = {}) => {
   if (a instanceof Error) throw a;
   return typeof a === "function" ? a(path, opts) : a;
 };
-const SW = { toast: (text, kind, o) => { toasts.push([text, kind || "ok", o && o.action ? o.action : null]); }, t: (k) => k };
+const SW = { isUnconfirmed: () => false, unconfirmedText: () => "", toast: (text, kind, o) => { toasts.push([text, kind || "ok", o && o.action ? o.action : null]); }, t: (k) => k };
 const window = {};
 %s
 (async () => {

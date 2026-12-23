@@ -238,8 +238,15 @@ def test_no_keep_days_is_given_when_the_setting_cannot_be_read(moved_unreachable
     assert capsys.readouterr().out == ""
 
 
-def test_a_command_says_the_database_is_unreachable(moved_unreachable, capsys):
+def test_a_command_says_the_database_is_unreachable(moved_unreachable, monkeypatch, capsys):
     from spoolwarden import cli
+    from spoolwarden.enterprise import store
+    from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+    def refused(process="service"):    # the reason the pool gives when nothing answers the connect
+        raise StoreUnavailable("no database", reason="connect_failed")
+
+    monkeypatch.setattr(store, "get", refused)
     assert cli.main(["catalog", "status"]) == 1
     out = capsys.readouterr()
     assert "database unreachable" in out.out + out.err and "Traceback" not in out.err

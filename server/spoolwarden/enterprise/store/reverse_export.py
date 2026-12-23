@@ -76,8 +76,10 @@ AFTER_A_REFUSAL = ("Nothing on this Hub was changed and it stays on PostgreSQL. 
 ONLY_IN_NATIVE = ("Only in native/, which a HOME Hub does not read: saves made after the move, users and roles, the "
                   "sign-in policy, production records and inventory receipts.")
 # what the command and report say leaves in no file at all
-IN_NO_FILE = ("In no file outside backup/: password hashes, second-factor seeds, session keys, the hashes of codes and tokens, the sealed "
-              "Enterprise settings (set them again in a later move), pairing codes and unfinished uploads.")
+IN_NO_FILE = ("In no file outside backup/: password hashes, second-factor seeds, session keys, the sealed "
+              "Enterprise settings (set them again in a later move), pairing codes and unfinished uploads. The hashes of codes and tokens are left out of native/ only: the ones a Hub "
+              "without PostgreSQL needs are in state/devices.json, state/pc-sync-bindings.json, state/web/reader_tokens, "
+              "state/reads.json and web/oauth.json.")
 # what the command and report say backup/ is
 IN_BACKUP = ("backup/ is an encrypted backup with everything in it, password hashes too. Its password is not in the "
              "folder: keep it, and keep the folder as safe as the Hub.")
@@ -129,7 +131,7 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
 
     unnamed = _unnamed(data, source, faults)     # environment files the import cannot name: compared here
     if out is not None:
-        out.unnamed = len(unnamed)
+        out.unnamed = len(unnamed.keys() | _own_scopes(data))
 
     def look(name: str, counts: dict, row: core.Row) -> None:
         if row.table == "audit.event" and row.key[0] in unchained:
@@ -208,6 +210,14 @@ def _plan_amounts(data: Data, folder: Path, rebuilt: set, caught_up: set, faults
                 same = same and row["used_before"] == held["used_before"]
             if not same:
                 faults.append(f"the plan of print {print_id} has another amount than the database for {row['id']}")
+
+
+def _own_scopes(data: Data) -> set[tuple[str, str]]:
+    """{(store, file name)} of the drying and policy files of every scope but the workshop, the only one a Hub without
+    multi-user login reads."""
+    return {("O12" if folder == "drying" else "O13", Path(_scoped_name(folder, row["scope"], row["authority"])).name)
+            for folder, table in (("drying", "monitoring.drying_session"), ("policies", "monitoring.environment_policy"))
+            for row in data.rows(table, "scope, authority") if row["scope"] != "workshop"}
 
 
 def _unnamed(data: Data, source: core.Source, faults: list) -> dict[tuple[str, str], tuple[str, int]]:
@@ -547,7 +557,8 @@ def _notes(events: dict) -> list[str]:
                      "native/audit.event.json: the local event files cannot show them.")
     if events["unnamed_scope_files"]:
         notes.append(f"{events['unnamed_scope_files']} drying or environment policy files belong to a signed-in user "
-                     "or an earlier inventory. The local Hub reads them; a later move to PostgreSQL refuses them.")
+                     "or an earlier inventory. A Hub without multi-user login does not show these records, and "
+                     "a later move to PostgreSQL on a Hub without those users stops at them.")
     return notes
 
 

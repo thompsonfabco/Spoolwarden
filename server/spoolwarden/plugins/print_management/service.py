@@ -142,6 +142,15 @@ def next_approval(before, after, record, *, reconcile, from_helper: bool = False
     return desired
 
 
+def _store_reader():
+    """The database reader of the calling process: root (the command line, the helper) has the helper's role only, the
+    Hub the service's (pg_ident)."""
+    from ...enterprise import store
+    from ...enterprise.auth import helper_client
+
+    return (store.get("helper") if helper_client.root_process() else store.get()).read
+
+
 def require_capability(capability, *, during_drain=False):
     """Re-read live configuration at entry. This check never authorizes a device action."""
     from ... import modules
@@ -157,7 +166,7 @@ def require_capability(capability, *, during_drain=False):
     from ...enterprise import store
 
     try:
-        store.get().read.public_policy()
+        _store_reader().public_policy()
     except store.StoreError as exc:
         raise modules.ModuleError("print management requires an available Enterprise PostgreSQL store") from exc
     return cfg
@@ -235,10 +244,7 @@ def validate_transition(before, after, *, from_helper: bool = False):
             from ...enterprise.auth import helper_client
 
             helper_client.require_root("Print Management helper drain check")
-            reader = store.get("helper").read
-        else:
-            reader = store.get().read
-        cleared = reader.production_drain_clear()
+        cleared = _store_reader().production_drain_clear()
     except store.StoreError as exc:
         raise modules.DrainError("cannot verify the print management drain", "unknown") from exc
     if not cleared:

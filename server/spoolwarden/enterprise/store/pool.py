@@ -179,6 +179,33 @@ def allow_slow_statement(cur: Any, seconds: float) -> None:
         conn.sw_answer_within = seconds + ANSWER_WITHIN
 
 
+def _mark_lost_commits(conn: Any) -> None:
+    """Make a commit of `conn` that gets no answer a CommitUnknown, with no limit on how long it is waited for: for the
+    setup helper's on-demand connections, which have none."""
+    wait, send = getattr(conn, "wait", None), getattr(conn, "_exec_command", None)
+    if wait is None or send is None:    # a stand-in connection
+        return
+
+    def committing(command: Any, *args: Any, **kwargs: Any) -> Any:
+        if command == b"COMMIT" and not conn.closed:    # a closed connection sends nothing
+            conn.sw_committing = True
+        return (yield from send(command, *args, **kwargs))
+
+    def marked(gen: Any, *args: Any, **kwargs: Any) -> Any:
+        psycopg, _psycopg_pool = _import_psycopg()
+        conn.sw_committing = False
+        try:
+            return wait(gen, *args, **kwargs)
+        except psycopg.OperationalError as exc:
+            if conn.sw_committing and exc.sqlstate is None:    # with a SQLSTATE the server did answer
+                raise _commit_unanswered() from exc
+            raise
+
+    conn.sw_committing = False    # whether the exchange under way is a commit
+    conn.wait = marked
+    conn._exec_command = committing
+
+
 @dataclass(frozen=True)
 class SelfCheckInfo:
     role_name: str
@@ -692,12 +719,12 @@ class _PooledConnector:
 
     @contextmanager
     def connection(self) -> Iterator[Any]:
-        if self._closed or self._pool is None:
+        pool = self._pool  # the psycopg pool asked here, also when close() drops it meanwhile
+        if self._closed or pool is None:
             raise StoreUnavailable("connection pool is closed", reason="pool_closed")
         _check_before_connect()
         self._checkout.pending = None
         held = False  # whether this caller got a connection
-        pool = self._pool  # the psycopg pool asked here, also when close() drops it meanwhile
         try:
             with pool.connection(timeout=self._spec.timeout) as conn:
                 with self._taken_lock:
@@ -846,6 +873,8 @@ class _OnDemandConnector:
                 pass
             raise
 
+        if self._role_key in PROCESS_ROLE_MAP["helper"]:
+            _mark_lost_commits(conn)
         self._conn = conn
         self.self_check_info = info
         return conn

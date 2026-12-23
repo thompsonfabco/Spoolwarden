@@ -20,6 +20,11 @@ from spoolwarden.cli import cmd_enterprise, enterprise_ops, help_text
 from spoolwarden.enterprise.store import audit_spool, cluster, conversion_recovery
 
 
+# Linux Hub only: these write the mode record under its flock. A Windows Hub has no record (HOME, fixed in code) and
+# `enterprise remove` refuses HOME before it gets there.
+linux_removal = pytest.mark.skipif(os.name == "nt", reason="writes the mode record under a flock: a Windows Hub is "
+                                   "always HOME and never removes Enterprise")
+
 REAL_AUDIT = enterprise_ops._enterprise_audit    # the real writers, for the tests that count stored events
 REAL_CMD_AUDIT = cmd_enterprise._enterprise_audit    # the command's own name for the same writer
 REAL_TAKE_LOCK = datastore_mode.take_transition_lock    # the real lock, for the test that hands one down
@@ -59,6 +64,8 @@ def _setup_split_hub(tmp_path: Path, monkeypatch, *, mode: str = datastore_mode.
     monkeypatch.setattr(config, "load", lambda: cfg)
     monkeypatch.setattr(datastore_mode, "record_path", lambda: rec_path)
     monkeypatch.setattr(datastore_mode, "windows", lambda: False)
+    if os.name == "nt":    # Windows settles a new file's times late, so the Linux reader's steadiness check can call it damaged
+        monkeypatch.setattr(datastore_mode, "_record_bytes", lambda p: Path(p).read_bytes())
     monkeypatch.setattr(datastore_mode, "forget_cache", lambda: None)
     monkeypatch.setattr(datastore_mode, "find_seals", lambda *a, **kw: [])
     monkeypatch.setattr(datastore_mode, "probe_database", lambda _p: (datastore_mode.DB_NO_ROW, "no cutover row"))
@@ -331,6 +338,7 @@ def test_verify_encrypted_db_backup_checks_encryption_and_dump_member(tmp_path, 
 
 # ---------------------------------------------------------------- 4. Full eligible removal & journal retention
 
+@linux_removal
 def test_eligible_saved_off_split_hub_removes_enterprise_and_recomputes_home(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch, cluster_running=False)
     original_xml = env.db_xml.read_bytes()
@@ -380,6 +388,7 @@ def test_eligible_saved_off_split_hub_removes_enterprise_and_recomputes_home(tmp
     assert not cmd_enterprise._remove_journal_path().exists()
 
 
+@linux_removal
 def test_home_that_cannot_be_written_leaves_the_removal_final(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -585,7 +594,7 @@ def _as_older(journal: Path) -> None:
 
 @pytest.mark.parametrize("stage,completes", [
     ("journal_written", False), ("services_stopped", False), ("copied", False),
-    ("moved", False), ("noted", True), ("home_written", True),
+    ("moved", False), pytest.param("noted", True, marks=linux_removal), pytest.param("home_written", True, marks=linux_removal),
 ])
 def test_a_stop_at_every_journal_stage_is_resolved_at_the_next_start(tmp_path, monkeypatch, capsys, stage, completes):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -913,6 +922,8 @@ def test_an_old_journal_never_keeps_an_interrupted_migration_from_being_undone(t
 @pytest.mark.parametrize("final", [True, False])
 def test_apply_settles_a_moved_database_xml_before_anything_is_written(tmp_path, monkeypatch, capsys, final,
                                                                       journal_left):
+    if os.name == "nt" and final and journal_left:    # the only case that writes HOME
+        pytest.skip(linux_removal.kwargs["reason"])
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
     if journal_left:
@@ -926,7 +937,7 @@ def test_apply_settles_a_moved_database_xml_before_anything_is_written(tmp_path,
     assert seen == [(mode, not completed, False)]
 
 
-@pytest.mark.parametrize("journal_left", [True, False])
+@pytest.mark.parametrize("journal_left", [pytest.param(True, marks=linux_removal), False])
 @pytest.mark.parametrize("damaged", [True, False])
 def test_enterprise_on_again_after_the_mode_became_home(tmp_path, monkeypatch, capsys, damaged, journal_left):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -973,6 +984,7 @@ def test_a_journal_that_cannot_be_settled_refuses_and_changes_nothing(tmp_path, 
     assert (journal.read_bytes(), env.rec_path.read_bytes()) == before
 
 
+@linux_removal
 @pytest.mark.parametrize("cut", ["before_event", "after_event", "event_refused"])
 def test_a_removal_cut_off_around_its_event_has_exactly_one(tmp_path, monkeypatch, capsys, cut):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -1108,6 +1120,7 @@ def test_a_journal_for_another_path_is_set_aside_and_nothing_is_touched(tmp_path
     assert _service_events(env) == []
 
 
+@linux_removal
 @pytest.mark.parametrize("stop", [_PowerCut(), OSError(28, "full")])
 def test_nothing_is_put_back_once_home_is_written(tmp_path, monkeypatch, capsys, stop):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -1156,6 +1169,7 @@ def test_enterprise_on_again_before_home_was_written_gets_its_file_back(tmp_path
     assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.LEGACY_SPLIT
 
 
+@linux_removal
 def test_a_stored_event_means_complete_even_when_the_backup_is_gone(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -1250,6 +1264,7 @@ def test_the_updaters_handed_down_lock_stays_open(tmp_path, monkeypatch, capsys,
         os.close(parent)
 
 
+@linux_removal
 @pytest.mark.parametrize("first", ["by_the_command", "with_enterprise_on_again"])
 def test_enterprise_on_again_between_the_event_and_the_clear_gives_no_second_one(tmp_path, monkeypatch, capsys,
                                                                                  first):
@@ -1318,6 +1333,7 @@ def test_the_database_is_looked_in_before_an_event_is_written(tmp_path, monkeypa
     assert why == "" if database == "holds_it_on_page_two" else "the database" in why
 
 
+@linux_removal
 def test_an_event_waiting_in_the_audit_spool_counts(tmp_path, monkeypatch, capsys):
     from spoolwarden.enterprise.store import audit_spool
 
@@ -1333,6 +1349,7 @@ def test_an_event_waiting_in_the_audit_spool_counts(tmp_path, monkeypatch, capsy
     assert not _journal().exists() and _all_removed_events(env) == 1
 
 
+@linux_removal
 def test_another_removals_event_does_not_count(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -1344,6 +1361,7 @@ def test_another_removals_event_does_not_count(tmp_path, monkeypatch, capsys):
     assert not _journal().exists() and _all_removed_events(env) == 2
 
 
+@linux_removal
 @pytest.mark.parametrize("enterprise_on", [False, True])
 @pytest.mark.parametrize("damage", ["missing", "changed"])
 def test_once_home_is_written_the_backup_is_not_looked_at(tmp_path, monkeypatch, capsys, damage, enterprise_on):
@@ -1464,6 +1482,7 @@ def test_a_stale_journal_takes_the_second_copy_with_it(tmp_path, monkeypatch, ca
     assert env.db_xml.exists() and not copy.exists() and not _journal().exists()
 
 
+@linux_removal
 def test_the_backup_is_taken_as_the_command_line(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -1516,6 +1535,7 @@ def _damage_settings(monkeypatch) -> None:
     monkeypatch.setattr("spoolwarden.events.sink._USE_PG_LAST", [])    # as in a new process
 
 
+@linux_removal
 @pytest.mark.parametrize("enterprise_on", [False, True])
 @pytest.mark.parametrize("back", [1, 2, 3])
 def test_an_open_record_is_settled_before_database_xml_is_taken_up(tmp_path, monkeypatch, capsys, back,
@@ -1545,6 +1565,7 @@ def test_an_open_record_is_settled_before_database_xml_is_taken_up(tmp_path, mon
     assert _all_removed_events(env) == 1
 
 
+@linux_removal
 @pytest.mark.parametrize("database_back", [False, True])
 @pytest.mark.parametrize("stop", _HOME_STOPS)
 def test_damaged_settings_do_not_keep_the_record_from_being_written(tmp_path, monkeypatch, capsys, stop,
@@ -1567,6 +1588,7 @@ def test_damaged_settings_do_not_keep_the_record_from_being_written(tmp_path, mo
     assert not _journal().exists() and _all_removed_events(env) == 1
 
 
+@linux_removal
 @pytest.mark.parametrize("kind", ["without_prior_generation", "without_stage", "without_dest_db_xml",
                                   "superscript_generation", "bad_mode", "bad_stage", "empty", "binary", "folder"])
 @pytest.mark.parametrize("stop", _HOME_STOPS)
@@ -1587,6 +1609,7 @@ def test_a_damaged_journal_after_home_still_ends_with_one_event(tmp_path, monkey
     assert not _journal().exists()
 
 
+@linux_removal
 @pytest.mark.parametrize("record", ["damaged", "missing", "moved_on"])
 @pytest.mark.parametrize("stop", ["noted", "home_written", "event_open"])
 def test_a_final_removal_writes_home_over_any_record(tmp_path, monkeypatch, capsys, stop, record):
@@ -1611,6 +1634,7 @@ def test_a_final_removal_writes_home_over_any_record(tmp_path, monkeypatch, caps
     assert not _journal().exists() and _all_removed_events(env) == 1
 
 
+@linux_removal
 def test_a_start_that_completes_keeps_a_refused_event_open(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -1643,6 +1667,7 @@ def test_settle_releases_the_lock_it_took(tmp_path, monkeypatch, capsys):
         os.close(other)
 
 
+@linux_removal
 @pytest.mark.parametrize("where", ["service_spool", "refused"])
 def test_an_event_in_the_service_spool_or_set_aside_counts(tmp_path, monkeypatch, capsys, where):
     from spoolwarden.enterprise.store import audit_spool
@@ -1679,6 +1704,7 @@ def test_a_refused_writer_reaches_the_event_files_only_under_home(tmp_path, monk
 
 # ---------------------------------------------------------------- the seventh round (D635)
 
+@linux_removal
 @pytest.mark.parametrize("second", ["record", "event", "clear"])
 @pytest.mark.parametrize("first", ["noted", "home_written"])
 def test_a_second_stop_after_the_note_still_ends_with_one_event(tmp_path, monkeypatch, capsys, first, second):
@@ -1723,6 +1749,7 @@ def test_before_the_note_a_start_only_goes_back(tmp_path, monkeypatch, capsys, s
     assert list(env.backups.glob("database-removed-*")) == []
 
 
+@linux_removal
 @pytest.mark.parametrize("seconds", ["damaged", "gone", "two"])
 def test_with_no_usable_copy_it_is_said_once_and_nothing_stays_refused(tmp_path, monkeypatch, capsys, seconds):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -1781,6 +1808,7 @@ def test_the_second_copy_is_written_first_and_removed_first(tmp_path, monkeypatc
     assert journal.exists() and second.exists()
 
 
+@linux_removal
 def test_a_second_removal_has_its_own_id_copy_and_event(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     original = env.db_xml.read_bytes()
@@ -1799,6 +1827,7 @@ def test_a_second_removal_has_its_own_id_copy_and_event(tmp_path, monkeypatch, c
     assert len(list(env.backups.glob("database-removed-*.xml"))) == 1
 
 
+@linux_removal
 @pytest.mark.parametrize("record", ["at_home", "marked", "before_home", "unreadable"])
 def test_an_older_journal_is_judged_as_before(tmp_path, monkeypatch, capsys, record):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -1829,6 +1858,7 @@ def test_an_older_journal_is_judged_as_before(tmp_path, monkeypatch, capsys, rec
     assert not _journal().exists() and _all_removed_events(env) == 1
 
 
+@linux_removal
 def test_ctrl_c_after_the_note_puts_nothing_back(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -1922,6 +1952,7 @@ def test_a_journal_that_stays_on_the_way_back_is_said_and_refuses_nothing(tmp_pa
     assert env.db_xml.read_bytes() == original and journal.exists() and enterprise_removal.settle() == ""
 
 
+@linux_removal
 @pytest.mark.parametrize("on", [False, True])
 def test_a_journal_that_stays_after_the_event_is_said(tmp_path, monkeypatch, capsys, on):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -1939,6 +1970,7 @@ def test_a_journal_that_stays_after_the_event_is_said(tmp_path, monkeypatch, cap
     assert _all_removed_events(env) == 1
 
 
+@linux_removal
 def test_the_command_says_a_journal_it_could_not_remove(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -1969,6 +2001,7 @@ def test_a_journal_that_cannot_be_set_aside_is_said_and_refuses_nothing(tmp_path
     assert enterprise_removal.settle() == "" and _all_removed_events(env) == 1
 
 
+@linux_removal
 def test_every_text_that_says_delete_names_both_copies_and_another_removals_copy_goes(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -2022,7 +2055,7 @@ def test_two_unreadable_journals_give_two_events_and_two_kept_files(tmp_path, mo
     assert len(list(_journal().parent.glob(_journal().name + ".damaged-*"))) == 2
 
 
-@pytest.mark.parametrize("run", ["start", "command"])
+@pytest.mark.parametrize("run", ["start", pytest.param("command", marks=linux_removal)])
 def test_temporary_files_left_by_a_stop_go_at_the_next_run(tmp_path, monkeypatch, capsys, run):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
@@ -2091,6 +2124,7 @@ def test_an_older_journal_is_not_completed_while_enterprise_is_on(tmp_path, monk
     assert not _journal().exists() and _all_removed_events(env) == 0
 
 
+@linux_removal
 def test_a_folder_in_the_journals_place_keeps_the_second_copy_and_one_event(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     _ready(env, monkeypatch)
