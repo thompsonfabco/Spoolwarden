@@ -156,7 +156,9 @@ def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, fl
     return None
 
 
-def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, who, tid: str | None, ssid: str, base: str) -> int:
+def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, who, tid: str | None, ssid: str,
+                      base: str) -> tuple[int, bool]:
+    """(1 when nothing was flashed, else 0; whether the station is not known to run again)."""
     busy = late = None
     try:
         with reader_usb._station_stopped() as late:
@@ -174,9 +176,9 @@ def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, wh
         )
         if busy and dropped:
             output.note("The new token was removed, since nothing holds it.")
-        return 1
+        return 1, bool(late)
     output.result(f"Flashed. The reader joins {ssid} and calls {base}.")
-    return output.FAILED if late else 0
+    return 0, bool(late)
 
 
 def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: bool, low: bool, who, pio, port: str | None) -> int:
@@ -214,8 +216,9 @@ def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: boo
         err_rc = _write_secrets_out(a, rs, reader_tokens, text, who, tid, flashing)
         if err_rc is not None:
             return err_rc
+    late = False    # a flash that worked, with the station not running again: said in full, exit code not 0
     if flashing:
-        rc = _flash_pio_source(a, rs, reader_tokens, text, port, pio, who, tid, ssid, base)
+        rc, late = _flash_pio_source(a, rs, reader_tokens, text, port, pio, who, tid, ssid, base)
         if rc != 0:
             return rc
     if a.out or flashing:
@@ -227,7 +230,7 @@ def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: boo
         output.out(f"Reader token {tid} ({a.name or 'reader'}). Remove it later with: sudo spoolwarden tag-reader revoke {tid}")
     if not real_key:
         print("Note: without --ota-pubkey this reader refuses every update over Wi-Fi until it is flashed again with the key (py tools/ota_publish.py --init-key prints it).")
-    return 0
+    return output.FAILED if late else 0
 
 
 def cmd_reader_setup(a, ask=input, ask_secret=None) -> int:

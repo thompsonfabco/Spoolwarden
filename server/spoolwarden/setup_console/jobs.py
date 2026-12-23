@@ -49,6 +49,9 @@ GONE_MEMO = 2.0
 _FINISHED = re.compile(rb"^==> finished \(exit (-?[0-9]+)\)\s*$", re.M)
 _RUN = re.compile(rb"\A([^\n]*\n)==> run ([0-9a-f]{32})\r?\n")     # the runner's first two lines: the job, then its run
 _STEP = re.compile(rb"^==> step ([0-9]{1,6}) of ([0-9]{1,6})\b *([^\n]*)\n", re.M)
+# `reader setup` flashed the reader but the named station unit did not start again (cli/reader_usb.py)
+_STATION_DOWN = re.compile(rb"^==> station not started ([a-z0-9-]{1,64}\.service)\r?$", re.M)
+_FLASHED = re.compile(rb"^==> reader flashed\r?$", re.M)    # flashed, the station runs, yet the job fails
 _memo_lock = threading.Lock()
 _memo: dict[bool, tuple] = {}  # by `whole`: (the bytes it was made from, the redacted text), since a page polls once a second
 _gone_memo: tuple | None = None  # (when it was asked, the answer)
@@ -143,6 +146,10 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
             verified = b"\n==> port ready " + job_id + b" " + port + b"\n==> finished (exit 0)\n"
             if exit_code == 0 and lines.endswith(verified):
                 out["ready_port"] = int(port)
+    if out["name"] == "reader_setup" and (down := _STATION_DOWN.search(data)):
+        out["station_down"] = down.group(1).decode("ascii")
+    if out["name"] == "reader_setup" and _FLASHED.search(data):
+        out["flashed"] = True
     out["progress"], out["step"] = _progress(data, done, exit_code)
     if not with_text:
         return out

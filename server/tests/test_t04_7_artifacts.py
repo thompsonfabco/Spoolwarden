@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import stat
+import threading
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -190,3 +194,178 @@ def test_pg_an_unreachable_database_is_not_a_missing_artifact(moved_unreachable,
     with pytest.raises(dispatch.ports.PreSendAborted):
         dispatch._open_artifact(DIGEST, len(DATA))
     assert not (tmp_path / "state" / "production" / "artifacts").exists()
+
+
+class _Killed(BaseException):
+    """The Hub process ending where nothing can catch it."""
+
+
+def _refuse_large(monkeypatch):
+    real = intake.artifact_parser.inspect_file
+
+    def inspect(stream, filename):
+        if os.fstat(stream.fileno()).st_size > len(DATA):
+            raise intake.artifact_parser.InspectionTooLarge("artifact inspection time limit")
+        return real(stream, filename)
+
+    monkeypatch.setattr(intake.artifact_parser, "inspect_file", inspect)
+
+
+def _scratch_files():
+    folder = config.paths().state / "production" / "quarantine"
+    return [p.name for p in folder.iterdir() if not p.name.startswith(".parser-slot-")]
+
+
+@_LINUX_INTAKE
+@pytest.mark.parametrize("killed", [False, True], ids=["answered", "killed-before-clean-up"])
+@pytest.mark.parametrize("mode", ["files", "database"])
+def test_a_file_too_large_to_check_gives_its_place_back(mode, killed, uploaders, monkeypatch, request):
+    owner, alice, _bob = uploaders
+    if mode == "database":
+        request.getfixturevalue("moved_pg")
+    _refuse_large(monkeypatch)
+    large = DATA + b"; one line more\n"
+
+    def cut(*_args, **_kwargs):
+        raise _Killed
+
+    for _ in range(5):  # One more than the four places an owner has.
+        ident = _reserve(alice, large)
+        intake.append(alice, ident, offset=0, data=large)
+        with monkeypatch.context() as patch:
+            if killed:
+                patch.setattr(intake, "_discard" if mode == "database" else "_reap_one", cut)
+            with pytest.raises(_Killed if killed else intake.UploadError) as refused:
+                intake.finalize(alice, ident)
+        if not killed:
+            assert (refused.value.status, refused.value.code) == (422, "inspection_too_large")
+            assert _scratch_files() == []
+    assert intake.finalize(alice, _upload(alice))["state"] == "finalized"  # The next upload sweeps what was left.
+    assert _scratch_files() == []
+    assert owner.execute("SELECT count(*) FROM production.upload_session WHERE state IN ('open','verified')"
+                         ).fetchone() == (0,)
+    assert _count(owner, "upload_chunk") == 0
+
+
+def test_the_publish_time_grows_with_size_up_to_its_ceiling():
+    mib = 1024 * 1024  # Bytes in one MiB.
+    seconds = [intake._publish_seconds(size) for size in (1, 20 * mib, 20 * mib + 1, 256 * mib, 512 * mib)]
+    assert seconds == [6, 6, 7, 18, 30]
+    assert intake._publish_seconds(4096 * mib) == 30
+
+
+@_LINUX_INTAKE
+def test_pg_only_the_publish_transaction_has_the_longer_time(stored, pg_store, monkeypatch):
+    _owner, alice, _bob = stored
+    publish = production_uploads.publish
+    seen = []  # (backend, statement_timeout) in force when the publish statement was sent.
+    monkeypatch.setattr(intake, "_PUBLISH_BYTES_PER_SECOND", 4)  # So that this small file's size shows in its time.
+
+    def limit(tx):
+        tx.cur.execute("SELECT pg_backend_pid(), current_setting('statement_timeout')")
+        return tx.cur.fetchone()
+
+    def watched(tx, *args):
+        cur = tx.cur
+
+        def execute(statement, params=None):
+            if "production_upload_publish" in statement:
+                seen.append(limit(tx))
+            return cur.execute(statement, params)
+
+        return publish(SimpleNamespace(cur=SimpleNamespace(execute=execute, fetchone=cur.fetchone)), *args)
+
+    monkeypatch.setattr(production_uploads, "publish", watched)
+    assert intake.finalize(alice, _upload(alice))["state"] == "finalized"
+    [(backend, during)] = seen
+    assert during == "11s"  # 5 and one for each 4 of the file's 24 bytes; 6 if the size were not looked at.
+    for _ in range(32):  # The pool hands its connections out in turn.
+        with pg_store["service"].write.task("production_artifact_seal") as tx:
+            after = limit(tx)
+        if after[0] == backend:
+            break
+    assert after == (backend, "5s")
+
+
+@contextmanager
+def _held_at(monkeypatch, target, name, work):
+    """`work` runs in a second thread and stands still after its first `target.name` call, its transaction open."""
+    reached, go, done = threading.Event(), threading.Event(), []
+    real = getattr(target, name)
+
+    def paused(*args):
+        outcome = real(*args)
+        if not reached.is_set():
+            reached.set()
+            go.wait(20)
+        return outcome
+
+    monkeypatch.setattr(target, name, paused)
+    thread = threading.Thread(target=lambda: done.append(work()))
+    thread.start()
+    try:
+        assert reached.wait(20)
+        yield
+        assert thread.is_alive()  # What ran meanwhile did not wait for it to end.
+    finally:
+        go.set()
+        thread.join(60)
+    assert [reply["state"] for reply in done] == ["finalized"]
+
+
+@_LINUX_INTAKE
+@pytest.mark.parametrize("mode, phase", [("files", "checked"), ("files", "published"),
+                                         ("database", "copied"), ("database", "published")])
+def test_a_new_upload_never_waits_for_a_file_in_work(mode, phase, uploaders, monkeypatch, request):
+    _owner, alice, bob = uploaders
+    if mode == "database":
+        request.getfixturevalue("moved_pg")
+    target, name = {("files", "checked"): (intake.artifact_parser, "inspect_file"),
+                    ("files", "published"): (intake, "_publish"),
+                    ("database", "copied"): (production_uploads, "read_chunk"),
+                    ("database", "published"): (production_uploads, "publish")}[mode, phase]
+    ident = _upload(alice)
+    with _held_at(monkeypatch, target, name, lambda: intake.finalize(alice, ident)):
+        for sender in (alice, bob):
+            assert _reserve(sender, DATA)
+
+
+def _leftover(proof, mode, monkeypatch):
+    """A cancelled upload whose clean-up never ran."""
+    ident = _upload(proof)
+    with monkeypatch.context() as patch:
+        patch.setattr(intake, "_discard" if mode == "database" else "_reap_one", lambda *_a, **_kw: None)
+        intake.cancel(proof, ident)
+    if mode == "database":
+        (intake._scratch_dir() / str(ident)).touch()  # As a finalize that ended without clean-up leaves it.
+    return ident
+
+
+@_LINUX_INTAKE
+@pytest.mark.parametrize("held", ["row", "scratch", "blob"])
+@pytest.mark.parametrize("mode", ["files", "database"])
+def test_a_held_upload_is_swept_after_it_is_free(mode, held, uploaders, monkeypatch, request):
+    owner, alice, bob = uploaders
+    if mode == "database":
+        request.getfixturevalue("moved_pg")
+    ident = _leftover(alice, mode, monkeypatch)
+    claim = production_uploads.claim
+
+    def patient(tx, upload_id):  # With the caller ready to wait this long, any wait ends in the statement's time limit.
+        tx.cur.execute("SET LOCAL lock_timeout = '60s'")
+        return claim(tx, upload_id)
+
+    monkeypatch.setattr(production_uploads, "claim", patient)
+    advisory = "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))"
+    statement, value = {"row": ("SELECT 1 FROM production.upload_session WHERE upload_id=%s FOR UPDATE", ident),
+                        "scratch": (advisory, f"production:scratch:{ident}"),
+                        "blob": (advisory, f"production:blob:{DIGEST}")}[held]
+    with owner.transaction(), owner.cursor() as cur:
+        cur.execute(statement, (value,))
+        _reserve(bob, DATA)
+        assert str(ident) in _scratch_files()
+        if mode == "database":
+            assert _count(owner, "upload_chunk") == 2
+    _reserve(bob, DATA)
+    assert str(ident) not in _scratch_files()
+    assert _count(owner, "upload_chunk") == 0

@@ -28,6 +28,15 @@ LINK_PREFIXES = ("fkit:", "spoolwarden:")  # how a pasted pairing link starts (l
 HOST_PORT_FORM = re.compile(r"spoolwarden:\d+")  # `spoolwarden:8710`: a Hub named spoolwarden and its port, not a link
 
 
+HUB_TEXT_MAX = 500  # Most characters of one text from the Hub that are kept or shown.
+
+
+def hub_text(value: object) -> str:
+    """A text from the Hub made safe to keep and print: one line, no control characters or lone surrogates, capped."""
+    printable = "".join(ch if ch.isprintable() else " " for ch in str(value))
+    return " ".join(printable.split())[:HUB_TEXT_MAX]
+
+
 class Offline(Exception):
     """No address of the Hub could be reached (or a connection broke mid-request)."""
 
@@ -48,6 +57,7 @@ ENT_DB_UNAVAILABLE_MSG = "Enterprise database is unavailable. Sign-in and change
 
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str):
+        code, message = hub_text(code), hub_text(message)
         super().__init__(f"server said {status} {code}: {message}")
         self.status = status
         self.code = code
