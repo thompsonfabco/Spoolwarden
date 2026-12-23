@@ -22,7 +22,7 @@ def real(tmp_path, monkeypatch):
     make_inventory(tmp_path / "import.db")
     with TestClient(create_app(tmp_path / "import.db"), base_url="http://localhost") as service:
         client = Local(service)
-        monkeypatch.setattr(history_tab, "_spoolman", lambda page: client)
+        monkeypatch.setattr(history_tab, "configured_client", lambda *a, **k: client)
         yield client
     save_records._kept.clear()
 
