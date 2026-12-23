@@ -837,6 +837,68 @@ def scratch_dir(parent: Path | None, prefix: str) -> Iterator[Path]:
         yield Path(d)
 
 
+_SCRATCH_LOCK = ".lock"  # ends the name of the file a run holds locked while its scratch folder is in use
+
+
+@contextlib.contextmanager
+def owned_scratch_dir(parent: Path, prefix: str) -> Iterator[Path]:
+    """Like scratch_dir, with a locked file beside the folder, by which remove_dead_scratch tells the folder a dead
+    run left from one still in use. The lock is taken before the folder is made and let go after it is removed."""
+    try:
+        import fcntl
+    except ImportError:      # Windows, a dev machine: nothing is locked and nothing left over is removed
+        with scratch_dir(parent, prefix) as folder:
+            yield folder
+        return
+    while True:
+        lock = Path(parent) / f"{prefix}{secrets.token_hex(6)}{_SCRATCH_LOCK}"
+        held = create_excl(lock)
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        if os.fstat(held.fileno()).st_nlink:
+            break
+        held.close()      # another run removed the name before the lock was on it
+    folder = lock.with_name(lock.name.removesuffix(_SCRATCH_LOCK))
+    with held:
+        try:
+            make_dirs(folder, 0o700)
+            yield folder
+        finally:
+            _remove_scratch(folder, lock)
+
+
+def remove_dead_scratch(parent: Path, prefix: str) -> None:
+    """Remove the owned_scratch_dir folders in `parent` whose run is no longer alive (a power cut, a killed process).
+    One whose lock is held, or cannot be opened from this account, or that has none, is left alone. Never raises."""
+    try:
+        import fcntl
+    except ImportError:
+        return
+    try:
+        names = [name for name, _st in list_regular(Path(parent))]
+    except OSError:
+        return
+    for name in names:
+        if not (name.startswith(prefix) and name.endswith(_SCRATCH_LOCK)):
+            continue
+        lock = Path(parent) / name
+        with contextlib.suppress(OSError):
+            fd = open_read(lock)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # held by a living run: BlockingIOError
+                _remove_scratch(lock.with_name(name.removesuffix(_SCRATCH_LOCK)), lock)
+            finally:
+                os.close(fd)
+
+
+def _remove_scratch(folder: Path, lock: Path) -> None:
+    """The scratch folder removed whole, then its lock file; the lock file stays while any of the folder does."""
+    st = lstat(folder)
+    if st is not None and stat.S_ISDIR(st.st_mode):
+        rmtree(folder)
+    if lstat(folder) is None:
+        unlink(lock)
+
+
 def temp_file(parent: Path | None):
     """An anonymous temporary file in `parent`."""
     return tempfile.TemporaryFile(dir=parent)

@@ -696,8 +696,9 @@ def create(
         n += 1
         out = dest / (name[:-len(suffix)] + f"-{n}{suffix}")
     part = out.with_name(out.name + ".part")
+    bio.remove_dead_scratch(dest, _SCRATCH)      # may hold an unencrypted copy from before a power cut
     try:
-        with bio.scratch_dir(dest, ".backup-") as scratch_dir:
+        with bio.owned_scratch_dir(dest, _SCRATCH) as scratch_dir:
             zip_target = scratch_dir / "plain.zip" if encrypted else part
             fh = bio.create_excl(zip_target)
             try:
@@ -753,11 +754,15 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
             w.storage_capture.finish()
 
 
+_SCRATCH = ".backup-"  # starts the name of a page or command backup's working folder
 _NIGHTLY_END = "spoolwarden-end"  # a nightly's last member, announced in the first one's pax comment
 
 
 def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> None:
-    """Write to the reserved destination. The final archive path supplies only the name for epoch warnings."""
+    """Write to the reserved destination. The final archive path gives the name for epoch warnings and the backups
+    folder, where the leftovers of dead runs are removed."""
+    if archive_path is not None:
+        bio.remove_dead_scratch(Path(archive_path).parent, _SCRATCH)
     with bio.open_trunc(dest) as fh:
         w = _TarWriter(fh, scratch)
         try:
