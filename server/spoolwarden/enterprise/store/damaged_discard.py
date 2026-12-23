@@ -8,12 +8,14 @@ root-only folder (synced), removes only those records in one step (SQLite: one t
 file and a rename; a slot map: its files, the XML last), and reads it again: the sound records must be as they were. A
 file that cannot be read as a whole is never touched.
 
-A SQLite store is read only through SQLite: a copy made by SQLite's backup, which the import's reader reads in a private
-folder. On Linux closing any plain descriptor of the file drops every SQLite lock the process holds on it (the Hub's
-own, in its Checks). Its removal runs in a process of its own, as the file's owner (root opens no such file by its
-path, D520): it holds the write lock from the read to the commit, and checks the result before it commits."""
+A SQLite store is never opened by its name to be listed: a process of its own reads its bytes through the checked
+folder (F47), holding SQLite's shared lock, and SQLite reads that copy. On Linux closing any plain descriptor of the
+file drops every lock the process holds on it (the Hub's own, in its Checks): hence the own process. Its removal runs in a process of its own, as the file's owner (root opens no such file by its
+path, D520): it holds the write lock from the read to the commit, goes on only when SQLite reads the bytes it took
+through the checked folder, and checks the result before it commits."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -21,16 +23,16 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
+from ... import config, hostlayout, locks, pairing, safe_fs, work_admission
 from ... import datastore_mode as dm
-from ... import hostlayout, locks, pairing, safe_fs, work_admission
 from ...import_adapters import core
 from . import conversion_files as files
 from . import conversion_freeze, import_registry
@@ -39,6 +41,10 @@ from .damaged_records import DAMAGED, SETTLES, SLOT_MAP, damaged, linked, unfini
 KEEP = conversion_freeze.WORK       # the copies' folder: root's alone; purge removes it, a plain uninstall names it
 LOCK_WAIT = 10.0                    # seconds to wait for a writer's lock before refusing
 NOT_A_DATABASE = b"not a database\n"    # the copy of a file SQLite cannot read as a whole: the reader refuses it whole
+PENDING_BYTE = 0x40000000           # SQLite's lock bytes in a database file: a writer that waits to write
+RESERVED_BYTE = PENDING_BYTE + 1    # held by the one writer that has begun, as long as its journal is live
+SHARED_FIRST = PENDING_BYTE + 2     # the first of the bytes a reader locks
+SHARED_SIZE = 510                   # how many of them there are
 CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); "
          "from spoolwarden.enterprise.store.damaged_discard import _child; _child()")  # the removal's own process
 MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
@@ -119,8 +125,7 @@ def _read(source: core.Source, code: str, *, live: bool = True) -> tuple[list[co
         with core.anchored(source) if live else nullcontext():
             result = core.run(adapter, source)
     except core.Linked as e:
-        raise Refused(f"{e.path} cannot be read: {e}. Remove the link or extra name itself, never what it points "
-                      "to") from None
+        raise _linked(e) from None
     except core.CopyFailed as e:
         raise Refused(f"{e}; {e.advice}") from None
     return [i for i in result.refused if i.code == code and damaged(i)], result.rows
@@ -235,10 +240,89 @@ def _memory(image: bytes | None) -> sqlite3.Connection:
     return db
 
 
-def _image(path: Path) -> bytes | None:
+def _linked(error: core.Linked) -> Refused:
+    return Refused(f"{error.path} cannot be read: {error}. Remove the link or extra name itself, never what it points "
+                   "to")
+
+
+def _lock(handle: BinaryIO, path: Path) -> None:
+    """SQLite's shared lock on the database `handle`, taken as SQLite takes it: no writer changes the file until it is
+    closed."""
+    import fcntl
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.lockf(handle, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, PENDING_BYTE)
+            try:
+                fcntl.lockf(handle, fcntl.LOCK_SH | fcntl.LOCK_NB, SHARED_SIZE, SHARED_FIRST)
+                return
+            finally:
+                fcntl.lockf(handle, fcntl.LOCK_UN, 1, PENDING_BYTE)
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            if time.monotonic() > end:
+                raise Refused(f"the Hub is writing {path}; try again") from None
+            time.sleep(0.05)
+
+
+def _bytes(source: core.Source, path: Path) -> dict[str, bytes]:
+    """The database `path` and what SQLite would read beside it, by the name's ending: every one reached through the
+    checked folder. The journal of a write that is going on now is left out. Only for a process that holds no SQLite
+    lock: closing these files would drop it."""
+    import fcntl
+    try:
+        with core.anchored(source):
+            with core.open_binary(path) as handle:
+                _lock(handle, path)
+                found = {"": handle.read(core.MAX_FILE + 1)}
+                sides = ["-wal"]
+                try:
+                    fcntl.lockf(handle, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, RESERVED_BYTE)
+                    sides.append("-journal")        # no writer has begun: a journal here was left behind
+                except OSError as e:
+                    if e.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                for side in sides:
+                    data = core.read_bytes(path.with_name(path.name + side))
+                    if data is not None:
+                        found[side] = data
+    except core.Linked as e:
+        raise _linked(e) from None
+    except (core.Unreadable, OSError) as e:
+        raise Refused(f"{path} could not be read ({getattr(e, 'strerror', None) or e}); nothing was removed") from None
+    if len(found[""]) > core.MAX_FILE:
+        raise Refused(f"{path} is too large to be read; nothing was removed")
+    return found
+
+
+def _image(source: core.Source, path: Path) -> bytes | None:
+    """`_sqlite_image` of the database, over a copy of the bytes a process of its own read through the checked folder
+    (F47): no link is followed, and this process keeps its own locks on the file."""
+    if not safe_fs.supported():
+        return _sqlite_image(path)
+    with _process({}) as proc:
+        with suppress(BrokenPipeError):
+            _send(proc.stdin, {"read": str(path), "source": _folders(source)})
+        message = _answer(proc, None)[0]
+        found = {side: _receive(proc.stdout)[1] for side in message["sides"]}
+    try:
+        with core.scratch(path, source.backups or config.paths().backups) as folder:
+            for side, data in found.items():
+                (folder / (path.name + side)).write_bytes(data)
+            return _sqlite_image(folder / path.name, of=path)
+    except core.CopyFailed as e:
+        raise Refused(f"{e}; {e.advice}") from None
+    except OSError as e:
+        raise Refused(f"the copy of {path} made for reading could not be written ({e.strerror})") from None
+
+
+def _sqlite_image(path: Path, of: Path | None = None) -> bytes | None:
     """The database as SQLite reads it, copied by SQLite's backup from a connection of its own: SQLite keeps the
     process's locks on the file when that connection closes, which a plain open and close would drop. None: a journal a
-    power cut left must be rolled back first; NOT_A_DATABASE: SQLite cannot read it as a whole."""
+    power cut left must be rolled back first; NOT_A_DATABASE: SQLite cannot read it as a whole. A refusal names `of`,
+    the store `path` is a copy of."""
+    of = of or path
     try:
         with closing(_sqlite(path, write=False)) as db, closing(sqlite3.connect(":memory:")) as copy:
             db.backup(copy)
@@ -246,41 +330,47 @@ def _image(path: Path) -> bytes | None:
     except sqlite3.Error as error:
         name = getattr(error, "sqlite_errorname", "") or ""
         if name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
-            raise Refused(f"the Hub is writing {path}; try again") from None
+            raise Refused(f"the Hub is writing {of}; try again") from None
         if name.startswith(("SQLITE_IOERR", "SQLITE_NOMEM", "SQLITE_CANTOPEN")):    # not the file's content: no restore
-            raise Refused(f"{path} could not be read ({name}); nothing was removed") from None
+            raise Refused(f"{of} could not be read ({name}); nothing was removed") from None
         return None if name == "SQLITE_READONLY_ROLLBACK" else NOT_A_DATABASE
 
 
-def _read_copy(code: str, image: bytes | None) -> tuple[list[core.Refused], list[core.Row]]:
-    """`_read` of a SQLite store over its copy `image`, in a private folder removed after. The reader's own rule sees
-    what SQLite read; a journal to roll back first (None) stands beside the copy as beside the file."""
+def _read_copy(source: core.Source, code: str,
+               image: bytes | None) -> tuple[list[core.Refused], list[core.Row]]:
+    """`_read` of a SQLite store over its copy `image`, in a private folder where the other copies go, removed after.
+    The reader's own rule sees what SQLite read; a journal to roll back first (None) stands beside the copy as beside
+    the file."""
     name = DAMAGED[code][2]
-    with tempfile.TemporaryDirectory(prefix="spoolwarden-damaged-") as tmp:
-        folder = Path(tmp)
-        written = {name: image or b""} if image is not None else {name: b"", name + "-journal": b"\1"}
-        for file_name, data in written.items():
-            fd = os.open(folder / file_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-        return _read(core.Source(folder, folder, folder, folder, folder), code, live=False)
-
-
-def _regular(path: Path) -> bool:
     try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except FileNotFoundError:
+        with core.scratch(_file(source, code), source.backups or config.paths().backups) as folder:
+            written = {name: image or b""} if image is not None else {name: b"", name + "-journal": b"\1"}
+            for file_name, data in written.items():
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                with os.fdopen(os.open(folder / file_name, flags, 0o600), "wb") as handle:
+                    handle.write(data)
+            return _read(core.Source(folder, folder, folder, folder, folder), code, live=False)
+    except core.CopyFailed as e:
+        raise Refused(f"{e}; {e.advice}") from None
+
+
+def _plain(source: core.Source, path: Path) -> bool:
+    """A regular file, reached without following a link."""
+    try:
+        with core.anchored(source):
+            return core.is_file(path)
+    except core.Unreadable:
         return False
 
 
 def _plans(source: core.Source, code: str) -> list[Plan]:
     path = _file(source, code)
     if code in TABLES:
-        if not _regular(path):          # nothing, a link or a folder: the reader opens no database through it
+        if not _plain(source, path):    # nothing, a link or a folder: the reader opens no database through it
             found, image = _read(source, code)[0], None
         else:
-            image = _image(path)
-            found = _read_copy(code, image)[0]
+            image = _image(source, path)
+            found = _read_copy(source, code, image)[0]
         if not found:
             return []
         with closing(_memory(image)) as db:
@@ -488,27 +578,26 @@ def _as_owner(info: os.stat_result) -> dict:
     return {"user": info.st_uid, "group": info.st_gid, "extra_groups": groups}
 
 
-def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
-    """Root keeps the copy; the file's owner does the rest in its own process (`_child`), which holds SQLite's write
-    lock from its read until its commit. Root never opens the file."""
-    with files.folder(source, plan.path.parent) as dfd:
-        info = files.look(dfd, plan.path.name, plan.path)      # a link or a second name is refused
-    if info is None or not stat.S_ISREG(info.st_mode):
-        raise Refused(f"{plan.path} is not a plain file; nothing was removed")
+def _folders(source: core.Source) -> dict:
+    """The source folders as a process of its own takes them: it has none of this one's settings."""
+    folders = {**asdict(source), "backups": source.backups or config.paths().backups}
+    del folders["siem_targets"]
+    return {name: str(folder) for name, folder in folders.items()}
+
+
+def _source(folders: dict) -> core.Source:
+    return core.Source(**{name: Path(folder) for name, folder in folders.items()})
+
+
+@contextmanager
+def _process(as_user: dict) -> Iterator[subprocess.Popen]:
+    """A process of this program that runs `_child`, told over its stdin; ended when the block ends."""
     top = str(Path(__file__).resolve().parents[3])             # the folder this program is imported from
     proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", CHILD, top], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, cwd=os.path.abspath(os.sep),
-                            env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}, **_as_owner(info))
-    kept = None
+                            env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}, **as_user)
     try:
-        with suppress(BrokenPipeError):     # a process that has gone is named by `_answer`
-            _send(proc.stdin, {"code": plan.code, "path": str(plan.path), "shown": plan.shown})
-        image = _answer(proc, kept)[1]
-        kept = _keep(plan, {plan.path.name: image})             # whole, root's alone and on disk before any removal
-        with suppress(BrokenPipeError):
-            _send(proc.stdin, {"kept": str(kept)})
-        _answer(proc, kept)
-        return kept
+        yield proc
     finally:
         with suppress(OSError):
             proc.stdin.close()          # a removal not yet told to go rolls back and ends
@@ -518,6 +607,26 @@ def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
             proc.kill()
             proc.wait()
         proc.stdout.close()
+
+
+def _discard_sqlite(plan: Plan, source: core.Source) -> Path:
+    """Root keeps the copy; the file's owner does the rest in its own process (`_child`), which holds SQLite's write
+    lock from its read until its commit. Root never opens the file."""
+    with files.folder(source, plan.path.parent) as dfd:
+        info = files.look(dfd, plan.path.name, plan.path)      # a link or a second name is refused
+    if info is None or not stat.S_ISREG(info.st_mode):
+        raise Refused(f"{plan.path} is not a plain file; nothing was removed")
+    kept = None
+    with _process(_as_owner(info)) as proc:
+        with suppress(BrokenPipeError):     # a process that has gone is named by `_answer`
+            _send(proc.stdin, {"code": plan.code, "path": str(plan.path), "shown": plan.shown,
+                               "source": _folders(source)})
+        image = _answer(proc, kept)[1]
+        kept = _keep(plan, {plan.path.name: image})             # whole, root's alone and on disk before any removal
+        with suppress(BrokenPipeError):
+            _send(proc.stdin, {"kept": str(kept)})
+        _answer(proc, kept)
+        return kept
 
 
 def _answer(proc: subprocess.Popen, kept: Path | None) -> tuple[dict, bytes]:
@@ -535,11 +644,18 @@ def _answer(proc: subprocess.Popen, kept: Path | None) -> tuple[dict, bytes]:
 
 
 def _child() -> None:
-    """The removal from a SQLite store, run by `_discard_sqlite` as the file's owner; it talks over stdin and stdout."""
+    """A process of its own, talked to over stdin and stdout: the read of a SQLite store for `_image`, or the removal
+    from it, run by `_discard_sqlite` as the file's owner."""
     reader, writer = sys.stdin.buffer, sys.stdout.buffer
     try:
         request, _ = _receive(reader)
-        _remove_in_child(request, reader, writer)
+        if "read" in request:
+            found = _bytes(_source(request["source"]), Path(request["read"]))
+            _send(writer, {"sides": list(found)})
+            for data in found.values():
+                _send(writer, {}, data)
+        else:
+            _remove_in_child(request, reader, writer)
     except Refused as refused:
         text = str(refused)
     except BaseException as error:  # noqa: BLE001 - every end is answered; the transaction was rolled back
@@ -551,19 +667,24 @@ def _child() -> None:
 
 
 def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
-    """Under BEGIN IMMEDIATE: the copy by SQLite's backup, the reader's rule over it, the copy handed to root, and once
-    root has it on disk the removal, checked on this connection before COMMIT. Any other end rolls back."""
-    code, path = request["code"], Path(request["path"])
+    """The file's bytes through the checked folder, then under BEGIN IMMEDIATE: what SQLite reads must be those bytes;
+    the reader's rule over them, the copy handed to root, and once root has it on disk the removal, checked on this
+    connection before COMMIT. Any other end rolls back."""
+    code, path, source = request["code"], Path(request["path"]), _source(request["source"])
+    seen = _bytes(source, path)[""]                 # before this process takes a lock of its own
     with closing(_sqlite(path, write=True)) as db:
         try:
             db.execute("BEGIN IMMEDIATE")               # the Hub's writers take this same lock
         except sqlite3.OperationalError:
             raise Refused(f"the Hub is writing {path}; try again") from None
         try:
-            image = _image(path)                        # a second connection: this lock stays held
-            if image is None or image == NOT_A_DATABASE:
-                raise Refused(f"{path} cannot be read as a whole now; nothing was removed")
-            found, rows = _read_copy(code, image)
+            try:
+                image = db.serialize()
+            except sqlite3.Error:
+                raise Refused(f"{path} cannot be read as a whole now; nothing was removed") from None
+            if image != seen:                           # written meanwhile, or SQLite opened another file by the name
+                raise Refused(f"{path} changed while it was read; nothing was removed: run the command again")
+            found, rows = _read_copy(source, code, image)
             fresh = _sqlite_plan(code, path, found, db) if found else Plan(code, path)
             if json.loads(json.dumps(fresh.shown)) != request["shown"]:
                 raise Refused(f"the damaged records of {path} changed since they were listed; run the command again")
@@ -571,7 +692,7 @@ def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
             if not _receive(reader)[0].get("kept"):     # root's word that the copy is whole and on disk
                 raise Refused(f"{path}: the copy was not kept; nothing was removed")
             _remove_rows(fresh, db)
-            left, now = _read_copy(code, db.serialize())   # this connection's own view, not yet committed
+            left, now = _read_copy(source, code, db.serialize())   # this connection's view, not yet committed
             if left or now != rows:
                 raise Refused(f"{path} would not read as expected after the removal; nothing was removed")
             db.execute("COMMIT")

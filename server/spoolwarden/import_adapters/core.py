@@ -16,7 +16,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,7 +34,7 @@ SECOND_NAME = "a file with a second name is not read"     # a hard link
 OUTSIDE = "a name outside the source folders is not read"   # why such a name is refused
 SCRATCH = "spoolwarden-read-"   # name prefix of the folder that holds a database's copy while it is read
 DISK_TMP = Path("/var/tmp")     # on disk, unlike /tmp: takes the copy when the backups folder cannot
-_TRIES = 3                      # opens of a file the Hub replaces between its check and its open
+_TRIES = 3                      # opens of a file the Hub replaces between check and open; scratch folders made
 _ROOTS: ContextVar[tuple[Path, ...]] = ContextVar("source_roots", default=())    # set by `anchored`, deepest first
 _BACKUPS: ContextVar[Path | None] = ContextVar("source_backups", default=None)     # set by `anchored`: for the copies
 
@@ -318,26 +318,47 @@ def _sweep(parent: Path) -> None:
 
 
 @contextmanager
-def _scratch(path: Path) -> Iterator[Path]:
-    """A locked private folder for the copy of `path`, where backups put theirs, never a folder in memory."""
-    backups = _BACKUPS.get()
-    parent = backups if backups is not None and backups.is_dir() and os.access(backups, os.W_OK | os.X_OK) else DISK_TMP
+def scratch(path: Path, backups: Path | None = None) -> Iterator[Path]:
+    """A locked private folder for the copy of `path`, where backups put theirs, never a folder in memory.
+    CopyFailed when `_TRIES` new folders could not be locked: the disk gives them another owner or has no locks."""
+    backups = backups or _BACKUPS.get()
+    # os.path: False, not PermissionError, below a folder that is closed to this user
+    usable = backups is not None and os.path.isdir(backups) and os.access(backups, os.W_OK | os.X_OK)
+    parent = backups if usable else DISK_TMP
     _sweep(parent)
-    while True:
+    for _ in range(_TRIES):
         try:
             folder = Path(tempfile.mkdtemp(prefix=SCRATCH, dir=parent))
         except OSError as e:
             raise CopyFailed(path, parent, e) from None
         fd = _folder_lock(folder, wait=True)
-        if fd is not None and folder.is_dir():
-            break
-        if fd is not None:                  # a sweep took it before it was locked
-            os.close(fd)
+        if fd is not None:
+            if folder.is_dir():
+                break
+            os.close(fd)                    # a sweep took it before it was locked
+        with suppress(OSError):
+            os.rmdir(folder)
+    else:
+        raise CopyFailed(path, parent, OSError(errno.ENOLCK, "a new folder there cannot be locked as this user's own"))
     try:
         yield folder
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         os.close(fd)
+
+
+class _Reading:
+    """A source being copied: a read error is the source's, not the copy's."""
+
+    def __init__(self, handle: BinaryIO, path: Path) -> None:
+        self.handle = handle        # the source, open for reading
+        self.path = path            # its name, for the refusal
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self.handle.read(size)
+        except OSError as e:
+            raise Unreadable(f"{self.path} could not be read ({e.strerror})") from None
 
 
 @contextmanager
@@ -347,11 +368,11 @@ def database_file(path: Path) -> Iterator[Path]:
     if _root_of(path) is None:
         yield path.resolve()
         return
-    with _scratch(path) as folder, open_binary(path) as source:
+    with scratch(path) as folder, open_binary(path) as source:
         copy = folder / path.name
         try:
             with open(copy, "xb") as out:
-                shutil.copyfileobj(source, out)
+                shutil.copyfileobj(_Reading(source, path), out)
         except OSError as e:
             raise CopyFailed(path, folder.parent, e) from None
         yield copy
