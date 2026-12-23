@@ -167,11 +167,17 @@ class Stage:
 
         _sweep()
         self._top = Path(tempfile.mkdtemp(prefix=_PREFIX, dir=_WORK))
-        self._lock = os.open(self._top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        fcntl.flock(self._lock, fcntl.LOCK_EX)
-        os.fchmod(self._lock, 0o711)            # the child passes through, and can neither list nor change it
-        self.path = self._top / "copy"
-        self.path.mkdir(mode=0o700)
+        try:
+            self._lock = os.open(self._top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fcntl.flock(self._lock, fcntl.LOCK_EX)
+            os.fchmod(self._lock, 0o711)        # the child passes through, and can neither list nor change it
+            self.path = self._top / "copy"
+            self.path.mkdir(mode=0o700)
+        except FileNotFoundError:       # stalled so long before the lock that another run's sweep took it for dead
+            if self._lock >= 0:
+                os.close(self._lock)
+            raise safe_fs.Refused(1, f"{source}: its journal was not replayed: the working folder {self._top} was "
+                                  "removed before it could be locked. Run the command again", str(source)) from None
 
     def admit(self, info: os.stat_result, path: Path) -> None:
         """Refused when the replaying user could not read the file where it lies: the copy would hand it over."""
