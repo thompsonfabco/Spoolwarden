@@ -6,6 +6,7 @@ from contextlib import closing
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 from types import SimpleNamespace
+import zipfile
 
 import pytest
 
@@ -74,8 +76,10 @@ def box(monkeypatch):
         base.chmod(0o755)
         monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=ACCOUNTS[name], pw_gid=ACCOUNTS[name]))
         monkeypatch.setattr(sys, "executable", os.path.join(sys.base_prefix, "bin", "python3"))
-        for name in ("service", "secret", "scratch"):
+        for name in ("service", "secret", "scratch", "tmp"):
             (base / name).mkdir()
+        (base / "tmp").chmod(0o1777)
+        monkeypatch.setattr(backup_source, "_TMP", str(base / "tmp"))  # the child's /tmp, this case's own
         (base / "service").chmod(0o755)
         _own(OWNER, base / "service")
         (base / "secret").chmod(0o700)
@@ -251,8 +255,8 @@ def _others(box):
 
 KINDS = ["link to root's", "link to its own", "link to itself", "hard link", "another file"]  # what takes its place
 # Where in the child's run it happens: before this line of its code.
-MOMENTS = {"before the look": "now = os.lstat", "before the open": "own = tempfile.mkdtemp",
-           "after the open": "        with closing(sqlite3.connect(copy))"}
+MOMENTS = {"before the look": "now = os.lstat", "before the open": "found = files()",
+           "after the open": "            own = folder(size * pages)"}
 
 
 @as_root
@@ -335,6 +339,10 @@ def test_which_folders_another_account_can_change(box):
     assert not backup_source.others_can_change(box / "secret")  # root's group only
     os.chown(box / "secret", 0, OTHER)
     assert backup_source.others_can_change(box / "secret")
+    os.chown(box / "secret", 0, 0)
+    (box / "secret").chmod(0o1777)
+    assert backup_source.others_can_change(box / "secret")  # sticky keeps another's name, not this folder's new ones
+    assert not backup_source.others_can_change(box / "scratch")  # below the sticky /tmp
 
 
 @not_root
@@ -359,3 +367,292 @@ def test_the_child_has_the_service_accounts_rights_and_no_others(box, monkeypatc
     monkeypatch.setattr(backup_source, "_COPY", backup_source._COPY.replace(line, "import os\n" + say + line, 1))
     with pytest.raises(backup.BackupError, match=rf"ran as {OWNER} {OWNER} {OWNER} \[\]"):
         _take(box, _source(box))
+
+
+def _inject(monkeypatch, line, code):
+    """`code` run by the child before `line` of its own, at that line's depth."""
+    whole = f"\n{line}"  # from the line's start: a shallower line is also the end of a deeper one
+    assert backup_source._COPY.count(whole) == 1, line
+    indent = line[:len(line) - len(line.lstrip())]
+    monkeypatch.setattr(backup_source, "_COPY", backup_source._COPY.replace(whole, f"\n{indent}{code}{whole}"))
+
+
+def _leftovers(box):
+    return sorted(p for place in ("tmp", "service") for p in (box / place).glob(backup_source.LEFTOVER + "*"))
+
+
+@pytest.fixture
+def mount():
+    """Mount a small memory file system on a folder, for this case (needs a mount namespace: unshare --mount)."""
+    made = []  # the folders mounted on
+
+    def small(folder, mb):
+        done = subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={mb}m,mode=1777", "tmpfs", str(folder)])
+        if done.returncode:
+            pytest.skip("no mount namespace")
+        made.append(folder)
+
+    yield small
+    for folder in reversed(made):
+        subprocess.run(["umount", str(folder)], check=True)
+
+
+def _big(box, monkeypatch, mount, tmp_mb, service_mb, mb=24):
+    """A database of `mb` MB in a service folder of `service_mb` MB, with a child's /tmp of `tmp_mb` MB."""
+    mount(box / "tmp", tmp_mb)
+    mount(box / "service", service_mb)
+    _own(OWNER, box / "service")
+    return _source(box, rows=["x" * 1024 * 1024] * mb)
+
+
+@as_root
+@pytest.mark.parametrize("tmp_mb,place", [(64, "tmp"), (4, "service"), (36, "service")])  # 36: no room for the reserve
+def test_the_childs_copy_goes_where_there_is_room(box, monkeypatch, mount, tmp_mb, place):
+    path = _big(box, monkeypatch, mount, tmp_mb, 100)
+    assert len(_values(_take(box, path))) == 24
+    assert _names(box / "service") == {str(path)} and not _leftovers(box)
+    _inject(monkeypatch, "            copy = os.path.join(own, \"copy.db\")", "raise SystemExit(f'in {own}')")
+    (box / "scratch" / "copy.db").unlink()
+    with pytest.raises(backup.BackupError, match=f"in {box / place}/"):
+        _take(box, path)
+
+
+@as_root
+def test_no_room_in_either_place_is_one_line_before_anything_is_copied(box, monkeypatch, mount):
+    path = _big(box, monkeypatch, mount, 4, 60)  # 60: the database is written through its log, 36 stay free
+    _inject(monkeypatch, "    while True:", "raise SystemExit('a place was taken')")
+    with pytest.raises(backup.BackupError) as told:
+        _take(box, path)
+    assert "no room for the copy: 41 MB free are needed in" in str(told.value) and "\n" not in str(told.value)
+    assert _names(box / "service") == {str(path)} and not _leftovers(box)
+    assert not (box / "scratch" / "copy.db").stat().st_size
+
+
+# The child's steps at which something of its copy exists: (the source's state, the line it is stopped before).
+STEPS = {
+    "folder made": ("plain", "            copy = os.path.join(own, \"copy.db\")"),
+    "file named": ("plain", "                    dest.execute(\"PRAGMA journal_mode=OFF\")"),
+    "name gone": ("plain", "                    source.backup(dest)"),
+    "copy made": ("plain", "                send(made)"),
+    "bytes, folder made": ("locked", "        copy = os.path.join(own, \"copy.db\")"),
+    "bytes, copied": ("locked", "        if state(files()) != state(found):"),
+    "bytes, ready": ("locked", "            send(made)"),
+}
+
+
+def _stop_at(box, monkeypatch, mount, step, place, how):
+    kind, line = STEPS[step]
+    path = _big(box, monkeypatch, mount, 64 if place == "tmp" else 4, 100, mb=8)
+    if kind == "locked":
+        os.chown(path, 0, 0)
+        path.chmod(0o600)
+    if how == "killed":
+        _inject(monkeypatch, line, "os.kill(os.getpid(), 9)")
+    else:
+        _inject(monkeypatch, line, "__import__('time').sleep(60)")
+    if how == "time limit":
+        monkeypatch.setattr(backup_source, "_TIMEOUT_S", 3)
+    return path
+
+
+@as_root
+@pytest.mark.parametrize("how", ["killed", "time limit", "ctrl-c"])
+@pytest.mark.parametrize("place", ["tmp", "service"])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_stopped_copy_leaves_nothing(box, monkeypatch, mount, step, place, how):
+    path = _stop_at(box, monkeypatch, mount, step, place, how)
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        if how == "ctrl-c":
+            signal.alarm(3)
+        said = {"killed": "ended with status -9", "time limit": "not finished within 3 s", "ctrl-c": ""}[how]
+        with pytest.raises(KeyboardInterrupt if how == "ctrl-c" else backup.BackupError, match=said):
+            _take(box, path)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+    # no copy in either place; a killed child may leave SQLite's own two files of the source, with nothing in the log
+    assert not _leftovers(box)
+    assert _names(box / "service") - {f"{path}-shm", f"{path}-wal"} == {str(path)}
+
+
+@as_root
+@pytest.mark.parametrize("step", ["name gone", "copy made"])
+def test_the_online_copy_has_no_name_to_leave_behind(box, monkeypatch, mount, step):
+    path = _stop_at(box, monkeypatch, mount, step, "tmp", "killed")
+    monkeypatch.setattr(backup_source, "_COPY", backup_source._COPY.replace('["sweep"]', '["sweep"] or False')
+                        .replace("shutil.rmtree(os.path.join(place, name), ignore_errors=True)", "pass"))
+    with pytest.raises(backup.BackupError):
+        _take(box, path)
+    assert not _leftovers(box)
+
+
+@as_root
+def test_the_next_backup_removes_leftovers_and_keeps_a_running_childs(box):
+    import fcntl
+
+    path = _source(box)
+    stale = [box / place / f"{backup_source.LEFTOVER}old" for place in ("tmp", "service")]
+    running = box / "tmp" / f"{backup_source.LEFTOVER}running"
+    for folder in (*stale, running):
+        folder.mkdir(mode=0o700)
+        (folder / "copy.db").write_bytes(b"left")
+        _own(OWNER, folder, folder / "copy.db")
+    held = os.open(running, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert _values(_take(box, path)) == ["kept"]
+    finally:
+        os.close(held)
+    assert _leftovers(box) == [running]
+
+
+@as_root
+def test_another_backups_sweep_leaves_a_childs_folder_in_use(box, monkeypatch):
+    path = _source(box)
+    _inject(monkeypatch, "            copy = os.path.join(own, \"copy.db\")", "__import__('time').sleep(4)")
+    got = []  # what the slow copy holds, once it is made
+    thread = threading.Thread(target=lambda: got.extend(_values(_take(box, path))))
+    thread.start()
+    try:
+        for _ in range(200):
+            if _leftovers(box):
+                break
+            thread.join(0.02)
+        assert _leftovers(box)
+        subprocess.run([sys.executable, "-I", "-c", backup_source._COPY, str(path), "0", "0", "x", str(box / "tmp"),
+                        backup_source.LEFTOVER, "sweep"], check=True, user=OWNER, group=OWNER, extra_groups=[])
+        assert _leftovers(box)
+    finally:
+        thread.join()
+    assert got == ["kept"]
+
+
+@as_root
+def test_a_leftover_in_the_state_folder_is_in_no_backup(box, monkeypatch):
+    import fcntl
+
+    _, state = _installed(box, monkeypatch)
+    folder = state / f"{backup_source.LEFTOVER}running"
+    folder.mkdir(mode=0o700)
+    (folder / "copy.db").write_bytes(b"left")
+    _own(ACCOUNTS[config.KIT_USER], folder, folder / "copy.db")
+    held = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)  # as its child holds it, so the backup's own copy keeps it
+        archive = backup.create()
+    finally:
+        os.close(held)
+    with zipfile.ZipFile(archive) as made:
+        assert not [n for n in made.namelist() if backup_source.LEFTOVER in n]
+
+
+def _killed_writer(path, kind="wal"):
+    subprocess.run([sys.executable, "-I", "-c", _KILLED, str(path), kind], check=True, user=OWNER, group=OWNER,
+                   extra_groups=[])
+
+
+def _roots(*paths):
+    for path in paths:
+        os.chown(path, 0, 0)
+        path.chmod(0o600)
+
+
+@as_root
+@pytest.mark.parametrize("case", ["ro folder, at rest", "ro folder, log", "ro folder, log and index", "root's database",
+                                  "root's log and index", "root's index", "root's journal"])
+def test_what_root_could_copy_is_still_copied(box, case):
+    path = _source(box, wal=case != "root's journal")
+    log, index = Path(f"{path}-wal"), Path(f"{path}-shm")
+    rows = ["kept"]
+    if case not in ("ro folder, at rest", "root's database"):
+        _killed_writer(path, "journal" if case == "root's journal" else "wal")
+        rows.append("committed")
+    if case.startswith("ro folder"):
+        if case == "ro folder, log":
+            index.unlink()
+        (box / "service").chmod(0o500)
+    elif case == "root's database":
+        _roots(path)
+    elif case == "root's log and index":
+        _roots(log, index)
+    elif case == "root's index":
+        _roots(index)
+    else:
+        _roots(Path(f"{path}-journal"))
+    before = path.read_bytes()
+    assert _values(_take(box, path)) == rows
+    assert not _leftovers(box)
+    if case != "ro folder, log and index":  # SQLite itself reads that one, and may move the log into the database
+        assert path.read_bytes() == before
+
+
+@as_root
+@pytest.mark.parametrize("end,owner,mode", [("", OTHER, 0o600), ("", OWNER, 0), ("-wal", OTHER, 0o600),
+                                            ("", 0, 0o620)])
+def test_a_file_the_account_may_not_read_is_named_in_one_line(box, end, owner, mode):
+    path = _source(box)
+    _killed_writer(path)
+    at_fault = Path(f"{path}{end}")
+    os.chown(at_fault, owner, 0)
+    at_fault.chmod(mode)
+    with pytest.raises(backup.BackupError) as told:
+        _take(box, path)
+    assert f"{at_fault} cannot be read; it should belong to spoolwarden-inventory, mode 0600" in str(told.value)
+    assert "\n" not in str(told.value) and not _leftovers(box)
+
+
+@as_root
+def test_only_roots_private_files_are_handed_over(box):
+    path = _source(box)
+    _killed_writer(path)
+    log = Path(f"{path}-wal")
+    os.chown(path, 0, 0)
+    path.chmod(0o644)  # readable: the child opens it itself
+    _roots(log)
+    lent = backup_source._lend(path, OWNER)
+    try:
+        assert list(lent) == ["-wal"] and os.fstat(lent["-wal"]).st_ino == log.stat().st_ino
+    finally:
+        for fd in lent.values():
+            os.close(fd)
+
+
+@as_root
+def test_a_log_that_cannot_go_into_the_byte_copy_is_refused(box, monkeypatch, mount):
+    mount(box / "tmp", 64)
+    path = _source(box)
+    grow = ("import os, sqlite3, sys\ndb = sqlite3.connect(sys.argv[1])\ndb.execute('PRAGMA wal_autocheckpoint=0')\n"
+            "db.executemany('INSERT INTO t VALUES (?)', [('x' * 1048576,)] * 8)\ndb.commit()\nos._exit(0)")
+    subprocess.run([sys.executable, "-I", "-c", grow, str(path)], check=True, user=OWNER, group=OWNER, extra_groups=[])
+    _roots(path)
+    fill = ("os.posix_fallocate(os.open(os.path.join(own, 'fill'), os.O_CREAT | os.O_WRONLY), 0, "
+            "os.statvfs(own).f_bavail * os.statvfs(own).f_frsize)")  # the place filled up by someone else
+    _inject(monkeypatch, "            dest.execute(\"PRAGMA wal_checkpoint(TRUNCATE)\")  # a failure here is reported; "
+            "one at close is not", fill)
+    with pytest.raises(backup.BackupError, match="full"):
+        _take(box, path)
+    assert not _leftovers(box)
+
+
+@as_root
+def test_a_change_during_a_byte_copy_is_refused(box, monkeypatch):
+    path = _source(box)
+    (box / "service").chmod(0o500)
+    _inject(monkeypatch, "        if state(files()) != state(found):", "os.utime(path, (1, 1))")
+    with pytest.raises(backup.BackupError, match="changed while it was being copied"):
+        _take(box, path)
+    assert not _leftovers(box)
+
+
+@as_root
+def test_the_child_takes_nothing_from_roots_environment(box, monkeypatch):
+    monkeypatch.setenv("FK_F65_MARK", "1")
+    _inject(monkeypatch, "def sweep():", "raise SystemExit(f'{sys.flags.isolated} {sorted(os.environ)}')")
+    with pytest.raises(backup.BackupError) as told:
+        _take(box, _source(box))
+    assert "(1 [" in str(told.value) and "FK_F65_MARK" not in str(told.value) and "HOME" not in str(told.value)
