@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+import sw_pg
 import uvicorn
 from psycopg import sql
 from starlette.testclient import TestClient
@@ -580,5 +581,25 @@ def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_pa
         miscounted = drill.run_drill(dump_path=dump)
         assert not miscounted.ok and "identity.app_user" in miscounted.reason, miscounted.reason
         assert epoch() == passed and list(base.iterdir()) == []
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_at04_9_the_drill_refuses_a_damaged_archive_on_an_unconverted_hub(pg_db, pg_role_conn, tmp_path, monkeypatch):
+    # the part of AT04-9 that a Windows Hub has: its drill restores an archive of its own database
+    short = tempfile.mkdtemp(prefix="fkdrill-") if not dm.windows() else sw_pg.pg_data_root("drill", tmp_path)
+    base = Path(short)      # initdb cannot enter pytest's folders on Windows; a socket path has to be short on Linux
+    monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
+    try:
+        _seed_basic_state(pg_role_conn("sw_owner"))
+        dump = tmp_path / "kept.dump"
+        with pg_role_conn("sw_backup") as conn:
+            restore.dump_to_file(dump, conn=conn)
+        assert drill.run_drill(dump_path=dump).ok       # unaltered, the archive passes
+        whole = dump.read_bytes()
+        dump.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))       # one damaged byte
+        damaged = drill.run_drill(dump_path=dump)
+        assert not damaged.ok and "does not match its manifest" in damaged.reason, damaged.reason
+        assert damaged.failures_in_a_row == 1 and list(base.iterdir()) == []
     finally:
         shutil.rmtree(base, ignore_errors=True)
