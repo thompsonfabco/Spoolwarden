@@ -1658,7 +1658,8 @@ def test_an_event_in_the_service_spool_or_set_aside_counts(tmp_path, monkeypatch
     moved = Path(enterprise_removal.read(_journal())["dest_db_xml"]).name
     audit_spool.spool_event(kind="enterprise.removed", severity="info", subject={"type": "hub", "id": "enterprise"},
                             actor={"type": "cli", "id": "0"}, data={"moved_database_xml": moved}, source="root")
-    spooled = next((env.etc / "enterprise" / "audit-spool").glob("*.xml"))
+    spooled = next(f for f in (env.etc / "enterprise" / "audit-spool").glob("*.xml")    # not the chain head
+                   if b'"enterprise.removed"' in f.read_bytes())
     if where == "refused":
         spooled.rename(spooled.with_name(spooled.name + audit_spool.REFUSED_SUFFIX))
     else:
