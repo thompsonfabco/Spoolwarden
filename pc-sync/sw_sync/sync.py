@@ -1205,6 +1205,14 @@ class Run:
     def _finish_move(self) -> None:
         to = self.st["moving"]["new"]  # the folder record of the new first folder
         self.save()
+        if not sync_io.move_still_holds(self.d, self.st):
+            self.st.pop("moving")
+            self.save()
+            self.log(
+                f"the unfinished change of Bambu Studio folder to {to['variant']} user {to['user_id']} is dropped: "
+                "the folders or their backups have changed since (an older version ran)"
+            )
+            return
         sync_io.migrate_primary_records(self.d, self.st, None, None, self.f, to, self.now)
         self.log(
             f"Bambu Studio folder changed to {to['variant']} user {to['user_id']} (begun by an earlier run): this "

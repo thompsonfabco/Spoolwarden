@@ -349,32 +349,86 @@ def apply_folder_updates(
     return 0
 
 
-def _move_snapshot(dirs: store.AppDirs, dest: store.AppDirs) -> None:
+def _move_snapshot(dirs: store.AppDirs, dest: store.AppDirs, had_one: bool) -> None:
     """Give the old Bambu Studio folder's record its snapshot. The Orca Slicer part stays: it is the proof of what was
-    written there, and Orca Slicer did not change."""
-    if not store.win_long_path(dirs.installed / 'orca').is_dir():
-        if store.win_long_path(dirs.installed).exists():
-            shutil.rmtree(store.win_long_path(dest.installed, tree=True), ignore_errors=True)  # left from earlier
-            os.replace(store.win_long_path(dirs.installed), store.win_long_path(dest.installed))
+    written there, and Orca Slicer did not change. `had_one`: there was a Bambu Studio snapshot when the change began.
+
+    What an earlier time left in the old folder's directory is removed first; when it cannot be removed, the snapshot
+    is not put over it and is given up."""
+    have = store.win_long_path(dirs.installed / 'base').is_dir()
+    if had_one and not have:
+        installer.drop_snapshot_tree(dirs, "base")  # moved by a run that was stopped here
         return
-    source = store.win_long_path(dirs.installed, tree=True)
-    shutil.copytree(source, store.win_long_path(dest.installed, tree=True), dirs_exist_ok=True,
-                    ignore=lambda d, names: ["orca"] if Path(d) == source else [])
+    shutil.rmtree(store.win_long_path(dest.installed, tree=True), ignore_errors=True)
+    clear = not store.win_long_path(dest.installed).exists()
+    if not store.win_long_path(dirs.installed / 'orca').is_dir():
+        if not store.win_long_path(dirs.installed).exists():
+            return
+        if clear:
+            os.replace(store.win_long_path(dirs.installed), store.win_long_path(dest.installed))
+        else:
+            shutil.rmtree(store.win_long_path(dirs.installed, tree=True), ignore_errors=True)
+        return
+    if clear:
+        source = store.win_long_path(dirs.installed, tree=True)
+        shutil.copytree(source, store.win_long_path(dest.installed, tree=True),
+                        ignore=lambda d, names: ["orca"] if Path(d) == source else [])
     installer.drop_snapshot_tree(dirs, "base")
 
 
-def _move_backups(source: Path, target: Path) -> None:
+def _backup_names(backups: Path) -> list[str]:
+    """The names of the backups kept in `backups`."""
+    if not store.win_long_path(backups).is_dir():
+        return []
+    return sorted(p.name for p in store.win_long_path(backups, tree=True).iterdir())
+
+
+def _move_backups(source: Path, target: Path, together: bool = False) -> None:
     """Move every kept backup in `source` into `target`. None is overwritten or deleted: each is renamed into place,
-    and one whose name is taken there gets the next number."""
+    and one whose name is taken there gets the next number. `together`: when one cannot be moved, those already moved
+    go back, so that an older Sync run now does not find them in a directory it removes."""
     if not store.win_long_path(source).is_dir():
         return
     store.win_long_path(target).mkdir(parents=True, exist_ok=True)
-    for backup in sorted(store.win_long_path(source, tree=True).iterdir()):
-        dest, n = target / backup.name, 1
-        while store.win_long_path(dest).exists():
-            n += 1
-            dest = target / f"{backup.name}-{n}"
-        os.replace(backup, store.win_long_path(dest, tree=True))
+    moved = []  # (where it was, where it is now)
+    try:
+        for backup in sorted(store.win_long_path(source, tree=True).iterdir()):
+            dest, n = target / backup.name, 1
+            while store.win_long_path(dest).exists():
+                n += 1
+                dest = target / f"{backup.name}-{n}"
+            os.replace(backup, store.win_long_path(dest, tree=True))
+            moved.append((backup, dest))
+    except OSError:
+        if together:
+            for backup, dest in reversed(moved):
+                os.replace(store.win_long_path(dest, tree=True), backup)
+        raise
+
+
+def _folder_key_of(st: dict) -> str | None:
+    """The key of the first Bambu Studio folder as the state names it."""
+    folder = st.get("folder")
+    return folder.get("key") if isinstance(folder, dict) else None
+
+
+def move_still_holds(dirs: store.AppDirs, st: dict) -> bool:
+    """True while the change of folder noted in `st` can be finished: the state still names the folder it began from
+    (the new one, once the old folder's records are moved) and each backup is where the note says, or where the
+    change itself takes it. An older Sync does not know the note and may have made the change itself since."""
+    job = st["moving"]
+    to = dirs.base / "folders" / job["new"]["key"] / "backups"
+    if job["old_moved"]:
+        if _folder_key_of(st) != job["new"]["key"]:
+            return False
+        places = [(job["backups"]["new"], to, dirs.backups)]
+    else:
+        if _folder_key_of(st) != job["from"]:
+            return False
+        dest = dirs.base / "folders" / job["dest"] / "backups"
+        places = [(job["backups"]["old"], dirs.backups, dest), (job["backups"]["new"], to, to)]
+    return all(store.win_long_path(a / n).exists() or store.win_long_path(b / n).exists()
+               for names, a, b in places for n in names)
 
 
 def migrate_primary_records(
@@ -390,7 +444,8 @@ def migrate_primary_records(
     Studio's: what proves the content of Orca Slicer's folder stays.
 
     The state is written before anything is moved and holds what is under way (`moving`) until all is done. A run that
-    finds it finishes that change, whatever the other arguments say, and does not repeat a step over its own result."""
+    finds it (and `move_still_holds`) finishes that change, whatever the other arguments say, and does not repeat a
+    step over its own result. The write that says the old folder's records are moved names the new folder."""
     folders = dirs.base / "folders"
     job = st.get("moving")
     if not job:
@@ -398,17 +453,23 @@ def migrate_primary_records(
             "new": new_folder_rec,
             "old_key": old_key,
             "dest": old_key or f"unknown-{format_backup_stamp(now)}",  # the old folder's directory in `folders`
+            "from": _folder_key_of(st),   # the folder the state named when the change began
+            "backups": {                  # where each kept backup was then
+                "old": _backup_names(dirs.backups) if old_key else [],
+                "new": _backup_names(folders / new_folder_rec["key"] / "backups"),
+            },
+            "snapshot": store.win_long_path(dirs.installed / 'base').is_dir(),
             "old": {
                 "variant": old_folder.variant if old_folder else None,
                 "user_id": old_folder.user_id if old_folder else None,
                 "root": str(old_folder.root) if old_folder else None,
             },
-            "marker": read_marker(dirs),  # an interrupted install: it may have written to Orca Slicer too
+            "marked": read_marker(dirs) is not None,  # an install was interrupted
             "old_moved": False,           # the old folder's records are in its directory
         }
         st["moving"] = job
     save_state(dirs, st)  # a state that cannot be written: nothing is moved
-    old_key, new_folder_rec, marker = job["old_key"], job["new"], job["marker"]
+    old_key, new_folder_rec = job["old_key"], job["new"]
     record = installer.read_record(dirs)
     if record is not None:
         installer.save_record(dirs, record)     # its copy in the snapshot moves away
@@ -416,19 +477,45 @@ def migrate_primary_records(
         dest = store.AppDirs(folders / job["dest"])
         dest.ensure()
         shutil.rmtree(store.win_long_path(held_dir(dest), tree=True), ignore_errors=True)
-        _move_snapshot(dirs, dest)
-        if marker is None:
-            clear_marker(dest)
-        move_marker(dirs, dest)
+        _move_snapshot(dirs, dest, job["snapshot"])
+        if not job["marked"]:
+            clear_marker(dest)  # left from earlier
+        # An interrupted install may have written to Orca Slicer too: its marker stays here for that part alone, and
+        # one that an Orca Slicer run has finished since is not written again.
+        marker = read_marker(dirs)
+        if marker is not None and marker.get("trees") != ["orca"]:
+            if marker.get("orca", True) is False:
+                move_marker(dirs, dest)
+            else:
+                statexml.write(marker_path(dest), marker, old_format={})
+                statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})
         inst = st.get("installed")
         if old_key:
-            _move_backups(dirs.backups, dest.backups)
+            _move_backups(dirs.backups, dest.backups, together=True)
             rec = {**job["old"], "differing": list(st.get("differing") or [])}
             if isinstance(inst, dict) and inst.get("stamp"):
                 rec["installed"] = {"stamp": inst["stamp"], "at": inst.get("at")}
         else:
             rec = {"installed": inst} if isinstance(inst, dict) else {}
         save_state(dest, rec)
+        clear_partial(dirs, st, ("base",))
+        held = []                                   # a refused report of the old folder says nothing about the new one
+        for row in held_reports(st):
+            trees = [t for t in row["trees"] if t != "base"]
+            written = row.get("written")
+            if trees:
+                held.append({**row, "trees": trees, "written": {t: v for t, v in written.items() if t in trees}
+                             if isinstance(written, dict) else None})
+        set_held_reports(st, held)
+        st["unknown_installs"] = [row for row in _unsent_installs(st) if row["trees"] != ["base"]]
+        if not st["unknown_installs"]:
+            st.pop("unknown_installs")
+        (st.get("owed_secondaries") or {}).pop(new_folder_rec["key"], None)  # its first sync: nothing is replaced
+        (st.get("owed_secondaries_build") or {}).pop(new_folder_rec["key"], None)
+        for key in ("installed", "stale", "live_owed", "requested", "differing"):
+            st.pop(key, None)
+        st["fresh_owed"] = True
+        st["folder"] = new_folder_rec
         job["old_moved"] = True
         save_state(dirs, st)  # before the new folder's backups come in: the old ones are not looked for again
 
@@ -437,29 +524,9 @@ def migrate_primary_records(
         _move_backups(new_dir.backups, dirs.backups)  # raises before the folder goes if one stays behind
         shutil.rmtree(store.win_long_path(new_dir.base, tree=True), ignore_errors=True)
 
-    if marker is not None and marker.get("orca", True) is not False:
-        statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})
-    clear_partial(dirs, st, ("base",))
-    held = []                                   # a refused report of the old folder says nothing about the new one
-    for row in held_reports(st):
-        trees = [t for t in row["trees"] if t != "base"]
-        written = row.get("written")
-        if trees:
-            held.append({**row, "trees": trees, "written": {t: v for t, v in written.items() if t in trees}
-                         if isinstance(written, dict) else None})
-    set_held_reports(st, held)
-    st["unknown_installs"] = [row for row in _unsent_installs(st) if row["trees"] != ["base"]]
-    if not st["unknown_installs"]:
-        st.pop("unknown_installs")
     if record is not None:
         installer.save_record(dirs, {key: {t: v for t, v in trees.items() if t != "base"} for key, trees in record.items()},
                               snapshot=True)
-    (st.get("owed_secondaries") or {}).pop(new_folder_rec["key"], None)  # its first sync: nothing is replaced
-    (st.get("owed_secondaries_build") or {}).pop(new_folder_rec["key"], None)
-    for key in ("installed", "stale", "live_owed", "requested", "differing"):
-        st.pop(key, None)
-    st["fresh_owed"] = True
-    st["folder"] = new_folder_rec
     st.pop("moving")
     save_state(dirs, st)
 
