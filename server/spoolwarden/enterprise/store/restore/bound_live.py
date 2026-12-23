@@ -68,12 +68,32 @@ def capture(work_dir: Path, *, disaster: bool = False) -> dict[str, Any]:
 
 def read_devices(connect, database: str) -> dict[str, list]:
     """The live Hub's devices and tokens, on root's connection, with the services stopped."""
+    psycopg = _psycopg()[0]
     with contextlib.closing(connect(database, True)) as conn, conn.cursor() as cur:
         out = {}
-        for name, query in _DEVICE_READS.items():
-            cur.execute(query)
-            out[name] = [tuple(row) for row in cur.fetchall()]
+        try:
+            for name, query in _DEVICE_READS.items():
+                cur.execute(query)
+                out[name] = [tuple(row) for row in cur.fetchall()]
+        except psycopg.DataError:
+            _refuse_unreadable_time(cur, psycopg.DataError)
+            raise
         return out
+
+
+def _refuse_unreadable_time(cur, unreadable: type[Exception]) -> None:
+    """Refused, naming the device, when a paired device holds a time PostgreSQL keeps and Python cannot read
+    (infinity, a year outside 1 to 9999); returns when none does."""
+    cur.execute("SELECT device_id FROM devices.paired_device ORDER BY 1")
+    for (device_id,) in cur.fetchall():
+        try:
+            cur.execute("SELECT paired_at, claimed_at, expires_at FROM devices.paired_device WHERE device_id = %s",
+                        (device_id,))
+            cur.fetchall()
+        except unreadable:
+            raise Refused("devices", f"the paired device {device_id} has a pairing, claim or expiry time that cannot "
+                          "be read: remove the device or correct the time, then restore again; nothing was "
+                          "changed") from None
 
 
 def read_counter(connect, database: str) -> int | None:
