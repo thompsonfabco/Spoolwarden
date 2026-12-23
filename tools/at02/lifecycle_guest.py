@@ -259,6 +259,16 @@ def observed(expected):
     return {"expected_writers": sorted(required), "before_start": samples}
 
 
+# Two copies of the mode record, hex arguments. The product's reader refuses a wrong checksum; a serving Hub may raise the
+# database epoch, and every other field stays as it was.
+SAME_BINDING = """
+import dataclasses, sys
+from spoolwarden import datastore_mode as dm
+before, after = (dataclasses.asdict(dm.parse(bytes.fromhex(text))) for text in sys.argv[1:])
+raise SystemExit(0 if after.pop("epoch") >= before.pop("epoch") and after == before else 1)
+"""
+
+
 def bind():
     """The bound-off fixture: what an activation leaves in the database, the record and the files, with no data."""
     mode("LEGACY_SPLIT")
@@ -284,7 +294,8 @@ def toggles(case):
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
     record = RECORD.read_bytes()
     rc, _output = command(CLI, "modules", "apply", "--no-pair", timeout=1200)
-    require(record == RECORD.read_bytes(), "the apply changed the mode record")
+    same, _output = command(PYTHON, "-I", "-c", SAME_BINDING, record.hex(), RECORD.read_bytes().hex(), success=False)
+    require(same == 0, "the apply changed the mode record")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
     require(hub("/api/ready")["ready"] is True, "the Hub is not ready")  # hub() accepts status 200 only
     return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True, "settings_unchanged": True,

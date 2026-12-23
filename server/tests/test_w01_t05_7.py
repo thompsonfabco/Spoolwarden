@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
+import sys
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -26,23 +29,35 @@ guest = importlib.util.module_from_spec(_SPEC)  # the loaded guest script
 _SPEC.loader.exec_module(guest)
 
 
+BOUND = dm.Record(dm.ENTERPRISE_PG, generation=3, cutover_id="c" * 32, system_identifier="7", database_name="spoolwarden",
+                  epoch=7, changed_at="2026-12-23T00:00:00Z", release="0.8.1")  # the record before the apply
+_RISEN = dm.render(replace(BOUND, epoch=8))  # the same binding after a serving Hub raised the epoch
+
+
+def test_a_raised_epoch_passes(tmp_path, monkeypatch):
+    lifecycle_cases.check_bound_off(_run(tmp_path, monkeypatch, rebind=_RISEN))
+
+
 def _run(tmp_path, monkeypatch, *, disable=(1, "turning Enterprise off is the uninstall flow"), save=False,
-         ready=True, rebind=False):
+         ready=True, rebind=b""):
     """The case's measured part on a stand-in installation; each argument is one way the product could answer."""
     etc = tmp_path / "etc"  # stands for the installed settings folder
     etc.mkdir()
     for name in ("config.xml", "config.json"):
         (etc / name).write_bytes(b"enterprise on")
     record = tmp_path / "datastore-mode.xml"  # stands for the mode record
-    record.write_bytes(b"bound")
+    record.write_bytes(dm.render(BOUND))
 
     def command(*argv, timeout=90, success=True):
+        if argv[0] == guest.PYTHON:  # the record comparison, run as the guest runs it
+            done = subprocess.run([sys.executable, "-c", *argv[3:]], capture_output=True, text=True)
+            return done.returncode, done.stdout + done.stderr
         if "disable" in argv:
             if save:
                 (etc / "config.xml").write_bytes(b"enterprise off")
             return disable
         if rebind:
-            record.write_bytes(b"rewritten")
+            record.write_bytes(rebind)
         return 0, ""
 
     def hub(path, body=None):
@@ -65,9 +80,14 @@ def test_a_refused_toggle_and_a_ready_hub_pass(tmp_path, monkeypatch):
 @pytest.mark.parametrize("answers, message", [
     ({"disable": (0, "")}, "did not report its refusal"),
     ({"save": True}, "settings changed"),
-    ({"rebind": True}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, generation=4))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, database_name="other", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, epoch=6))}, "changed the mode record"),
+    ({"rebind": _RISEN.replace(b">8</epoch>", b">9</epoch>")}, "changed the mode record"),
+    ({"rebind": b"rewritten"}, "changed the mode record"),
     ({"ready": False}, "not ready"),
-], ids=["toggle-allowed", "settings-saved", "record-changed", "not-ready"])
+], ids=["toggle-allowed", "settings-saved", "generation", "database", "epoch-fell", "checksum", "not-a-record",
+        "not-ready"])
 def test_each_fault_fails_the_case(tmp_path, monkeypatch, answers, message):
     with pytest.raises(RuntimeError, match=message):
         _run(tmp_path, monkeypatch, **answers)
