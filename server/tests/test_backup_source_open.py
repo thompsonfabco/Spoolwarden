@@ -20,8 +20,8 @@ from spoolwarden import backup, backup_source, config, webhooks
 import test_backup
 
 LINUX = sys.platform.startswith("linux")  # the child and the accounts are Linux ones
-as_root = pytest.mark.skipif(not LINUX or os.getuid() != 0, reason="Linux, as root in a user namespace")
-not_root = pytest.mark.skipif(not LINUX or os.getuid() == 0, reason="Linux, as an ordinary user")
+as_root = pytest.mark.skipif(not LINUX or os.getuid() != 0, reason="Linux, as root in a user namespace")  # the cases with accounts
+not_root = pytest.mark.skipif(not LINUX or os.getuid() == 0, reason="Linux, as an ordinary user")  # the in-process case
 
 # Made-up service accounts, by number: the namespace has no such names.
 ACCOUNTS = {"filament-kit": 1500, "spoolwarden-inventory": 1501, "spoolman": 1502}
