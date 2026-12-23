@@ -58,6 +58,14 @@ CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update
 # The cutover row alone: the product's migration already made sw_meta, so the contract DDL must not run again.
 BIND_SQL = ("INSERT INTO sw_meta.datastore_singleton(cutover_id, generation, epoch) "
             "VALUES ('{cutover}', {generation}, 1);")
+# A bound Hub reads its settings from the database, so the fixture puts them there as the activation does.
+SEED = """
+from spoolwarden import config, datastore_mode, moved_store
+from spoolwarden.enterprise.store.repos import intake_state_c
+datastore_mode.forget_cache()
+with moved_store.write() as tx:
+    intake_state_c.save(tx, config.SETTINGS_DOCUMENT, config.split_bootstrap(config.load_files_raw())[1])
+"""
 # Runs under the installed interpreter; the argument is BIND_SQL. Only the guest's managed local cluster is eligible.
 BIND = """
 import subprocess, sys, uuid
@@ -81,7 +89,7 @@ with dm.transition_lock(), dm.record_lock():
         raise RuntimeError("missing local binding")
     dm.write_record(dm.transition(old, dm.ENTERPRISE_PG, database_name=database, system_identifier=system,
                                   cutover_id=cutover, epoch=1))
-"""
+""" + SEED
 
 
 def require(ok, message):
@@ -258,7 +266,7 @@ def observed(expected):
 
 
 def bind():
-    """The bound-off fixture: the singleton row and the matching mode record. It does not prove a migration."""
+    """The bound-off fixture: the singleton row, the matching mode record and the settings. It does not prove a migration."""
     mode("LEGACY_SPLIT")
     require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
     command(PYTHON, "-I", "-B", "-c", BIND, BIND_SQL)

@@ -1,14 +1,17 @@
 """The bound-off lifecycle case (AT05-7) as far as it can be checked without a guest: the harness judgments with the
-guest's commands replaced, and the bind step's insert against the migrated schema."""
+guest's commands replaced, and the bind step's writes against the migrated schema."""
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from at02 import lifecycle_cases
+from spoolwarden import config, datastore_mode
+from test_datastore_ready import bound_database  # noqa: F401 - shared PostgreSQL fixture
 
 _SOURCE = Path(__file__).resolve().parents[2] / "tools" / "at02" / "lifecycle_guest.py"  # the guest script
 _SPEC = importlib.util.spec_from_file_location("at02_lifecycle_guest", _SOURCE)  # it is not part of a package
@@ -99,3 +102,16 @@ def test_the_bind_insert_fits_the_migrated_schema(pg_cluster, pg_template_db):
                 admin.execute(guest.BIND_SQL.format(cutover=uuid4().hex, generation=4))
     finally:
         sw_pg._drop_database(pg_cluster, name, psycopg, psycopg.sql)
+
+
+@pytest.mark.datastore_record
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_the_seeded_settings_are_what_a_bound_hub_reads(bound_database, tmp_path):
+    etc = tmp_path / "etc"  # the fixture's settings folder
+    (etc / "config.json").write_text('{"port": 8443, "server_name": "Fixture Hub"}', encoding="utf-8")
+    config._invalidate_load_cache()
+    with pytest.raises(datastore_mode.DatastoreRefused, match="not in its database"):
+        config.load_raw()
+    exec(guest.SEED, {})
+    config._invalidate_load_cache()
+    assert config.load_raw() == {"port": 8443, "server_name": "Fixture Hub"}
