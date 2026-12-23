@@ -127,7 +127,7 @@ def test_docs_name_the_record_file_the_code_uses():
 
 
 def test_legacy_override_files_change_nothing_and_are_documented(tmp_path, monkeypatch):
-    monkeypatch.setenv("FK_ETC", str(tmp_path))
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path))
     glass = break_glass.break_glass_path()  # the retired sign-in override
     fallback = policy_break_glass._setup_code_fallback_path()  # the retired setup code switch
     assert tmp_path in glass.parents and tmp_path in fallback.parents
