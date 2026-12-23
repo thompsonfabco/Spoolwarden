@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import socket
 import ssl
 import sys
@@ -75,6 +76,13 @@ def _paired(dirs: store.AppDirs, port: int, fp: str, device: str = "dev42") -> d
     return cfg
 
 
+def _whole(request: bytes) -> bool:
+    """The head and the body are in: closing with unread bytes would reset the connection before the answer is read."""
+    head, end, body = request.partition(b"\r\n\r\n")
+    length = re.search(rb"(?i)content-length:\s*(\d+)", head)
+    return bool(end) and len(body) >= int(length[1] if length else 0)
+
+
 class _RawHub:
     """A TLS server that answers every request with the same bytes, HTTP or not."""
 
@@ -96,10 +104,10 @@ class _RawHub:
             try:
                 conn.settimeout(5)
                 with self._ctx.wrap_socket(conn, server_side=True) as tls:
-                    head = b""
-                    while b"\r\n\r\n" not in head and (block := tls.recv(65536)):
-                        head += block
-                    if head:
+                    got = b""
+                    while not _whole(got) and (block := tls.recv(65536)):
+                        got += block
+                    if got:
                         tls.sendall(self._answer)
             except OSError:
                 pass
