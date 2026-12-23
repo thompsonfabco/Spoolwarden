@@ -44,14 +44,6 @@ _ORDER = (hostlayout.HUB_UNIT, hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_I
           hostlayout.STATION_UNIT)      # then whatever else ran: the timers and paths
 
 
-def _sync_folder(folder: Path) -> None:
-    fd = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _digest(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -68,7 +60,7 @@ def _make(folder: Path) -> None:
         folder = folder.parent
     for made in reversed(missing):
         made.mkdir(mode=0o700, exist_ok=True)
-        _sync_folder(made.parent)
+        safe_fs.fsync_dir(made.parent)
 
 
 class _Journal:
@@ -97,7 +89,7 @@ class _Journal:
             handle.flush()
             os.fsync(handle.fileno())
         self.lines = []
-        _sync_folder(self.folder)
+        safe_fs.fsync_dir(self.folder)
 
     def mark(self, name: str) -> None:
         """A step is complete; the journal is on the disk on return."""
@@ -112,7 +104,7 @@ class _Journal:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(pending, self.path)
-        _sync_folder(self.folder)
+        safe_fs.fsync_dir(self.folder)
 
     def target(self, source: Path) -> Path:
         return self.folder / "files" / source.relative_to(source.anchor)
@@ -152,7 +144,7 @@ def _copy(dir_fd: int, source: Path, target: Path) -> str:
         pending.unlink()
         raise freezer.FreezeRefused("copy", f"the archived copy of {source} does not match: the source is left there")
     os.replace(pending, target)
-    _sync_folder(target.parent)
+    safe_fs.fsync_dir(target.parent)
     return digest.hexdigest()
 
 
@@ -219,7 +211,7 @@ def _move(live: core.Source, path: Path, journal: _Journal, remove: bool) -> Non
             if not (target.is_symlink() and os.readlink(target) == link):
                 target = _free(target, "")
                 os.symlink(link, target)
-                _sync_folder(target.parent)
+                safe_fs.fsync_dir(target.parent)
             journal.note(source=str(path), sha256="", archived=str(target))
             journal.copied.add(str(path))
         files.sync(dfd)
@@ -287,7 +279,7 @@ def _keep(path: Path, name: str, journal: _Journal) -> None:
     if path.is_symlink():
         target.unlink(missing_ok=True)
         os.symlink(os.readlink(path), target)
-        _sync_folder(target.parent)
+        safe_fs.fsync_dir(target.parent)
         digest = ""
     else:
         fd = os.open(path.parent, os.O_RDONLY)
@@ -334,9 +326,9 @@ def drop_snapshot(snapshot: Path, kept: Path) -> tuple[bool, str]:
                            f"archive: {failed}. It holds secrets and the database as it was. `sudo spoolwarden "
                            f"datastore migrate --resume` tries again; if you no longer need it, `sudo rm -rf -- "
                            f"{snapshot}` and then --resume.")
-        _sync_folder(kept)
+        safe_fs.fsync_dir(kept)
         marker.touch(mode=0o600)
-        _sync_folder(marker.parent)
+        safe_fs.fsync_dir(marker.parent)
     if snapshot.exists():
         shutil.rmtree(snapshot)
     return True, f"The conversion's snapshot is removed. What was only in it, the database dump among it, is in {kept}."
@@ -357,7 +349,7 @@ def expire(archive: Path | None = None, today: date | None = None) -> list[Path]
             continue
         if listed.get("finished") == "yes" and until < (today or date.today()):
             going = folder.rename(folder.with_name(folder.name + _GOING))
-            _sync_folder(folder.parent)
+            safe_fs.fsync_dir(folder.parent)
             shutil.rmtree(going)
             log.info("removed the archive %s, kept until %s", folder, until)
             gone.append(folder)
