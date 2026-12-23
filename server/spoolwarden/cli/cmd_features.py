@@ -1,6 +1,8 @@
 """Features (modules) CLI commands: list, menu, on/off, setup, apply, units."""
 from __future__ import annotations
 
+import copy
+
 from .. import address_cli, apply, config, demo, hostlayout, modules, output
 from ..backup import policy as backup_policy
 from ..inventory_backends import NATIVE_UNIT
@@ -81,12 +83,12 @@ def cmd_modules_list() -> int:
     return 0
 
 
-def _features_report(cfg: dict, before, explicit, notes=(), *, plan_shown: bool = False) -> int:
+def _features_report(cfg: dict, before, explicit, notes=(), *, read: dict, plan_shown: bool = False) -> int:
     after = modules.enabled(cfg)
     plan, short = _feature_plan(before, after, explicit)
     if short and not plan_shown:
         output.out(plan)
-    rc = context._save_and_apply(cfg, [*notes, *backup_policy.enterprise_backup_note(before, after)])
+    rc = context._save_and_apply(cfg, [*notes, *backup_policy.enterprise_backup_note(before, after)], before=read)
     if rc == 0:
         step = address_cli.reader_next(before, after)
         output.emit(
@@ -112,6 +114,7 @@ def cmd_modules_set(mode: str, server: str | None = None) -> int:
     try:
         before_cfg = config.load()
         before = modules.enabled(before_cfg)
+        read = copy.deepcopy(before_cfg)
         if mode == "station" and not server and _server_addr_missing(before_cfg) and (output.json_mode() or not context._tty()):
             output.error(
                 "the Weigh Station only setup needs the Hub's address, and there is no terminal to ask.",
@@ -137,7 +140,7 @@ def cmd_modules_set(mode: str, server: str | None = None) -> int:
     except modules.ModuleError as e:
         _err_line(str(e))
         return 1
-    return _features_report(cfg, before, set(modules.enabled(cfg)) ^ set(before))
+    return _features_report(cfg, before, set(modules.enabled(cfg)) ^ set(before), read=read)
 
 
 def _toggle_unset_error(key: str, name: str, want_on: bool) -> int:
@@ -220,6 +223,7 @@ def cmd_modules_toggle(name: str, want_on: bool, server: str | None = None, yes:
             _err_line(err)
             return 1
     before = modules.enabled(cfg)
+    read = copy.deepcopy(cfg)
     err, asked, declined, unset, plan_shown = _run_toggle(cfg, named, want_on, server, yes)
     if asked:
         also = modules.needs_closure([named], before) if want_on else modules.dependents_closure(named, before)
@@ -238,7 +242,7 @@ def cmd_modules_toggle(name: str, want_on: bool, server: str | None = None, yes:
     if err:
         _err_line(err)
         return 1
-    return _features_report(cfg, before, {named}, plan_shown=plan_shown)
+    return _features_report(cfg, before, {named}, read=read, plan_shown=plan_shown)
 
 
 def _feature_specs(name: str, *, alias: bool) -> tuple[CommandSpec, ...]:

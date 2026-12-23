@@ -289,7 +289,7 @@ def test_a_modules_json_fix_names_a_switch_the_command_has(capsys, monkeypatch):
     monkeypatch.setattr(sys, "stdin", _Terminal())
     rc, out, err = run(capsys, ["modules", "disable", "server", "--json"])
     assert rc == 2 and "add --yes to accept the cascade" in doc(out)["fix"]
-    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes: 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes, **_: 0)
     rc, out, err = run(capsys, ["modules", "disable", "server", "--json", "--yes"])
     assert "unrecognized" not in out + err and rc == 0
 

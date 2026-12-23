@@ -384,3 +384,6 @@ test_w01_remote_ca_r2.py
 test_w01_t06_8_credit.py
 test_w01_scoped_import.py
 test_w01_db_settings_pg.py
+test_w01_retention_policy.py
+test_w01_savers_pg.py
+test_w01_savers_split.py

@@ -314,15 +314,20 @@ def _ask(prompt: str) -> str:
     return (sys.stdin.readline() or "").rstrip("\r\n")
 
 
+def _save_server_name(name: str) -> None:
+    with config.editing():
+        cfg = config.load()
+        cfg["server_name"] = name
+        config.save(cfg)
+
+
 def _server_setup(ex: _Exec, arg: str) -> None:
     """install.sh steps 5-6: first-run questions, key, certificate, avahi file."""
     from .. import cli  # cli imports apply; import here, not at module load
     etc = config.paths().etc
     if "server_name" not in _raw_config() and (not _can_ask() or _guided()):
         # nobody to ask (or Guided Setup: the page asks): keep the default, so a later apply at a keyboard asks no first-run questions
-        cfg = config.load()
-        cfg["server_name"] = socket.gethostname()
-        config.save(cfg)
+        _save_server_name(socket.gethostname())
     elif "server_name" not in _raw_config():
         from .. import output
         with output.shown():        # the context of the questions below
@@ -338,7 +343,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             with output.shown():        # the context of the screen below
                 print("Make your changes, then q to go back.")
             cli._storage_menu(cfg)
-        config.save(cfg)
+        _save_server_name(name or default_name)     # the settings as they are after the questions
 
     key_file = etc / cli.KEY_FILE
     if arg == "key" and _can_ask() and not _guided():

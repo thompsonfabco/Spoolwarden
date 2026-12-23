@@ -1494,11 +1494,11 @@ def _rename_in(staged: Staged, target: Path, moved: list[Path]) -> None:
     inventory_database.fsync_folder(target.parent)
 
 
-def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stopped: bool, source_stopped: bool,
+def _revert(raw: dict, candidate: dict, units: list[str], *, saved: bool, moved: list[Path], stopped: bool, source_stopped: bool,
             reenable_source: bool) -> None:
     """Back to the old config, the new store set aside, and (when asked) the old writer running."""
     if saved:
-        config.save(raw)
+        config.put_back(candidate, raw)
     if moved:
         _set_aside(native_db())
     if source_stopped and reenable_source:
@@ -1575,11 +1575,11 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
         bio.write_file(staged.folder / PENDING_REPORT, staged.report.to_xml(), 0o600, owner_root=True)
         _rename_in(staged, target, moved)
         saved = True  # config.save can change JSON before failing to write XML.
-        config.save(candidate)
+        config.save_changes(raw, candidate)     # the settings may have changed while the units stopped
     except Exception as exc:
         release_freeze()
         try:
-            _revert(raw, units, saved=saved, moved=moved, stopped=stopped,
+            _revert(raw, candidate, units, saved=saved, moved=moved, stopped=stopped,
                     source_stopped=source_stopped, reenable_source=reenable_source)
         except (OSError, ValueError, subprocess.SubprocessError, MigrationError) as bad:
             raise MigrationError("Automatic recovery did not finish. Keep inventory clients paused and "
@@ -1641,7 +1641,7 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
             return
         try:
             _systemctl("disable", "--now", NATIVE_UNIT)
-            _revert(raw, units, saved=True, moved=_store_files(native_db()), stopped=True, source_stopped=True,
+            _revert(raw, candidate, units, saved=True, moved=_store_files(native_db()), stopped=True, source_stopped=True,
                     reenable_source=reenable_source)
         except (OSError, ValueError, subprocess.SubprocessError, MigrationError) as bad:
             raise MigrationError("Automatic recovery did not finish. Keep inventory clients paused and "
@@ -2335,9 +2335,10 @@ def finish_archive_import(report: ImportReport, run, out) -> None:
         for s in skipped:
             notes.append(f"Printer {s.name} is not on the compatibility listener ({s.reason}).")
         if policy is not None:
-            raw = config.load_raw()
-            raw["native_moonraker"] = policy.config()
-            config.save(raw)
+            with config.editing():
+                raw = config.load_raw()
+                raw["native_moonraker"] = policy.config()
+                config.save(raw)
             if run([WRAPPER, "modules", "apply", "--no-pair"]) != 0:
                 notes.append("The compatibility listener did not start. Switch it on from the Klipper page.")
         else:
