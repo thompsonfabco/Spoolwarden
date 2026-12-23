@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import config, pairing
-from test_hub_page_audit import hub_app  # noqa: F401
+from spoolwarden import config, languages, pairing
+from test_hub_page_audit import SECTIONS, hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, hub  # noqa: F401
 from test_hub_settings import PRELUDE
 from test_setup_page import H, app, client, env, helper, manager, post  # noqa: F401
@@ -23,6 +23,67 @@ PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 
 def _placeholders(text: str) -> set[str]:
     return set(PLACEHOLDER_RE.findall(text))
+
+
+BUILD_NAMES = {"product", "command"}  # the marks the Hub fills before a pack reaches a page
+PACK_CODES = [e["code"] for e in languages.catalog() if e["code"] != "en"]  # every language served as a pack
+
+
+def _served_texts(code: str) -> dict:
+    served = languages.strings_js(code).decode("utf-8")
+    return json.loads(served[served.index(", {") + 2:served.rindex("));")])
+
+
+def _forms(value) -> dict:
+    return value if isinstance(value, dict) else {"": value}
+
+
+@pytest.mark.parametrize("code", PACK_CODES)
+def test_a_served_pack_has_the_names_filled_in_and_keeps_the_pages_fields(code: str, monkeypatch):
+    monkeypatch.setattr(languages, "_read_state", lambda: (None, set()))
+    source = json.loads(languages._safe_strings_file(f"{code}.json").read_text(encoding="utf-8"))
+    served = _served_texts(code)
+    assert set(served) == set(source)
+    wrong = [key for key, value in source.items() for form, text in _forms(value).items()
+             if _placeholders(_forms(served[key]).get(form, "")) != _placeholders(text) - BUILD_NAMES]
+    assert not wrong, wrong[:5]
+
+
+def test_a_plural_text_has_the_names_filled_in(tmp_path, monkeypatch):
+    pack = tmp_path / "de.json"  # a pack with both marks inside plural forms
+    pack.write_text(json.dumps({"app_name": "Spoolwarden", "command_name": "spoolwarden",
+                                "many": {"one": "{product}: {count}", "other": "sudo {command} x {count}"}}), encoding="utf-8")
+    monkeypatch.setattr(languages, "_read_state", lambda: (None, set()))
+    monkeypatch.setattr(languages, "_safe_strings_file", lambda _name: pack)
+    assert _served_texts("de")["many"] == {"one": "Spoolwarden: {count}", "other": "sudo spoolwarden x {count}"}
+
+
+@pytest.mark.parametrize("code", ["de", "ru"])
+def test_no_section_of_the_page_shows_a_raw_name_mark(code: str, hub, monkeypatch, tmp_path):
+    monkeypatch.setattr(languages, "language_for", lambda _request: code)
+    page = _drive(hub, tmp_path, """
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const busy = () => document.querySelector('main [aria-busy="true"]:not(button), main .skeleton__line');
+async function settle() { await sleep(300); for (let i = 0; i < 100 && busy(); i++) await sleep(100); }
+const marks = () => {
+  const said = [document.body.innerText];
+  for (const el of document.querySelectorAll("*")) for (const a of ["title", "aria-label", "placeholder"]) if (el.hasAttribute(a)) said.push(el.getAttribute(a));
+  return said.flatMap((t) => t.match(/.{0,30}\\{(product|command)\\}.{0,30}/g) || []);
+};
+const out = { marks: {}, lengths: {} };
+for (const name of __SECTIONS__) {
+  location.hash = "#" + name;
+  await settle();
+  const found = marks();
+  if (found.length) out.marks[name] = found.slice(0, 3);
+  out.lengths[name] = (document.querySelector("main")?.innerText || "").length;
+}
+out.packed = Object.keys(window.SW_TEXT).length > 0 && window.SW_TEXT.flash_intro;
+return out;
+""".replace("__SECTIONS__", json.dumps(SECTIONS)))
+    assert page["packed"] == _served_texts(code)["flash_intro"]  # the page did load this language
+    assert all(page["lengths"].values()), page["lengths"]
+    assert page["marks"] == {}
 
 
 def test_languages_xml_catalog_and_translation_parity():

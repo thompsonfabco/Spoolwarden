@@ -15,10 +15,12 @@ from pathlib import Path
 import httpx
 import pytest
 
+from spoolwarden import orders_import, setup_code
 from spoolwarden.setup_console import analytics_tab
 from test_hub_page_audit import _missing, _node, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps
 from test_hub_settings import PRELUDE
+from test_setup_page import CODE
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "tests" / "page_drive.mjs"
@@ -142,6 +144,146 @@ const overflow = () => ({ page: document.documentElement.scrollWidth - document.
 const lines = (el) => { const cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4; return Math.round(el.getBoundingClientRect().height / lh); };
 await ready();
 """
+
+
+# replace a damaged order history: paste, ask, answer the question
+DAMAGED_SCRIPT = r"""
+await settled();
+SW.setLock("unlocked", { code: "__CODE__" });
+await until(() => !$(".an__orders-damaged").hidden, "the damaged line");
+const out = { line: text($(".an__orders-damaged")), summary: text($(".an__orders-summary")) };
+const box = $('.an__orders textarea[name="order_data"]');
+box.value = "seller,material,price\nA,PLA,20\n";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+out.button = shown($('[data-action="replace-orders"]'));
+$('[data-action="replace-orders"]').click();
+await until(() => $("dialog[open]"), "the question");
+out.question = text($("dialog[open]"));
+$$("dialog[open] button").find((b) => text(b) === "Replace the damaged file").click();
+await until(() => text($(".an__orders-result")).includes("damaged-"), "the kept name");
+out.result = text($(".an__orders-result"));
+return out;
+"""
+
+
+# paste, ask to replace from a page that is out of date (another tab has replaced the file), by keyboard focus
+STALE_SCRIPT = r"""
+await settled();
+SW.setLock("unlocked", { code: "__CODE__" });
+await until(() => !$(".an__orders-damaged").hidden, "the damaged line");
+const box = $('.an__orders textarea[name="order_data"]');
+box.value = "seller,material,price\nA,PLA,20\n";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+await api("orders/import", { data: "seller,material,price\nB,PLA,30\nC,PLA,40\n", replace: true, code: "__CODE__" });
+const button = $('[data-action="replace-orders"]');
+button.focus();
+button.click();
+await until(() => $("dialog[open]"), "the question");
+$$("dialog[open] button").find((b) => text(b) === "Replace the damaged file").click();
+await until(() => text($(".an__orders-result")).includes("readable again"), "the refusal");
+await until(() => !$("dialog[open]"), "the question gone");
+return { result: text($(".an__orders-result")), summary: text($(".an__orders-summary")), box: box.value,
+  button: shown(button), focus: document.activeElement.getAttribute("data-action") };
+"""
+
+
+# a replace with the button focused: where the focus is once the button has gone
+FOCUS_SCRIPT = DAMAGED_SCRIPT.replace("$('[data-action=\"replace-orders\"]').click();",
+    "$('[data-action=\"replace-orders\"]').focus();\n$('[data-action=\"replace-orders\"]').click();").replace(
+    "return out;", "await until(() => !shown($('[data-action=\"replace-orders\"]')), 'the button gone');\n"
+    "out.focus = document.activeElement.getAttribute('data-action');\nreturn out;")
+
+
+# an import from a page loaded while the history was sound
+LATE_SCRIPT = r"""
+await settled();
+SW.setLock("unlocked", { code: "__CODE__" });
+const out = { before: shown($('[data-action="replace-orders"]')) };
+const box = $('.an__orders textarea[name="order_data"]');
+box.value = "seller,material,price\nA,PLA,20\n";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+$('[data-action="import-orders"]').click();
+await until(() => text($(".an__orders-result")).includes("Nothing was imported"), "the refusal");
+Object.assign(out, { result: text($(".an__orders-result")), line: text($(".an__orders-damaged")), box: box.value,
+  button: shown($('[data-action="replace-orders"]')) });
+return out;
+"""
+
+
+def _history(monkeypatch, content):
+    monkeypatch.setattr(analytics_tab, "read", REAL_READ)
+    path = orders_import.orders_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if content is not None:
+        path.write_bytes(content)
+    setup_code.write(CODE)
+    return path
+
+
+def test_a_page_that_is_out_of_date_replaces_nothing(url, hub, stub, tmp_path, monkeypatch):
+    path = _history(monkeypatch, b"damaged")
+    out = _drive(url, tmp_path, STALE_SCRIPT.replace("__CODE__", CODE))
+    assert "nothing was replaced" in out["result"] and out["summary"].startswith("2 orders saved")
+    assert out["box"] == "seller,material,price\nA,PLA,20\n" and out["button"] is False
+    assert out["focus"] == "import-orders"
+    assert len(orders_import.load_orders()) == 2
+    assert [p.read_bytes() for p in path.parent.glob("orders.json.damaged-*")] == [b"damaged"]
+
+
+def test_a_file_moved_away_is_called_missing(url, hub, stub, tmp_path, monkeypatch):
+    path = _history(monkeypatch, b"damaged")
+    real = orders_import.import_orders  # the replace the file is moved away in front of
+
+    def moved_first(*args, **kwargs):
+        path.unlink()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(orders_import, "import_orders", moved_first)
+    out = _drive(url, tmp_path, r"""
+await settled();
+await until(() => !$(".an__orders-damaged").hidden, "the damaged line");
+SW.setLock("unlocked", { code: "__CODE__" });
+const box = $('.an__orders textarea[name="order_data"]');
+box.value = "seller,material,price\nA,PLA,20\n";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+$('[data-action="replace-orders"]').click();
+await until(() => $("dialog[open]"), "the question");
+$$("dialog[open] button").find((b) => text(b) === "Replace the damaged file").click();
+await until(() => text($(".an__orders-result")).includes("is missing"), "the refusal");
+return { result: text($(".an__orders-result")), box: box.value, button: shown($('[data-action="replace-orders"]')) };
+""".replace("__CODE__", CODE))
+    assert "nothing to replace" in out["result"] and "readable" not in out["result"]
+    assert out["box"] and out["button"] is False and not path.exists()
+
+
+def test_focus_goes_to_the_import_button_after_a_replace(url, hub, stub, tmp_path, monkeypatch):
+    _history(monkeypatch, b"damaged")
+    assert _drive(url, tmp_path, FOCUS_SCRIPT.replace("__CODE__", CODE))["focus"] == "import-orders"
+
+
+def test_an_import_from_a_page_loaded_before_the_damage_offers_the_replace(url, hub, stub, tmp_path, monkeypatch):
+    path = _history(monkeypatch, None)
+    real = orders_import.import_orders  # the import the file is damaged in front of
+
+    def damaged_first(*args, **kwargs):
+        path.write_bytes(b"damaged")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(orders_import, "import_orders", damaged_first)
+    out = _drive(url, tmp_path, LATE_SCRIPT.replace("__CODE__", CODE))
+    assert out["before"] is False and out["button"] is True and str(path) in out["line"]
+    assert "Replace the damaged file, or repair it" in out["result"] and out["box"]
+
+
+def test_a_folder_in_the_files_place_is_named_without_a_replace_button(url, hub, stub, tmp_path, monkeypatch):
+    path = _history(monkeypatch, None)
+    path.mkdir()
+    out = _drive(url, tmp_path, r"""
+await settled();
+await until(() => !$(".an__orders-damaged").hidden, "the damaged line");
+return { line: text($(".an__orders-damaged")), button: shown($('[data-action="replace-orders"]')) };
+""")
+    assert out["line"].startswith(str(path) + " is a folder") and out["button"] is False
 
 
 def months_expected():
@@ -367,3 +509,31 @@ def test_without_the_kits_analytics_the_route_answers_the_ruled_shape_with_nothi
         }
     finally:
         running.stop()
+
+
+def test_the_orders_route_flags_a_damaged_history_and_names_the_kept_copy(monkeypatch, hub, hub_app):  # noqa: F811
+    monkeypatch.setattr(analytics_tab, "read", REAL_READ)
+    path = orders_import.orders_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"damaged")
+    running = _serve(AsHttps(hub_app[0]), hub_app[1])
+    try:
+        summary = httpx.get(running.url + "/setup/api/orders").json()["summary"]
+        assert summary["damaged"] is True and summary["damaged_file"] == str(path)
+        assert httpx.get(running.url + "/setup/api/analytics").json()["orders"]["damaged"] is True
+    finally:
+        running.stop()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_page_names_the_damaged_history_and_replaces_it_after_a_question(url, hub, stub, tmp_path, width, monkeypatch):
+    monkeypatch.setattr(analytics_tab, "read", REAL_READ)
+    path = orders_import.orders_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"damaged")
+    setup_code.write(CODE)
+    out = _drive(url, tmp_path, DAMAGED_SCRIPT.replace("__CODE__", CODE), width=width)
+    assert str(path) in out["line"] and out["summary"] == "" and out["button"] is True
+    assert "kept under another name" in out["question"]
+    assert str(path) + ".damaged-" in out["result"]
+    assert path.read_bytes() != b"damaged"

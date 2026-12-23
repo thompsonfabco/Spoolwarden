@@ -91,7 +91,7 @@ function upload(file, code, onDone) {
     x.onload = () => {
       let d;
       try { d = JSON.parse(x.responseText); } catch { d = { error: `HTTP ${x.status}` }; }
-      if (x.status < 200 || x.status >= 300 || d.error) reject(Object.assign(new Error(d.error || `HTTP ${x.status}`), { status: x.status })); else { onDone?.(); resolve(d); }
+      if (x.status < 200 || x.status >= 300 || d.error) reject(Object.assign(new Error(SW.unconfirmedText(d) || d.error || `HTTP ${x.status}`), { status: x.status })); else { onDone?.(); resolve(d); }
     };
     x.onerror = () => reject(new Error(SW.t("common_hub_no_answer")));
     x.send(file);
@@ -218,7 +218,7 @@ function fieldTypeLabel(type) {
 }
 
 // The answer did not say whether the save was stored: none came, it broke off, or the Hub itself does not know
-const unsureSave = (e) => !e.status || e.status < 300 || !!(e.data && e.data.code === "save_uncertain")
+const unsureSave = (e) => !e.status || e.status < 300 || !!(e.data && e.data.code === "save_uncertain") || SW.isUnconfirmed(e)
   || (e.status >= 500 && e.message === `HTTP ${e.status}`);
 
 // The fields of one entity: the stored list, and the form that adds a field or changes the one chosen with Edit. A change
@@ -313,7 +313,7 @@ function fieldsPanel(entity) {
     SW.idle(save);
     if (failed) {
       if (failed.locked) { SW.result(box, null); throw failed; }
-      if (unsureSave(failed)) return lookUp(T("inv_fields_unsure"), now.key);
+      if (unsureSave(failed)) return lookUp(SW.unconfirmedText(failed) || T("inv_fields_unsure"), now.key);
       if (failed.data && failed.data.code === "field_exists") return lookUp(T("inv_fields_exists", { key: now.key }), now.key);
       say(box, hubText(failed.message), false);
       return;

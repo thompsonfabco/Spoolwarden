@@ -12,6 +12,7 @@ import time
 
 from spoolwarden import config, datastore_mode, demo, hostlayout, logging_cfg
 from spoolwarden.core.plugins import bootstrap_core_providers
+from spoolwarden.enterprise.store.errors import UNCONFIRMED_CODE, UNCONFIRMED_TEXT, unconfirmed_commits
 
 from . import _jobs
 from ._jobs import (
@@ -130,6 +131,24 @@ def _as_requester(req):
 def handle(req) -> dict:
     """One request -> one reply {ok, status[, error][, ...]}. Never raises."""
     from spoolwarden import event_sink
+    noted: list = []    # the store appends to it for each commit without an answer
+    noted_tok = unconfirmed_commits.set(noted)
+    try:
+        return _told(_handle_as(req, event_sink), noted)
+    finally:
+        unconfirmed_commits.reset(noted_tok)
+
+
+def _told(reply: dict, noted: list) -> dict:
+    """A refusal of a request that had a commit without an answer says that the change may have been stored."""
+    if not noted or reply.get("ok"):
+        return reply
+    kept = {k: v for k, v in reply.items() if k != "reason"}    # the other fields of the refusal stay
+    return {**kept, "status": 500, "error": UNCONFIRMED_TEXT, "code": UNCONFIRMED_CODE}
+
+
+def _handle_as(req, event_sink) -> dict:
+    """`handle` with the event sink and the Enterprise setting of this request."""
     ent_on = _enterprise_enabled()
     ent_tok = _ENT_ON_REQ.set(ent_on)
     recheck_tok = _AUTHZ_RECHECK.set(None)

@@ -154,10 +154,11 @@ def _record(row, relation=None, *, required=False):
 
 def _same_fields(source: str, staged: str) -> bool:
     """Two stored payloads hold the same JSON values. A spool's lengths are left out on both sides: they are worked
-    out from the weights on reading and a write of this inventory does not store them."""
+    out from the weights on reading and a write of this inventory does not store them. So is the save mark, which a
+    copy of a record does not carry (`_record`)."""
     if source == staged:
         return True
-    first, second = ({key: value for key, value in json.loads(text).items() if key not in _DERIVED}
+    first, second = ({key: value for key, value in json.loads(text).items() if key not in (*_DERIVED, SAVE_MARK)}
                      for text in (source, staged))  # the stored fields of each side
     return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
 

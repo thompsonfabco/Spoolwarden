@@ -184,7 +184,7 @@ const ACTION_KEYS = {
       data = { error: "HTTP " + r.status };
     }
     if (!r.ok || (data && data.error)) {
-      throw new Error((data && data.error) || ("HTTP " + r.status));
+      throw new Error(sw().unconfirmedText(data) || (data && data.error) || ("HTTP " + r.status));
     }
     return data;
   }

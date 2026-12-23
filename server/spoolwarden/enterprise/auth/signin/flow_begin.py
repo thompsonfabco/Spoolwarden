@@ -250,6 +250,11 @@ def begin(
         try:
             result = provider.verify(pend, account, proof_or_init, pol, client)
         except HelperRefused as exc:
+            if exc.never_reached:    # nothing was checked
+                with st.write.task("signin") as tx:
+                    _refund_attempt(tx, reservation, clear_key=False)
+                    pending_mod.take(tx, pend.ref)
+                return helper_client.map_refusal_to_outcome(exc)
             _record_begin_fail(known_reason or _helper_refusal_reason(provider, client, exc))
             return _proof_refusal(exc)
         except (FactorError, ValueError) as exc:

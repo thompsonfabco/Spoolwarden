@@ -284,7 +284,7 @@ def test_reply_dropped_after_the_copy_leaves_it_done_and_a_fresh_process_goes_8_
     monkeypatch.setattr(helper_client, "call", observe)
     hub.drop = True
     datastore_epoch.record_epoch(backup=tmp_path / "lost.dump")
-    assert errors == [(503, "helper_unavailable")]                     # the caller saw no reply
+    assert errors == [(503, "ent_db_unconfirmed")]                     # no reply to a writing request
     assert hub.done(1) == [0]                                          # the helper finished its work
     assert _epoch(pg_role_conn) == 8 and _record() == replace(bound, epoch=8)
     assert "epoch not recorded" in datastore_epoch.epoch_warning()
