@@ -40,7 +40,8 @@ CURRENCY_FILE = re.compile(r"cost-currency-([0-9a-f]{64})\.json")  # M21: the in
 OWNER_KINDS = frozenset({"audit.chain_merge", "audit.pruned", "audit.restored"})  # only the database writes these
 SIEM_TARGETS = ("syslog", "webhook")            # audit.siem_target.target; the one file cursor goes to both
 STORE_FILES = frozenset({".lock", "next-id", "high-water", "conditions-stale", "conditions.xml", schema.CHAIN_FILE,
-                         "db-high.xml", "chain-start.xml", "siem-cursor.xml"})  # names in events/ that are accounted for
+                         "db-high.xml", "chain-start.xml", "siem-cursor.xml",
+                         "database-away.xml"})  # names in events/ that are accounted for
 
 
 class _Bad(Exception):

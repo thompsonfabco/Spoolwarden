@@ -3,6 +3,8 @@
 Run explicitly, as the other T02 cases: `python -m pytest server/tests/at02/outage_cases.py`, with AT02_RIG_DIR set."""
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
 import os
 import signal
@@ -18,9 +20,9 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from spoolwarden import config, datastore_mode as dm, event_sink, modules, pairing, status, watch
+from spoolwarden import config, datastore_mode as dm, event_sink, modules, pairing, report, status, watch
 from spoolwarden.enterprise import store
-from spoolwarden.enterprise.store import audit_spool
+from spoolwarden.enterprise.store import audit_spool, conninfo
 
 from .endpoint_cases import _root_env
 from .pg_fixture import _product_cluster, authority, bind, load_rig, pin_etc, point_at
@@ -252,7 +254,6 @@ def test_status_and_report_end_in_time(hub, how, tmp_path):
 
 @pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED])
 def test_status_names_the_mode_it_refuses_in(hub, mode):
-    import dataclasses
     hub.stop()
     changed = (dataclasses.replace(hub.record, mode=mode, earlier_mode=dm.LEGACY_SPLIT) if mode == dm.MIGRATING
                else dataclasses.replace(hub.record, mode=mode, reason="cutover_row"))
@@ -261,3 +262,195 @@ def test_status_names_the_mode_it_refuses_in(hub, mode):
     dm.forget_cache()
     text, _, _ = _cli("status")
     assert f"database mode: {mode}" in " ".join(text.split())  # the terminal wraps the line
+
+
+class _Running:
+    """The loop in its own thread, as in the Hub, counting the rounds that reach the Checks rows."""
+
+    def __init__(self):
+        self.rounds = 0  # rounds that read the Checks rows
+        self.loop = _loop(self.rows)
+        self.loop.first = self.loop.every = 0.2
+        self.loop.start()
+
+    def rows(self):
+        self.rounds += 1
+        return status.collect()
+
+    def more(self, count=3):
+        wanted = self.rounds + count
+        until = time.monotonic() + 90
+        while self.rounds < wanted:
+            assert self.loop._thread.is_alive(), "the watcher's thread ended"
+            assert time.monotonic() < until, "the watcher makes no rounds"
+            time.sleep(0.1)
+
+
+def _write_record(record):
+    with dm.record_lock():
+        dm.write_record(record)
+    dm.forget_cache()
+
+
+@pytest.mark.parametrize("change", ["identity", "older_copy", "recovery_required", "migrating"])
+def test_a_refused_outage_event_does_not_end_the_watcher(hub, change):
+    changed = {"identity": dict(system_identifier="1"), "older_copy": dict(epoch=hub.record.epoch + 5),
+               "recovery_required": dict(mode=dm.RECOVERY_REQUIRED, reason="cutover_row"),
+               "migrating": dict(mode=dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT)}[change]
+    before = hub.events()
+    running = _Running()
+    try:
+        running.more()
+        hub.stop()
+        running.more()
+        _write_record(dataclasses.replace(hub.record, **changed))
+        running.more()
+        hub.start()
+        running.more()
+        _write_record(hub.record)
+        running.more()
+    finally:
+        running.loop.stop()
+    assert (hub.events() - before)["enterprise.db_state"] == 2
+
+
+@pytest.mark.parametrize("how", ["stopped", "frozen"])
+def test_legacy_split_asks_before_the_round(hub, how):
+    cfg = config.load()
+    _write_record(dm.Record(mode=dm.LEGACY_SPLIT))
+    store.reset_for_tests()
+    config.save(cfg)
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    hub.stop() if how == "stopped" else hub.freeze()
+    for _ in range(3):
+        began = time.monotonic()
+        loop.tick()
+        assert time.monotonic() - began < STATUS_LIMIT
+    hub.start() if how == "stopped" else hub.thaw()
+    loop.tick()
+    assert hub.events() - before == Counter({"enterprise.db_state": 2})
+    assert _raised(loop) == raised
+
+
+def _sql(hub, statement):
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+        conn.execute(statement)
+
+
+@contextlib.contextmanager
+def _pool_full():
+    """Every connection of the service's read pool held by other threads."""
+    stop, taken, service = threading.Event(), [], store.get("service")
+
+    def keep():
+        with contextlib.suppress(Exception):
+            with service.read.plain():
+                taken.append(1)
+                stop.wait(120)
+    threads = [threading.Thread(target=keep, daemon=True) for _ in range(40)]
+    for one in threads:
+        one.start()
+    time.sleep(1.5)
+    try:
+        assert taken
+        yield
+    finally:
+        stop.set()
+        for one in threads:
+            one.join(20)
+
+
+_UNREAD = {"restore": "restore", "schema": "schema", "pool": "busy"}  # state -> a word its advice must have
+
+
+@contextlib.contextmanager
+def _unreadable(hub, state):
+    if state == "restore":
+        marker = conninfo.restore_pending_path()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('<restore-pending restore_id="0b0f4c1e" step="swap"/>\n', encoding="utf-8")
+        try:
+            yield
+        finally:
+            marker.unlink()
+    elif state == "schema":
+        _sql(hub, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                  "WHERE datname = 'spoolwarden' AND pid <> pg_backend_pid()")
+        _sql(hub, "ALTER TABLE restore_state.restore_pending RENAME TO restore_pending_away")
+        store.reset_for_tests()
+        try:
+            yield
+        finally:
+            _sql(hub, "ALTER TABLE restore_state.restore_pending_away RENAME TO restore_pending")
+            store.reset_for_tests()
+    else:
+        with _pool_full():
+            yield
+
+
+@pytest.mark.parametrize("state", list(_UNREAD))
+def test_rows_that_cannot_be_read_change_no_alert(hub, state):
+    full: list = []  # "now" while the pool is to be taken for the reading of the rows
+
+    def rows():
+        if full:
+            with _pool_full():
+                return status.collect()
+        return status.collect()
+    loop = _loop(rows)
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    if state == "pool":
+        full.append("now")
+        for _ in range(3):
+            loop.tick()
+        full.clear()
+    else:
+        with _unreadable(hub, state):
+            for _ in range(3):
+                loop.tick()
+    loop.tick()
+    new = hub.events() - before
+    assert not {kind for kind in new if kind.startswith("check.") or kind in ("condition.cleared",
+                                                                             "enterprise.db_state")}, new
+    assert _raised(loop) == raised
+
+
+@pytest.mark.parametrize("state", list(_UNREAD))
+def test_the_advice_names_what_is_wrong(hub, state):
+    config.load()
+    with _unreadable(hub, state):
+        found = status.collect()
+        text = report.build(journal_fn=lambda *_a: [])
+    said = [f"{row.text} {row.fix}" for row in found if row.state == status.FAIL]
+    assert any(_UNREAD[state] in one.lower() for one in said), said
+    assert not [one for one in said if "does not answer" in one or "alerts.xml" in one], said
+    if state == "restore":
+        assert any("enterprise db restore --resume" in one for one in said)
+        assert "## Settings\n(unavailable)" in text
+
+
+@pytest.mark.parametrize("back", ["still_away", "before_the_first_round"])
+def test_a_restarted_hub_keeps_one_event_at_each_end(hub, back):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    hub.stop()
+    loop.tick()
+    store.reset_for_tests()
+    if back == "still_away":
+        _loop().tick()
+        hub.start()
+    else:
+        hub.start()
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    new = hub.events() - before
+    assert new["enterprise.db_state"] == 2 and not new["check.failed"], new
+    assert _raised(loop) == raised

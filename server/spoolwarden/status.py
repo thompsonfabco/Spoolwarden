@@ -72,9 +72,29 @@ def checks_settings() -> tuple[dict, bool]:
         return config.load_short(), True
 
 
+# why rows could not be read -> (what to say of the database, what to do); "away" and "" are a database with no answer
+_UNREAD = {
+    "away": ("the database does not answer", "Check the database service: sudo spoolwarden enterprise db status"),
+    "restore_incomplete": ("a database restore did not finish",
+                           "Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)"),
+    "schema_incompatible": ("the database schema does not fit this Hub",
+                            "Check it: sudo spoolwarden enterprise db status, then update the Hub or run: "
+                            "sudo spoolwarden enterprise db migrate"),
+    "pool_exhausted": ("the database is busy: no connection is free",
+                       "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
+}
+
+
+def _why_unread() -> tuple[str, str]:
+    """What to say of rows that could not be read: (what is wrong with the database, the fix)."""
+    reason = database_ask.unread() or "away"
+    return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
+                                   "Check the database: sudo spoolwarden enterprise db status")
+
+
 def _unread_row(what: str, key: str, group: str) -> Row:
-    return Row(FAIL, f"{what} could not be read (the database does not answer).",
-               "Check the database service: sudo spoolwarden enterprise db status", group=group, key=key)
+    why, fix = _why_unread()
+    return Row(FAIL, f"{what} could not be read ({why}).", fix, group=group, key=key)
 
 
 def header_line(cfg: dict | None = None) -> str:
@@ -576,7 +596,8 @@ def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
                 yield Row(OK, "Anthropic key set (Check it under Settings)", key="label-reader.anthropic-key")
                 return
         except moved_store.Unreachable:
-            yield Row(FAIL, "Anthropic key not read: the database does not answer", key="label-reader.anthropic-key")
+            why, fix = _why_unread()
+            yield Row(FAIL, f"Anthropic key not read: {why}", fix, key="label-reader.anthropic-key")
             return
         except OSError:
             pass
@@ -931,11 +952,14 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
         bad = worst = None
     except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
         bad, worst = ("unreadable", str(exc)), None
-    if bad and database_ask.away() and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+    why = database_ask.unread() if bad and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else ""
+    if why == "away":
         from .station.page import say as page_say     # these settings are in the database: no file is at fault
         yield Row(FAIL, page_say("ent_db_unavailable_banner"),
                   page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
                   key="hub.alerts-settings")
+    elif why:
+        yield _unread_row("Alert settings", "hub.alerts-settings", "Hub")
     elif bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),

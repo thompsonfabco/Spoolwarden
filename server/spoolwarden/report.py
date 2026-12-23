@@ -428,6 +428,8 @@ def _build(cfg: dict | None, journal_fn, contributors) -> str:
         try:
             if unread and title == "Features on":
                 lines = ["could not be read"]
+            elif unread and title == "Settings":
+                lines = ["(unavailable)"]
             else:
                 lines = registry.get(title)(deepcopy(cfg), journal_fn)
             # Bound contributed output and avoid leaking exception messages.

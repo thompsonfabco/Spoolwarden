@@ -162,7 +162,11 @@ def check_restore_pending_file(marker_path: Path | None = None) -> None:
 def _check_before_connect() -> None:
     """Refuse a disallowed backend before a missing configuration or outage can mask the mode."""
     dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
-    check_restore_pending_file()
+    try:
+        check_restore_pending_file()
+    except RestorePendingError as exc:
+        database_ask.missed(exc)
+        raise
     database_ask.check()
 
 
@@ -599,7 +603,9 @@ class _PooledConnector:
             refused = type(exc).__name__
             if not held and (refused == "TooManyRequests"
                              or refused == "PoolTimeout" and self._taken >= self._spec.max_size):
-                raise StoreBusy() from exc
+                busy = StoreBusy()
+                database_ask.missed(busy)
+                raise busy from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 database_ask.missed(translated)
@@ -725,7 +731,9 @@ class _OnDemandConnector:
     def connection(self) -> Iterator[Any]:
         acquired = self._lock.acquire(timeout=self._spec.timeout)
         if not acquired:
-            raise StoreBusy()
+            busy = StoreBusy()
+            database_ask.missed(busy)
+            raise busy
         try:
             try:
                 conn = self._ensure_connected_locked()

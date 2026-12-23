@@ -24,6 +24,7 @@ import logging
 import math
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 from . import alerts, config, database_ask, datastore_mode, event_sink
 from .bridge import registry, status
@@ -498,12 +499,12 @@ HUMIDITY_HYSTERESIS = 3     # % RH below humidity_high_pct before humidity.ok cl
 
 
 class _Away(Exception):
-    """The database stopped answering: an empty list of conditions is no answer to compare with."""
+    """Rows could not be read: an empty list of conditions is no answer to compare with."""
 
 
 def _conditions(sink) -> list:
     out = sink.conditions()
-    if database_ask.away():
+    if database_ask.unread():
         raise _Away
     return out
 
@@ -702,8 +703,19 @@ def check_rows(sink, rows) -> None:
             sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
 
 
-# the steps of a round that compare what they see with the raised conditions, which live in the database
-COMPARING = frozenset({"printers", "disk", "spools", "devices", "humidity", "checks", "prune"})
+# the note beside the event files that an outage is open: it outlives a restart of the Hub
+OUTAGE_NOTE = "database-away.xml"
+
+
+def _read_outage_note() -> bool:
+    """True when an outage was recorded and its end was not."""
+    from . import events
+    try:
+        note = events.EventStore().read_note(OUTAGE_NOTE)
+    except Exception:  # noqa: BLE001 - no note to go by: as at a first start
+        log.warning("the note of a database outage could not be read", exc_info=True)
+        return False
+    return note is not None and note.get("away") == "yes"
 
 
 class Loop:
@@ -722,7 +734,8 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
-        self._database_away = False  # the outage has been recorded and its end has not
+        self._database_away: bool | None = None  # an outage is recorded and its end is not; None: note not read yet
+        self._noted = False  # what the outage note on disk says
         self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -761,34 +774,54 @@ class Loop:
                  ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
-        with database_ask.once():
+        with database_ask.once() as asked:
             database_ask.ask()
-            self._note_database()
+            self._note_database(asked)
             for name, step in steps:
-                if name in COMPARING and database_ask.away():
-                    continue        # nothing to compare with: nothing is raised or cleared
                 try:
                     _attempt(self._paused, name, step)
                 except _Away:
                     pass
                 except Exception:  # noqa: BLE001 - one step must not stop the rest
                     log.exception("the 5-minute round: %s failed", name)
-            self._note_database()
+            self._note_database(asked)
 
-    def _note_database(self) -> None:
-        """One event when an outage begins and one when it ends, none for the rounds between."""
-        away = database_ask.away()
-        if away == self._database_away:
-            return
-        self._database_away = away
-        if not away:    # what waited in the spool goes in first, so the rows of this round find it empty
-            try:
-                from .enterprise.store import audit_spool
-                audit_spool.drain_service_spool()
-            except Exception:  # noqa: BLE001 - it stays due, and the rows of this round say that events wait
-                log.warning("the events spooled during the outage are not written yet", exc_info=True)
+    def _note_database(self, asked) -> None:
+        """One event when an outage begins and one when it ends, none for the rounds between. Nothing here ends the
+        round: an event that is refused or fails is tried again in the next one (D611)."""
+        try:
+            self._record_outage(asked)
+        except Exception:  # noqa: BLE001 - the watcher's thread outlives any refusal of the note
+            log.warning("the database outage event is not written; tried again in the next round", exc_info=True)
+
+    def _record_outage(self, asked) -> None:
+        if self._database_away is None:
+            self._database_away = self._noted = _read_outage_note()
+        if asked.failed:
+            if not self._database_away:
+                self._write_db_state({"state": "unreachable"}, "bad")
+                self._database_away = True
+        elif self._database_away:
+            if asked.uses is False:     # the mode reads nothing from it: closed for that reason, not as reachable
+                self._write_db_state({"state": "not used", "reason": f"database mode {asked.mode}"}, "warn")
+                self._database_away = False
+            elif asked.answered:
+                try:    # what waited in the spool goes in first, so the rows of this round find it empty
+                    from .enterprise.store import audit_spool
+                    audit_spool.drain_service_spool()
+                except Exception:  # noqa: BLE001 - it stays due, and the rows of this round say that events wait
+                    log.warning("the events spooled during the outage are not written yet", exc_info=True)
+                self._write_db_state({"state": "reachable"}, "ok")
+                self._database_away = False
+        if self._noted != self._database_away:
+            from . import events
+            note = ET.Element("database", away="yes" if self._database_away else "no")
+            events.EventStore().write_note(OUTAGE_NOTE, note)
+            self._noted = self._database_away
+
+    def _write_db_state(self, data: dict, severity: str) -> None:
         self.sink.write("enterprise.db_state", {"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
-                        HUB, {"state": "unreachable" if away else "reachable"}, severity="bad" if away else "ok")
+                        HUB, data, severity=severity)
 
     def _check_hardware(self) -> None:
         if self.hardware_readers is not None:

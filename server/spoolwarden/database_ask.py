@@ -1,7 +1,8 @@
 """One command, or one watcher round, asks a database that does not answer only once (D589).
 
 Inside `once()` the first failed connection is remembered and every later one in the same context is refused at once,
-before it waits. Outside it nothing changes: each caller connects and waits as before."""
+before it waits. It also remembers that something could not be read, whatever the reason, so the watcher compares
+nothing in that round (D611). Outside it nothing changes: each caller connects and waits as before."""
 from __future__ import annotations
 
 import contextlib
@@ -12,7 +13,8 @@ from . import datastore_mode, demo
 
 # what a StoreUnavailable may say about a database that did answer: it is not remembered
 _ANSWERED = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled", "rollback_failed", "no_write_role",
-                       "pool_closed", "pool_exhausted", "restore_incomplete", "schema_incompatible"})
+                       "pool_closed", "pool_exhausted", "restore_incomplete", "schema_incompatible", "schema_unknown",
+                       "policy_missing"})
 
 
 class Ask:
@@ -21,6 +23,10 @@ class Ask:
     def __init__(self) -> None:
         self.asked = False  # the up-front question has been put
         self.failed = False  # the database did not answer: nothing asks it again
+        self.why = ""  # the reason of the first thing that could not be read, "" when all was read
+        self.answered = False  # the up-front question was answered
+        self.uses: bool | None = None  # whether this mode reads rows from the database; None: not known
+        self.mode = ""  # the database mode at the up-front question
 
 
 _ASK: contextvars.ContextVar[Ask | None] = contextvars.ContextVar("database_ask", default=None)  # the open scope
@@ -47,6 +53,14 @@ def away() -> bool:
     return held is not None and held.failed
 
 
+def unread() -> str:
+    """Why rows could not be read in this scope: "away" (no answer), the database's reason, or "" (all was read)."""
+    held = _ASK.get()
+    if held is None:
+        return ""
+    return "away" if held.failed else held.why
+
+
 def check() -> None:
     """Called before a connection is made or taken from a pool."""
     if away():
@@ -55,28 +69,37 @@ def check() -> None:
 
 
 def missed(exc: BaseException) -> None:
-    """Remember a failed connection or a lost one."""
+    """Remember what could not be read, and whether the database did not answer."""
     held = _ASK.get()
     if held is None:
         return
-    from .enterprise.store.errors import StoreUnavailable
+    from .enterprise.store.errors import RoleCheckError, StoreUnavailable
+    if not isinstance(exc, StoreUnavailable):
+        return
     reason = getattr(exc, "reason", "")
-    if isinstance(exc, StoreUnavailable) and reason not in _ANSWERED and reason not in datastore_mode.REASONS:
+    held.why = held.why or reason or "refused"
+    if not isinstance(exc, RoleCheckError) and reason not in _ANSWERED and reason not in datastore_mode.REASONS:
         held.failed = True
 
 
 def ask() -> None:
     """Put the question once, on a new connection with the connect timeout: a connection already in a pool waits
-    without limit on a server that has stopped answering."""
+    without limit on a server that has stopped answering. Asked in every mode that reads rows from the database."""
     held = _ASK.get()
     if held is None or held.asked:
         return
     held.asked = True
-    if demo.is_on() or datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
-        return
     try:
-        from . import moved_store
-        from .enterprise.store import pool
-        pool.ask_database(moved_store._process(None))
-    except Exception as exc:  # noqa: BLE001 - anything but "no answer" is for the caller's own read to report
+        held.mode = datastore_mode.read_mode().mode
+        uses = False  # this mode reads rows from the database
+        if held.mode in (datastore_mode.ENTERPRISE_PG, datastore_mode.LEGACY_SPLIT) and not demo.is_on():
+            from .events.sink import enterprise_log
+            uses = enterprise_log()
+        held.uses = uses
+        if uses:
+            from . import moved_store
+            from .enterprise.store import pool
+            pool.ask_database(moved_store._process(None))
+            held.answered = True
+    except Exception as exc:  # noqa: BLE001 - anything but a store refusal is for the caller's own read to report
         missed(exc)
