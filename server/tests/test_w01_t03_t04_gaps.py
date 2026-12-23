@@ -25,6 +25,7 @@ from moved_store_fixtures import moved_pg  # noqa: F401
 from spoolwarden import config, datastore_mode as dm, event_sink, events, inventory_api_clients, inventory_backends
 from spoolwarden import readiness
 from spoolwarden import native_inventory_service as nis
+from spoolwarden.bridge import last_print
 from spoolwarden.enterprise import policy, siem
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
@@ -394,6 +395,10 @@ def _every_store(found):
     _sql(found.state / "inventory-observations.sqlite3", "DELETE FROM tare_v1 WHERE spool=2")
     (found.state / "inventory-import-report.xml").write_bytes(_report(1).to_xml())
     _bambu(found)
+    log = next((found.state / "printers").glob("*/usage"))      # the Bambu printer's
+    (log / last_print.FILE).write_text(json.dumps({
+        "job": "PLA cube", "plate": "1", **dict.fromkeys(last_print.IDS, "4711"), "settled": True, "print_id": "9" * 32,
+        "earlier": [], "unsure": False, "idle": False}), encoding="utf-8")
     (found.state / "printers" / "voron").mkdir(parents=True)
     ended = dt.datetime(2026, 4, 2, 12, tzinfo=dt.timezone.utc).timestamp()     # the end of the Klipper print
     klipper_usage._write("voron", [{
