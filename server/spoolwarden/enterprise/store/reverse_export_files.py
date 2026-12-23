@@ -78,22 +78,19 @@ class Data:
 
 
 class Out:
-    """The export folder. Files are new, 0600 unless said otherwise, and owned as the live root's files are."""
+    """The export folder. Files are new, 0600 unless said otherwise; `reverse_export_settings.give` sets the owners and
+    modes of a Hub at the end."""
 
-    def __init__(self, top: Path, owners: dict[str, tuple[int, int]]) -> None:
+    def __init__(self, top: Path) -> None:
         self.top = top              # the export folder
-        self.owners = owners        # root name -> (uid, gid); empty when not root
+        self.left_out: dict[str, str] = {}  # settings file that stays -> why
+        self.unknown: list[str] = []        # settings files in neither list
         self.shortened: list[int] = []      # imported security events whose kept text no longer fits their hash
         self.unchained: list[int] = []      # events since the move that the event files hold, without a chain hash
         self.only_native = 0                # events since the move that only native/ holds
         self.rebuilt: set = set()           # (printer, print id) of the plans told by the ledger: the database holds none
         self.caught_up: set = set()         # (printer, print id) of the held plans written as the ledger has them
         self.unnamed = 0                    # environment files whose scope a later conversion could not name
-
-    def _own(self, path: Path) -> None:
-        owner = self.owners.get(path.relative_to(self.top).parts[0])
-        if owner is not None:
-            os.chown(path, *owner)
 
     def folder(self, relative: str) -> Path:
         path = self.top
@@ -103,7 +100,6 @@ class Out:
             path = path / part
             if not path.is_dir():
                 path.mkdir(mode=0o700)
-                self._own(path)
         return path
 
     def file(self, relative: str, data: bytes | Iterable[bytes], *, mode: int = 0o600, when: datetime | float | None = None) -> Path:
@@ -119,8 +115,6 @@ class Out:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(path, mode)
-        if parent:
-            self._own(path)
         if when is not None:
             self.touch(path, when)
         return path

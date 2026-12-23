@@ -1972,6 +1972,7 @@ PG_MODULE_REASONS: dict[str, str] = {
                                           "each file created exclusively; reads the settings folder and the export",
     "enterprise/store/reverse_export_files.py": "the files of that new export folder, each created exclusively",
     "enterprise/store/reverse_export_hub.py": "reads the print files back and writes into that new export folder",
+    "enterprise/store/reverse_export_settings.py": "owners and modes of the folders inside that new export folder",
     "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",
     "inventory/import_look.py": "the root-only snapshot, its private copy and the report beside it",
 }

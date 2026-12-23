@@ -2,7 +2,8 @@
 
 `export` writes a new folder: `etc`, `state`, `web`, `inventory` and `backups` in the form the import adapters read, one
 JSON file for every database table under `native`, a verified encrypted backup under `backup` and a signed report last.
-The database, the mode, the seals and the archive are only read.
+The database, the mode, the seals and the archive are only read. Which settings files go out, and the owners and modes
+of the folders, are in `reverse_export_settings`.
 
 Nothing is left out silently. Every registry entry has a writer in `WRITERS` (`reverse_export_writers`), or a reason in
 `NOT_CARRIED`. What was
@@ -11,6 +12,7 @@ comparison (`conversion_validate`); a row that is not there, or a count that dif
 legacy file has no place for is named in `LOSSY`; its value is in the table's JSON file."""
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import json
@@ -22,13 +24,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ... import config, hostlayout
+from ... import config
 from ... import datastore_mode as dm
 from ...import_adapters import core
 from ...import_adapters import state as adapter_state
 from . import conversion_import as ci
 from . import conversion_validate as cv
 from . import import_registry
+from . import reverse_export_settings as settings_files
 from .reverse_export_columns import ALLOWED, WITHHELD
 from .reverse_export_native import NATIVE, columns as columns_of_data, native, table_digests
 from .reverse_export_writers import (
@@ -46,8 +49,6 @@ TRUST_DIR = Path("/etc/spoolwarden-export-trust")    # the public key: outside e
 TRUST_NAME = "export.pub"                       # the public key's file in it
 SPARE_BYTES = 256 * 1024 * 1024                 # asked for beyond the estimate of what will be written
 FORBIDDEN_TARGETS = ("/etc", "/var/lib", "/var/backups", "/opt", "/usr", "/boot", "/proc", "/sys", "/dev", "/run")   # no export there, below or above
-USERS = {"state": hostlayout.HUB_USER, "web": hostlayout.WEB_USER, "inventory": hostlayout.INVENTORY_USER,
-         "backups": hostlayout.HUB_USER}        # who owns a root's files on a Hub; etc stays root's
 
 LOSSY = {           # table -> columns a legacy file has no place for, so they are not compared
     "inventory.usage_entry": ("print_row", "run", "attempt", "used_before", "event_published", "event_material",
@@ -75,8 +76,11 @@ AFTER_A_REFUSAL = ("Nothing on this Hub was changed and it stays on PostgreSQL. 
 ONLY_IN_NATIVE = ("Only in native/, which a HOME Hub does not read: saves made after the move, users and roles, the "
                   "sign-in policy, production records and inventory receipts.")
 # what the command and report say leaves in no file at all
-IN_NO_FILE = ("In no file: password hashes, second-factor seeds, session keys, the hashes of codes and tokens, the sealed "
+IN_NO_FILE = ("In no file outside backup/: password hashes, second-factor seeds, session keys, the hashes of codes and tokens, the sealed "
               "Enterprise settings (set them again in a later move), pairing codes and unfinished uploads.")
+# what the command and report say backup/ is
+IN_BACKUP = ("backup/ is an encrypted backup with everything in it, password hashes too. Its password is not in the "
+             "folder: keep it, and keep the folder as safe as the Hub.")
 
 
 def columns_of(connection: Any) -> dict[str, tuple[str, ...]]:
@@ -172,6 +176,7 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
                     and (there := _count(data, table, adapter) - left) != n:
                 faults.append(f"{name}: {table} holds {there} rows, the export {n}")
         found[name] = {"rows": counts, "digest": result.digest}
+    _plan_amounts(data, Path(folder), rebuilt, caught_up, faults)
     stores = set(SECRET_STORES.values())
     for (store,) in data.connection.execute("SELECT DISTINCT store FROM ops.sealed_secret").fetchall():
         if store not in stores:
@@ -184,6 +189,25 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
         raise ExportRefused("the export does not match the database: " + "; ".join(sorted(set(faults))[:20])
                             + ". " + AFTER_A_REFUSAL)
     return found
+
+
+def _plan_amounts(data: Data, folder: Path, rebuilt: set, caught_up: set, faults: list) -> None:
+    """The amounts of the plans that are not compared as rows, against the ledger's own columns: what each deduction
+    took off which spool, and in a rebuilt plan also the weight used before it."""
+    ledger = {(r["printer_id"], r["id"]): r for r in data.rows("inventory.usage_entry", "printer_id, id")}
+    for printer, print_id in sorted(rebuilt | caught_up):
+        written = json.loads((folder / "state" / "printers" / printer / "usage" / f"settle-{print_id}.json").read_bytes())
+        for row in written["rows"]:
+            held = ledger.get((printer, row["id"]))
+            if held is None:
+                if (printer, print_id) in rebuilt:
+                    faults.append(f"the plan of print {print_id} names a deduction the database does not hold")
+                continue        # still to be sent: the kept plan alone has it
+            same = all(row["entry"].get(name) == held[name] for name in ("grams", "spool_id"))
+            if (printer, print_id) in rebuilt:
+                same = same and row["used_before"] == held["used_before"]
+            if not same:
+                faults.append(f"the plan of print {print_id} has another amount than the database for {row['id']}")
 
 
 def _unnamed(data: Data, source: core.Source, faults: list) -> dict[tuple[str, str], tuple[str, int]]:
@@ -395,10 +419,13 @@ def target(folder: Path, forbidden=FORBIDDEN_TARGETS, owner: int = 0) -> Path:
 
 
 def needed_bytes(data: Data, source: core.Source) -> int:
-    """About what the export takes: the database twice (files and JSON), the backup and the settings."""
-    size = data.connection.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+    """About what the export takes: print files four times (once as files, twice as hex in native/, once in the
+    backup), the rest of the database three times (files, JSON, backup) and the settings twice."""
+    size, pieces, prints = data.connection.execute(
+        "SELECT pg_database_size(current_database()), pg_total_relation_size('production.artifact_chunk'), "
+        "(SELECT coalesce(sum(byte_length), 0) FROM production.artifact_blob)").fetchone()
     settings = sum(p.stat().st_size for p in Path(source.etc).rglob("*") if p.is_file())
-    return 3 * size + 2 * settings + SPARE_BYTES
+    return 3 * max(size - pieces, 0) + 4 * int(prints) + 2 * settings + SPARE_BYTES
 
 
 def _files_settings(etc: Path) -> dict:
@@ -426,27 +453,28 @@ def hub_settings(data: Data, etc: Path) -> dict | None:
 
 
 def _settings(source: core.Source, out: Out, settings: dict | None) -> None:
-    """The settings folder's own files (certificates and the like) as they are, and config.xml written from `settings`
-    with no marker of a split: HOME reads every key from it. Sealed sources, the Enterprise folder and what a writer makes
-    are left to the writers."""
+    """The settings folder's listed files as they are (`reverse_export_settings`), and config.xml written from
+    `settings` with no marker of a split: HOME reads every key from it. What a writer makes is left to the writers."""
     from ...profiles import statexml
 
     top = Path(source.etc)
-    taken = {"enterprise", "anthropic_key", "local_intake_token", "github_token", "inventory-api-clients.xml",
-             config.SPLIT_MARKER, config.START_COPY}
+    written = {"anthropic_key", "local_intake_token", "github_token", "inventory-api-clients.xml",
+               "enterprise/last-drill.xml"}     # the writers make these from the database
     if settings is not None:
-        taken |= {"config.xml", "config.json"}
+        written |= {"config.xml", "config.json"}
     for folder, folders, files in os.walk(top):
-        folders[:] = sorted(f for f in folders if not (Path(folder) == top and f in taken)
-                            and not f.endswith(dm.SEAL_SUFFIX))
+        folders.sort()
         for name in sorted(files):
             path = Path(folder) / name
-            info = os.lstat(path)
-            if (Path(folder) == top and name in taken) or name.endswith(dm.SEAL_SUFFIX) \
-                    or not stat.S_ISREG(info.st_mode):
-                continue
-            out.file(f"etc/{path.relative_to(top).as_posix()}", path.read_bytes(),
-                     mode=stat.S_IMODE(info.st_mode) & 0o755, when=info.st_mtime)
+            relative, info = path.relative_to(top).as_posix(), os.lstat(path)
+            goes, why = settings_files.classify(relative)
+            if not goes:
+                out.left_out[relative] = why or "the program does not know this file"
+                if goes is None:
+                    out.unknown.append(relative)
+            elif relative not in written and stat.S_ISREG(info.st_mode):
+                out.file(f"etc/{relative}", path.read_bytes(), mode=stat.S_IMODE(info.st_mode) & 0o755,
+                         when=info.st_mtime)
     if settings is not None:
         body = json.dumps(settings, indent=2).encode("utf-8")
         out.file("etc/config.json", body, mode=0o640)
@@ -454,19 +482,17 @@ def _settings(source: core.Source, out: Out, settings: dict | None) -> None:
                  mode=0o640)
 
 
-def _owners() -> dict[str, tuple[int, int]]:
-    if not hasattr(os, "geteuid") or os.geteuid() != 0:
-        return {}
-    import pwd
+def _identity_note(data: Data, settings: dict) -> list[str]:
+    """Said when the inventory's address changed after the move: no identity of it is in the database to write."""
+    from ... import inventory_identity
 
-    found = {}
-    for root, user in USERS.items():
-        try:
-            entry = pwd.getpwnam(user)
-        except KeyError:
-            continue
-        found[root] = (entry.pw_uid, entry.pw_gid)
-    return found
+    cfg = config._merge(copy.deepcopy(config.DEFAULTS), settings)
+    key = inventory_identity.selection_key(*inventory_identity.selected(cfg), False)
+    if key in data.selection_epochs or not data.connection.execute(
+            "SELECT 1 FROM inventory.usage_entry WHERE inventory_authority IS NOT NULL LIMIT 1").fetchone():
+        return []
+    return ["The database keeps no identity for the inventory's present address: the new Hub makes its own and "
+            "refuses to undo deductions made before."]
 
 
 def write_files(data: Data, out: Out, live: core.Source, adapters=import_registry.ADAPTERS) -> dict:
@@ -475,7 +501,10 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
     check_registry(adapters)
     for root in ROOTS:
         out.folder(root)
-    settings = hub_settings(data, Path(live.etc))
+    held = hub_settings(data, Path(live.etc))
+    settings, off = settings_files.home(_files_settings(Path(live.etc)) if held is None else held)
+    if held is None and not off:
+        settings = None         # the files are all there is, and they go out as they are
     _settings(live, out, settings)
     for adapter in sorted(adapters, key=lambda a: a.codes not in ORDER_FIRST):
         _step("write " + adapter.codes[0])
@@ -491,8 +520,15 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
     _step("native")
     events = {"old_chain_unproven": out.shortened, "unchained": len(out.unchained), "only_in_native": out.only_native,
               "unnamed_scope_files": out.unnamed}
+    notes = [*_notes(events), *_identity_note(data, _files_settings(Path(live.etc)) if settings is None else settings)]
+    if off:
+        notes.append(f"Switched off in the exported settings, for a Hub without PostgreSQL: {', '.join(off)}.")
+    if out.unknown:
+        notes.append("Not copied, because the program does not know these settings files: "
+                     + ", ".join(out.unknown[:20]) + ".")
     return {"stores": stores, "tables": native(data, out), "events": events,
-            "notes": [*_notes(events), ONLY_IN_NATIVE, IN_NO_FILE],
+            "modules_off": off, "settings_left_out": out.left_out,
+            "notes": [*notes, ONLY_IN_NATIVE, IN_NO_FILE, IN_BACKUP],
             "table_digests": table_digests(data)}
 
 
@@ -550,7 +586,7 @@ def export(folder: Path, connection: Any, live: core.Source, *, backup: Callable
         raise ExportRefused(f"not enough free space: about {need // 2**20} MB are needed, {free // 2**20} MB are free")
     connection.rollback()
     _claim(folder, existed, forbidden, owner)
-    out = Out(folder, _owners())
+    out = Out(folder)
     out.file(MARKER, b"This export is not finished. Remove the folder and run the command again.\n")
     say("Writing a verified encrypted backup first.")
     out.folder(BACKUP)
@@ -561,11 +597,13 @@ def export(folder: Path, connection: Any, live: core.Source, *, backup: Callable
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         snapshot = connection.execute("SELECT pg_current_snapshot()::text, now()").fetchone()
         written = write_files(data, out, live)
+    settings_files.give(folder)
     report = {"report_version": REPORT_VERSION, "registry_version": import_registry.REGISTRY_VERSION,
               "cutover_id": str(identity[0]), "snapshot": snapshot[0], "written_at": iso(snapshot[1]),
               "folder": str(folder), "backup": archive.relative_to(folder).as_posix(), **written,
               "not_carried": {**NOT_CARRIED, "only in native/": ONLY_IN_NATIVE, "in no file": IN_NO_FILE,
-                              "ops.hub_usage_state": "rows of the kinds klipper and address are only in native/"},
+                              "ops.hub_usage_state": "rows of the kinds klipper and address are only in native/",
+                              "backup/": IN_BACKUP},
               "columns_only_in_native": {t: list(c) for t, c in LOSSY.items()},
               "files": listing(folder)}
     raw = js(report)

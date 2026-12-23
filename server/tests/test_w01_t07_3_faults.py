@@ -18,7 +18,7 @@ from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import config, datastore_mode as dm, inventory_identity
 from spoolwarden.bridge import settlement, usage, usage_ledger
 from spoolwarden.enterprise import users
-from spoolwarden.enterprise.store import drill, import_registry, reverse_export as rx
+from spoolwarden.enterprise.store import drill, import_registry, reverse_export as rx, reverse_export_writers
 from spoolwarden.enterprise.store.repos import siem as siem_repo
 from spoolwarden.enterprise.store.types import DrillResult
 from spoolwarden.import_adapters import core
@@ -51,6 +51,9 @@ def _dry(scope: str) -> None:
 
 
 def _live(hub: Hub) -> core.Source:
+    """The converted Hub's folders, Enterprise on as on a real one (the helper switched it off for the conversion)."""
+    cfg = config.load()
+    config.save({**cfg, "modules": {**cfg["modules"], "enterprise": True}})
     paths = config.paths()
     return core.Source(paths.etc, paths.state, paths.web, hub.source.inventory, paths.backups)
 
@@ -100,6 +103,15 @@ def test_prints_settled_and_sent_after_the_move_do_not_stop_the_export(fixture, 
     _export(connection, _live(hub), first)
     plans = {p.name for p in first.glob(f"state/printers/{SERIAL}/usage/settle-*.json")}
     assert {f"settle-{owed_print}.json", f"settle-{new_print}.json"} <= plans
+    assert rx._files_settings(first / "etc")["modules"]["enterprise"] is False
+    # a rebuilt plan is in no row of its own: a writer that changes an amount in it is caught against the ledger
+    real = reverse_export_writers._plan_row
+    for number, wrong in enumerate((lambda row: {**row, "used_before": (row["used_before"] or 0) + 1},
+                                    lambda row: {**row, "entry": {**row["entry"], "grams": row["entry"]["grams"] + 1}})):
+        monkeypatch.setattr(reverse_export_writers, "_plan_row", lambda row, wrong=wrong: wrong(real(row)))
+        with pytest.raises(rx.ExportRefused, match="another amount"):
+            _export(connection, _live(hub), tmp_path / f"wrong{number}")
+    monkeypatch.setattr(reverse_export_writers, "_plan_row", real)
     _convert(second, rx.source_of(first))
 
 
@@ -143,6 +155,16 @@ def test_a_resent_deduction_of_an_unfinished_plan_does_not_stop_the_export(servi
     _export(connection, _empty_live(tmp_path), tmp_path / "out")
     written = json.loads(next((tmp_path / "out/state/printers").glob("*/usage/settle-*.json")).read_text())
     assert [r["state"] for r in written["rows"]].count("confirmed") == 2
+    real = reverse_export_writers._caught_up
+
+    def another_amount(body, printer, ledger):
+        caught = json.loads(real(body, printer, ledger))
+        caught["rows"][0]["entry"]["grams"] += 1
+        return json.dumps(caught)
+
+    monkeypatch.setattr(reverse_export_writers, "_caught_up", another_amount)
+    with pytest.raises(rx.ExportRefused, match="another amount"):
+        _export(connection, _empty_live(tmp_path), tmp_path / "wrong")
 
 
 # ---------------------------------------------------------------- a signed-in user's own environment records

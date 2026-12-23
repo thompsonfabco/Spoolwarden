@@ -416,6 +416,18 @@ def _export_backup(folder):
     return made
 
 
+def _came_up(unit: str) -> bool:
+    """Whether `unit` runs again; a service manager that does not answer in time counts as no, so the unit is named."""
+    import subprocess
+
+    from ..enterprise.store import conversion_freeze
+
+    try:
+        return conversion_freeze._is_active(unit)
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def _handle_export_legacy(args, **_kw) -> int:
     """Write a converted Hub's data out as local files, or check such a folder; the mode and the data stay."""
     demo.stop()  # first: the export is of the host's data, never the demo's
@@ -489,7 +501,7 @@ def _handle_export_legacy(args, **_kw) -> int:
                     with conversion_freeze._handled(signal.SIG_IGN):
                         for unit in active:
                             conversion_freeze._systemctl(["systemctl", "start", unit])
-                        down = [unit for unit in active if not conversion_freeze._is_active(unit)]
+                        down = [unit for unit in active if not _came_up(unit)]
                         if down:
                             _err_line("these units did not start again, start them by hand: " + ", ".join(down))
     except datastore_mode.DatastoreRefused as e:
@@ -499,7 +511,9 @@ def _handle_export_legacy(args, **_kw) -> int:
         _err_line(str(e))
         return 1
     except conversion_freeze.Interrupted as e:
-        _err_line(f"the export was stopped by {e}; the folder says unfinished: remove it, then run this again")
+        state_of = ("the folder says unfinished: remove it, then run this again"
+                    if os.path.lexists(Path(folder) / reverse_export.MARKER) else "nothing was written: run this again")
+        _err_line(f"the export was stopped by {e}; {state_of}")
         return 1
     except Exception as e:  # noqa: BLE001 - a full disk or a stopped database: say what, the folder says unfinished
         _err_line(f"the export failed: {type(e).__name__}: {e}")
