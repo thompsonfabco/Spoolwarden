@@ -85,7 +85,8 @@ def build_ssl_context(
         ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     if client_cert:
-        ctx.load_cert_chain(certfile=str(client_cert), keyfile=str(client_key) if client_key else None)
+        ctx.load_cert_chain(certfile=str(win_long_path(client_cert)),
+                            keyfile=str(win_long_path(client_key)) if client_key else None)
     return ctx
 
 

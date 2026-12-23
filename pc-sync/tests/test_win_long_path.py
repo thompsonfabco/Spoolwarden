@@ -25,8 +25,8 @@ DATA = b'{"name": "x"}'  # content of the preset files made here
 
 
 def test_no_change_off_windows(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
     path = Path("a" * 400)
+    monkeypatch.setattr(store.os, "name", "posix")
     assert store.win_long_path(path) is path
     assert store.win_long_path(path, tree=True) is path
 
