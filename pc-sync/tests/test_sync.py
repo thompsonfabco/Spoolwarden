@@ -149,6 +149,8 @@ def test_a_name_the_hub_refuses_is_left_out_and_named_once(env, capsys):
     assert capsys.readouterr().out.count("dir./a.json") == 1
     with open(lp + str(refused), "rb") as f:
         assert f.read() == b"{}"  # still on this PC
+    os.remove(lp + str(refused))  # a plain delete of the run folder cannot remove "dir." on Windows
+    os.rmdir(lp + str(refused.parent))
 
 
 def test_studio_running_only_the_heartbeat(env):
