@@ -46,6 +46,7 @@ const AN_TEXT = {
   analytics_orders_title: "Order history",
   analytics_orders_summary: "{count} orders saved ({spools} spools).",
   analytics_orders_empty: "No filament orders imported yet.",
+  analytics_orders_damaged: "The saved order history is damaged. Orders that can be read are shown. Imports are refused until the file is repaired.",
   analytics_orders_format: "Format",
   analytics_orders_format_auto: "Detect automatically",
   analytics_orders_format_csv: "CSV",
@@ -233,6 +234,7 @@ export function analyticsTab() {
     placeholder: anT("analytics_orders_placeholder"),
     hint: anT("analytics_orders_hint"),
   });
+  const ordersDamaged = h("p", { class: "an__orders-damaged", textContent: anT("analytics_orders_damaged"), hidden: true });
   const orderResult = h("div", { class: "an__orders-result" });
   const fileField = SW.field({ type: "file", label: anT("analytics_orders_upload"), accept: ".csv,.json,text/csv,application/json", optional: true });
   fileField.hidden = true;
@@ -290,6 +292,7 @@ export function analyticsTab() {
   });
   const ordersCard = h("section", { class: "card an__orders", hidden: true },
     h("h2", { textContent: anT("analytics_orders_title") }),
+    ordersDamaged,
     ordersSummary,
     orderFormat,
     orderData,
@@ -332,6 +335,7 @@ export function analyticsTab() {
   };
 
   const drawOrders = (summary) => {
+    ordersDamaged.hidden = !(summary && summary.damaged);
     if (!summary || !summary.count) {
       ordersSummary.textContent = anT("analytics_orders_empty");
       return;

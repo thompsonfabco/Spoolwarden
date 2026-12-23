@@ -5407,6 +5407,7 @@ window.SW_TEXT = Object.freeze({
   "analytics_orders_title": "Order history",
   "analytics_orders_summary": "{count} orders saved ({spools} spools).",
   "analytics_orders_empty": "No filament orders imported yet.",
+  "analytics_orders_damaged": "The saved order history is damaged. Orders that can be read are shown. Imports are refused until the file is repaired.",
   "analytics_orders_format": "Format",
   "analytics_orders_format_auto": "Detect automatically",
   "analytics_orders_format_csv": "CSV",

@@ -32,7 +32,7 @@ def read(months: int, printer: str | None) -> dict:
     view = getattr(_analytics, "view", None)
     out = view(months=months, printer=printer) if callable(view) else dict(EMPTY)
     if "orders" not in out:
-        out["orders"] = orders_import.summarize_orders()
+        out["orders"] = {**orders_import.summarize_orders(), "damaged": orders_import.orders_damaged()}
     cfg = config.load()
     if callable(view) and cfg.get("spoolman_url"):
         out["price_currency"] = usage_cost.inventory_currency(authority_id(cfg))
@@ -163,7 +163,8 @@ def routes(page) -> list[tuple]:
     async def get_orders(request, body):
         def _load():
             items = orders_import.load_orders()
-            return {"orders": items, "summary": orders_import.summarize_orders(items)}
+            summary = {**orders_import.summarize_orders(items), "damaged": orders_import.orders_damaged()}
+            return {"orders": items, "summary": summary}
         return await anyio.to_thread.run_sync(_load)
 
     async def import_orders_route(request, body):
@@ -181,7 +182,8 @@ def routes(page) -> list[tuple]:
             )
         except orders_import.OrderImportError as e:
             raise Refused(e.status, str(e), reason=e.code, field="order_data") from None
-        page.audit(request, f"imported {out['imported']} filament orders")
+        kept = f"; the damaged history is kept as {out['kept_as']}" if out["kept_as"] else ""
+        page.audit(request, f"imported {out['imported']} filament orders{kept}")
         return {
             "imported": out["imported"],
             "skipped": out["skipped"],

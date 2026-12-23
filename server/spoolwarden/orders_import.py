@@ -11,13 +11,15 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
 
-from . import config, pairing
+from . import config, locks, pairing
 
 FILE = "orders.json"
 LOCK = "orders.lock"
@@ -57,6 +59,9 @@ def orders_path() -> Path:
 
 def _lock_path() -> Path:
     return config.paths().state / LOCK
+
+
+_STORE_LOCK = locks.ProcessLock(_lock_path)  # one read-merge-save of the orders file at a time, threads and processes
 
 
 def _norm_key(key: Any) -> str:
@@ -337,32 +342,50 @@ def parse_orders(raw: str | bytes, fmt: str = "auto", *, parsers: ContributionRe
     return [_normalize_row(row, idx, imported_at, counts=counts) for idx, row in enumerate(raw_rows, start=1)]
 
 
-def _read_orders() -> list[dict[str, Any]]:
-    """The saved orders, `[]` if none are saved yet. Refuses a file that cannot be read or is damaged."""
+def _unreadable() -> OrderImportError:
+    """The refusal of an import while the saved history is damaged or cannot be read."""
+    return OrderImportError(f"The saved order history {orders_path()} is damaged or cannot be read. Nothing was imported "
+                            "and the file was left as it is. Repair it, or move it elsewhere, then import again.",
+                            code="orders_unreadable", status=409)
+
+
+def _read_orders() -> tuple[list[dict[str, Any]], bool]:
+    """The saved orders that can be read, and True when the file is damaged or cannot be read."""
     path = orders_path()
-    if not path.exists():
-        return []
     try:
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return [], False
         if not path.is_file():
-            raise ValueError("not a file")
+            return [], True
         data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data = data.get("orders")
-        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
-            raise ValueError("not a list of orders")
     except (OSError, ValueError, RecursionError):
-        raise OrderImportError(f"The saved order history {path} is damaged or cannot be read. Nothing was imported "
-                               "and the file was left as it is. Repair it, or move it elsewhere, then import again.",
-                               code="orders_unreadable", status=409) from None
-    return [dict(item) for item in data]
+        return [], True
+    if isinstance(data, dict):
+        data = data.get("orders")
+    if not isinstance(data, list):
+        return [], True
+    good = [dict(item) for item in data if isinstance(item, dict)]  # the entries that are orders
+    return good, len(good) != len(data)
 
 
 def load_orders() -> list[dict[str, Any]]:
-    """Load saved orders from `<state>/orders.json`. Returns `[]` if none are saved yet or the file cannot be read."""
-    try:
-        return _read_orders()
-    except (OSError, OrderImportError):
-        return []
+    """Load saved orders from `<state>/orders.json`: those that can be read, `[]` if none are saved yet."""
+    return _read_orders()[0]
+
+
+def orders_damaged() -> bool:
+    """True when the saved history is damaged or cannot be read; imports are then refused."""
+    return _read_orders()[1]
+
+
+def _set_aside(path: Path) -> str:
+    """Give a damaged history another name beside it, never one that is taken. Returns the new path."""
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    kept = path.with_name(f"{path.name}.damaged-{stamp}-{secrets.token_hex(3)}")  # where the old content stays
+    os.rename(path, kept)
+    return str(kept)
 
 
 def _save_orders_locked(orders: list[dict[str, Any]]) -> None:
@@ -373,11 +396,26 @@ def _save_orders_locked(orders: list[dict[str, Any]]) -> None:
 
 
 def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False) -> dict[str, Any]:
-    """Parse and persist orders to `<state>/orders.json`, deduplicating by order `id`."""
+    """Parse and persist orders to `<state>/orders.json`, deduplicating by order `id`. A damaged history refuses the
+    import; with `replace` it is kept under another name (`kept_as`) and the import goes on."""
     parsed = parse_orders(raw, fmt=fmt)
+    try:
+        os.stat(orders_path())
+    except FileNotFoundError:
+        pass
+    except OSError:  # its folder cannot be searched: the lock and the save would fail as well
+        raise _unreadable() from None
     orders_path().parent.mkdir(parents=True, exist_ok=True)
-    with pairing.open_lock(_lock_path()):
-        existing = _read_orders()  # also before a replace: a damaged file is never written over
+    kept_as = None  # the other name of a damaged history that a replace kept
+    with _STORE_LOCK:
+        existing, damaged = _read_orders()
+        if damaged:
+            if not replace:
+                raise _unreadable()
+            try:
+                kept_as = _set_aside(orders_path())
+            except OSError:
+                raise _unreadable() from None
         if replace:
             existing = []
         seen = {str(o.get("id")) for o in existing if o.get("id")}
@@ -397,6 +435,7 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
         "skipped": skipped,
         "total": len(merged),
         "orders": merged,
+        "kept_as": kept_as,
     }
 
 

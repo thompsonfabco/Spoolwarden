@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -15,23 +17,57 @@ def state_env(tmp_path, monkeypatch):
     """Point the Hub state and config folders at a private folder."""
     for name in ("etc", "state"):
         (tmp_path / name).mkdir()
-        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
     return tmp_path
 
 
 @pytest.mark.parametrize("content", [b'[{"id": "a"}', b"\xff\xfe\x00", b'"text"', b'{"orders": 3}', b'[{"id": "a"}, 7]',
                                      b"", b"[" * 100000])
-@pytest.mark.parametrize("replace", [False, True])
-def test_a_damaged_file_refuses_the_import_and_stays_as_it_is(state_env, content, replace):
+def test_a_damaged_file_refuses_the_import_and_stays_as_it_is(state_env, content):
     path = orders_import.orders_path()
     path.write_bytes(content)
     with pytest.raises(orders_import.OrderImportError) as err:
-        orders_import.import_orders(NEW, fmt="json", replace=replace)
+        orders_import.import_orders(NEW, fmt="json")
     assert err.value.code == "orders_unreadable" and err.value.status == 409
     assert str(path) in str(err.value) and "Repair it, or move it elsewhere" in str(err.value)
     assert path.read_bytes() == content
-    assert orders_import.load_orders() == []
-    assert orders_import.summarize_orders()["count"] == 0
+    assert orders_import.orders_damaged() is True
+
+
+def test_one_odd_entry_still_shows_the_good_orders(state_env):
+    orders_import.orders_path().write_text('[{"id": "a"}, null, {"id": "b"}]', encoding="utf-8")
+    assert [o["id"] for o in orders_import.load_orders()] == ["a", "b"]
+    assert orders_import.orders_damaged() is True and orders_import.summarize_orders()["count"] == 2
+
+
+@pytest.mark.parametrize("content", [b'[{"id": "a"}', b'[{"id": "a"}, 7]'])
+def test_replace_keeps_the_damaged_file_under_another_name(state_env, content):
+    path = orders_import.orders_path()
+    path.write_bytes(content)
+    out = orders_import.import_orders(NEW, fmt="json", replace=True)
+    kept = Path(out["kept_as"])  # where the old content is now
+    assert kept.parent == path.parent and kept != path and kept.read_bytes() == content
+    assert out["total"] == 1 and orders_import.orders_damaged() is False
+
+
+def test_replace_of_a_readable_file_keeps_no_other_copy(state_env):
+    orders_import.orders_path().write_text('[{"id": "old"}]', encoding="utf-8")
+    out = orders_import.import_orders(NEW, fmt="json", replace=True)
+    assert out["kept_as"] is None and out["total"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "getuid", lambda: 0)() == 0, reason="folder modes (not for root)")
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_folder_that_cannot_be_searched_refuses_by_name(state_env, replace):
+    path = orders_import.orders_path()
+    path.write_text("[]", encoding="utf-8")
+    path.parent.chmod(0)
+    try:
+        with pytest.raises(orders_import.OrderImportError) as err:
+            orders_import.import_orders(NEW, fmt="json", replace=replace)
+        assert err.value.code == "orders_unreadable" and orders_import.orders_damaged() is True
+    finally:
+        path.parent.chmod(0o700)
 
 
 def test_a_folder_in_the_files_place_refuses_the_import(state_env):
