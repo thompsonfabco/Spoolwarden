@@ -3,6 +3,7 @@ new language appears when the page is loaded again and what is not saved is lost
 section in the new language. The message stays through every refresh and redraw and goes when the old language is chosen again; the
 language the page already has shows no message; nothing waits for a language file."""
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -229,21 +230,23 @@ const t0 = performance.now();
 pick.value = "de";
 pick.dispatchEvent(new Event("change", { bubbles: true }));
 const took = performance.now() - t0;
-await sleep(300);
+await until(() => btnIn(pick.closest(".settings__choice"), "Reload now"), "Reload now, with no language file answered");
 return { took, kept: name.value === "Typed name", reload: !!btnIn(pick.closest(".settings__choice"), "Reload now"), lang: document.documentElement.lang };
 """
 
 
 @pytest.fixture(params=["slow", "missing"])
 def slow_hub(hub_app, request):
-    """The Hub with the language files answered after 4 s, or not found."""
+    """The Hub with the language files not answered before the test is over, or not found."""
     import anyio
     app = AsHttps(hub_app[0])
+    over = threading.Event()      # set at the end of the test: a held language file is answered then
 
     async def wrapped(scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith("/setup/api/strings/"):
             if request.param == "slow":
-                await anyio.sleep(4)
+                while not over.is_set():
+                    await anyio.sleep(0.05)
             else:
                 await send({"type": "http.response.start", "status": 404, "headers": []})
                 await send({"type": "http.response.body", "body": b""})
@@ -254,6 +257,7 @@ def slow_hub(hub_app, request):
     try:
         yield running.url + "/setup"
     finally:
+        over.set()
         running.stop()
 
 
@@ -409,14 +413,15 @@ def test_an_older_answer_that_arrives_last_does_not_change_the_message(hub, tmp_
 # page script: nobody chose a language here; the Hub's own language changes to German, and back
 HUB_CHANGES = PICKER + """
 await until(() => $('[name="general.language"]')?.querySelector('option[value="de"]'), "the Hub's languages");
-const hubTo = async (code) => {
+const hubTo = async (code, shown) => {
   const p = $('[name="general.language"]');
   p.value = code; p.dispatchEvent(new Event("change", { bubbles: true }));
   await until(() => calls("settings/language").some((c) => c.body.includes('"' + code + '"')), "the change");
-  await sleep(700);      // no refresh and no redraw
+  await maybe(() => shown(note()));      // no refresh and no redraw
+  await new Promise((done) => setTimeout(done, 600));      // a second look: the answer has to stay
   return note();
 };
-return { start: note(), german: await hubTo("de"), english: await hubTo("en") };
+return { start: note(), german: await hubTo("de", (n) => n.includes("loaded again")), english: await hubTo("en", (n) => n === "") };
 """
 
 

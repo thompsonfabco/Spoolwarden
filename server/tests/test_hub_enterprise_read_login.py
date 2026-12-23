@@ -68,7 +68,7 @@ return {before,label,visible,start,lang:document.documentElement.lang,reads:wind
 @pytest.mark.parametrize("lang",["en","de","ru"])
 @pytest.mark.parametrize("status",[401])
 def test_detail(hub,tmp_path,lang,status):
-    cat=json.loads((ROOT/'strings'/f'{lang}.json').read_text())
+    cat=json.loads((ROOT/'strings'/f'{lang}.json').read_text(encoding='utf-8'))
     want=dict(lang=lang,retry=cat['common_try_again'],heading=cat['enterprise_error'].replace('{reason}','').strip())
     detail=cat["ent_signin_title"]
     body={"error":"login_required","login_required":True}

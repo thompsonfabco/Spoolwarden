@@ -803,12 +803,26 @@ def write_record(rec: Record, path: Path | None = None) -> None:
             os.unlink(tmp)
         raise RecordWriteError(e.errno or errno.EIO, f"the record was not written: {p}: {e.strerror or e}",
                                str(p)) from e
+    if p == record_path():
+        _follow_mode(rec.mode)
     try:
         safe_fs.fsync_dir(p.parent)
     except OSError as e:
         raise RecordWriteError(e.errno or errno.EIO, f"the record's folder was not synced, so the record may not "
                                f"survive a power loss: {p.parent}: {e.strerror or e}", str(p.parent)) from e
     _cache.pop(str(p), None)
+
+
+def _follow_mode(mode: str) -> None:
+    """The inventory account's search in the settings folder follows every change of this installation's mode, so it is
+    there before the service first looks for the restore marker (inventory_access, D657). A failure is said and never
+    undoes the record: the service stays closed until apply."""
+    from . import config, inventory_access
+    try:
+        inventory_access.follow(config.paths().etc, mode)
+    except (OSError, ValueError) as e:
+        print(f"warning: the inventory service's access to the settings folder was not set ({e}); "
+              "`sudo spoolwarden modules apply` sets it.")
 
 
 def _now() -> str:
@@ -1224,6 +1238,8 @@ def clear_leftover(*, path: Path | None = None) -> Record | None:
         from . import safe_fs
         safe_fs.fsync_dir(p.parent)
         _cache.pop(str(p), None)
+        if p == record_path():
+            _follow_mode(HOME)          # no record: the database holds nothing here
         return rec
 
 

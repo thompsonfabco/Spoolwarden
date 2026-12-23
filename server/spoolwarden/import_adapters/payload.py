@@ -74,9 +74,9 @@ def _walk(code: str, folder: Path, root: Path) -> Iterator[tuple[str, Path] | co
     for path in _list(code, folder, root):
         if isinstance(path, core.Refused):
             yield path
-        elif path.is_symlink() or not (path.is_dir() or path.is_file()):
+        elif not (core.is_dir(path) or core.is_file(path)):
             yield core.Refused(code, _place(path, root), _LINK)
-        elif path.is_dir():
+        elif core.is_dir(path):
             for item in _walk(code, path, root):
                 yield item if isinstance(item, core.Refused) else (f"{path.name}/{item[0]}", item[1])
         else:
@@ -94,7 +94,7 @@ def _storable_name(name: str) -> bool:
 
 
 def _time(path: Path) -> datetime:
-    return datetime.fromtimestamp(path.lstat().st_mtime, timezone.utc)
+    return datetime.fromtimestamp(core.mtime(path), timezone.utc)
 
 
 def _content(code: str, path: Path, root: Path, cap: int = core.MAX_FILE) -> bytes | core.Refused:
@@ -258,7 +258,7 @@ def _read_build(folder: Path, root: Path) -> Iterator[core.Row | core.Refused]:
                                            if t in _HELD_TREES and isinstance(v, dict)}
         yield core.Row("profiles.build", (stamp,), {
             "stamp": stamp, "manifest": manifest[0], "slicer": trees,
-            "has_orca": (folder / "orca").is_dir() and not (folder / "orca").is_symlink()})
+            "has_orca": core.is_dir(folder / "orca")})
     else:
         yield core.Refused("C04", _place(folder, root), reason)
     for item in _walk("C04", folder, root):
@@ -298,7 +298,7 @@ def _read_builds(source: core.Source) -> Iterator[core.Row | core.Refused]:
     for folder in _list("C04", root / "builds", root):
         if isinstance(folder, core.Refused):
             yield folder
-        elif folder.is_symlink() or not folder.is_dir():
+        elif not core.is_dir(folder):
             yield core.Refused("C04", _place(folder, root), _LINK)
         elif not _STAMP.fullmatch(folder.name):
             yield core.Refused("C04", _place(folder, root), _STRAY)
@@ -360,7 +360,7 @@ def _read_library(source: core.Source) -> Iterator[core.Row | core.Refused]:
     for folder in _list("C10", root / "versions", root):
         if isinstance(folder, core.Refused):
             yield folder
-        elif folder.is_symlink() or not folder.is_dir():
+        elif not core.is_dir(folder):
             yield core.Refused("C10", _place(folder, root), _LINK)
         elif not library.VERSION_DIR.fullmatch(folder.name):
             yield core.Refused("C10", _place(folder, root), _STRAY)
@@ -392,8 +392,7 @@ def _read_library(source: core.Source) -> Iterator[core.Row | core.Refused]:
 
 def _pieces(path: Path) -> Iterator[bytes]:
     """The file in the program's chunks, links not followed."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as handle:
+    with core.open_binary(path) as handle:
         yield from iter(lambda: handle.read(_CHUNK), b"")
 
 
@@ -405,7 +404,10 @@ def _read_artifacts(source: core.Source) -> Iterator[core.Row | core.Refused]:
             continue
         place = _place(path, root)
         try:
-            info = path.lstat()
+            info = core.lstat(path)
+            if info is None:
+                yield core.Refused("O40", place, "cannot be opened")
+                continue
             if not stat.S_ISREG(info.st_mode):
                 yield core.Refused("O40", place, _LINK)
                 continue
@@ -428,6 +430,8 @@ def _read_artifacts(source: core.Source) -> Iterator[core.Row | core.Refused]:
                 yield core.Row("production.artifact_chunk", (path.name, seq), {
                     "digest": path.name, "seq": seq, "data": piece,
                     "chunk_sha256": hashlib.sha256(piece).hexdigest()})
+        except core.Unreadable as error:
+            yield core.Refused("O40", place, str(error))
         except OSError:
             yield core.Refused("O40", place, "cannot be opened")
 
