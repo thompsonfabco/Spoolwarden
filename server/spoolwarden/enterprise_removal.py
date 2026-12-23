@@ -563,23 +563,25 @@ def record_removed(backup_name: str, moved_name: str, write: Callable[[str, dict
     failed = ""    # why the writer refused
     data = {"backup": backup_name, "moved_database_xml": moved_name, "mode": datastore_mode.HOME}    # the event's
     try:
-        try:
-            write(EVENT_KIND, data)
-        except (datastore_mode.DatastoreRefused, events.EventError):    # no database, or settings not readable
-            if not _write_to_event_files(data):
-                raise
+        write(EVENT_KIND, data)
     except Exception as exc:  # noqa: BLE001 - reported; the journal stays and the next look writes it
         failed = f"{type(exc).__name__}: {exc}"
     found, unknown = _stored(moved_name)
+    if not found and not unknown:    # the writer refused, or returned without keeping it
+        try:
+            if _write_to_event_files(data):
+                found, unknown = _stored(moved_name)
+        except Exception as exc:  # noqa: BLE001 - reported like the writer's own
+            failed = f"{type(exc).__name__}: {exc}"
     if found:
         return ""
     return failed or unknown or "the event store did not keep it; the log says why"
 
 
 def _write_to_event_files(data: dict[str, str]) -> bool:
-    """While the record says HOME the Hub's store is the event files. The usual writer refuses there when Enterprise
-    is turned on again (before its set-up, or with database.xml back) or the settings cannot be read; setting
-    Enterprise up imports the files. False when the record does not say HOME."""
+    """While the record says HOME the Hub's store is the event files. The usual writer does not reach them when
+    Enterprise is turned on again (before its set-up, or with database.xml back), or when database.xml is back and the
+    settings cannot be read; setting Enterprise up imports the files. False when the record does not say HOME."""
     from .cli.enterprise_ops import _cli_enterprise_actor
 
     if datastore_mode.read_mode().mode != datastore_mode.HOME:
