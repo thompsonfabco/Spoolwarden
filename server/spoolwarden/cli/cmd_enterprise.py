@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import time
 
-from .. import backup, backup_crypt, backup_io as bio, config, datastore_mode, demo, modules, output, safe_fs
+from .. import backup, backup_crypt, backup_io as bio, config, datastore_mode, demo, enterprise_removal, modules, output, safe_fs
 from . import context, enterprise_ops
 from .common import _err_line
 from .enterprise_ops import (
@@ -385,56 +385,13 @@ def _remove_journal_path() -> Path:
 
 
 def _write_remove_journal(data: dict[str, str]) -> Path:
-    """Atomically persist the Enterprise removal journal with file and folder fsync."""
-    path = _remove_journal_path()
-    datastore_mode.ensure_folder(path.parent)
-    root = bio.Element("enterprise-remove", version="1")
-    for key, value in sorted(data.items()):
-        child = bio.SubElement(root, key)
-        child.text = str(value)
-    bio.indent(root)
-    payload = bio.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-             | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
-    fd = os.open(tmp, flags, 0o600)
-    try:
-        try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "wb", closefd=False) as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-        finally:
-            os.close(fd)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    if hasattr(safe_fs, "fsync_dir"):
-        try:
-            safe_fs.fsync_dir(path.parent)
-        except OSError:
-            pass
-    return path
+    """Atomically persist the Enterprise removal journal."""
+    return enterprise_removal.write(_remove_journal_path(), data)
 
 
 def _clear_remove_journal() -> None:
-    """Remove the completed removal journal and sync its parent folder."""
-    path = _remove_journal_path()
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        return
-    if hasattr(safe_fs, "fsync_dir"):
-        try:
-            safe_fs.fsync_dir(path.parent)
-        except OSError:
-            pass
+    """Remove the completed removal journal."""
+    enterprise_removal.clear(_remove_journal_path())
 
 
 def _stop_and_disable_enterprise_units(run=None) -> list[str]:
@@ -471,14 +428,19 @@ def _verify_encrypted_db_backup(backup_path: Path, password: str) -> str:
     return bio.sha256_file(backup_path)
 
 
-def _move_database_xml(src: Path, backups_dir: Path, expected_sha256: str) -> Path:
-    """Copy `database.xml` safely into `backups_dir`, verify its digest, then remove `src`."""
+def _removed_copy_path(backups_dir: Path) -> Path:
+    """A free name in `backups_dir` for the moved `database.xml`."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     dest = backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}.xml"
     n = 1
     while os.path.lexists(dest):
         n += 1
         dest = backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}-{n}.xml"
+    return dest
+
+
+def _move_database_xml(src: Path, dest: Path, expected_sha256: str) -> Path:
+    """Copy `database.xml` safely to `dest`, verify its digest, then remove `src`."""
     data = bio.read_bytes(src, _REMOVE_MAX_CONFIG_BYTES + 1)
     if len(data) > _REMOVE_MAX_CONFIG_BYTES:
         raise OSError("database.xml exceeds maximum expected size")
@@ -567,29 +529,46 @@ def _remove_enterprise_check_eligible() -> tuple[datastore_mode.ModeState, Path,
     return state, db_xml, raw
 
 
+def _stop_started_cluster(started: bool, info) -> None:
+    """Stop a cluster this command started, when it gives up before anything else is changed."""
+    from ..enterprise.store import cluster
+
+    if started and info is not None:
+        try:
+            cluster.stop_cluster(major=info.major)
+        except Exception as exc:  # noqa: BLE001
+            _err_line(f"The PostgreSQL cluster this command started could not be stopped ({type(exc).__name__}: {exc}).")
+
+
 def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, bool] | int:
     """Ensure a stopped local Enterprise cluster is running and check for a cutover row."""
     from ..enterprise.store import cluster
 
-    answer, _note = datastore_mode.probe_database(db_xml)
     started = False
     info = None
-    # A row or an unreadable table is already final. Anything else from a local cluster is asked again once it runs.
-    if answer not in (datastore_mode.DB_ROW, datastore_mode.DB_UNREADABLE):
-        db_cfg = cluster.read_database_config(db_xml)
-        if db_cfg is None or db_cfg.get("mode", "local") == "local":
-            info = cluster.cluster_info()
-            if info is not None and not info.running:
-                cluster.start_cluster(major=info.major)
-                started = True
-            answer, _note = datastore_mode.probe_database(db_xml)
+    try:
+        answer, _note = datastore_mode.probe_database(db_xml)
+        # A row or an unreadable table is already final. Anything else from a local cluster is asked again once it runs.
+        if answer not in (datastore_mode.DB_ROW, datastore_mode.DB_UNREADABLE):
+            db_cfg = cluster.read_database_config(db_xml)
+            if db_cfg is None or db_cfg.get("mode", "local") == "local":
+                info = cluster.cluster_info()
+                if info is not None and not info.running:
+                    started = True    # a start that fails part way is stopped too
+                    cluster.start_cluster(major=info.major)
+                answer, _note = datastore_mode.probe_database(db_xml)
+    except Exception as exc:  # noqa: BLE001
+        _stop_started_cluster(started, info)
+        return _remove_enterprise_refusal(
+            "database_check_failed",
+            f"The Enterprise database could not be checked ({type(exc).__name__}: {exc}); nothing was changed.",
+        )
+    except BaseException:
+        _stop_started_cluster(started, info)
+        raise
     if answer == datastore_mode.DB_NO_ROW:
         return info, started
-    if started and info is not None:
-        try:
-            cluster.stop_cluster(major=info.major)
-        except Exception:  # noqa: BLE001
-            pass
+    _stop_started_cluster(started, info)
     if answer == datastore_mode.DB_ROW:
         return _remove_enterprise_refusal("cutover_row", _REMOVE_REVERSE_EXPORT_REF)
     if answer == datastore_mode.DB_UNREADABLE:
@@ -604,17 +583,19 @@ def _remove_enterprise_prepare_cluster(db_xml: Path) -> tuple[object | None, boo
     )
 
 
-def _remove_enterprise_locked(args) -> int:
-    """Perform the locked LEGACY_SPLIT Enterprise removal after a verified encrypted backup."""
-    import hashlib
-    from ..enterprise.store import cluster
+def _remove_unfinished_refusal() -> int | None:
+    """A new run never starts over a journal an earlier one left."""
+    journal = _remove_journal_path()
+    if not os.path.lexists(journal):
+        return None
+    return _remove_enterprise_refusal(
+        "removal_unfinished",
+        f"An earlier Enterprise removal is unfinished ({journal}); nothing was changed. "
+        "Run `sudo spoolwarden datastore check-start`, which completes it, undoes it or says what to do.",
+    )
 
-    eligible = _remove_enterprise_check_eligible()
-    if isinstance(eligible, int):
-        return eligible
-    state, db_xml, raw_xml = eligible
-    db_xml_sha = hashlib.sha256(raw_xml).hexdigest()
 
+def _remove_password() -> str | int:
     password = backup.read_password()
     if not password:
         return _remove_enterprise_refusal(
@@ -622,102 +603,146 @@ def _remove_enterprise_locked(args) -> int:
             "A backup password is required to take an encrypted database-inclusive backup before removing Enterprise. "
             "Set one with `sudo spoolwarden backup password`; nothing was changed.",
         )
+    return password
 
-    stop = context._confirm(
-        "Remove Enterprise from this split Hub after taking and verifying an encrypted database-inclusive backup?",
-        "removing Enterprise",
-        yes=getattr(args, "yes", False),
-    )
-    if stop is not None:
-        return stop
 
+def _remove_put_back(found: dict[str, str]) -> list[str]:
+    """Put back what this run changed; the journal stays when something could not be."""
+    problems = (enterprise_removal.put_back(found) if "stage" in found
+                else enterprise_removal.restore_services(found))
+    if not problems:
+        _clear_remove_journal()
+    return problems
+
+
+def _remove_failed(code: str, message: str, found: dict[str, str]) -> int:
+    """Answer a failure after putting the Hub back as it was found, saying what was not."""
+    problems = _remove_put_back(found)
+    if not problems:
+        return _remove_enterprise_refusal(code, f"{message}. Everything was put back as it was found.")
+    again = " Fix that, then run `sudo spoolwarden datastore check-start`." if "stage" in found else ""
+    return _remove_enterprise_refusal(code, f"{message}. Not put back: {'; '.join(problems)}.{again}")
+
+
+def _remove_abort(found: dict[str, str]) -> None:
+    """Ctrl+C or an unforeseen error: put back unless HOME is already written (check-start finishes that)."""
+    datastore_mode.forget_cache()
+    if datastore_mode.read_mode().mode == datastore_mode.HOME:
+        return
+    for problem in _remove_put_back(found):
+        _err_line(f"Not put back: {problem}")
+
+
+def _remove_enterprise_locked(args) -> int:
+    """Repeat every check under the transition lock, then remove Enterprise."""
+    refused = _remove_unfinished_refusal()
+    if refused is not None:
+        return refused
+    eligible = _remove_enterprise_check_eligible()
+    if isinstance(eligible, int):
+        return eligible
+    state, db_xml, raw_xml = eligible
+    password = _remove_password()
+    if isinstance(password, int):
+        return password
     cluster_state = _remove_enterprise_prepare_cluster(db_xml)
     if isinstance(cluster_state, int):
         return cluster_state
     info, started_cluster = cluster_state
 
-    backups_dir = backup.backups_dir()
+    # what was found, so that any failure from here can put it back
+    found = {"cluster_was_running": "true" if info is not None and info.running and not started_cluster else "false"}
     try:
+        return _remove_steps(state, db_xml, raw_xml, password, info, started_cluster, found)
+    except BaseException:
+        _remove_abort(found)
+        raise
+
+
+def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, started_cluster: bool,
+                  found: dict[str, str]) -> int:
+    """Back up, record the journal, stop, move and recompute. `found` grows into the journal."""
+    import hashlib
+    from ..enterprise.store import cluster
+
+    if info is not None:
+        found["cluster_major"] = str(info.major)
+        found["start_conf"] = enterprise_removal.start_conf_mode(info.major)
+    try:
+        enabled, active = enterprise_removal.unit_state()
+        found["units_enabled"], found["units_active"] = " ".join(enabled), " ".join(active)
+        backups_dir = backup.backups_dir()
         backup_path = backup.create(dest=backups_dir, database=True, actor="root", password=password)
         backup_sha = _verify_encrypted_db_backup(backup_path, password)
-    except (backup.BackupError, backup_crypt.WrongPasswordOrDamaged, OSError, ValueError) as exc:
-        if started_cluster and info is not None:
-            try:
-                cluster.stop_cluster(major=info.major)
-            except Exception:  # noqa: BLE001
-                pass
-        return _remove_enterprise_refusal(
-            "backup_failed",
-            f"Backup creation or verification failed ({exc}); Enterprise was not removed and nothing was moved.",
+    except Exception as exc:  # noqa: BLE001
+        return _remove_failed("backup_failed", f"Backup creation or verification failed ({exc}); "
+                              "Enterprise was not removed and nothing was moved", found)
+
+    try:
+        st = os.stat(db_xml)
+        journal_data = dict(
+            found,
+            prior_mode=state.mode,
+            prior_generation=str(state.record.generation if state.record is not None else 0),
+            source_db_xml=str(db_xml),
+            dest_db_xml=str(_removed_copy_path(backups_dir)),
+            db_xml_sha256=hashlib.sha256(raw_xml).hexdigest(),
+            db_xml_mode=format(st.st_mode & 0o7777, "o"),
+            db_xml_uid=str(st.st_uid),
+            db_xml_gid=str(st.st_gid),
+            backup_path=str(backup_path),
+            backup_sha256=backup_sha,
+            stage="prepared",
         )
+        found.update(journal_data)
+        _write_remove_journal(found)
+    except OSError as exc:
+        return _remove_failed("journal_write_failed", f"The removal journal could not be written ({exc}); "
+                              "database.xml was not moved", found)
 
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    dest_hint = backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}.xml"
-    journal_data = {
-        "prior_mode": state.mode,
-        "prior_generation": str(state.record.generation if state.record is not None else 0),
-        "source_db_xml": str(db_xml),
-        "dest_db_xml": str(dest_hint),
-        "db_xml_sha256": db_xml_sha,
-        "backup_path": str(backup_path),
-        "backup_sha256": backup_sha,
-        "cluster_started": "true" if started_cluster else "false",
-        "stage": "prepared",
-    }
-    _write_remove_journal(journal_data)
-
-    unit_errors = _stop_and_disable_enterprise_units()
+    try:
+        unit_errors = _stop_and_disable_enterprise_units()
+    except (OSError, subprocess.SubprocessError) as exc:
+        unit_errors = [f"{type(exc).__name__}: {exc}"]
     if unit_errors:
-        _clear_remove_journal()
-        if started_cluster and info is not None:
-            try:
-                cluster.stop_cluster(major=info.major)
-            except Exception:  # noqa: BLE001
-                pass
-        return _remove_enterprise_refusal(
-            "unit_stop_failed",
-            f"Could not stop Enterprise units ({'; '.join(unit_errors)}); database.xml was not moved.",
-        )
+        return _remove_failed("unit_stop_failed", f"Could not stop Enterprise units ({'; '.join(unit_errors)}); "
+                              "database.xml was not moved", found)
 
-    if info is not None and (info.running or started_cluster):
+    if info is not None:
         try:
             cluster.stop_cluster(major=info.major)
             cluster.set_start_conf(info.major, "manual")
         except Exception as exc:  # noqa: BLE001
-            _clear_remove_journal()
-            return _remove_enterprise_refusal(
-                "cluster_stop_failed",
-                f"Could not stop the Enterprise cluster ({type(exc).__name__}: {exc}); database.xml was not moved.",
-            )
+            return _remove_failed("cluster_stop_failed", "Could not stop the Enterprise cluster "
+                                  f"({type(exc).__name__}: {exc}); database.xml was not moved", found)
+
+    dest_xml = Path(found["dest_db_xml"])
+    try:
+        _move_database_xml(db_xml, dest_xml, found["db_xml_sha256"])
+    except OSError as exc:
+        return _remove_failed("move_failed", f"Could not move {db_xml} into {backups_dir} ({exc.strerror or exc})",
+                              found)
 
     try:
-        dest_xml = _move_database_xml(db_xml, backups_dir, db_xml_sha)
-    except OSError as exc:
-        return _remove_enterprise_refusal(
-            "move_failed",
-            f"Could not move {db_xml} into {backups_dir} ({exc.strerror or exc}); journal retained for recovery.",
-        )
-
-    journal_data["dest_db_xml"] = str(dest_xml)
-    journal_data["stage"] = "moved"
-    _write_remove_journal(journal_data)
-
-    outcome = datastore_mode.establish(recompute=True)
-    if outcome.state.mode != datastore_mode.HOME:
-        return _remove_enterprise_refusal(
-            "recompute_failed",
-            f"database.xml was moved to {dest_xml}, but mode recompute resulted in {outcome.state.mode}; "
-            "journal retained for recovery.",
-        )
+        found["stage"] = "moved"
+        _write_remove_journal(found)
+        mode = datastore_mode.establish(recompute=True).state.mode
+    except (OSError, datastore_mode.RecordWriteError, datastore_mode.DatastoreRefused) as exc:
+        datastore_mode.forget_cache()
+        mode = datastore_mode.read_mode().mode
+        if mode != datastore_mode.HOME:
+            return _remove_failed("recompute_failed", f"The database mode could not be written ({exc})", found)
+    if mode != datastore_mode.HOME:
+        return _remove_failed("recompute_failed", f"The database mode recompute resulted in {mode}", found)
 
     _clear_remove_journal()
     _enterprise_audit(
         "enterprise.removed",
-        {"backup": backup_path.name, "moved_database_xml": dest_xml.name, "mode": outcome.state.mode},
+        {"backup": backup_path.name, "moved_database_xml": dest_xml.name, "mode": mode},
     )
     output.emit({
         "removed": True,
-        "mode": outcome.state.mode,
+        "mode": mode,
         "backup": str(backup_path),
         "backup_sha256": backup_sha,
         "moved_database_xml": str(dest_xml),
@@ -730,8 +755,25 @@ def _remove_enterprise_locked(args) -> int:
 
 
 def _remove_enterprise(args) -> int:
-    """Remove Enterprise from an eligible saved-off LEGACY_SPLIT Hub under the transition lock."""
+    """Remove Enterprise from an eligible saved-off LEGACY_SPLIT Hub: ask first, then check and act under the
+    transition lock."""
     try:
+        refused = _remove_unfinished_refusal()
+        if refused is not None:
+            return refused
+        eligible = _remove_enterprise_check_eligible()
+        if isinstance(eligible, int):
+            return eligible
+        password = _remove_password()
+        if isinstance(password, int):
+            return password
+        stop = context._confirm(
+            "Remove Enterprise from this split Hub after taking and verifying an encrypted database-inclusive backup?",
+            "removing Enterprise",
+            yes=getattr(args, "yes", False),
+        )
+        if stop is not None:
+            return stop
         with datastore_mode.transition_lock():
             return _remove_enterprise_locked(args)
     except datastore_mode.TransitionBusy as exc:
@@ -816,9 +858,9 @@ def _configure_enterprise_db(parser: argparse.ArgumentParser) -> None:
 
 
 _YES = ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question this command asks"})    # shared yes flag
-_REMOVE_JOURNAL_NAME = "enterprise-remove-journal.xml"    # durable journal written before moving database.xml
-_REMOVE_BACKUP_NAME_PREFIX = "database-removed-"          # prefix of the moved database.xml inside backups_dir
-_REMOVE_MAX_CONFIG_BYTES = 64 * 1024                      # upper bound when reading database.xml for hashing
+_REMOVE_JOURNAL_NAME = datastore_mode._REMOVE_JOURNAL_NAME    # durable journal written before anything is changed
+_REMOVE_BACKUP_NAME_PREFIX = enterprise_removal.BACKUP_NAME_PREFIX    # prefix of the moved database.xml
+_REMOVE_MAX_CONFIG_BYTES = enterprise_removal.MAX_CONFIG_BYTES    # upper bound when reading database.xml
 _REMOVE_REVERSE_EXPORT_REF = (                            # refusal pointer for bound ENTERPRISE_PG Hubs (plan 5.6)
     "This Hub is bound to PostgreSQL (ENTERPRISE_PG) and cannot use `enterprise remove`. "
     "Use the reverse export and uninstall flow instead (section 5.6: `sudo spoolwarden datastore export-legacy <dir>`)."

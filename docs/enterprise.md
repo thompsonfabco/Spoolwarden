@@ -722,6 +722,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
 | `enterprise db dba-script` | Prints the role script for the administrator of a remote database; it can be run again after an update |
+| `enterprise remove [-y]` | Removes Enterprise from a split Hub whose Enterprise feature is turned off, after a verified encrypted backup with the database; the database is stopped, never deleted |
 | `enterprise policy repair [--allow-list CIDRS] [-y]` | Writes a new whole policy when the stored one is damaged or blank (root, on the Hub) |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |

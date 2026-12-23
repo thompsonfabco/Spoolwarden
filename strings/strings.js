@@ -6036,6 +6036,7 @@ window.SW_TEXT = Object.freeze({
   "event_enterprise_break_glass": "Enterprise break-glass {action}",
   "event_enterprise_break_glass_anon": "Enterprise break-glass changed",
   "event_enterprise_context_key_rotated": "Enterprise context key rotated",
+  "event_enterprise_removed": "Enterprise removed",
   "prod_nav_assignment": "Assignment",
   "prod_nav_work_orders": "Work Orders",
   "prod_nav_tasks": "Tasks",
