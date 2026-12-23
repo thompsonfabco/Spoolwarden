@@ -632,6 +632,8 @@ def test_a_log_that_cannot_be_read_is_kept_and_no_copy_is_promised(hub, database
         log.chmod(0)
     else:
         monkeypatch.setattr(recovery, "_private_copy", failing)
+        # root would first look for an account to replay the journal as, which a test box need not have
+        monkeypatch.setattr(recovery.conversion_replay, "_identity", lambda *_args: None)
     with pytest.raises(freezer.FreezeRefused) as refused:
         recovery.abandon(run=units.run, is_active=units.active)
     message = refused.value.message
@@ -747,3 +749,147 @@ def test_a_sidecar_that_is_no_file_is_to_be_kept(hub, database, tmp_path):
     (hub.state / "j.db-wal").rename(tmp_path / "kept")
     recovery.abandon(run=units.run, is_active=units.active)
     assert not freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("filename", [10, b"/x/a.xml", None])
+def test_a_name_that_is_a_number_bytes_or_missing_names_no_file(tmp_path, filename):
+    live = core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "i", tmp_path / "backups")
+    if isinstance(filename, bytes):
+        filename = os.fsencode(tmp_path / "state" / "a.xml")
+    error = OSError(5, "x", filename)
+    assert recovery._refused_path(live, tmp_path / "runs" / "one", error) is None
+    assert recovery._refused_path(live, tmp_path / "runs" / "one", error, live.etc / "b") == str(live.etc / "b")
+
+
+@posix_only
+def test_a_path_object_and_the_first_of_two_names_are_the_refused_path(tmp_path):
+    live = core.Source(tmp_path / "etc", tmp_path / "state", tmp_path / "web", tmp_path / "i", tmp_path / "backups")
+    first, second = live.state / "a.xml", live.state / "b.xml"
+    for error in (OSError(5, "x", first), OSError(5, "x", str(first), None, str(second))):
+        assert recovery._refused_path(live, tmp_path / "runs" / "one", error) == str(first)
+
+
+@posix_only
+def test_a_folder_that_cannot_be_listed_is_shown_as_an_error(hub, database, tmp_path, monkeypatch):
+    sub = hub.state / "sub"
+    sub.mkdir()
+    (sub / "c.xml").write_text("<c/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    scandir, listed = os.scandir, sub.stat().st_ino
+
+    def failing(top="."):
+        if isinstance(top, int) and os.fstat(top).st_ino == listed:
+            raise OSError(5, "Input/output error", top)     # what Python raises: the descriptor's number as the name
+        return scandir(top)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "scandir", failing)
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+    message = refused.value.message
+    assert refused.value.code == "not_checked" and "the sources: Input/output error" in message
+    assert " move " not in message and "copy" not in message
+    recovery.abandon(run=units.run, is_active=units.active)     # the cause corrected
+    assert not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_status_error_in_the_walk_names_the_whole_path(hub, tmp_path, monkeypatch):
+    from spoolwarden.enterprise.store import conversion_files
+
+    (hub.state / "sub").mkdir()
+    (hub.state / "sub" / "a.xml").write_text("<a/>")
+    status = os.stat
+
+    def failing(name, *args, **kwargs):
+        if name == "a.xml":
+            raise OSError(5, "Input/output error", name)
+        return status(name, *args, **kwargs)
+
+    live = core.Source(hub.etc, hub.state, hub.web, hub.inventory, tmp_path / "backups")
+    with monkeypatch.context() as patched:
+        patched.setattr(conversion_files.safe_fs, "supported", lambda: True)    # it asks about the real os.stat
+        patched.setattr(conversion_files.os, "stat", failing)
+        with pytest.raises(OSError) as raised:
+            list(conversion_files.walk(live, hub.state))
+    assert raised.value.filename == str(hub.state / "sub" / "a.xml")
+
+
+@posix_only
+@pytest.mark.parametrize("stands", ["link", "nothing", "file"])
+def test_a_source_folder_that_is_not_one_is_to_be_made_again(hub, database, tmp_path, stands):
+    (hub.state / "a.xml").write_text("<a/>")
+    (hub.state / "sub").mkdir()
+    (hub.state / "sub" / "b.xml").write_text("<b/>")
+    units = Units(hostlayout.HUB_UNIT)
+    _interrupted(hub, tmp_path, units)
+    kept = tmp_path / "kept"
+    hub.state.rename(kept)
+    if stands == "link":
+        hub.state.symlink_to(kept)
+    elif stands == "file":
+        hub.state.write_text("x")
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    message = refused.value.message
+    assert f"put a real folder at {hub.state}, " in message and "the snapshot holds its content" in message
+    assert "holds no copy" not in message and f"move {hub.state} away" not in message
+    if os.path.lexists(hub.state):                  # the words followed
+        hub.state.rename(tmp_path / "moved-away")
+    hub.state.mkdir()
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert (hub.state / "a.xml").read_text() == "<a/>" and (hub.state / "sub" / "b.xml").read_text() == "<b/>"
+    assert not freezer.run_file().exists()
+
+
+@posix_only
+@pytest.mark.parametrize("name", ["k.db", "k.xml"])
+def test_a_copy_that_cannot_be_read_is_named_and_not_promised(hub, database, tmp_path, name):
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode 000 file")
+    path = hub.state / name
+    if name == "k.db":
+        with contextlib.closing(sqlite3.connect(path)) as made:
+            made.execute("create table t (x)")
+    else:
+        path.write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    copy = run.source.state / name
+    sound = copy.read_bytes()
+    path.write_bytes(b"damaged, not empty" * 100)
+    copy.chmod(0)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        recovery.abandon(run=units.run, is_active=units.active)
+    message = refused.value.message
+    assert refused.value.code == "not_checked" and f"{path}: the snapshot's copy {copy} could not be read" in message
+    assert " move " not in message and "in its place" not in message
+    copy.chmod(0o600)                               # the cause corrected
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert path.read_bytes() == sound and not freezer.run_file().exists()
+
+
+@posix_only
+def test_a_read_error_in_the_copy_to_be_restored_names_the_copy(hub, database, tmp_path, monkeypatch):
+    path = hub.state / "a.xml"
+    path.write_text("<a/>")
+    units = Units(hostlayout.HUB_UNIT)
+    run = _interrupted(hub, tmp_path, units)
+    path.write_text("")                             # emptied: the copy is restored
+    copy, digest = run.source.state / "a.xml", freezer._sha
+
+    def failing(file):
+        if file == copy:
+            raise OSError(5, "Input/output error")  # a read names no file
+        return digest(file)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(freezer, "_sha", failing)
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            recovery.abandon(run=units.run, is_active=units.active)
+    message = refused.value.message
+    assert f"Input/output error ({copy})" in message and " move " not in message
+    recovery.abandon(run=units.run, is_active=units.active)
+    assert path.read_text() == "<a/>" and not freezer.run_file().exists()

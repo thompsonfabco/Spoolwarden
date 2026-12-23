@@ -324,9 +324,10 @@ def _refused_path(live: core.Source, folder: Path, exc: Exception, checked: Path
     """The source `exc` refused, by its full path, and `checked` when it names no file; None when none is known. A file
     in the run's folder or elsewhere (a copy, a working file) and a bare name are not one."""
     name = getattr(exc, "filename", None)
-    if name is None:
+    if isinstance(name, os.PathLike):
+        name = os.fspath(name)
+    if not isinstance(name, str):       # nothing, bytes, or the number of a descriptor: the error names no file
         return None if checked is None else str(checked)
-    name = os.fsdecode(name)
     ours = os.path.isabs(name) and not safe_fs.below(name, folder.parent) \
         and any(safe_fs.below(name, root) for root in files._roots(live))
     return name if ours else None
@@ -359,8 +360,8 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
 def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str],
           refused: list[str | None] | None = None) -> list[str]:
     """Of the changed sources, those abandon puts back: gone, or damaged while the copy is not. Any other is newer than
-    its copy, and the newer file wins. One that could not be checked is left as it is and added to `unchecked`, with the refused path beside it in
-    `refused`."""
+    its copy, and the newer file wins. One that could not be checked is left as it is and added to `unchecked`, with the
+    refused path beside it in `refused`."""
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     lost = []
     for name in names:
@@ -368,20 +369,28 @@ def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str
         if entry is None or entry.get("kind") == "other":
             continue
         path, database = Path(entry.get("source")), entry.get("kind") == "database"
+        copy = None     # set once the check is at the snapshot's copy: an error is then about that one
         try:
             info = files.stat_of(live, path)
             if info is None or (entry.get("kind") != "link" and stat.S_ISLNK(info.st_mode)):
                 lost.append(name)
-            elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode) \
-                    and (not info.st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
-                         or not _source_readable(folder, live, path, database) and _readable(folder / name, database)):
-                lost.append(name)
+            elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode):
+                if not info.st_size and (folder / name).stat().st_size:     # emptied in a frozen Hub
+                    lost.append(name)
+                elif not _source_readable(folder, live, path, database):
+                    copy = folder / name
+                    if _readable(copy, database):
+                        lost.append(name)
         except safe_fs.Refused:
             raise               # a link: refused by name, nothing is restored through it
         except Exception as exc:  # noqa: BLE001 - whatever kept the check from ending, the source stays
-            unchecked.append(f"{path}: {_why(exc)}")
-            if refused is not None:
-                refused.append(_refused_path(live, folder, exc, path))
+            if copy is None:
+                unchecked.append(f"{path}: {_why(exc)}")
+            else:
+                why = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+                unchecked.append(f"{path}: the snapshot's copy {copy} could not be read ({why})")
+            if refused is not None:     # without the copy there is none to promise, so no file is named to move away
+                refused.append(_refused_path(live, folder, exc, path) if copy is None else None)
     return lost
 
 
@@ -458,9 +467,14 @@ def _way_on(folder: Path, frozen: bool, refused: list[str | None]) -> str:
     said = [f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again}"]
     held = _held(folder)
     for path in dict.fromkeys(filter(None, refused)):
-        other = (f"move {path} away first: --abandon then puts the snapshot's copy in its place." if path in held else
-                 f"move {path} away and keep it: the snapshot holds no copy of it, so none is put back, and changes "
-                 "written only there stay in the moved file.")
+        if path in held:
+            other = f"move {path} away first: --abandon then puts the snapshot's copy in its place."
+        elif any(safe_fs.below(source, path) for source in held):    # a source folder: it has no entry of its own
+            other = (f"put a real folder at {path}, with the owner and mode it had (first move away and keep what stands "
+                     "there): the snapshot holds its content, and --abandon then puts back what is missing from it.")
+        else:
+            other = (f"move {path} away and keep it: the snapshot holds no copy of it, so none is put back, and changes "
+                     "written only there stay in the moved file.")
         said.append(f"If the cause cannot be corrected, {other}")
     return " ".join(said)
 
@@ -478,8 +492,14 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     for name in names:
         entry = entries.get(name)
-        if entry is not None and entry.get("copy_sha256") is not None \
-                and freezer._sha(folder / name) != entry.get("copy_sha256"):
+        if entry is None or entry.get("copy_sha256") is None:
+            continue
+        try:
+            found = freezer._sha(folder / name)
+        except OSError as exc:
+            exc.filename = str(folder / name)       # a read names no file
+            raise
+        if found != entry.get("copy_sha256"):
             raise freezer.FreezeRefused("copy", f"the copy of {name} is not the one taken: nothing was restored")
     evidence = folder.with_name(f"{folder.name}-changed-{uuid.uuid4().hex[:8]}")
     evidence.mkdir(mode=0o700)
