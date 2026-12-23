@@ -224,10 +224,12 @@ class _Dir:
 
 class _FileLock:
     """An exclusive lock on events/.lock: flock where there is one, msvcrt byte lock on Windows. `d`: the store's
-    folder the lock file is opened through (by name when None: the web unit's own files)."""
+    folder the lock file is opened through (by name when None: the web unit's own files). Without `wait` a held lock
+    raises BlockingIOError."""
 
-    def __init__(self, path: Path, needed: bool, give=None, d: _Dir | None = None):
+    def __init__(self, path: Path, needed: bool, give=None, d: _Dir | None = None, wait: bool = True):
         self.path, self.needed, self.give, self.fd, self.d = path, needed, give, None, d
+        self.wait = wait  # False: take the lock only if it is free now.
 
     def _open(self, flags: int) -> int:
         return self.d.open_name(self.path.name, flags) if self.d is not None else _open(self.path, flags)
@@ -252,16 +254,26 @@ class _FileLock:
                              f"Remove the extra link.")
         if self.give:
             self.give(self.fd)
-        if fcntl:
-            safe_fs.flock(self.fd, fcntl.LOCK_EX, self.path)     # root gives up after a bound, loudly (F-077, E9)
-        else:
-            while True:
-                try:
-                    os.lseek(self.fd, 0, os.SEEK_SET)
-                    msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.01)
+        try:
+            if fcntl:
+                if self.wait:
+                    safe_fs.flock(self.fd, fcntl.LOCK_EX, self.path)    # root gives up after a bound, loudly (F-077, E9)
+                else:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                while True:
+                    try:
+                        os.lseek(self.fd, 0, os.SEEK_SET)
+                        msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if not self.wait:
+                            raise BlockingIOError from None
+                        time.sleep(0.01)
+        except BlockingIOError:
+            os.close(self.fd)
+            self.fd = None
+            raise
         return self
 
     def __exit__(self, *exc):

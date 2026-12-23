@@ -56,13 +56,21 @@ def read_chunk(tx, upload_id, offset):
     return tx.cur.fetchone()
 
 
-def publish(tx, upload_id):
+def publish(tx, upload_id, seconds):
+    # The copy grows with the file. Set local to this transaction; every other keeps the role's limit.
+    tx.cur.execute("SELECT set_config('statement_timeout', %s, true)", (f"{int(seconds)}s",))
     tx.cur.execute("SELECT api.production_upload_publish(%s)", (upload_id,))
     return tx.cur.fetchone()[0]
 
 
 def discard(tx, upload_id):
     tx.cur.execute("SELECT api.production_upload_discard(%s)", (upload_id,))
+    return tx.cur.fetchone()[0]
+
+
+def claim(tx, upload_id):
+    """Take the upload's locks for this transaction without waiting. False: it is in work, so leave it."""
+    tx.cur.execute("SELECT api.production_upload_claim(%s)", (upload_id,))
     return tx.cur.fetchone()[0]
 
 

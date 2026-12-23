@@ -795,7 +795,11 @@ def test_a_station_that_does_not_run_again_is_said_by_name_and_fails(tmp_path, m
     args = _args(source=str(_source(tmp_path)), port="/dev/ttyACM0")
     assert cmd_reader.cmd_reader_setup(args, ask=lambda p: "y",
                                        ask_secret=_secret("password1", "password1")) == output.FAILED
-    said = " ".join(capsys.readouterr().err.split())
+    printed = capsys.readouterr()
+    (token,) = reader_tokens.TokenStore().list()        # the flash worked: the reader holds it
+    assert f"Reader token {token['id']} " in printed.out and f"tag-reader revoke {token['id']}" in printed.out
+    assert "Flashed." in printed.out and "Buzzer:" in printed.out
+    said = " ".join(printed.err.split())
     assert f"{hostlayout.STATION_UNIT} {words}" in said
     assert f"sudo systemctl start {hostlayout.STATION_UNIT}" in said
 
@@ -918,3 +922,23 @@ def test_cli_reader_setup_falls_back_to_default_ota_pubkey(tmp_path, monkeypatch
     assert KEY in out.read_text(encoding="utf-8")
     assert "without --ota-pubkey" not in capsys.readouterr().out
 
+
+def test_the_board_question_forgets_what_an_earlier_flash_left(monkeypatch):
+    log, states = _unit(monkeypatch, "inactive")        # stopped on purpose
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: False)
+    reader_usb._owed.append(hostlayout.STATION_UNIT)
+    reader_usb._failed.append(hostlayout.STATION_UNIT)
+    assert reader_usb._refuse_panel_board("/dev/ttyACM0", True, []) is None
+    with reader_usb._station_stopped() as late:
+        pass
+    assert late == [] and "start" not in log and states[-1] == "inactive"
+
+
+def test_a_station_stopped_by_the_owner_after_a_good_start_stays_off(monkeypatch):
+    log, states = _unit(monkeypatch, "active")
+    with reader_usb._station_stopped():
+        pass
+    states.append("inactive")           # the owner stops it
+    with reader_usb._station_stopped():
+        pass
+    assert log.count("start") == 1 and states[-1] == "inactive"
