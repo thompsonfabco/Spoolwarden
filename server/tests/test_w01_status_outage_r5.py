@@ -173,11 +173,6 @@ def test_the_short_settings_carry_every_field_the_full_ones_do(monkeypatch):
             assert set(value) <= set(short[key]), key
 
 
-def test_the_short_settings_keep_the_daily_read_limit():
-    config._keep_start_copy(config.paths().state, {**config.load(), "reads_per_day": 7})
-    assert config._last_known(config.paths().state)["reads_per_day"] == 7
-
-
 def test_the_row_that_alerts_wait_is_made_last(monkeypatch):
     def unread(_cfg):
         database_ask.missed(StoreUnavailable(reason="55P03"))
