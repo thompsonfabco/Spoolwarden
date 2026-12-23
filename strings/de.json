@@ -6356,6 +6356,7 @@
   "ent_db_check_bloat_fix": "Datenbankwartung ausführen: sudo {command} enterprise db maintain",
   "ent_db_unavailable_banner": "Die Enterprise-Datenbank ist nicht erreichbar. Anmeldung und Änderungen sind pausiert, bis sie wieder verfügbar ist.",
   "ent_db_busy": "Die Enterprise-Datenbank ist ausgelastet. Bitte erneut versuchen.",
+  "ent_db_unconfirmed": "Die Datenbank hat die Änderung nicht bestätigt. Sie wurde möglicherweise gespeichert: Bitte vor einem neuen Versuch prüfen.",
   "ent_policy_unreadable_banner": "Die Enterprise-Richtlinie ist beschädigt. Anmeldung und Änderungen sind pausiert, bis ein Administrator am Hub ausführt: sudo {command} enterprise policy repair",
   "cli_policy_repair_question": "Eine neue vollständige Enterprise-Richtlinie anstelle der beschädigten schreiben?",
   "cli_policy_repair_readable": "Die Enterprise-Richtlinie ist lesbar; nichts wurde geändert.",

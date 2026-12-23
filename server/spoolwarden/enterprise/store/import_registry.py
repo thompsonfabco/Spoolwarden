@@ -5,6 +5,7 @@ Only the census and its reconciliation live here; the adapters are in `inventory
 `import_adapters/`, which read their sources and nothing else."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -40,6 +41,24 @@ SHARED_TABLES = ("ops.sealed_secret", "ops.hub_document")
 ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
     *import_rows.ADAPTERS, *events.ADAPTERS, *state.ADAPTERS, *delivery.ADAPTERS, *payload.ADAPTERS,
     *devices.ADAPTERS, *intake.ADAPTERS)
+
+
+# Files of the source folders that no adapter reads, each with why it is not imported: (folder of core.Source, pattern
+# of the path below it, reason). A file of a store is read by an adapter or named here (test_w01_t06_8_usage).
+_FOLDERS = ("etc", "state", "web", "inventory")       # the folders of core.Source that are walked
+LEFT_OUT: tuple[tuple[str, str, str], ...] = (        # (folder of core.Source, path pattern, reason)
+    *((name, r"(.*/)?[^/]*[.-]lock", "a lock file holds no record") for name in _FOLDERS),
+    ("etc", r"config\.(json|xml)", "the Hub's settings stay a file, which the converted Hub reads"),
+    ("etc", r"enterprise/database\.xml", "the wiring to the database, which is read before the database is"),
+    ("etc", r"(cert|key)\.pem", "the Hub's certificate and its key stay files"),
+    ("state", r"events/db-high\.xml",
+     "O04a: the database's highest event id, written from the database for the day it cannot be reached"),
+)
+
+
+def left_out(folder: str, path: str) -> str | None:
+    """Why the file `path` below `folder` is not imported; None when LEFT_OUT does not name it."""
+    return next((why for name, pattern, why in LEFT_OUT if name == folder and re.fullmatch(pattern, path)), None)
 
 
 # Rows a first install writes itself before the apply that may activate Enterprise (plan DB-01-T07 5.2): the census

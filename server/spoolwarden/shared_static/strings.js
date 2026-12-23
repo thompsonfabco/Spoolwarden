@@ -5922,6 +5922,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_bloat_fix": "Run database maintenance: sudo spoolwarden enterprise db maintain",
   "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
   "ent_db_busy": "Enterprise database is busy. Try again.",
+  "ent_db_unconfirmed": "The database did not confirm the change. It may have been stored: check before you try again.",
   "ent_policy_unreadable_banner": "The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: sudo spoolwarden enterprise policy repair",
   "cli_policy_repair_question": "Write a new whole Enterprise policy in place of the damaged one?",
   "cli_policy_repair_readable": "The Enterprise policy reads fine; nothing was changed.",

@@ -3,6 +3,7 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -84,6 +85,23 @@ def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool
             return True
     conversion_seals.remove(run.cutover_id, core.Source.installed())
     return False
+
+
+def way_out(probe: Callable[[Path], tuple[str, str]] | None = None) -> str:
+    """Which command can end the run the boot check leaves frozen, for its advice: "resume" (activated), "abandon" (the
+    sources no longer match the snapshot), "database" (it must answer first) or "" (not known). Reads only."""
+    found = _cutover(probe)
+    if found == dm.DB_ROW:
+        return "resume"
+    if found != dm.DB_NO_ROW:
+        return "database"
+    run = freezer.load_run()
+    if run is None or not run.hashes_complete:
+        return ""
+    try:
+        return "abandon" if freezer.changed(run.source.state.parent, core.Source.installed()) else ""
+    except (OSError, ET.ParseError):
+        return "abandon"
 
 
 # ---------------------------------------------------------------- start, resume and resolve
@@ -218,8 +236,10 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
             from . import activation
 
             with _connections() as (owner, _helper):
-                activation.publish(owner, freezer.load_run())
-            return conversion_import.Imported()
+                unfinished = freezer.load_run()
+                pruned = [] if unfinished is None else conversion_import.journalled_pruned(owner, unfinished.run_id)
+                activation.publish(owner, unfinished)
+            return conversion_import.Imported(pruned=pruned)
         run = _unfinished_run()
         state = dm.read_mode()
         if state.mode == run.earlier:
@@ -410,13 +430,60 @@ def _unlike(folder: Path, live: core.Source) -> list[str]:
     return sorted(names)
 
 
-def _drop_pending(folder: Path, live: core.Source) -> None:
-    """Remove what a restore that was stopped left beside a source."""
-    for entry in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry"):
-        path = Path(entry.get("source"))
-        if os.path.isdir(path.parent):
-            with files.folder(live, path.parent) as dfd:
-                safe_fs.unlink_at(dfd, files.pending_name(path.name))
+def _source_folders_written(folder: Path, live: core.Source) -> list[Path]:
+    """Every folder of the sources a run writes in: the source folders, and the folders of what the snapshot lists."""
+    places = list(freezer.source_folders(live))
+    try:
+        places += [Path(e.get("source")).parent
+                   for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")]
+    except (OSError, ET.ParseError):        # no snapshot, or not a whole one: the walk below has to do
+        pass
+    return places
+
+
+def _drop_pending(folder: Path, live: core.Source) -> list[str]:
+    """Remove the pending copies a stopped checkpoint or restore left beside a source; a checkpoint is stopped before
+    there is a manifest, so the sources are walked. Answers what could not be removed."""
+    failed: list[str] = []
+    places = _source_folders_written(folder, live)
+    try:
+        places += [path.parent for _name, path, _info in freezer._walk(live)]
+    except OSError as exc:
+        failed.append(_why(exc))
+    for place in dict.fromkeys(places):
+        try:
+            if not os.path.isdir(place):
+                continue
+            names = [n for n in os.listdir(place) if n.endswith(files.PENDING_SUFFIX)]
+            if names:
+                with files.folder(live, place) as dfd:
+                    for name in names:
+                        safe_fs.unlink_at(dfd, name)
+        except OSError as exc:
+            failed.append(f"{place}: {_why(exc)}")
+    return failed
+
+
+def _flush(folders: list[Path]) -> None:
+    """Write out the file systems that hold `folders`, each once. Not os.sync(), which also waits for every disk the
+    run never wrote to."""
+    if os.name != "posix":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    done: set[int] = set()      # device numbers already written out
+    for folder in folders:
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            device = os.fstat(fd).st_dev
+            if device not in done:
+                if libc.syncfs(fd):
+                    raise OSError(ctypes.get_errno(), "the file system could not be written out", str(folder))
+                done.add(device)
+        finally:
+            os.close(fd)
 
 
 def _set_aside(live: core.Source, path: Path, target: Path) -> None:
@@ -560,13 +627,17 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 if still:
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
             conversion_import.drop(owner, helper, conversion.run_id)
+            written = [folder.parent, *_source_folders_written(folder, live)]    # listed before the copies go
+            # the pending copies of this run: root's own, whether or not the Hub has run since
+            if stuck := _drop_pending(folder, live):
+                told.append(f"Half-written copies ({files.PENDING_SUFFIX}) may be left: {'; '.join(stuck)}.")
+            conversion_replay.sweep()       # a replay that was killed left its copy outside the run's folder
             identical = True            # else the snapshot stays: it may hold the only good copy
             unchecked: list[str] = []   # sources that could not be checked: the run is then not abandoned
             refused: list[str | None] = []      # the path of each of them, None where none is known
             if conversion.hashes_complete:
                 try:
                     if frozen:          # else the Hub has run: it may have used up what is missing
-                        _drop_pending(folder, live)
                         lost = _lost(folder, freezer.changed(folder, live), live, unchecked, refused)
                         if lost:
                             _restore(folder, live, lost)
@@ -601,8 +672,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                     _way_on(folder, frozen, refused)))))
             if restored := _restored_line(folder):
                 told.append(restored)
-            if hasattr(os, "sync"):
-                os.sync()       # what was restored or moved is on the disk before the record and the copies go
+            _flush(written)     # what was restored or moved is on the disk before the record and the copies go
         conversion_seals.remove(conversion.cutover_id, live)
         from . import activation_archive
 
@@ -621,6 +691,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         + ". When you no longer need them: sudo rm -rf -- " + " ".join(map(str, kept)))
         failed = freezer.Frozen(lock, conversion.active, run=run, is_active=is_active).start()
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
+        _flush([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
         if failed:
             told.append(f"These units did not start, start them by hand: {', '.join(failed)}.")
     told.append("The conversion was abandoned.")

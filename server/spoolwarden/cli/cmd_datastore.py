@@ -352,6 +352,9 @@ def _handle_migrate(args, **_kw) -> int:
             raise
         for r in done.refused:
             print(f"Left out: {r.code} {r.place}: {r.reason}")
+        if done.pruned:
+            print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
+                  f"{max(done.pruned)}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)

@@ -1,5 +1,5 @@
 """Restricted operations on temporary upload reservations and immutable artifact references."""
-from .. import jsonb
+from .. import jsonb, pool
 
 
 def guard(tx, kind, upload_id=None):
@@ -59,6 +59,7 @@ def read_chunk(tx, upload_id, offset):
 def publish(tx, upload_id, seconds):
     # The copy grows with the file. Set local to this transaction; every other keeps the role's limit.
     tx.cur.execute("SELECT set_config('statement_timeout', %s, true)", (f"{int(seconds)}s",))
+    pool.allow_slow_statement(tx.cur, seconds)
     tx.cur.execute("SELECT api.production_upload_publish(%s)", (upload_id,))
     return tx.cur.fetchone()[0]
 
