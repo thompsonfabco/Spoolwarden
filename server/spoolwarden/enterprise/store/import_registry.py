@@ -200,7 +200,7 @@ def _waiting_build(body) -> bool:
         return False
     last, handled = body["last_attempt"], body["handled"]
     return (isinstance(last, dict) and set(last) == {"at", "ok", "error"} and type(last["at"]) is float
-            and last["ok"] is False and last["error"] == builds.NO_SYSTEM
+            and last["ok"] is False and last["error"] in builds.WAITING_ERRORS
             and isinstance(handled, dict) and set(handled) == {"started"} and type(handled["started"]) is float)
 
 

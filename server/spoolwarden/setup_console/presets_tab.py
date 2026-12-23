@@ -45,6 +45,8 @@ def _view() -> dict:
         rows, lines_error = [], e.message
     up = st.get("updates") or {}
     attempt = st.get("last_attempt")
+    if isinstance(attempt, dict) and attempt.get("error") in builds.ORCA_WAITS:     # the page words it itself
+        attempt = {**attempt, "wait": builds.ORCA_WAITS[attempt["error"]]}
     if isinstance(attempt, dict) and attempt.get("error"):      # holds whatever the exception held, a path usually
         attempt = {**attempt, "error": redact.text(str(attempt["error"]), known)}
     return {"on": True, **({"orca_guidance": True} if orca_guidance.needed(cfg) else {}), "lines": rows, "lines_error": lines_error, "build": st.get("build"),

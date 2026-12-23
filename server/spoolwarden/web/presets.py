@@ -76,6 +76,8 @@ def status(sm) -> dict:
             "waiting_for_desktop": bool(build.get("stamp")) and build.get("stamp") != installed.get("stamp"),
             "presets": st.get("presets"), "problems": st.get("problems", []),
             "pc_waiting": builds.pc_waiting_text(st.get("pc")), **pc_failure,
+            **({"build_wait": wait} if (wait := builds.ORCA_WAITS.get((st.get("last_attempt") or {}).get("error")))
+               else {}),
             "note": "an uncovered filament joins a line by its name at the next build; add it to a line here "
                     "only when that would be the wrong line"}
 

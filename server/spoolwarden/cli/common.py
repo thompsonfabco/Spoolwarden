@@ -161,7 +161,7 @@ def _attempt_failed(st: dict) -> str | None:
     """The last build attempt's error, unless it only waited for the first PC sync (a normal state)."""
     from ..profiles import builds
     la = st.get("last_attempt") or {}
-    if la.get("ok") is False and la.get("error") and la["error"] != builds.NO_SYSTEM:
+    if la.get("ok") is False and la.get("error") and la["error"] not in builds.WAITING_ERRORS:
         return str(la["error"])
     return None
 
