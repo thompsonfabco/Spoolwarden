@@ -461,6 +461,7 @@ def _data(source) -> set[str]:
     return found
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
 @pytest.mark.parametrize("day", [False, True], ids=["fresh", "after-a-day"])
 def test_a_fresh_install_counts_as_empty(tmp_path, monkeypatch, day):
     source = _fresh(tmp_path, monkeypatch)
@@ -472,6 +473,7 @@ def test_a_fresh_install_counts_as_empty(tmp_path, monkeypatch, day):
     assert executor._fresh_census() is not None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
 def test_a_check_that_failed_in_that_day_is_data(tmp_path, monkeypatch):
     """Not something an install writes: the Hub's own record of a failed check stays data (D642 point 2)."""
     source = _fresh(tmp_path, monkeypatch)
@@ -498,6 +500,7 @@ def _build_more(source):
     builds._set_state(uploaded=1)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
 @pytest.mark.parametrize("day", [False, True], ids=["fresh", "after-a-day"])
 @pytest.mark.parametrize("change", [_storage_change, _hub_id_change, _build_change, _build_more])
 def test_one_owner_change_is_data(tmp_path, monkeypatch, change, day):

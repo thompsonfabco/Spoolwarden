@@ -567,7 +567,8 @@ def test_db_upgrade_live_sequence_and_drop_old(monkeypatch, tmp_path):
         "</enterprise-database>\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(etc=etc, state=tmp_path / "state"))
+    monkeypatch.setattr(config, "paths",
+                        lambda: SimpleNamespace(etc=etc, state=tmp_path / "state", web=tmp_path / "web"))
 
     steps: list[str] = []
 

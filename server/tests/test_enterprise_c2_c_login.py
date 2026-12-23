@@ -277,6 +277,7 @@ NOT_CREDENTIALS = {
     "inventory_migration.py:check_archive": "a private scratch folder name for reading a backup (never linked to the live store)",
     "inventory_migration.py:stage": "a staging folder name for an import (never linked to the live store)",
     "backup_io.py:write_atomic": "a temporary file name",
+    "backup_io.py:owned_scratch_dir": "a working folder's name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",
     "bridge/connection.py:_on_connect": "an opaque printer reporting session identifier (no Hub or Enterprise right)",

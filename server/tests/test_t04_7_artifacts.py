@@ -5,9 +5,12 @@ import asyncio
 import hashlib
 import os
 import stat
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -16,6 +19,7 @@ from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401 - fix
 from spoolwarden import config
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.enterprise.store.repos import production_uploads
+from spoolwarden.events import sqlite_backend
 from spoolwarden.plugins.print_management import artifact_snapshot, artifact_store as intake, dispatch, private_api
 from test_enterprise_pg_artifact_store import _reserve, uploaders  # noqa: F401 - fixture
 from test_print_management_uploads import _LINUX_INTAKE
@@ -369,3 +373,56 @@ def test_a_held_upload_is_swept_after_it_is_free(mode, held, uploaders, monkeypa
     _reserve(bob, DATA)
     assert str(ident) not in _scratch_files()
     assert _count(owner, "upload_chunk") == 0
+
+
+# A process of its own that holds the file lock until its input ends.
+_HOLD_LOCK = ("import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
+              "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()")
+
+
+@_LINUX_INTAKE
+def test_a_backup_in_another_process_does_not_delay_new_uploads(uploaders, monkeypatch):
+    _owner, alice, bob = uploaders
+    ident = _leftover(alice, "files", monkeypatch)
+    state = config.paths().state
+    holder = subprocess.Popen([sys.executable, "-c", _HOLD_LOCK, str(state / "production" / ".artifact-snapshot.lock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "held\n"
+        with artifact_snapshot.snapshot_lock(state, wait=False) as held:
+            assert held is False
+        made = []  # the upload reserved while the lock is held
+        upload = threading.Thread(target=lambda: made.append(_reserve(bob, DATA)), daemon=True)
+        upload.start()
+        upload.join(20)
+        assert made and str(ident) in _scratch_files()
+    finally:
+        holder.stdin.close()
+        holder.wait(20)
+        holder.stdout.close()
+    _reserve(bob, DATA)
+    assert str(ident) not in _scratch_files()
+
+
+@_LINUX_INTAKE
+def test_pg_only_the_seal_task_claims_an_upload_and_a_missing_one_is_free(stored, pg_store):
+    _owner, alice, _bob = stored
+    ident = _upload(alice)
+    for task, free in (("production_artifact_seal", True), ("production_dispatch", False)):
+        with pg_store["service"].write.task(task) as tx:
+            assert [production_uploads.claim(tx, ident), production_uploads.claim(tx, uuid4())] == [free, free]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="flock")
+def test_a_lock_that_is_not_waited_for_leaves_no_descriptor(tmp_path, monkeypatch):
+    path = tmp_path / ".lock"
+    second = sqlite_backend._FileLock(path, needed=True, wait=False)
+    opened, real = [], second._open  # the descriptors the refused lock opened
+    monkeypatch.setattr(second, "_open", lambda flags: opened.append(real(flags)) or opened[-1])
+    with sqlite_backend._FileLock(path, needed=True):
+        with pytest.raises(BlockingIOError):
+            second.__enter__()
+        assert second.fd is None
+        with pytest.raises(OSError):
+            os.fstat(opened[-1])
+

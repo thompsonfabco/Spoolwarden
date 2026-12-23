@@ -46,11 +46,13 @@ rc=0
 if [ "$rc" -eq 0 ]; then
     rm -f "$tmp"
     out="$base.enc"
+    sync -- "$tmp.enc"
     mv -f "$tmp.enc" "$out"
     encrypted=true
 elif [ "$rc" -eq 2 ]; then
     # no backup password (base install only; Enterprise requires one and exits 1): archive stays plain (F-097)
     out="$base"
+    sync -- "$tmp"
     mv -f "$tmp" "$out"
     encrypted=false
 else
@@ -59,6 +61,9 @@ else
     "$PYTHON" -I -m spoolwarden.backup event-failed "encryption failed" true 2>/dev/null || true
     exit 1
 fi
+# The file was synced before its new name, the folder is synced here: "backup written" below is only said, and an old
+# backup only removed, once a power cut can no longer take the new one away. A failed sync ends the run.
+sync -- "$DEST"
 
 # Keep backup.keep_days days (14 unless set on the setup page): the nightly ones, the page's and a restore's own.
 if [ -z "$KEEP" ]; then
