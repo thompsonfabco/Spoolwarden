@@ -18,7 +18,7 @@ import pytest
 from sw_sync import studio, sync_io
 from test_both_studios import (NEW, T0, _build, _build2, _live, _p, _run, _sec,
                                _both_have_build1, _two, _zip)
-from test_pcsync_owed import HOUR, STABLE_KEY, STAMP3, Killed, _lock
+from test_pcsync_owed import HOUR, STABLE_KEY, STAMP3, Killed, _lock, _stopped_change
 
 TAG = "v0.8.2"  # the release a PC may go back to
 
@@ -228,3 +228,34 @@ def test_a_killed_change_then_an_older_version_keeps_every_backup_in_its_folder(
                     for place, label in (("backups", "beta"), (f"folders/{STABLE_KEY}/backups", "stable"))}
         assert _kept(dirs) == {place: rows for place, rows in expected.items() if rows}, steps
     assert steps > 6  # the state writes, the moves and the removals were each a step
+
+
+def test_a_change_an_older_version_finished_takes_nothing_from_the_new_folder(old_sync, tmp_path):
+    stable, beta, dirs, c = _world(tmp_path)
+    shutil.rmtree(_sec(dirs).backups)  # no kept backup of the new folder could show that the change was made
+    stable_rows = _kept(dirs)["backups"]
+    _stopped_change(dirs, stable, beta, T0 + HOUR * 2, "noted")
+    c.st["live_hash"] = _live(beta)
+    _older_run(old_sync, c, beta, tmp_path, [stable], now=T0 + HOUR * 10)
+    c.st["build"] = _build(STAMP3, beta)
+    c.zip = _zip(STAMP3, _live(beta), {NEW: _p(NEW, nozzle_temperature=["260"])})
+    _older_run(old_sync, c, beta, tmp_path, [stable], now=T0 + HOUR * 11)
+    own = sorted(p.name for p in dirs.backups.iterdir())  # made by v0.8.2's install into Beta
+    record = sync_io.load_state(_sec(dirs, STABLE_KEY))
+    assert own and record["installed"]["stamp"]
+    _run(c, beta, dirs, [stable], now=T0 + HOUR * 20)
+    assert sorted(p.name for p in dirs.backups.iterdir()) == own
+    assert _kept(dirs) == {f"folders/{STABLE_KEY}/backups": stable_rows}
+    assert sync_io.load_state(_sec(dirs, STABLE_KEY))["installed"] == record["installed"]
+
+
+def test_a_change_an_older_version_undid_is_not_finished(old_sync, tmp_path):
+    stable, beta, dirs, c = _world(tmp_path)
+    before = _kept(dirs)
+    _stopped_change(dirs, stable, beta, T0 + HOUR * 2, "end")  # all moved, the note still there
+    c.st["live_hash"] = _live(stable)
+    _older_run(old_sync, c, stable, tmp_path, [beta], now=T0 + HOUR * 10)
+    _run(c, stable, dirs, [beta], now=T0 + HOUR * 20)
+    st = sync_io.load_state(dirs)
+    assert st["folder"]["key"] == STABLE_KEY and "moving" not in st
+    assert _kept(dirs) == before

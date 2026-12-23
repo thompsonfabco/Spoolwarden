@@ -900,5 +900,11 @@ def test_a_marker_keeps_the_names_that_are_still_valid(two):
     sd = _sec(dirs)
     sync_io.save_state(sd, {**sync_io.load_state(sd), "owed_accept": [A], "owed_build": {A: STAMP2}})
     sync_io.write_marker(sd, STAMP3, sd.backups / "20261104-000000", False, T0, {"base": [A, NEW]})
-    _run(c, stable, dirs, [beta], now=T0 + HOUR)
-    assert _bs(beta, NEW)["nozzle_temperature"] == ["260"]
+    handed = []  # the accepted names each install into Beta was given
+
+    def install(build_dir, folders, d, **kw):
+        if folders is beta:
+            handed.append(kw.get("accept"))
+        return installer.install(build_dir, folders, d, **kw)
+    _run(c, stable, dirs, [beta], now=T0 + HOUR, install=install)
+    assert handed == [{"base": [NEW]}]
