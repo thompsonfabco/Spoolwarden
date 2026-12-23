@@ -5886,6 +5886,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_ok": "Enterprise database connected (PostgreSQL {major}, schema {schema}, pool {used}/{max})",
   "ent_db_check_unreachable": "Enterprise database unreachable since {since}",
   "ent_db_check_unreachable_fix": "Check the database service: sudo spoolwarden enterprise db status",
+  "ent_db_check_unreachable_remote_fix": "Check the database service: sudo spoolwarden enterprise db status. If the server's CA certificate was changed: sudo spoolwarden features apply",
   "ent_db_check_schema_old": "Enterprise database schema ({actual}) is older than this Hub requires ({required})",
   "ent_db_check_schema_old_fix": "Run migrations: sudo spoolwarden enterprise db migrate",
   "ent_db_check_schema_new": "Enterprise database schema ({actual}) is newer than this Hub supports (compatible from {compatible_from})",

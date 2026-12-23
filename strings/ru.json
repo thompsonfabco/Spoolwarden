@@ -6610,6 +6610,7 @@
   "ent_db_check_ok": "База данных Enterprise подключена (PostgreSQL {major}, схема {schema}, пул {used}/{max})",
   "ent_db_check_unreachable": "База данных Enterprise недоступна с {since}",
   "ent_db_check_unreachable_fix": "Проверьте службу базы данных: sudo {command} enterprise db status",
+  "ent_db_check_unreachable_remote_fix": "Проверьте службу базы данных: sudo {command} enterprise db status. Если сертификат ЦС сервера изменён: sudo {command} features apply",
   "ent_db_check_schema_old": "Схема базы данных Enterprise ({actual}) старее требуемой этим хабом ({required})",
   "ent_db_check_schema_old_fix": "Выполните миграции: sudo {command} enterprise db migrate",
   "ent_db_check_schema_new": "Схема базы данных Enterprise ({actual}) новее поддерживаемой этим хабом (совместимо с {compatible_from})",

@@ -43,6 +43,7 @@ def _handle_check_start(args, **_kw) -> int:
         return 0
     if not _require_root():
         return 0
+    _follow_server_ca()    # a boot between an update's program install and its record step
     _status, line = datastore_mode.check_start()
     print(f"datastore check-start: {line}", flush=True)
     return 0
@@ -55,8 +56,8 @@ def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> No
 
 
 def _follow_server_ca() -> None:
-    """An update of a Hub with a remote database has no copy of the server's CA yet: make it before the record's
-    read connects. A failure is said here; apply refuses on it."""
+    """Make the copy of a remote server's CA before anything here connects: an update has none yet, and a changed CA
+    must be taken over where apply cannot run first (rebind). A failure is said here; apply refuses on it."""
     if os.name == "nt":     # the Windows Hub has no database server settings
         return
     try:
@@ -118,6 +119,7 @@ def _handle_rebind(args, **_kw) -> int:
     from ..enterprise.store import datastore_rebind
     from . import context
 
+    _follow_server_ca()    # features apply is refused while the record needs this rebind
     try:
         seen = datastore_rebind.inspect(args.database or "")
         print(f"Server: {seen.server}, port {seen.port}")

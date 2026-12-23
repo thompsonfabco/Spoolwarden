@@ -72,6 +72,7 @@ EXCLUDE_GLOB = {
 HOST_FILES = (
     "enterprise/database.xml", "enterprise/csr_key.pem", "enterprise/acme_csr_key.pem",
     "enterprise/mtls_ca.pem", "enterprise/network-lkg.xml", "enterprise/break-glass.xml",
+    "enterprise/db-ca.pem",    # the restore's own connections need it before apply could make it again
 )
 HOST_FILES_GLOB = re.compile(r"enterprise/mtls_client\.[^/]+")
 BASE_HOST_FILES = ("cert.pem", "key.pem", "setup_code", "setup_code.plain", "setup_trusted.xml", "setup_lockout.xml")

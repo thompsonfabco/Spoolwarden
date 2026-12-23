@@ -6320,6 +6320,7 @@
   "ent_db_check_ok": "Enterprise-Datenbank verbunden (PostgreSQL {major}, Schema {schema}, Pool {used}/{max})",
   "ent_db_check_unreachable": "Enterprise-Datenbank seit {since} nicht erreichbar",
   "ent_db_check_unreachable_fix": "Datenbankdienst prüfen: sudo {command} enterprise db status",
+  "ent_db_check_unreachable_remote_fix": "Datenbankdienst prüfen: sudo {command} enterprise db status. Wurde das CA-Zertifikat des Servers geändert: sudo {command} features apply",
   "ent_db_check_schema_old": "Das Schema der Enterprise-Datenbank ({actual}) ist älter als von diesem Hub benötigt ({required})",
   "ent_db_check_schema_old_fix": "Migrationen ausführen: sudo {command} enterprise db migrate",
   "ent_db_check_schema_new": "Das Schema der Enterprise-Datenbank ({actual}) ist neuer als von diesem Hub unterstützt (kompatibel ab {compatible_from})",

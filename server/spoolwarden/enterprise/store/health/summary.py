@@ -158,6 +158,16 @@ def _build_schema_new(snap: dict[str, Any]) -> dict[str, Any]:
 
 def _build_unreachable(snap: dict[str, Any]) -> dict[str, Any]:
     since = snap["unreachable_since"] or _fmt_utc(datetime.now(timezone.utc))
+    fix = catalogue_text(    # what the owner is told to do
+        "ent_db_check_unreachable_fix",
+        "Check the database service: sudo {command} enterprise db status",
+    )
+    if snap.get("mode") == "remote":    # a changed server CA looks like an outage to the Hub's account
+        fix = catalogue_text(
+            "ent_db_check_unreachable_remote_fix",
+            "Check the database service: sudo {command} enterprise db status. If the server's CA certificate was "
+            "changed: sudo {command} features apply",
+        )
     return _row(
         "fail",
         catalogue_text(
@@ -165,10 +175,7 @@ def _build_unreachable(snap: dict[str, Any]) -> dict[str, Any]:
             "Enterprise database unreachable since {since}",
             since=str(since),
         ),
-        catalogue_text(
-            "ent_db_check_unreachable_fix",
-            "Check the database service: sudo {command} enterprise db status",
-        ),
+        fix,
     )
 
 

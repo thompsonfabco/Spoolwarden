@@ -320,7 +320,7 @@ NOT_CREDENTIALS = {
     "enterprise/store/cluster.py:_write_managed_pg_file": "a temporary file name",
     "enterprise/store/cluster.py:_write_pg_file_at": "a temporary file name",
     "enterprise/store/cluster.py:write_local_database_xml": "a temporary file name",
-    "enterprise/store/server_ca.py:sync": "a temporary file name",
+    "enterprise/store/server_ca.py:_write": "a temporary file name",
     "enterprise/store/drill.py:_bootstrap_throwaway_cluster": "a drill run's id",
     "enterprise/store/drill.py:_drill": "a drill folder's name and the drill run's id",
     "enterprise/store/inventory_repo/window.py:acquire": "the maintenance window's token, no sign-in",
