@@ -905,6 +905,10 @@ class Gzip:
     def tell(self) -> int:
         return self._written
 
+    @property
+    def closed(self) -> bool:
+        return self._member.closed
+
     def level(self, level: int) -> None:
         self._member.close()
         self._member = gzip.GzipFile(filename="", mode="wb", fileobj=self._fh, compresslevel=level)

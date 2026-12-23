@@ -161,9 +161,10 @@ def test_a_planted_secret_is_only_where_its_own_file_is(epg, tmp_path, monkeypat
     members[SQL_PLACE] = res.stdout
 
     # the search reaches the dump's rows: readable text, bytea (hex) and the sealed form of the database's secret
-    assert places(members, ROW_MARK) == {SQL_PLACE}
+    # the dump member itself may hold a row's bytes as they are: zstd leaves what does not compress
+    assert places(members, ROW_MARK) - {DUMP} == {SQL_PLACE}
     assert SQL_PLACE in places(members, artifact)
-    assert places(members, sealed) == {SQL_PLACE}
+    assert places(members, sealed) - {DUMP} == {SQL_PLACE}
 
     for code, (root, path, secret) in KEPT.items():
         assert places(members, secret) == {f"files/{root}/{path}"}, code

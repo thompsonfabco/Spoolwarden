@@ -63,7 +63,7 @@ def file_size(path: Path) -> int:
 def cut(conn: Any) -> None:
     """Shut the connection's socket, so a call waiting on a server that answers nothing returns."""
     with contextlib.suppress(Exception):
-        sock = socket.socket(fileno=conn.pgconn.socket)
+        sock = socket.socket(fileno=conn.fileno())
         try:
             sock.shutdown(socket.SHUT_RDWR)
         finally:
