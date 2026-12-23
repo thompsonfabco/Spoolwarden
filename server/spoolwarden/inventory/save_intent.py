@@ -7,6 +7,7 @@ use `save_replay`."""
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import threading
 
@@ -100,41 +101,29 @@ def give_up(number: str, sm=None) -> bool | str:
     return LINKED if linked else True
 
 
-def before_the_move(sm, items: list[dict], uid: str | None, *, save_id: str, scope: str, keep_sealed: bool,
-                    history: dict) -> AddResult | None:
-    """The answer to a save that was finished before the move to PostgreSQL and has no intent `save` could answer it
-    from (a save without a tag, or the page's): its spools carry its mark, and nothing is written. None for every other
-    save."""
-    key = records.key_of(scope, save_identity.save_id(save_id))
-    save_replay._require_marks(sm)
-    inventory = inventory_provider(sm)
-    try:
-        if inventory.save_intent(producer=scope, save_id=save_identity.save_id(save_id)) is not None:
-            return None                 # made after the move
-        if scope.startswith("station:") and inventory.save_intent(producer=records.IMPORTED, save_id=key) is not None:
-            return None                 # `save` answers it with what became of its tag
-        marks = inventory.saved_spools(records.digest(["mark", client_authority(sm), key]))
-    except InventoryError as e:
-        raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
-    if not marks:
-        return None
-    mutations.drop_half_characters(items)
-    uid = None if uid is None else tags.normalize_uid(uid)
-    digest = records.digest([items, uid, keep_sealed, *(history.get(k) for k in ("read_id", "weight"))])
-    return save_replay._by_marks(marks, digest, items)
-
-
 def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,
          history: dict, tag_check=None) -> AddResult:
     """Add the station's spool and link its tag, at most once for this id of this station. 409 `TagReserved` while another
-    save waits for the tag; `tag_refused` when the spool is there and its tag cannot be linked."""
-    if not scope.startswith("station:") or uid is None or len(items) != 1 or items[0].get("count") != 1:
-        raise save_replay.SaveUnsupported()
-    uid, save_id = tags.normalize_uid(uid), save_identity.save_id(save_id)
+    save waits for the tag; `tag_refused` when the spool is there and its tag cannot be linked. A save of any sender that
+    was finished before the move to PostgreSQL is answered as before it, and nothing is written."""
+    station = scope.startswith("station:") and uid is not None and len(items) == 1 and items[0].get("count") == 1
+    save_id = save_identity.save_id(save_id)
     mutations.drop_half_characters(items)
+    uid = None if uid is None else tags.normalize_uid(uid)
     digest = records.digest([items, uid, keep_sealed, *(history.get(k) for k in ("read_id", "weight"))])
     save_replay._require_marks(sm)
-    if _find(sm, scope, save_id) is None:
+    intent = _find(sm, scope, save_id)
+    if intent is None:          # no row: the record was damaged and removed, or the save is new
+        marks = _marks(sm, records.key_of(scope, save_id))
+        if marks:               # look again: another send may have made the spool since the first look
+            intent = _find(sm, scope, save_id)
+            if intent is None:
+                return save_replay._by_marks(marks, digest, items)
+    elif intent.get("producer") == records.IMPORTED and (_ended(intent) or not station):
+        return _carried(sm, intent, items, digest, records.key_of(scope, save_id))
+    if not station:
+        raise save_replay.SaveUnsupported()
+    if intent is None:
         mutations._validate(items)
         mutations._check_parents(items)     # before _LOCK: it may wait on the build's live.lock
     result, made = AddResult(), []
@@ -158,6 +147,55 @@ def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, s
         if made:                            # after _LOCK is released
             _record_lines(made)
     return result
+
+
+def _ended(intent: dict) -> bool:
+    """A row the conversion wrote for a save that is not one spool with its tag: no spool has the number 0."""
+    return intent["spool_id"] == 0
+
+
+def _marks(sm, key: str, authority: str | None = None) -> list[dict]:
+    """The spools with the mark of the save `key`."""
+    try:
+        return inventory_provider(sm).saved_spools(records.digest(["mark", authority or client_authority(sm), key]))
+    except InventoryError as e:
+        raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
+
+
+def _carried(sm, row: dict, items: list[dict], digest: str, key: str) -> AddResult:
+    """The answer to a save finished before the move from the row the conversion wrote for it: what it got then, or why it
+    is over now. Nothing is written."""
+    if row["request_digest"] not in ("", digest):       # "": the record was gone, the marks say what was asked
+        raise save_replay.SaveConflict()
+    if not _ended(row):
+        try:
+            spool = _spool_of(sm, row)
+        except InventoryError as e:
+            raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
+        if spool is None:
+            raise save_replay.SaveLost()
+        result = AddResult(spool_ids=[row["spool_id"]])
+        if row["link_state"] == "conflict":
+            from ..station.page import say
+            result.tag_refused = say("save_tag_not_linked", id=row["spool_id"])
+        return result
+    was = json.loads(row["spool_registered"])
+    authority = client_authority(sm)
+    if was.get("authority", authority) != authority:
+        raise save_replay.SaveReplaced()
+    marks = _marks(sm, key, authority)
+    if was["ended"] == records.REMOVED_RECORD:
+        if not marks:
+            raise save_replay.SaveLost()
+        return save_replay._by_marks(marks, digest, items)
+    if save_replay._gone(was, marks):
+        raise save_replay.SaveLost()
+    ids = [r["id"] for r in was["rows"]]
+    if was["ended"] == save_replay.GIVEN_UP:
+        raise save_replay.SaveGivenUp(ids, was["total"])
+    if was["ended"] == "partly":
+        raise save_replay.SavePartly(ids, was["total"], reason=was["refusal"])
+    return AddResult(spool_ids=ids, lines=[f"already saved as spool {', '.join(str(i) for i in ids)}"])
 
 
 def _find(sm, scope: str, save_id: str) -> dict | None:
