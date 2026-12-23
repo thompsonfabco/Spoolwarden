@@ -231,6 +231,14 @@ def test_a_read_only_folder_still_gives_the_copy(box):
     assert _names(box / "service") == {str(path)}
 
 
+@as_root
+def test_a_database_without_a_log_is_left_to_sqlite_and_its_locks(box, monkeypatch):
+    path = _source(box, wal=False)
+    (box / "service").chmod(0o500)  # as the nightly's unit shows another service's folder: not writable, yet in use
+    _inject(monkeypatch, "        ends = [end for end in found if end != \"-shm\"]", "raise SystemExit('copied byte for byte')")
+    assert _values(_take(box, path)) == ["kept"]
+
+
 def _put(kind, path: Path, box: Path):
     """The statements that put `kind` in the source's place: run by the test, or inside the child."""
     moved, secret, own = f"{path}.moved", box / "secret" / "other.db", box / "own" / "other.db"

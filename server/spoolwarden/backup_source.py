@@ -20,8 +20,8 @@ LEFTOVER = ".spoolwarden-copy-"  # how the folder the child makes for its copy i
 # to standard output, which is root's scratch file. The copy is made in a folder of its own, in /tmp when that has room
 # and else beside the database, and is SQLite's online copy into a file whose name is already gone. mode=rw, so that
 # closing as the last connection removes the -wal and -shm files; SQLite opens a file the account may not write
-# read-only. Where SQLite cannot open the source (a file the account may not read; a folder it may not write, with no
-# -shm file), the database and its log are copied byte for byte and SQLite opens that copy.
+# read-only. Where SQLite cannot open the source (a file the account may not read; a database in log mode with no -shm
+# file in a folder it may not write), the database and its log are copied byte for byte and SQLite opens that copy.
 _COPY = """
 import fcntl, os, shutil, sqlite3, stat, sys, tempfile
 from contextlib import closing
@@ -86,6 +86,9 @@ def files():
         except FileNotFoundError:
             pass
     return found
+def logged():  # in log (WAL) mode, which SQLite cannot open without a -shm file it can make
+    with open(path, "rb") as head:
+        return head.read(19)[18:] == bytes([2])
 def state(found):
     return [(end, s.st_ino, s.st_size, s.st_mtime_ns) for end, s in found.items() if end != "-shm"]
 sweep()
@@ -101,7 +104,7 @@ for end in unread:
         raise SystemExit(f"{path + end} cannot be read; it should belong to {user}, mode 0600")
 own = None
 try:
-    if lent or unread or ("-shm" not in found and not os.access(beside, os.W_OK)):
+    if lent or unread or ("-shm" not in found and not os.access(beside, os.W_OK) and logged()):
         ends = [end for end in found if end != "-shm"]
         own = folder(sum(found[end].st_size for end in ends) + (found["-wal"].st_size if "-wal" in ends else 0))
         copy = os.path.join(own, "copy.db")
