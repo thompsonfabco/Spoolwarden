@@ -141,11 +141,13 @@ def test_a_whole_backup_opens_no_source_by_name_and_restores(box, monkeypatch):
     for source in sources:
         assert not [path for _, path in opened if str(source) in path], source
     assert _names(native) == before and not list(state.glob("webhook-delivery.sqlite3-*"))
-    for source in sources[:2]:
-        source.unlink()
+    with closing(sqlite3.connect(native / "inventory.db")) as db, db:
+        counted = db.execute("SELECT count(*) FROM spool").fetchone()[0]
+        db.execute("DELETE FROM spool")
     assert backup.restore(archive, yes=True, run=test_backup.Runner()) == 0
     with closing(sqlite3.connect(native / "inventory.db")) as db:
         assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert counted and db.execute("SELECT count(*) FROM spool").fetchone()[0] == counted
     with closing(sqlite3.connect(webhooks._path())) as db:
         assert db.execute("SELECT id, enabled FROM rules").fetchall() == [("r1", 0)]
 
