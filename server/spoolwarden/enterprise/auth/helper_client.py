@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ...envnames import env_for_old
+from ..store.errors import UNCONFIRMED_CODE, UNCONFIRMED_TEXT, note_unconfirmed
 
 if TYPE_CHECKING:
     from .signin import SignInOutcome
@@ -20,6 +21,32 @@ DEFAULT_SOCKET_PATH = "/run/filament-kit-setup/setup.sock"
 _MAX_REPLY_BYTES = 8 * 1024 * 1024     # a SCIM Groups list carries every member; pages elsewhere stay far below
 _TRANSPORT_LOCK = threading.RLock()
 _TRANSPORT: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+# The helper's operations that change nothing that is kept, from their code. Every other one, also one added later and
+# not classed here, counts as writing.
+READING_OPS = frozenset({
+    "backup_assurance", "backup_last", "backup_list", "backup_open", "cert_info", "enterprise_approver_check",
+    "enterprise_get", "enterprise_sso_status", "inventory_source_probe", "journal", "report_open", "station_pairing",
+    "trust_list", "trust_status",
+})
+# operations that read only for some values of one field: op -> (the field, those values)
+READING_ACTIONS = {
+    "enterprise_ldap_sync_op": ("action", ("accounts",)),
+    "enterprise_role_op": ("action", ("list",)),
+    "enterprise_scim_op": ("action", ("auth", "get", "groups", "list")),
+    "enterprise_service_account_op": ("action", ("list",)),
+    "enterprise_user_op": ("action", ("list", "list_credentials")),
+    "inventory_api_clients": ("change", ("list",)),
+}
+
+
+def writes(req: dict[str, Any]) -> bool:
+    """Whether the helper request `req` may change something that is kept."""
+    op = req.get("op")
+    if op in READING_OPS:
+        return False
+    field, values = READING_ACTIONS.get(op, ("", ()))
+    return req.get(field) not in values
 
 
 class HelperRefused(RuntimeError):
@@ -32,8 +59,10 @@ class HelperRefused(RuntimeError):
         *,
         code: str = "",
         extra: dict[str, Any] | None = None,
+        never_reached: bool = False,
     ) -> None:
         super().__init__(str(error))
+        self.never_reached = never_reached  # the question never reached the helper: nothing was checked
         self.status = int(status)
         self.error = str(error)
         self.code = str(code or "")
@@ -81,14 +110,17 @@ def _unix_call(req: dict[str, Any], timeout: float) -> dict[str, Any]:
             503,
             "setup helper Unix socket is not available on this platform",
             code="helper_unavailable",
+            never_reached=True,
         )
     sock_path = env_for_old("FK_SETUP_SOCKET", DEFAULT_SOCKET_PATH)
+    sent = False    # whether the whole request went out
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(float(timeout))
             sock.connect(sock_path)
             payload = json.dumps(req).encode("utf-8") + b"\n"
             sock.sendall(payload)
+            sent = True
             sock.shutdown(socket.SHUT_WR)
             buf = bytearray()
             while len(buf) <= _MAX_REPLY_BYTES:
@@ -108,11 +140,21 @@ def _unix_call(req: dict[str, Any], timeout: float) -> dict[str, Any]:
         raise
     except (OSError, ValueError, UnicodeDecodeError, AttributeError) as exc:
         log.error("enterprise auth helper_client: helper call failed (%s)", type(exc).__name__)
+        if sent and writes(req):
+            raise _unconfirmed() from exc
         raise HelperRefused(
             503,
             "the setup helper is unavailable",
             code="helper_unavailable",
+            never_reached=not sent,
         ) from exc
+
+
+def _unconfirmed(error: str = UNCONFIRMED_TEXT, extra: dict[str, Any] | None = None) -> HelperRefused:
+    """The refusal for a change that may have been stored. Inside the Hub it stays a 503; a code or password that was
+    asked about counts as an attempt all the same (the helper may have checked it), and the note makes the request's answer say it (api/commit_unknown.py)."""
+    note_unconfirmed()
+    return HelperRefused(503, error, code=UNCONFIRMED_CODE, extra=extra)
 
 
 def _forward_reply_events(reply: dict[str, Any]) -> None:
@@ -171,6 +213,8 @@ def call(
         status = 500
 
     extra = {k: v for k, v in reply.items() if k not in ("ok", "status", "error", "code")}
+    if reply.get("code") == UNCONFIRMED_CODE:
+        raise _unconfirmed(str(reply.get("error") or UNCONFIRMED_TEXT), extra)
     if status == 503:
         code = str(reply.get("code") or "helper_unavailable")
         error = str(reply.get("error") or "the setup helper is unavailable")

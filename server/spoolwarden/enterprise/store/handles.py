@@ -401,6 +401,12 @@ class WriteHandle:
             yield tx
 
     @contextmanager
+    def look(self, task: str) -> Iterator[Tx]:
+        """A read that needs the write role's grant: rolled back, never committed, so no commit can be lost."""
+        with ReadHandle(self._connector, process=self._process).task(task) as tx:
+            yield tx
+
+    @contextmanager
     def helper(self) -> Iterator[Tx]:
         """Open a helper write transaction via ctx.begin_task('maintenance')."""
         with self.task("maintenance") as tx:

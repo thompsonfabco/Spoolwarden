@@ -35,7 +35,7 @@ from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import (datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover,
+from . import (datastore_mode, demo, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover,
                moved_store, tags)
 from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
@@ -390,13 +390,11 @@ def _arm_end(asked: threading.Event) -> None:
 
 def _store_moved(in_database: bool) -> bool:
     """True when the mode allows writes again and names the other store than the one the service started with. A
-    refusing mode names none: the service stays and answers 503."""
-    if not datastore_mode.read_mode().ok:
+    refusing mode names none: the service stays and answers 503. The mode is read once: it may change at any moment."""
+    state = datastore_mode.read_mode()
+    if not state.ok:
         return False
-    try:
-        return moved_store.in_database("I01") != in_database
-    except datastore_mode.DatastoreRefused:
-        return False
+    return (state.mode == datastore_mode.ENTERPRISE_PG and not demo.is_on()) != in_database
 
 
 def _log_failure(log, failed: dict, error: Exception) -> None:

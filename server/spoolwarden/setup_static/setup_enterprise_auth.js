@@ -141,7 +141,7 @@ async function postAuthJson(path, payload, extraHeaders = {}) {
   });
   let data = {};
   try { data = await r.json(); } catch { /* not JSON */ }
-  if (!r.ok || data.error) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { data, status: r.status });
+  if (!r.ok || data.error) throw Object.assign(new Error(SW.unconfirmedText(data) || data.error || `HTTP ${r.status}`), { data, status: r.status });
   return data;
 }
 

@@ -154,7 +154,7 @@ async function sendPassword(res, one) {
       const text = err && err !== "too_short" && err !== "bad origin" ? hubText(err) : bkT("settings_backups_password_short");
       SW.result(res, null); SW.fieldError(one, text); one._control.focus(); return false;
     }
-    say(res, hubText((err && err !== "bad origin" ? err : "") || x.message), false);
+    say(res, SW.unconfirmedText(x) || hubText((err && err !== "bad origin" ? err : "") || x.message), false);
     return false;
   }
   return true;
@@ -243,7 +243,7 @@ function unlockRestore(opener) {
           summary = await api("restore/password", { password, code: theCode() });
         } catch (x) {
           if (x.locked) throw x;
-          SW.result(result, "bad", hubText(x.data?.error || x.message));
+          SW.result(result, "bad", SW.unconfirmedText(x) || hubText(x.data?.error || x.message));
           if (x.data?.code === "wrong_password") pw._control.focus();
         }
       });
@@ -279,7 +279,7 @@ function restoreAsk(s, opener) {
         } catch (x) {
           if (x.locked) throw x;
           const err = x.data && x.data.error;
-          SW.result(result, "bad", hubText((err && err !== "bad origin" ? err : "") || x.message));
+          SW.result(result, "bad", SW.unconfirmedText(x) || hubText((err && err !== "bad origin" ? err : "") || x.message));
         }
       });
       return r || false;
