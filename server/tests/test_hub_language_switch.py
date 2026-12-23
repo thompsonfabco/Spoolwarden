@@ -414,6 +414,7 @@ const hubTo = async (code, shown) => {
   p.value = code; p.dispatchEvent(new Event("change", { bubbles: true }));
   await until(() => calls("settings/language").some((c) => c.body.includes('"' + code + '"')), "the change");
   await maybe(() => shown(note()));      // no refresh and no redraw
+  await new Promise((done) => setTimeout(done, 600));      // a second look: the answer has to stay
   return note();
 };
 return { start: note(), german: await hubTo("de", (n) => n.includes("loaded again")), english: await hubTo("en", (n) => n === "") };
