@@ -16,7 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from at02 import lifecycle_cases
-from spoolwarden import apply, config, envnames, hostlayout, modules, native_inventory_service, readiness, storage
+from spoolwarden import apply, config, hostlayout, modules, native_inventory_service, readiness, storage
 from spoolwarden import datastore_mode as dm
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
@@ -124,9 +124,7 @@ def switch_enterprise_on(monkeypatch, archive: Path) -> None:
     own_work_folder(monkeypatch, archive.parent / "conversion-work")
     monkeypatch.setattr(activation_archive, "finish", lambda *args, **kwargs: [])    # it asks a serving Hub
     monkeypatch.setattr(executor, "_after_activation", lambda rest: rest)   # no backup timer: it is a system unit
-    for name in ("FK_NO_SYSTEMD", "SPOOLWARDEN_NO_SYSTEMD", executor.NO_FRESH_ACTIVATION):
-        monkeypatch.delenv(name, raising=False)
-    assert not envnames.env_for_old("FK_NO_SYSTEMD")
+    monkeypatch.delenv(executor.NO_FRESH_ACTIVATION, raising=False)
     apply.execute([apply.Action(kind) for kind in ("datastore_record", "datastore_recompute",
                                                    "datastore_activate_fresh")], run=lambda command: None, root=Path("/"))
     dm.forget_cache()
