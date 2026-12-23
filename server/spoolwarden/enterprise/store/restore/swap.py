@@ -2,13 +2,14 @@
 
 Every function takes root's superuser connection to the maintenance database, in autocommit: nobody else gains
 CREATEDB. The order of the renames and what may be undone come from the journal (journal.py); the database names say how
-far a stopped swap got."""
+far a stopped swap got. Only a database marked by this restore (marks.py) is renamed or dropped."""
 from __future__ import annotations
 
 from psycopg import sql
 
 from .. import remote
 from . import journal as restore_journal
+from . import marks
 
 
 def database_names(admin) -> set[str]:
@@ -36,18 +37,25 @@ def _drop(admin, name: str) -> None:
         admin.execute(_named("DROP DATABASE {}", name))
 
 
-def _rename(admin, old: str, new: str) -> None:
+def _rename(admin, old: str, new: str, mark: marks.Mark) -> None:
+    """`old` becomes `new` and is marked as what it now is, both or neither."""
+    marks.require(admin, old, mark.restore)
     _close(admin, old)
-    admin.execute(_named("ALTER DATABASE {} RENAME TO {}", old, new))
+    with admin.transaction():
+        admin.execute(_named("ALTER DATABASE {} RENAME TO {}", old, new))
+        marks.put(admin, new, mark)
 
 
-def create_scratch(admin, name: str) -> None:
-    """A new, empty database as bootstrap.sql makes the Hub's own. One of this name is dropped first, so a load that was
-    stopped is never continued."""
+def create_scratch(admin, name: str, restore: str = "") -> None:
+    """A new, empty database as bootstrap.sql makes the Hub's own, marked for `restore`. One of this name that the same
+    restore made is dropped first, so a load that was stopped is never continued."""
     roles = remote.DEFAULT_ROLES
-    _drop(admin, name)
+    if marks.mine(admin, name, restore):
+        _drop(admin, name)
     admin.execute(_named("CREATE DATABASE {} OWNER {} ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0",
                          name, roles["owner"]))
+    if restore:
+        marks.put(admin, name, marks.Mark(restore, marks.SCRATCH, marks.NEW))
     admin.execute(_named("ALTER DATABASE {} SET timezone = 'UTC'", name))
     admin.execute(_named("REVOKE ALL ON DATABASE {} FROM PUBLIC", name))
     admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
@@ -67,12 +75,13 @@ def swap(admin, journal: restore_journal.Journal, target=None) -> restore_journa
     if journal.phase in ("target-verified", "rename-live"):
         journal = restore_journal.intend(journal, "rename-live", target)
         if restore_journal.swap_state(journal, database_names(admin)) == "before":
-            _rename(admin, journal.live_db, journal.kept_db)
+            _rename(admin, journal.live_db, journal.kept_db, marks.Mark(journal.restore_id, marks.KEPT, marks.LOADED))
         journal = restore_journal.completed(journal, target)
     if journal.phase in ("rename-live", "rename-scratch"):
         journal = restore_journal.intend(journal, "rename-scratch", target)
         if restore_journal.swap_state(journal, database_names(admin)) == "half":
-            _rename(admin, journal.scratch_db, journal.live_db)
+            _rename(admin, journal.scratch_db, journal.live_db,
+                    marks.Mark(journal.restore_id, marks.LIVE, marks.LOADED))
         journal = restore_journal.completed(journal, target)
         journal = restore_journal.completed(restore_journal.intend(journal, "swapped", target), target)
     if journal.phase != "swapped":
@@ -83,24 +92,40 @@ def swap(admin, journal: restore_journal.Journal, target=None) -> restore_journa
 
 def drop_kept(admin, live_db: str) -> None:
     """Drop the database kept from before a finished restore, once the owner has confirmed. Refused while one is
-    unfinished."""
+    unfinished, and unless its mark and the live one's say that a finished restore kept it."""
     if restore_journal.load() is not None:
         raise restore_journal.Refused("journal", "a restore is unfinished: the old database is still needed")
-    _drop(admin, f"{live_db}_before_restore")
+    name = f"{live_db}_before_restore"
+    found = marks.read(admin)
+    kept, live = found.get(name), found.get(live_db)
+    if name in database_names(admin) and not (
+            kept and live and kept.restore == live.restore and kept.role == marks.KEPT
+            and (live.role, live.state) == (marks.LIVE, marks.DONE)):
+        raise restore_journal.Refused("databases", f"the database {name} is not marked as kept by a finished restore of "
+                                      "this Hub, so it is not dropped here")
+    _drop(admin, name)
 
 
 def abandon(admin, journal: restore_journal.Journal, *, bound: bool) -> None:
     """Give the databases their names back and drop the scratch one. Refused once the restored one is bound. A stop in
-    between is taken up by the next call: each step is taken from the names there are."""
-    restore_journal.abandon_steps(journal, database_names(admin), bound=bound)     # refuses first
+    between is taken up by the next call: each step is taken from the names there are. A scratch database this restore
+    did not mark is left as it is."""
+    def names() -> set[str]:
+        there = database_names(admin)
+        return there if marks.mine(admin, journal.scratch_db, journal.restore_id) else there - {journal.scratch_db}
+
+    restore_journal.abandon_steps(journal, names(), bound=bound)     # refuses first
     while True:
-        steps = restore_journal.abandon_steps(journal, database_names(admin), bound=bound)
+        steps = restore_journal.abandon_steps(journal, names(), bound=bound)
         if not steps:
             open_database(admin, journal.live_db)       # a stop may have left it closed with nothing to rename
             break
         if steps[0] == "name-live-scratch":
-            _rename(admin, journal.live_db, journal.scratch_db)
+            _rename(admin, journal.live_db, journal.scratch_db,
+                    marks.Mark(journal.restore_id, marks.SCRATCH, marks.LOADED))
         elif steps[0] == "name-kept-live":
-            _rename(admin, journal.kept_db, journal.live_db)
+            _rename(admin, journal.kept_db, journal.live_db,
+                    marks.Mark(journal.restore_id, marks.KEPT, marks.LOADED))
         else:
+            marks.require(admin, journal.scratch_db, journal.restore_id)
             _drop(admin, journal.scratch_db)

@@ -1150,7 +1150,7 @@ def establish(*, recompute: bool = False, path: Path | None = None,
     return Outcome(_current(p), message="the record changed while the facts were read; it was left as it is")
 
 
-def _restore_holds(p: Path, facts: Facts, mode: str, reason: str) -> tuple[str, str]:
+def _restore_holds(p: Path, facts: Facts, mode: str, reason: str, recorded: bool) -> tuple[str, str]:
     """(mode, reason) to write instead, when a database restore left something behind."""
     if _restore_journal_there(p):
         return RECOVERY_REQUIRED, RESTORE_INTERRUPTED
@@ -1161,7 +1161,8 @@ def _restore_holds(p: Path, facts: Facts, mode: str, reason: str) -> tuple[str, 
     except ImportError:
         return mode, reason
     trace = situation.database_trace()
-    if trace == "restore":
+    # without a record, a server that cannot be asked holds: its marks may say that a restore is unfinished
+    if trace == "restore" or trace == situation.UNKNOWN and not recorded and mode in FILE_MODES:
         return RECOVERY_REQUIRED, RESTORE_INTERRUPTED
     if trace == "kept" and mode in FILE_MODES:
         return RECOVERY_REQUIRED, "cutover_row"
@@ -1185,7 +1186,7 @@ def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_lefto
         return Outcome(cur, message=f"the mode was not worked out, nothing was written: {facts.unreadable}")
     if rec is not None and rec.mode == mode:
         return Outcome(cur, message=f"mode {mode} is unchanged")
-    mode, reason = _restore_holds(p, facts, mode, reason)    # a boot never writes a file mode over a restore (D667)
+    mode, reason = _restore_holds(p, facts, mode, reason, rec is not None)    # a boot never writes a file mode over a restore (D667)
     new = transition(rec, mode, reason=reason)
     write_record(new, p)
     state = _current(p)

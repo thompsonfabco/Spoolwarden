@@ -343,6 +343,8 @@ def test_bound_start_stages_and_records_host_files(monkeypatch, host):
     monkeypatch.setattr(bound_run.swap, "abandon", lambda *_a, **_kw: None)
     monkeypatch.setattr(bound_run.bound_live, "capture", lambda *_a, **_kw: {})
     monkeypatch.setattr(bound_run.bound_live, "read_devices", lambda *_a: None)
+    monkeypatch.setattr(situation, "row", lambda *_a, **_kw: None)     # there are no databases to read or mark
+    monkeypatch.setattr(bound_run.marks, "put", lambda *_a: None)
     monkeypatch.setattr(bound_run.files, "prepare", prepare)
     manifest = SimpleNamespace(sha256=_manifest().sha256, cutover_id=CUTOVER)
     with pytest.raises(Staged):
@@ -365,6 +367,9 @@ def _bound_stand_ins(monkeypatch) -> None:
     record = SimpleNamespace(epoch=1)  # the installation record
     monkeypatch.setattr(situation, "look", lambda _connect: None)    # there are no databases to read
     monkeypatch.setattr(situation, "decide", lambda _seen: SimpleNamespace(bound=False))
+    monkeypatch.setattr(situation, "row", lambda *_a, **_kw: None)
+    monkeypatch.setattr(bound_run.marks, "is_bound", lambda *_a: False)
+    monkeypatch.setattr(bound_run.marks, "put", lambda *_a: None)
     monkeypatch.setattr(bound_run.dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(bound_run.dm, "read_mode", lambda: SimpleNamespace(record=record))
     monkeypatch.setattr(bound_run, "_drains_excluded", contextlib.nullcontext)

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden.enterprise import secrets_store
-from spoolwarden.enterprise.store.restore import command, key_check
+from spoolwarden.enterprise.store.restore import command, key_check, situation
 from spoolwarden.enterprise.store.restore.journal import Refused
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="a database restore runs on a Linux Hub only")  # the command
@@ -171,6 +171,7 @@ def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
 
     said: list[str] = []
     monkeypatch.setattr(command.restore_journal, "load", lambda: journal)
+    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Decision(("resume", "abandon")))
     assert command._reported(fail, said.append) == 1
     told = {"database": "connection refused", "file": "No space left", "account": "postgres",
             "run file": "run file cannot be read", "timeout": "did not finish in time"}[kind]

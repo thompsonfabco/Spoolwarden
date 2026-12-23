@@ -42,6 +42,7 @@ class Journal:
     host_files: bool = False    # the owner asked for --with-host-files: kept after the staged files are gone
     abandoning: bool = False    # an abandon began: from then on only an abandon goes on
     target_epoch: int = -1      # the loaded dump's epoch on a new machine; -1: not noted
+    restore_id: str = ""        # what the databases' marks name this restore by; "": begun by an earlier release
 
 
 def path() -> Path:
@@ -182,6 +183,8 @@ def abandon_steps(journal: Journal, databases: set[str], *, bound: bool) -> tupl
                       "abandoned")
     if databases & {journal.live_db, journal.scratch_db, journal.kept_db} == {journal.live_db}:
         return ()       # only the Hub's own database is there: nothing to give back or drop
+    if databases & {journal.live_db, journal.scratch_db, journal.kept_db} == {journal.kept_db}:
+        return ("name-kept-live",)    # the loaded database is gone or is none of this restore's
     state = swap_state(journal, databases)
     drop = ("drop-scratch",) if journal.scratch_db in databases else ()
     if state == "before":

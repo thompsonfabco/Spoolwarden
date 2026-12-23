@@ -16,6 +16,7 @@ from spoolwarden import __version__, backup_io as bio, datastore_mode as dm, saf
 from spoolwarden.backup import policy
 from spoolwarden.enterprise.store import activation_archive
 from spoolwarden.enterprise.store.restore import bound_run
+from spoolwarden.enterprise.store.restore import situation
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -246,11 +247,16 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     swapped = restore_journal.completed(_journal())
-    record = SimpleNamespace(mode=dm.ENTERPRISE_PG, database_name="spool", epoch=1)  # as the re-bind leaves it
+    record = SimpleNamespace(mode=dm.ENTERPRISE_PG, database_name="spool", epoch=1,    # as the re-bind leaves it
+                             cutover_id=CUTOVER)
     monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=record))
     monkeypatch.setattr(bound_run.swap, "database_names", lambda _admin: {"spool", "spool_before_restore"})
-    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: None)
+    bound: list[dict] = []    # the arguments of the re-bind, which marks the database in its own transaction
+    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: bound.append(k))
     monkeypatch.setattr(bound_run.swap, "open_database", lambda *a: None)
+    monkeypatch.setattr(bound_run.marks, "is_bound", lambda *a: bool(bound))     # there are no databases to mark
+    monkeypatch.setattr(bound_run.marks, "put", lambda *a: None)
+    monkeypatch.setattr(situation, "row", lambda *a, **k: None)
     bound_run._forward(None, swapped)
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"new" and not host.own.exists()
 
@@ -258,9 +264,11 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
 def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(host, monkeypatch):
     done = []
     monkeypatch.setattr(restore_files.swap, "open_database", lambda admin, name: done.append(name))
-    monkeypatch.setattr(restore_files, "apply", lambda journal: None)
+    monkeypatch.setattr(restore_files, "apply", lambda journal, **_k: None)
+    monkeypatch.setattr(restore_files.marks, "is_bound", lambda *_a: False)    # there are no databases to mark
+    monkeypatch.setattr(restore_files.marks, "put", lambda *_a: None)
     monkeypatch.setattr(restore_files.bound_run, "_proven_swapped", lambda *_a: None)
-    monkeypatch.setattr(restore_files.bound_run, "_proven_bound", lambda _journal: None)
+    monkeypatch.setattr(restore_files.bound_run, "_proven_bound", lambda *_a: None)
     monkeypatch.setattr(restore_files, "finish", lambda journal: None)
     monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
     restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
@@ -281,6 +289,7 @@ def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     monkeypatch.setattr(restore_files, "undo", lambda journal: done.append("undo"))
     monkeypatch.setattr(restore_files.swap, "database_names", lambda admin: databases)
     monkeypatch.setattr(restore_files.swap, "create_scratch", lambda *a: done.append("create"))
+    monkeypatch.setattr(restore_files.marks, "put", lambda *a: None)
     monkeypatch.setattr(restore_files.swap, "lock_down_scratch", lambda *a: None)
     monkeypatch.setattr(restore_files.swap, "swap", lambda *a: done.append("swap"))
     monkeypatch.setattr(restore_files.swap, "abandon", lambda *a, **k: done.append("abandon"))

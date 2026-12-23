@@ -40,7 +40,7 @@ from ..types import DumpManifest
 from . import journal as restore_journal
 from . import key_check
 from . import load as restore_load
-from . import bound_live, bound_run, steps, swap, target
+from . import bound_live, bound_run, marks, steps, swap, target
 from . import verifier as db_verifier
 from .journal import Journal, Refused
 
@@ -49,6 +49,8 @@ FOLDER = "restore-files"           # beside the journal, root only: staged files
 STATE = "state.xml"                # in FOLDER: every file of the restore and how far it is
 SKIPPED = "skipped.txt"            # in FOLDER: what `prepare` left out of the restore, said when it ends
 MADE_MARKER = "made-split-marker"    # in FOLDER: the settings marker was not there before the bind
+NO_LIST = "no-list"                   # in FOLDER: STATE is not written yet, or the folder is being removed
+LOST_LIST = "lost-list"               # in FOLDER: what the owner is told at the end when the list was lost
 CLOSING = "restore-closing.xml"    # beside the journal: the closing lines, kept until the journal goes
 
 _ETC, _STATE, _WEB, _STATION = (name for name, _ in policy.roots())    # the archive's names of the four roots
@@ -190,12 +192,21 @@ def _save(entries: list[dict[str, str]]) -> None:
     conversion_seals._write(_own_folder() / STATE, ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600)
 
 
+def note_lost_list(said: str) -> None:
+    conversion_seals._write(_own_folder() / LOST_LIST, said.encode("utf-8"), 0o600)
+
+
 def _load() -> list[dict[str, str]] | None:
-    """The state of the files; None before `prepare` and after `finish`."""
+    """The state of the files; None before `prepare` and after `finish`. A list that is gone while its files are there
+    is lost, and refused as a damaged one."""
     path = _own_folder() / STATE
     try:
         return [dict(e.attrib) for e in ET.parse(path).getroot()]
     except FileNotFoundError:
+        folder = _own_folder()
+        if not (folder / NO_LIST).exists() and any(
+                (folder / name).is_dir() and any((folder / name).iterdir()) for name in ("staged", "prior")):
+            raise Refused("files", f"{path} is lost, so no file is changed") from None
         return None
     except (OSError, ET.ParseError) as exc:
         raise Refused("files", f"{path} cannot be read, so no file is changed") from exc
@@ -203,9 +214,14 @@ def _load() -> list[dict[str, str]] | None:
 
 def _clear() -> None:
     folder = _own_folder()
-    (folder / STATE).unlink(missing_ok=True)    # first: a half-removed folder is read as none
-    if folder.exists():
-        shutil.rmtree(folder)
+    if not folder.exists():
+        return
+    (folder / NO_LIST).touch()      # first: a half-removed folder is read as none
+    (folder / STATE).unlink(missing_ok=True)
+    for name in ("staged", "prior"):
+        if (folder / name).is_dir():
+            shutil.rmtree(folder / name)
+    shutil.rmtree(folder)
 
 
 def require_host_files(archive: Path, found: verifier.Manifest) -> None:
@@ -236,6 +252,7 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
         folder = _own_folder()
         for made in (folder, folder / "staged", folder / "prior"):
             made.mkdir(mode=0o700)
+        (folder / NO_LIST).touch()
         entries: list[dict[str, str]] = []
         with bio.open_zip(archive) as zf:
             listed = _listed(zf)
@@ -258,6 +275,7 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
                     entries[-1]["seen"] = _digest_at(item.root, item.path, "restore again") or ""
         _leave_out_a_bad_pair(entries)
         _save(entries)
+        (folder / NO_LIST).unlink()
     except Refused:
         _clear()
         raise
@@ -348,14 +366,15 @@ def _apply_pair(entries: list[dict[str, str]]) -> None:
         _save(entries)
 
 
-def apply(journal: Journal) -> None:
-    """Put the staged files in place, each with its prior version kept, and note for each that it is in place. On a new
+def apply(journal: Journal, *, bound: bool = False) -> None:
+    """Put the staged files in place, each with its prior version kept, and note for each that it is in place. `bound`:
+    the database's mark says so. On a new
     machine the stores are sealed and the empty ones archived first, so that no restored file is taken along. Nothing
     once the re-bind began: this had ended by then, and the Hub may have run on the restored files since. Either way
     `check_restored` then passes, or this refuses."""
-    if journal.phase == "rebound":
+    if journal.phase == "rebound" or bound:
         if not journal.done:      # done: it passed before the journal said so
-            check_restored(bound=bound_run._bound(journal))
+            check_restored(bound=bound)
         return
     then = _then("--resume")
     try:
@@ -661,6 +680,9 @@ def closing_lines(journal: Journal, *, abandoned: bool) -> list[str]:
         stores = _held_newer(journal) if abandoned and is_new_machine(journal) else []
         lines = [pair] if pair else []
         skipped = _own_folder() / SKIPPED
+        lost = _own_folder() / LOST_LIST
+        if lost.is_file():
+            lines.append(lost.read_text(encoding="utf-8"))
         if not abandoned and skipped.is_file():
             lines.append(skipped.read_text(encoding="utf-8"))
         if changed:
@@ -960,15 +982,14 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
         _ask_archive()
         live = conninfo.load_config().dbname
         journal = Journal(manifest.sha256, str(manifest.cutover_id), state.record.mode, "", state.record.generation,
-                          live, f"{live}_restore", f"{live}_before_restore", host_files=with_host_files)
+                          live, f"{live}_restore", f"{live}_before_restore", host_files=with_host_files,
+                          restore_id=uuid.uuid4().hex)
         _cutover(journal)
         with contextlib.closing(connect(live, False)) as current:
             if current.execute("SELECT 1 FROM sw_meta.datastore_singleton LIMIT 1").fetchone() is not None:
                 raise Refused("data", "this Hub's database is bound already; nothing was changed")
         with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
-            if journal.kept_db in swap.database_names(admin):
-                raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: drop "
-                              "it, then restore again")
+            bound_run._no_kept(admin, journal)
             if journal.scratch_db in swap.database_names(admin):     # not ours: it would be dropped
                 raise Refused("databases", f"there is already a database {journal.scratch_db}: rename or drop it, then "
                               "restore again")
@@ -978,8 +999,9 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                 prepare(journal, manifest, work_dir)
             journal = restore_journal.completed(journal)
             try:
+                marks.put(admin, live, marks.Mark(journal.restore_id, marks.KEPT, marks.LOADED))
                 journal = restore_journal.intend(journal, "scratch-created")
-                swap.create_scratch(admin, journal.scratch_db)
+                swap.create_scratch(admin, journal.scratch_db, journal.restore_id)
                 with contextlib.closing(connect(journal.scratch_db, False)) as scratch:
                     swap.lock_down_scratch(scratch)
                     scratch.commit()
@@ -998,10 +1020,12 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                         bound_live.raise_reader_counter(cur, 1, steps.ID_GAP)     # the source Hub's later numbers
                         rls_policies.check_rls_gate(scratch)        # privileges and row security as this release has them
                 bound_run._notes().write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+                marks.put(admin, journal.scratch_db, marks.Mark(journal.restore_id, marks.SCRATCH, marks.LOADED))
                 journal = restore_journal.completed(journal)
                 bound_run._services_stopped()       # again, before the swap
             except BaseException:
                 swap.abandon(admin, journal, bound=False)
+                marks.put(admin, live, None)
                 undo(journal)
                 bound_run._forget()
                 raise
@@ -1039,24 +1063,31 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
         if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
             journal = restore_journal.completed(journal)
         swap.open_database(admin, journal.live_db)      # a stop may have left it closed, whatever the phase says
-        bound_run._proven_swapped(admin, journal)
-        apply(journal)
+        bound = marks.is_bound(admin, journal.live_db, journal.restore_id)
+        if not bound:
+            bound_run._proven_swapped(admin, journal)
+        apply(journal, bound=bound)
         journal = restore_journal.intend(journal, "rebound")
-        _bind_new(connect, journal)
+        if bound:
+            bound_run._record_bound(connect, journal)
+        else:       # the mark does not say bound, so it is bound, whatever the record says (D739)
+            _bind_new(connect, journal)
         journal = restore_journal.completed(journal)
-    bound_run._proven_bound(journal)
+    bound_run._proven_bound(journal, admin)
     newer = closing_lines(journal, abandoned=False)
     finish(journal)
     notes = bound_run._notes()
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
     restore_journal.release(dm.ENTERPRISE_PG)       # every check has passed
+    marks.put(admin, journal.live_db, marks.Mark(journal.restore_id, marks.LIVE, marks.DONE))
     bound_run._forget()
     return lines + newer + [f"The empty database of the install is kept as {journal.kept_db}."]
 
 
 def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
     """The first record of this installation: the archive's cutover id, the row's generation, this cluster and a new
-    epoch, still held in RECOVERY_REQUIRED. The database is committed before the record, so a stop in between is repeated."""
+    epoch, still held in RECOVERY_REQUIRED. The database is marked bound in the transaction that raises its epoch; a stop
+    before the record is written is taken up from the mark."""
     def plain(cutover: str) -> str:
         return str(cutover).replace("-", "")
 
@@ -1068,18 +1099,21 @@ def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
                 raise Refused("binding", "the restored database holds another cutover row; nothing was bound")
             dm.forget_cache()
             current = dm.read_mode().record
-            if current is not None and current.cutover_id and plain(current.cutover_id) == plain(wanted):
-                return
-            if current is None or current.cutover_id or current.mode not in (dm.LEGACY_SPLIT, dm.RECOVERY_REQUIRED):
+            named = current is not None and current.cutover_id and plain(current.cutover_id) == plain(wanted)
+            if current is None or current.cutover_id and not named \
+                    or current.mode not in (dm.LEGACY_SPLIT, dm.RECOVERY_REQUIRED):
                 raise Refused("binding", "the record changed meanwhile; nothing was bound")
             # Two above the dump's: the source Hub raised its own once more after the dump.
-            steps = max(found + 2, current.epoch + 1) - found
+            steps = max(found + 2, (current.epoch or 0) + 1) - found
             cur.execute("SELECT max(sw_meta.raise_datastore_epoch()) FROM pg_catalog.generate_series(1, %s)", (steps,))
             epoch = cur.fetchone()[0]
+            # before the commit that marks the database bound, so that a stop after it finds this done
+            if not os.path.lexists(config.paths().etc / config.SPLIT_MARKER) and _own_folder().is_dir():
+                conversion_seals._write(_own_folder() / MADE_MARKER, b"", 0o600)    # an abandon takes it away again
+            bio.write_atomic(config.paths().etc / config.SPLIT_MARKER, b"split\n",
+                             _perm(_ETC, config.SPLIT_MARKER).mode)
+            cur.execute(marks.statement(journal.live_db, marks.Mark(journal.restore_id, marks.LIVE, marks.BOUND)))
         conn.commit()
-    if not os.path.lexists(config.paths().etc / config.SPLIT_MARKER) and _own_folder().is_dir():
-        conversion_seals._write(_own_folder() / MADE_MARKER, b"", 0o600)    # an abandon takes it away again
-    bio.write_atomic(config.paths().etc / config.SPLIT_MARKER, b"split\n", _perm(_ETC, config.SPLIT_MARKER).mode)
     with dm.record_lock():
         dm.forget_cache()
         if dm.read_mode().record != current:

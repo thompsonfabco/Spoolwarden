@@ -16,7 +16,7 @@ from spoolwarden import config, datastore_mode as dm, perms, safe_fs
 from spoolwarden.backup import policy
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import activation_archive, conninfo, datastore_rebind, restore
-from spoolwarden.enterprise.store.restore import bound_run, command, swap
+from spoolwarden.enterprise.store.restore import bound_run, command, marks, swap
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -184,20 +184,25 @@ def _clean_install(epg, tmp_path, monkeypatch, *, generation: int = 0) -> Simple
     monkeypatch.setattr(restore_journal, "_move", lambda *a, **k: None)    # no record to hold or release
     _open_words(monkeypatch, raw)
 
-    def bind(_connect, _journal_) -> None:
+    def bind(_connect, journal) -> None:
         state.mode = record.mode = dm.ENTERPRISE_PG
         record.cutover_id, record.epoch = CUTOVER, 1
+        with contextlib.closing(raw("postgres", True)) as admin:
+            marks.put(admin, journal.live_db, marks.Mark(journal.restore_id, marks.LIVE, marks.BOUND))
 
     monkeypatch.setattr(restore_files, "_bind_new", bind)
+    monkeypatch.setattr(bound_run, "_record_bound", lambda *_a: None)    # no row to read: the record is as bound
     journal = restore_journal.Journal(hashlib.sha256(DUMP).hexdigest(), CUTOVER, dm.LEGACY_SPLIT, "", generation, *names,
-                                      host_files=True)
+                                      host_files=True, restore_id="f48-new-machine")
     _archive_of(host, DUMP)
 
     def start() -> list[str]:
         restore_files.prepare(journal, _manifest(), host.work, with_host_files=True)
         begun = replace(journal, phase="target-verified", done=True)
         restore_journal.save(begun)
-        with contextlib.closing(raw("postgres", True)) as admin:
+        with contextlib.closing(raw("postgres", True)) as admin:    # as `restore_new` marks them
+            marks.put(admin, names[0], marks.Mark(begun.restore_id, marks.KEPT, marks.LOADED))
+            marks.put(admin, names[1], marks.Mark(begun.restore_id, marks.SCRATCH, marks.LOADED))
             return restore_files._forward_new(raw, admin, begun)
 
     return SimpleNamespace(host=host, raw=raw, names=names, start=start)

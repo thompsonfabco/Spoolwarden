@@ -1,6 +1,7 @@
 """What is true about an unfinished database restore, and which word may go on (D667). Both commands, the boot, the
-blocks and the held words ask this one place. It reads the journal, the mode record, the files' state and the row of
-each of the three databases; where one of the two notes is lost or damaged it writes it again from the other."""
+blocks and the held words ask this one place. The restore's marks on the databases decide which database is which
+(marks.py, D739), their rows confirm, and the journal and the mode record only add; where one of those two notes is lost
+or damaged it is written again from the other."""
 from __future__ import annotations
 
 import contextlib
@@ -15,7 +16,7 @@ from psycopg import sql
 from .... import datastore_mode as dm
 from ...auth import helper_client
 from .. import conninfo
-from . import files, swap
+from . import files, marks, swap
 from . import journal as restore_journal
 from .journal import Journal, Refused
 
@@ -23,6 +24,10 @@ RESUME, ABANDON = "resume", "abandon"    # the two words
 _LOADING = ("verified", "scratch-created", "loaded")    # phases in which a load is never continued
 KEPT_PRIOR = "restore-prior-kept"        # beside the journal: the earlier files, when their list is lost
 _NO_CUTOVER = "00000000-0000-0000-0000-000000000000"    # a rebuilt journal where no database holds a row yet
+_QUESTION_LIMIT = "15s"    # how long one question to the server may take (finding 9)
+UNKNOWN = "unknown"        # `database_trace`: the server could not be asked
+_UNMARKED = ("no mark of a restore is on the databases: a restore that an earlier release began marked none, so this "
+             "release does not go on with it")    # why a Hub without marks is held
 
 
 @dataclass(frozen=True)
@@ -43,7 +48,8 @@ class Look:
     state: dm.ModeState                 # the record
     live: str                           # database.xml's name
     names: set[str]                     # the databases there are
-    rows: dict[str, Row | None]         # of the three names that exist
+    rows: dict[str, Row | None]         # of the three names that exist and could be read
+    marks: dict[str, marks.Mark]        # of the three names, those marked by a restore
     system: str                         # the cluster's identifier
     entries: list[dict[str, str]] | None    # the files' state
     entries_lost: bool                  # the restore folder is there and its state cannot be read
@@ -56,33 +62,40 @@ class Decision:
     words: tuple[str, ...]              # the words that go on; () when the Hub is held or nothing is unfinished
     why: str = ""                       # why no word goes on
     journal: Journal | None = None      # sound, or rebuilt
-    bound: bool = False                 # the live database is bound after the kept one, or that cannot be excluded
+    bound: bool = False                 # the live database's mark says it is bound
     none: bool = False                  # no restore is unfinished
     ended: bool = False                 # the restore had ended: only an unreadable note is left
-    left: str = ""                      # a scratch database of unknown owner, left alone
+    left: str = ""                      # a scratch database without a mark, left alone
+    restore: str = ""                   # the id the marks name the restore by
 
 
 def _names_of(live: str) -> tuple[str, str, str]:
     return live, f"{live}_restore", f"{live}_before_restore"
 
 
-def _row(connect, admin, name: str) -> Row | None:
-    """The cutover row of `name`; a database that a stop left closed is opened for the look and closed again."""
-    closed = not admin.execute("SELECT datallowconn FROM pg_database WHERE datname = %s", (name,)).fetchone()[0]
-    if closed:
+def row(connect, admin, name: str, *, open_closed: bool = True) -> Row | None:
+    """The cutover row of `name`; a database that a stop left closed is opened for the look and closed again. Only a
+    caller that holds the transition lock may open one."""
+    there = admin.execute("SELECT datallowconn FROM pg_database WHERE datname = %s", (name,)).fetchone()
+    if there is None:
+        return None
+    if not there[0]:
+        if not open_closed:
+            raise KeyError(name)
         swap.open_database(admin, name)
     try:
         with contextlib.closing(connect(name, True)) as conn:
+            conn.execute(f"SET statement_timeout = '{_QUESTION_LIMIT}'")
             if conn.execute("SELECT to_regclass('sw_meta.datastore_singleton')").fetchone()[0] is None:
                 return None
             found = conn.execute("SELECT cutover_id, generation, epoch FROM sw_meta.datastore_singleton").fetchone()
             return None if found is None else Row(str(found[0]), found[1], found[2])
     finally:
-        if closed:
+        if not there[0]:
             admin.execute(sql.SQL("ALTER DATABASE {} WITH ALLOW_CONNECTIONS false").format(sql.Identifier(name)))
 
 
-def look(connect) -> Look:
+def look(connect, *, open_closed: bool = True) -> Look:
     """Read every fact. A PostgreSQL error is the caller's: it is never read as "no database"."""
     try:
         journal, damaged = restore_journal.load(), False
@@ -97,15 +110,21 @@ def look(connect) -> Look:
         if not live:
             raise
     with contextlib.closing(connect("postgres", True)) as admin:
+        admin.execute(f"SET statement_timeout = '{_QUESTION_LIMIT}'")
         names = swap.database_names(admin)
-        rows = {name: _row(connect, admin, name) for name in _names_of(live) if name in names}
+        marked = {name: mark for name, mark in marks.read(admin).items() if name in _names_of(live)}
+        rows: dict[str, Row | None] = {}
+        for name in _names_of(live):
+            if name in names:
+                with contextlib.suppress(KeyError):     # closed, and this caller opens none
+                    rows[name] = row(connect, admin, name, open_closed=open_closed)
         system = admin.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()").fetchone()[0]
     entries, lost = None, False
     try:
         entries = files._load()
     except Refused:
         lost = True
-    seen = Look(journal, damaged, state, live, names, rows, system, entries, lost)
+    seen = Look(journal, damaged, state, live, names, rows, marked, system, entries, lost)
     if journal and not _fits(seen):     # a note of another restore: as good as damaged
         seen.journal, seen.journal_damaged = None, True
     return seen
@@ -115,19 +134,43 @@ def _same(one: str, other: str) -> bool:
     return str(one).replace("-", "") == str(other).replace("-", "")
 
 
+def _tag(seen: Look, name: str) -> str:
+    """One database in a word: "-" not there, "U" unmarked, "K" kept, "S" scratch, "L" live, "B" live and bound."""
+    if name not in seen.names:
+        return "-"
+    mark = seen.marks.get(name)
+    if mark is None:
+        return "U"
+    if mark.role != marks.LIVE:
+        return "K" if mark.role == marks.KEPT else "S"
+    return "B" if mark.state in (marks.BOUND, marks.DONE) else "L"
+
+
+def _open_marks(seen: Look) -> bool:
+    """Whether the marks alone say that a restore is unfinished."""
+    live, scratch, _kept = _names_of(seen.live)
+    mark = seen.marks.get(live)
+    return (_tag(seen, scratch) == "S" or (mark is not None and (mark.role, mark.state) != (marks.LIVE, marks.DONE))
+            or (live not in seen.names and bool(seen.marks)))
+
+
 def _fits(seen: Look) -> bool:
-    """Whether the sound journal is this restore's: its names, the rows and how far it says the renames are."""
+    """Whether the sound journal is this restore's: its names and id, the rows and how far it says the renames are."""
     journal = seen.journal
     live, scratch, kept = _names_of(seen.live)
     if journal.live_db != live:
         return False
+    if seen.marks and journal.restore_id not in {mark.restore for mark in seen.marks.values()}:
+        return False
+    if _tag(seen, live) == "B":     # bound: nothing but going on is left, whatever else the note says
+        return True
     old = kept if kept in seen.names else live
-    if old in seen.names:
-        row = seen.rows.get(old)
-        if row is None and journal.start_cutover_id:
+    if old in seen.rows:
+        before = seen.rows[old]
+        if before is None and journal.start_cutover_id:
             return False
-        if row is not None and not (_same(row.cutover_id, journal.start_cutover_id)
-                                    and row.epoch == journal.start_epoch):
+        if before is not None and not (_same(before.cutover_id, journal.start_cutover_id)
+                                       and before.epoch == journal.start_epoch):
             return False
     new = seen.rows.get(live if kept in seen.names else scratch)
     if new is not None and journal.archive_cutover_id != _NO_CUTOVER and not _same(new.cutover_id,
@@ -141,44 +184,29 @@ def _fits(seen: Look) -> bool:
     return step <= first or journal.abandoning or scratch in seen.names
 
 
+def _by_boot(record: dm.Record | None) -> bool:
+    """A record that a boot wrote over a restore: it is never read as the restore's own."""
+    return record is not None and (record.reason == "cutover_row"
+                                   or record.reason == dm.RESTORE_INTERRUPTED and not record.earlier_mode)
+
+
 def _record_sound(seen: Look) -> bool:
     """A record that a restore's own steps wrote, or one from before them."""
     record = seen.state.record
-    if record is None or record.reason == "cutover_row":
+    if record is None or _by_boot(record):
         return False
     live, scratch, kept = _names_of(seen.live)
-    rows = [row for row in (seen.rows.get(name) for name in (live, kept, scratch)) if row is not None]
     if record.database_name and record.database_name != live:
         return False
-    if record.cutover_id and rows and not any(
-            _same(row.cutover_id, record.cutover_id) and record.epoch in (row.epoch, seen.journal.start_epoch
-                                                                          if seen.journal else row.epoch)
-            for row in rows):
+    rows = [found for found in (seen.rows.get(name) for name in (live, kept, scratch)) if found is not None]
+    if record.cutover_id and rows and len(seen.rows) == len(seen.names & {live, scratch, kept}) and not any(
+            _same(found.cutover_id, record.cutover_id)
+            and record.epoch <= max(found.epoch, seen.journal.start_epoch if seen.journal else 0)
+            for found in rows):
         return False    # a record of another installation or of another restore
     before = seen.rows.get(kept if kept in seen.names else live)
     started = seen.journal.start_cutover_id if seen.journal else (before.cutover_id if before else "")
     return not (record.reason == dm.RESTORE_INTERRUPTED and started and not record.system_identifier)
-
-
-def _bound(seen: Look) -> bool | None:
-    """Whether the live database was bound after the kept one; None when it cannot be told."""
-    live, _scratch, kept = _names_of(seen.live)
-    if live not in seen.names or kept not in seen.names:
-        return False
-    ours, before, journal, record = seen.rows.get(live), seen.rows.get(kept), seen.journal, seen.state.record
-    if journal and journal.phase == "rebound" and journal.done:
-        return True
-    if before is None and record is not None and record.cutover_id and _record_sound(seen):
-        return True     # a new machine whose first binding the record holds
-    if ours is None:
-        return False
-    if before is not None:
-        return ours.epoch > before.epoch
-    if journal and journal.target_epoch >= 0:    # a new machine: its own database holds no row
-        return ours.epoch > journal.target_epoch
-    if record is not None and _record_sound(seen):
-        return False
-    return None
 
 
 def _staged_whole(entries: list[dict[str, str]] | None) -> bool:
@@ -194,8 +222,8 @@ def _staged_whole(entries: list[dict[str, str]] | None) -> bool:
     return True
 
 
-def _rebuilt(seen: Look, bound: bool | None) -> Journal | None:
-    """The journal from the record, the names, the rows and the files' state."""
+def _rebuilt(seen: Look, bound: bool, restore: str) -> Journal:
+    """The journal from the marks, the names, the rows, the record and the files' state."""
     live, scratch, kept = _names_of(seen.live)
     record = seen.state.record if _record_sound(seen) else None
     before = seen.rows.get(kept) if kept in seen.names else seen.rows.get(live)
@@ -206,11 +234,10 @@ def _rebuilt(seen: Look, bound: bool | None) -> Journal | None:
         phase = "rename-scratch"
     elif kept in seen.names:
         placed = all(e["prior"] == "kept" or e.get("placed") == "restored" for e in seen.entries or [])
-        phase = "rebound" if bound is not False and placed else "swapped"
+        phase = "rebound" if bound and placed else "swapped"
     else:
         phase = "loaded"
     entries = seen.entries or []
-    unknown = record is None and kept not in seen.names     # both notes lost, nothing renamed
     return Journal(
         archive_sha256="",
         archive_cutover_id=restored.cutover_id if restored else before.cutover_id if before else _NO_CUTOVER,
@@ -218,45 +245,76 @@ def _rebuilt(seen: Look, bound: bool | None) -> Journal | None:
                     else dm.LEGACY_SPLIT if new_machine else dm.ENTERPRISE_PG),
         start_cutover_id="" if new_machine or before is None else before.cutover_id,
         start_generation=record.generation if record else (before.generation if before and not new_machine else 0),
-        live_db=live, scratch_db=f"{scratch}_of_no_known_restore" if unknown else scratch, kept_db=kept,
-        phase=phase, done=False, start_epoch=0 if new_machine or before is None else before.epoch,
-        host_files=any(files._is_pair(e) for e in entries), abandoning=any(e.get("placed") == "given" for e in entries))
+        live_db=live, scratch_db=scratch, kept_db=kept, phase=phase, done=False,
+        start_epoch=0 if new_machine or before is None else before.epoch,
+        host_files=any(files._is_pair(e) for e in entries), abandoning=any(e.get("placed") == "given" for e in entries),
+        restore_id=restore)
+
+
+def _named_facts(seen: Look) -> str:
+    """Each of the three databases and its mark, for a held Hub."""
+    said = []
+    for name in _names_of(seen.live):
+        mark = seen.marks.get(name)
+        said.append(f"{name} is " + ("missing" if name not in seen.names else "there without a mark" if mark is None
+                                     else f"marked {mark.role} {mark.state}"))
+    return ", ".join(said)
 
 
 def decide(seen: Look) -> Decision:
-    """The table: what is true and which word may go on."""
+    """The table: what is true and which word may go on. The marks decide; the notes only add."""
     live, scratch, kept = _names_of(seen.live)
-    here = tuple(name in seen.names for name in (live, scratch, kept))
     record = seen.state.record
     held = record is not None and record.reason == dm.RESTORE_INTERRUPTED
     folder = files._own_folder().exists()
-    sound = _record_sound(seen)
-    if seen.journal is None:
-        evidence = held or folder or seen.journal_damaged or (not sound and (scratch in seen.names
-                                                                             or kept in seen.names))
+    journal = seen.journal
+    tags = tuple(_tag(seen, name) for name in (live, scratch, kept))
+    at_live, at_scratch, at_kept = tags
+    if journal is None and not _open_marks(seen):
+        evidence = held or folder or seen.journal_damaged or (live not in seen.names
+                                                              and bool(seen.names & {scratch, kept}))
         if not evidence:
             return Decision((), none=True)
-        if sound and not held and not folder and record.mode == dm.ENTERPRISE_PG and scratch not in seen.names:
+        if at_live != "-" and _record_sound(seen) and not held and not folder and record.mode == dm.ENTERPRISE_PG:
             return Decision((RESUME,), ended=True, bound=True)
-    if here not in ((True, False, False), (True, True, False), (False, True, True), (True, False, True)):
-        return Decision((), why=f"the databases are not as a restore leaves them: {', '.join(sorted(seen.rows))} are "
-                        f"there, of {live}, {scratch} and {kept}; rename the one that is not the Hub's")
-    bound = _bound(seen)
-    journal = seen.journal or _rebuilt(seen, bound)
-    left = scratch if journal.scratch_db != scratch and scratch in seen.names else ""
-    if bound is not False:
-        return Decision((RESUME,), journal=journal, bound=True)
-    if journal.abandoning:
-        return Decision((ABANDON,), journal=journal)
-    if seen.journal is None:
-        resumable = here != (True, True, False) and here != (True, False, False)
-    else:
-        resumable = (journal.phase not in _LOADING and not (journal.phase == "target-verified" and not journal.done)
-                     and here != (True, True, False) and here != (True, False, False))
-        resumable = resumable or (journal.phase == "rebound")
-    if resumable and journal.phase != "rebound" and not _staged_whole(seen.entries):
-        resumable = False
-    return Decision((RESUME, ABANDON) if resumable else (ABANDON,), journal=journal, left=left)
+    ids = {mark.restore for mark in seen.marks.values()}
+    restore = seen.marks[live].restore if live in seen.marks else next(iter(sorted(ids)), "")
+    left = scratch if at_scratch == "U" else ""
+
+    def held_for(why: str) -> Decision:
+        return Decision((), why=f"{why} ({_named_facts(seen)})", left=left)
+
+    def go(words: tuple[str, ...], bound: bool = False) -> Decision:
+        return Decision(words, journal=journal or _rebuilt(seen, bound, restore), bound=bound, left=left,
+                        restore=restore)
+
+    if at_live == "B":
+        return go((RESUME,), True)
+    if len(ids) > 1:
+        return held_for("the databases are marked by two different restores")
+    loaded = at_scratch == "S" and seen.marks[scratch].state == marks.LOADED
+    resumable = journal is None or (not journal.abandoning and journal.phase not in _LOADING
+                                    and not (journal.phase == "target-verified" and not journal.done))
+    resumable = resumable and (journal is not None and journal.phase == "rebound" or _staged_whole(seen.entries))
+    words = (RESUME, ABANDON) if resumable else (ABANDON,)
+    if not ids:     # nothing was marked yet, or an abandon took its last mark off
+        untouched = at_live != "-" and at_kept == "-" and (
+            _record_sound(seen) and not held if journal is None
+            else bool(journal.restore_id) and (journal.abandoning or journal.phase in (*_LOADING, "target-verified")))
+        return go((ABANDON,)) if untouched else held_for(_UNMARKED)
+    if at_live == "L" and at_kept == "K" and at_scratch in ("-", "U"):
+        return go(words)
+    if at_live == "K" and at_kept == "-":     # not renamed yet: the Hub may have written to it since
+        return go((ABANDON,))
+    if at_live == "-" and at_kept == "K":
+        if at_scratch == "S" and not loaded:
+            return held_for("a database is named as no restore leaves it")
+        return go(words if loaded else (ABANDON,))
+    if at_live == "-":
+        return held_for(f"the Hub's database {live} is missing")
+    if at_kept == "-" and at_live == "L":
+        return held_for(f"the database from before the restore, {kept}, is missing and the restored one is not bound")
+    return held_for("the marks of the databases contradict each other")
 
 
 def _write_record(seen: Look, decision: Decision) -> None:
@@ -266,7 +324,9 @@ def _write_record(seen: Look, decision: Decision) -> None:
     row = seen.rows.get(live)
     new_machine = not journal.start_cutover_id
     if decision.bound and row is not None:
-        binding = {"cutover_id": row.cutover_id, "epoch": row.epoch, "system_identifier": seen.system}
+        epoch = max(row.epoch, record_now.epoch if (record_now := seen.state.record)
+                    and _same(record_now.cutover_id, row.cutover_id) else 0)
+        binding = {"cutover_id": row.cutover_id, "epoch": epoch, "system_identifier": seen.system}
         generation = row.generation
     elif new_machine:
         binding, generation = {}, journal.start_generation
@@ -288,9 +348,11 @@ def _keep_the_earlier_files() -> str:
     if (folder / "prior").is_dir():
         shutil.copytree(folder / "prior", kept, dirs_exist_ok=True)
         os.chmod(kept, 0o700)
-    files._save([])
-    return (f"The list of the files the restore placed is lost, so the Hub's files stay as they are now: check them. "
+    said = ("The list of the files the restore placed is lost, so the Hub's files stay as they are now: check them. "
             f"The copies taken before the restore are in {kept}.")
+    files.note_lost_list(said)      # said again when the restore ends
+    files._save([])
+    return said
 
 
 def make_ready(connect, word: str) -> tuple[list[str], bool]:
@@ -314,7 +376,7 @@ def make_ready(connect, word: str) -> tuple[list[str], bool]:
         restore_journal.save(decision.journal)
         said.append("The restore's note was lost or damaged; it was written again from the mode record and the "
                     "databases.")
-    unnamed = _record_sound(seen) and decision.bound and not seen.state.record.cutover_id    # a boot wrote it
+    unnamed = _record_sound(seen) and decision.bound and not seen.state.record.cutover_id
     if not _record_sound(seen) or unnamed and seen.rows.get(_names_of(seen.live)[0]) is not None:
         _write_record(seen, decision)
         said.append("The database mode record was lost or damaged; it was written again from the restore's note and "
@@ -335,13 +397,13 @@ def advice_of(decision: Decision) -> str:
 
 
 def decide_now(connect=None) -> Decision:
-    """`decide` on the facts as they are; a PostgreSQL that cannot be asked holds."""
+    """`decide` on the facts as they are; a PostgreSQL that cannot be asked holds. It opens no closed database."""
     from . import command
 
-    if not helper_client.root_process():    # the journal and the databases are root's: both words are named
-        return Decision((RESUME, ABANDON))
+    if not helper_client.root_process():    # the journal and the databases are root's: no word is named, not a wrong one
+        return Decision((), why="Which restore word goes on can be told by root only")
     try:
-        return decide(look(connect or command.connect))
+        return decide(look(connect or command.connect, open_closed=False))
     except Exception as exc:  # noqa: BLE001 - whatever keeps the facts from being read, the Hub is held and told so
         return Decision((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
                         "cannot be told which word goes on: make it answer")
@@ -353,15 +415,26 @@ def advice(connect: Any = None) -> str:
 
 
 def database_trace(connect=None) -> str:
-    """For a boot without a record: "restore" with a scratch database of this Hub there, "kept" with a kept one, ""
-    with neither or when it cannot be asked (no restore file says one is open then)."""
+    """For a boot: "restore" when the marks say a restore is unfinished, or the Hub's database is missing beside a
+    scratch or kept one; "kept" with a kept one; UNKNOWN when the server cannot be asked; "" otherwise."""
     from . import command
 
     try:
-        live = conninfo.load_config().dbname
-        with contextlib.closing((connect or command.connect)("postgres", True)) as admin:
-            names = swap.database_names(admin)
-    except Exception:  # noqa: BLE001 - a Hub whose database cannot be asked keeps the rules it had
+        cfg = conninfo.load_config()
+    except Exception:  # noqa: BLE001 - no database.xml to ask by
         return ""
-    _live, scratch, kept = _names_of(live)
-    return "restore" if scratch in names else "kept" if kept in names else ""
+    if cfg.mode != "local":     # no restore runs against a remote server
+        return ""
+    try:
+        with contextlib.closing((connect or command.connect)("postgres", True)) as admin:
+            admin.execute(f"SET statement_timeout = '{_QUESTION_LIMIT}'")
+            names = swap.database_names(admin)
+            found = marks.read(admin)
+    except Exception:  # noqa: BLE001 - what the server would have said is not known
+        return UNKNOWN
+    live, scratch, kept = _names_of(cfg.dbname)
+    seen = Look(None, False, None, cfg.dbname, names, {}, {name: mark for name, mark in found.items()
+                                                          if name in (live, scratch, kept)}, "", None, False)
+    if _open_marks(seen) or live not in names and names & {scratch, kept}:
+        return "restore"
+    return "kept" if kept in names else ""

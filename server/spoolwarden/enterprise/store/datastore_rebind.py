@@ -158,10 +158,12 @@ def _write_database_name(name: str) -> None:
 
 
 def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = False,
-               confirmed: tuple[int, int] | None = None, hold: bool = False) -> dm.Record:
+               confirmed: tuple[int, int] | None = None, hold: bool = False, above: int = 0,
+               mark: Any = None) -> dm.Record:
     """Bind `database_name` as the dataset of the record `expected`: raise its epoch above the higher of its own and
     the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier; with `hold`
-    (a restore) the record stays RECOVERY_REQUIRED instead, for the restore to release.
+    (a restore) the record stays RECOVERY_REQUIRED instead, for the restore to release. A restore also gives `above`,
+    the epoch of the database it keeps, and `mark` (restore/marks.Mark), set on the database in the transaction that raises its epoch.
 
     The database may be older than the record (a restored or promoted copy). The caller holds the transition lock and
     has established that this database is the intended one; here only the cutover id must match the record's (and,
@@ -188,8 +190,12 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
             _same_cluster(system, expected)
         # The function only adds one, so it is called once for every step up to the new epoch.
         cur.execute("SELECT max(sw_meta.raise_datastore_epoch()) FROM pg_catalog.generate_series(1, %s)",
-                    (max(expected.epoch - found, 0) + 1,))
+                    (max(max(expected.epoch, above) - found, 0) + 1,))
         epoch = cur.fetchone()[0]
+        if mark is not None:
+            from .restore import marks
+
+            cur.execute(marks.statement(database_name, mark))
     if database_name != conninfo.load_config().dbname:
         _write_database_name(database_name)
     with dm.record_lock():

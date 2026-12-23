@@ -28,6 +28,7 @@ _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. 
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
 _WORD = "restore"                                # typed before a database is restored
 _LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
+CONNECT_LIMIT_S = 10      # a server that accepts and says nothing is given up on after this long
 _SUPERUSER = "postgres"     # the local cluster's superuser, reached only by peer authentication of its own account
 
 
@@ -55,7 +56,7 @@ def connect(database_name: str, autocommit: bool) -> Any:
     psycopg = _psycopg()[0]
     with _as_superuser_account():
         return psycopg.connect(host=conninfo._local_host(cfg), port=cfg.port, dbname=database_name, user=_SUPERUSER,
-                               autocommit=autocommit)
+                               autocommit=autocommit, connect_timeout=CONNECT_LIMIT_S)
 
 
 # ---------------------------------------------------------------- the command
@@ -186,6 +187,8 @@ def _reported(action: Callable[[], int], out) -> int:
             return action()
     except Refused as e:
         out(f"error: {e.message}")
+    except dm.TransitionBusy:
+        out("error: another restore or database command is running: wait for it to end. Nothing was changed.")
     except StoreError as e:
         out(f"error: {e}")
     except conversion_freeze.Interrupted as e:

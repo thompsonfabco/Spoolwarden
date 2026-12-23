@@ -14,7 +14,7 @@ import pytest
 from spoolwarden import config, datastore_mode as dm, modules, safe_fs, updates
 from spoolwarden.cli import cmd_core, context
 from spoolwarden.enterprise.store import datastore_rebind
-from spoolwarden.enterprise.store.restore import bound_live, bound_run, command, files, swap
+from spoolwarden.enterprise.store.restore import bound_live, bound_run, command, files, marks, swap
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 import test_w01_f48_abandon as machines
 from test_w01_f48_host_files import CUTOVER
@@ -259,6 +259,8 @@ def machine(epg, tmp_path, monkeypatch):
             dm.write_record(replace(dm.transition(current, dm.RECOVERY_REQUIRED, reason=_REASON,
                                                   earlier_mode=journal.start_mode, cutover_id=CUTOVER, epoch=1,
                                                   database_name=journal.live_db), generation=1))
+        with contextlib.closing(made.raw("postgres", True)) as admin:
+            marks.put(admin, journal.live_db, marks.Mark(journal.restore_id, marks.LIVE, marks.BOUND))
 
     monkeypatch.setattr(files, "_bind_new", bind)
     yield made
