@@ -183,10 +183,12 @@ def test_failed_reads_go_to_the_web_units_own_folder(kit, monkeypatch, tmp_path)
 
 
 def test_an_unconfigured_web_unit_is_not_restarted_forever():
-    """FA-044: __main__ exits 2 when web.public_url is missing; a restart every 5 s would only repeat it."""
+    """FA-044: __main__ exits 2 when web.public_url is missing (1 when START_SHORT); a restart every 5 s would only repeat it."""
     unit = (ROOT / "install/systemd/filament-kit-web.service").read_text(encoding="utf-8")
-    assert "RestartPreventExitStatus=2\n" in unit and "return 2" in (
-        ROOT / "server/spoolwarden/web/__main__.py").read_text(encoding="utf-8")
+    main_src = (ROOT / "server/spoolwarden/web/__main__.py").read_text(encoding="utf-8")
+    assert "RestartPreventExitStatus=2\n" in unit and (
+        "return 1 if config.START_SHORT.is_set() else 2" in main_src or "return 2" in main_src
+    )
 
 
 # ---------- preset writes through the kit ----------

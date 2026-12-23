@@ -263,19 +263,33 @@ def test_native_refusal_survives_inventory_transport_and_settlement(printer, mon
 @posix_only
 @pytest.mark.parametrize("exists", [False, True])
 @pytest.mark.parametrize("mode,fields,reason", [
-    (dm.ENTERPRISE_PG, {"cutover_id": "c1", "system_identifier": "1", "database_name": "d"}, "sealed_source"),
+    (dm.ENTERPRISE_PG, {"cutover_id": "c1", "system_identifier": "1", "database_name": "d"}, None),
     (dm.RECOVERY_REQUIRED, {"reason": "cutover_row", "generation": 2}, "cutover_row"),
     (dm.MIGRATING, {"earlier_mode": dm.HOME, "generation": 2}, "migrating"),
 ])
-def test_undo_checks_mode_before_empty_printer_scan(printer, exists, mode, fields, reason):
+def test_undo_checks_mode_before_empty_printer_scan(printer, monkeypatch, exists, mode, fields, reason):
     if exists:
         printer.parent.mkdir(parents=True, exist_ok=True)
     _mode(mode, **fields)
-    with pytest.raises(dm.DatastoreRefused) as exc:
-        usage.undo(ENTRY, None)
-    assert exc.value.reason == reason and exc.value.action
+    if mode == dm.ENTERPRISE_PG:
+        seen = []
+        guard = dm.guard_store
+
+        def spy(code, *args, **kwargs):
+            seen.append((code, kwargs.get("backend")))
+            return guard(code, *args, **kwargs)
+
+        monkeypatch.setattr(dm, "guard_store", spy)
+        monkeypatch.setattr(usage.usage_ledger, "find", lambda eid: [])
+        with pytest.raises(usage.UsageNotFound):
+            usage.undo(ENTRY, None)
+        assert (dm.GUARD_GENERIC, "postgresql") in seen
+    else:
+        with pytest.raises(dm.DatastoreRefused) as exc:
+            usage.undo(ENTRY, None)
+        assert exc.value.reason == reason and exc.value.action
     assert printer.parent.exists() is exists
-    if not exists:
+    if not exists and mode != dm.ENTERPRISE_PG:    # PG passes _guard_generic() and enters inventory._LOCK (creates state/)
         assert not printer.parent.parent.exists()
 
 

@@ -118,6 +118,7 @@ set -eu
 printf 'exec %s\n' "$BASHPID"
 printf 'arg <%s>\n' "$@"
 printf 'guided <%s>\n' "${FK_GUIDED:-}"
+printf '%s|%s\n' "$1 $2" "${SPOOLWARDEN_NO_FRESH_ACTIVATION:-}" >> fresh.log
 """, encoding="utf-8")
     record.chmod(0o700)
     checker = tmp_path / "venv" / "bin" / "python"   # stands in for the --key-file check of the installed package
@@ -160,6 +161,13 @@ prepare_install() {
     notice = "filament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now."
     lines = [line for line in stdout.splitlines() if line and not line.startswith("==> ")]
     assert lines[:2] == ["request <gate>", notice]
+    assert lines.count(notice) == 1
+    # a restore never activates a fresh database: neither the set-up apply before it, nor the restore's own run
+    flags = [line.split("|") for line in (tmp_path / "fresh.log").read_text(encoding="utf-8").splitlines()]
+    fresh = "1" if case in ("restore", "protected", "keyed") else ""
+    assert flags and all(flag == fresh for _, flag in flags), flags
+    if case == "keyed":
+        assert [words for words, _ in flags] == ["modules apply", "enterprise key-import", "restore --yes"]
     if case == "migration":
         children = [int(line.split()[1]) for line in lines if line.startswith("exec ")]
         assert len(children) == 3 and proc.pid not in children
@@ -199,3 +207,32 @@ def _root_paths() -> list[tuple[str, ...]]:
 @pytest.mark.parametrize("path", _root_paths(), ids=" ".join)
 def test_the_wrapper_runs_every_root_command_as_root(tmp_path, path):
     assert _route(tmp_path, list(path)).startswith("AS-ROOT "), f"{' '.join(path)} needs a root route in spoolwarden-cli.sh"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not BASH, reason="needs Bash and a Linux pseudo-terminal")
+@pytest.mark.parametrize("args,terminal,error", [
+    (["--modules", "server,enterprise", "--key-file", "key"], False, "--key-file requires --restore"),
+    (["--restore", "backup.zip", "--key-file", "key"], False, "--key-file goes with --restore and --modules"),
+    (["--modules=enterprise", "--restore=backup.zip", "--key-file=absent"], False, "absent: no such key file"),
+    (["--modules=enterprise", "--restore=backup.zip", "--key-file=key"], False, "run this at a terminal"),
+    (["--modules=enterprise", "--restore=backup.zip", "--key-file"], False, "usage:"),
+    (["--modules", "enterprise", "--restore", "backup.zip", "--key-file", "key"], True, ""),
+], ids=["no-restore", "no-enterprise", "no-file", "no-terminal", "no-value", "accepted"])
+def test_installer_checks_key_file_before_anything_is_set_up(tmp_path, args, terminal, error):
+    text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
+    helpers = "".join(re.findall(r"^(?:die|usage)\(\) \{.*\}\n", text, re.M))
+    options = text[text.index('\nMODE=""\n'):text.index('case "$MODE" in            # the Hub')]
+    script = "set -eu\nMIGRATE=0\nMIGRATE_FLAGS=()\n" + helpers + options + 'printf "%s\\n" "$KEY_FILE"\n'
+    for name in ("key", "backup.zip"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    master, slave = os.openpty()
+    try:
+        r = subprocess.run([BASH, "-c", script, "install.sh", *args], cwd=tmp_path, capture_output=True, text=True,
+                           stdin=slave if terminal else subprocess.DEVNULL, timeout=20)
+    finally:
+        os.close(master)
+        os.close(slave)
+    if error:
+        assert r.returncode != 0 and error in r.stderr, (r.stdout, r.stderr)
+    else:
+        assert r.returncode == 0 and r.stdout.strip() == str(tmp_path / "key"), (r.stdout, r.stderr)

@@ -28,6 +28,9 @@ def test_bound_server_keeps_status_rows(monkeypatch, tmp_path):
     native = InventoryError("private error", 503, dm.refusal_fields(refused))
     monkeypatch.setattr(hardware, "load", Mock(side_effect=refused))
     monkeypatch.setattr(klipper_hardware, "load", Mock(side_effect=native))
+    monkeypatch.setattr(status.pairing, "devices", Mock(side_effect=refused))
+    monkeypatch.setattr(status, "device_warning", Mock(side_effect=refused))
+    monkeypatch.setattr(cli, "_reads_today", Mock(side_effect=refused))
 
     rows = {row.key: row for row in status.rows(config.DEFAULTS)}
     assert rows["hub.enterprise-db"] == db

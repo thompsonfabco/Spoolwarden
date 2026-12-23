@@ -152,6 +152,7 @@ esac
 if [ "${1:-}" = inventory ]; then
     case "${2:-}" in
         import) run_as_root "$@" ;;
+        end-save) run_as_root "$@" ;;
         old-data) [ "${3:-}" = remove ] && run_as_root "$@" ;;
         api-clients)
             case "${3:-}" in

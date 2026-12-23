@@ -126,9 +126,11 @@ def test_the_slot_paths_are_listed():
 
 def test_every_listed_route_is_one_the_web_unit_writes():
     """The other way: nothing stays listed once the web unit stops calling it."""
+    from spoolwarden import station_client
     from spoolwarden.web import slots
     calls = _calls_in_web() | {slots.printer_path("1"), slots.load_path("1", "1"), "/api/printers/1/slots/1/unload",
-                               "/api/printers/1/camera/1", "/api/events/1/undo", "/api/library/local/1"}
+                               "/api/printers/1/camera/1", "/api/events/1/undo", "/api/library/local/1",
+                               *(station_client.HUB_PATH + op for op in ("info", "pin", "pin_first"))}
     for method, template in api.WEB_ROUTES:
         if (method, template) in LISTED_BEFORE_THE_WEB_UNIT_CALLS_THEM:
             continue

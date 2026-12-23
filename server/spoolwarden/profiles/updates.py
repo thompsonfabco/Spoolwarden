@@ -34,11 +34,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import unicodedata
 from pathlib import Path
 
-from .. import config, datastore_mode, demo, moved_store
+from .. import config, datastore_mode, demo, moved_store, safe_fs
 from . import generate, inapp as inapp_mod, statexml, store_tx
 
 log = logging.getLogger(__name__)
@@ -52,10 +53,18 @@ TARGET = {"base": generate.BAMBU_STUDIO, generate.ORCA: generate.ORCA}
 STATUS_IGNORE = {"updated_time", "setting_id", "user_id", "base_id", "is_custom_defined", "instantiation"}
 
 
+def _in_old_builds(path: Path) -> bool:
+    """Whether `path`, as named or as its symlinks resolve, is the file store's build folder or inside it."""
+    old = config.paths().state / "profiles" / "builds"
+    roots = (Path(os.path.abspath(old)), safe_fs.seal_target(old))
+    return any(p == root or root in p.parents
+               for p in (Path(os.path.abspath(path)), safe_fs.seal_target(path)) for root in roots)
+
+
 def guard(code: str, path: Path) -> None:
-    """The guard of a live or build store: nothing to seal once the store is in PostgreSQL (`path` is then a local
-    copy or scratch), else the file store's own."""
-    if not moved_store.in_database(code):
+    """The guard of a live or build store. Once the store is in PostgreSQL, `path` is a local copy or scratch with
+    nothing to seal, except that the old file build folder stays closed (C04, M18). Else the file store's own."""
+    if not moved_store.in_database(code) or (code in ("C04", "M18") and _in_old_builds(path)):
         datastore_mode.guard_store(code, path)
 
 

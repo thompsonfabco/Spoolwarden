@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from spoolwarden import (
     work_admission, workshop_digest,
 )
 from spoolwarden.core import maintenance
+from spoolwarden.enterprise.store.errors import Unreachable
 from spoolwarden.plugins.environment_monitoring import battery, manual, observations, policies
 
 # These tests supply their own record and exercise the Linux-only mode and seal checks.
@@ -107,10 +109,21 @@ def test_refusal_precedes_creation_of_store_and_lock(state, mode, fields, reason
     stores = list(_stores(state))
     _mode(mode, **fields)
     for code, path, call in stores:
-        with pytest.raises(dm.DatastoreRefused) as caught:
-            call()
-        assert caught.value.reason == reason and caught.value.action, (code, path)
-        assert not state.exists(), (code, path)
+        if mode == dm.ENTERPRISE_PG and code not in {"O07", "O08", "O09"}:
+            # Operational stores moved to PostgreSQL (telemetry_pages/projection_pages still guard files directly).
+            # O28 (work_admission.command) takes state/printer-work.lock before opening the database transaction.
+            with pytest.raises(Unreachable):
+                call()
+            if code in {"O28", "O29"}:
+                assert not path.exists(), (code, path)
+                assert set(_contents(state)) <= {Path("printer-work.lock")}, (code, path)
+            else:
+                assert not state.exists(), (code, path)
+        else:
+            with pytest.raises(dm.DatastoreRefused) as caught:
+                call()
+            assert caught.value.reason == reason and caught.value.action, (code, path)
+            assert not state.exists(), (code, path)
 
 
 @posix_only
