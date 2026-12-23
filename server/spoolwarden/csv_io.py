@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, moved_store, storage, storage_api
+from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, moved_store, save_identity, storage, storage_api
 from .alerts_api import say
 from .inventory import import_once, save_replay
 from .bridge import registry, usage as bambu_usage

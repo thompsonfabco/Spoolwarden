@@ -6133,16 +6133,16 @@
     <string name="csv_import_gone">This import cannot go on: spools from the earlier try are no longer in the inventory, or that try was ended. %1$s of %2$s spools are known to be added. Check the spool list, then import a file with only the missing spools.</string>
     <string name="csv_import_lost">The Hub did not answer, so some or all spools may be added. Choose the same file again to see what is there.</string>
     <!-- 1=count -->
-    <string name="csv_import_some_there">An earlier try already added %1$d spools of this file. Only the rest is added now.</string>
+    <string name="csv_import_some_there">Spools of this file that an earlier try added: %1$d. Only the rest is added now.</string>
     <string name="csv_line_not_added">Not added</string>
     <!-- 1=made 2=total 3=reason -->
     <string name="csv_import_at_least">The import stopped. At least %1$s of %2$s spools are added; the Hub could not count them in the inventory just now. Cause: %3$s. Import the same file again to add the rest. No spool is added twice.</string>
     <!-- 1=date 2=count -->
     <string name="csv_import_whole">This file was imported on %1$s, %2$d spools. Nothing was added.</string>
     <!-- 1=date 2=there 3=total -->
-    <string name="csv_import_ended">An import of this file on %1$s stopped and cannot be finished: %2$s of its %3$s spools are in the inventory. Nothing was added. Check the spool list, then import a file with only the missing spools.</string>
+    <string name="csv_import_ended">An import of this file on %1$s stopped and cannot be finished: %2$s of its %3$s spools were added. Nothing more was added. Check the spool list, then import a file with only the missing spools.</string>
     <!-- 1=there 2=total -->
-    <string name="csv_import_old">This file was imported before, and the Hub no longer keeps the details. %1$s of its %2$s spools are in the inventory. Nothing was added. Check the spool list before you add any of them.</string>
+    <string name="csv_import_old">This file was imported before, and the Hub no longer keeps the details. %1$s of its %2$s spools were added. Nothing more was added now. Check the spool list before you add any of them.</string>
     <!-- 1=count -->
     <string name="csv_again_page">To add all %1$d spools of this file once more, press “Add all %1$d again”.</string>
     <!-- 1=count -->

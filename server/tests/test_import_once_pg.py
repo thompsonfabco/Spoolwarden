@@ -15,7 +15,7 @@ from test_import_once import (  # noqa: F401  (run again here, with this module'
     test_a_refused_placement_in_a_later_part_tells_what_was_added, test_a_removed_spool_leaves_the_import_done,
     test_a_repeat_beside_another_one_counts_only_its_own_spools, test_a_second_import_that_stopped_is_finished_by_a_plain_repeat,
     test_a_stopped_command_gives_its_document, test_a_stopped_import_whose_first_record_is_pruned_is_still_finished,
-    test_a_stopped_import_with_a_removed_spool_needs_the_word, test_a_whole_import_is_never_added_again_by_itself,
+    test_a_stopped_import_is_finished_without_making_a_removed_spool_again, test_a_whole_import_is_never_added_again_by_itself,
     test_after_the_records_are_pruned_nothing_is_added_by_itself, test_the_command_adds_nothing_after_the_keeper_finished_it,
     test_the_count_and_row_are_right_when_the_inventory_fails_inside_a_part, test_the_word_alone_asks_for_it_too)
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)

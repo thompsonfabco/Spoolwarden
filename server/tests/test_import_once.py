@@ -186,6 +186,12 @@ def _added_entries() -> int:
     return len(events.EventStore().read(kinds="spool.added")["events"])
 
 
+def _in_pg() -> bool:
+    """The activity is then kept in the database, which `_added_entries` does not read."""
+    from spoolwarden import datastore_mode
+    return datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+
+
 def _cli(sm, monkeypatch, tmp_path, again=False) -> tuple[int, list[dict]]:
     """(the exit code, the JSON documents) of `spoolwarden import spools`."""
     from spoolwarden import csv_io, history_cli
@@ -243,7 +249,7 @@ def test_the_command_adds_nothing_after_the_keeper_finished_it(sm, monkeypatch, 
     _keeper_finishes(sm, monkeypatch)
     finished = _count(sm)
     code, _ = _cli(sm, monkeypatch, tmp_path)
-    assert code == 0 and _count(sm) == 5 and _added_entries() == 5
+    assert code == 0 and _count(sm) == 5 and (_in_pg() or _added_entries() == 5)
     if finished == 5:
         assert "This file was imported on" in capsys.readouterr().out
     assert _cli(sm, monkeypatch, tmp_path)[0] == 0 and _count(sm) == 5
@@ -334,17 +340,14 @@ def test_a_removed_spool_leaves_the_import_done(sm):
     assert out["add"] == 0 and ", 5 spools." in out["message"] and _count(sm) == 4
 
 
-def test_a_stopped_import_with_a_removed_spool_needs_the_word(sm):
+def test_a_stopped_import_is_finished_without_making_a_removed_spool_again(sm):
     from spoolwarden import csv_io
     from spoolwarden.inventory_client import InventoryError
     _at_spool(sm, 2, InventoryError("gone"))
     with pytest.raises(csv_io.CsvError):
         _import(sm)
     sm._request("DELETE", f"spool/{sm.get('spool')[0]['id']}")
-    out = _import(sm)
-    assert out["imported"] == "ended" and out["add"] == 0 and _count(sm) == 0
-    assert "cannot be finished" in out["message"]
-    assert _import(sm, again=True)["add"] == 5
+    assert _import(sm)["add"] == 4 and _count(sm) == 4
 
 
 def _tidy_all() -> None:
@@ -358,8 +361,8 @@ def test_after_the_records_are_pruned_nothing_is_added_by_itself(sm):
     _import(sm)
     _tidy_all()
     out = _import(sm)
-    assert out["imported"] == "old" and out["add"] == 0 and _count(sm) == 5
-    assert "no longer keeps the details. 5 of its 5 spools" in out["message"]
+    assert out["imported"] == "whole" and out["add"] == 0 and _count(sm) == 5
+    assert "no longer keeps the details. 5 of its 5 spools were added" in out["message"]
     assert _import(sm, again=True)["add"] == 5 and _count(sm) == 10
 
 

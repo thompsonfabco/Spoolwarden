@@ -1648,8 +1648,8 @@ The Hub knows a spool list by what is in the file. It does not matter whether th
 - **You want the same spools a second time**, for example the same order again. On the page press **Add all … again**, on the
   command line add `--again`, in the API send `again=true`. If that second import stops, import the file again as usual,
   without `--again`, to add the rest.
-- **The import cannot be finished** (the inventory refused a spool, a spool of the stopped import was removed, or you gave the
-  save up under **Checks**). Check the spool list, then import a file with only the missing spools.
+- **The import cannot be finished** (the inventory refused a spool, the inventory was replaced, or you gave the save up under
+  **Checks**). Check the spool list, then import a file with only the missing spools.
 - **A file that you changed** is another file. Its spools are added, also those the old file had. Take the rows that are already
   in the spool list out of the file first.
 - **After 30 days** the Hub keeps less about an import. It still adds nothing by itself, but it may no longer know the day, and a
