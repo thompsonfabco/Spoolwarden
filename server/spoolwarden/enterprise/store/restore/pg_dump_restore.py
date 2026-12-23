@@ -1,6 +1,7 @@
 """Manifest-driven pg_dump, TOC verification, and safe COPY-stream restore loading."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -12,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from .... import __version__, config, datastore_mode, safe_fs
+from .... import __version__, backup_io, config, datastore_mode, safe_fs
 from .. import datastore_epoch, migrate, render
 from ..datastore_identity import verify_target
 from ..errors import StoreError
@@ -26,7 +27,6 @@ from .models import (
     _SCRIPT_SET_RE,
     _SCRIPT_SETTINGS,
     _SEEDED_TABLES,
-    _SUBPROCESS_TIMEOUT_S,
     _TOC_ENTRY_RE,
     _atomic_write_bytes,
     _build_conninfo_for_role,
@@ -45,6 +45,7 @@ from .models import (
     read_dump_manifest,
     write_dump_manifest,
 )
+from . import stall
 
 log = logging.getLogger(__name__)  # this module's logger
 _DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock in ENTERPRISE_PG (sw_backup has no lock_timeout)
@@ -64,6 +65,23 @@ def _dump_lock_wait_args() -> list[str]:
     if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
         return []
     return [f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}"]
+
+
+def _dump_compression(pg_dump_bin: Path) -> str:
+    """The dump's compression option: zstd level 1, or level 6 gzip where this pg_dump was built without zstd. Asked
+    of the client with a connection that cannot be made, so no dump is started to find out."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    env.update(LC_ALL="C", PGCONNECT_TIMEOUT="2")
+    try:
+        res = subprocess.run(
+            [str(pg_dump_bin), "--format=custom", "--compress=zstd:1", "--host=127.0.0.1", "--port=1",
+             "--dbname=postgres", "--file", os.devnull],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "--compress=6"
+    said = res.stderr.lower()
+    return "--compress=6" if b"zstd" in said or b"compress" in said else "--compress=zstd:1"
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -432,6 +450,7 @@ def _restore_script_events(
     dump_path: Path,
     list_path: Path,
     tables: set[tuple[str, str]],
+    read: list | None = None,
 ) -> Iterator[tuple[str, Any, Any]]:
     """Walk the text pg_restore makes of the listed entries (``pg_restore -f -``; nothing reaches a server) and yield
     ``("copy", (schema, table), columns)``, ``("row", line_bytes, None)`` and ``("end", (schema, table), None)``.
@@ -453,11 +472,11 @@ def _restore_script_events(
         err_fh.close()
         raise StoreError(f"the dump's load script could not be read: {exc}") from exc
     seen: set[tuple[str, str]] = set()
+    lines = stall.watched_lines(proc, "reading the dump's load script", read)
     current: tuple[str, str] | None = None
     tabs = 0
     try:
-        assert proc.stdout is not None
-        for raw in proc.stdout:
+        for raw in lines:
             # a line ends in "\n" or "\r\n" (pg_restore on Windows writes the latter); any other carriage return is
             # inside the line, and COPY text never holds one there (it writes the two characters backslash, r)
             body = raw[:-1] if raw.endswith(b"\n") else raw
@@ -500,7 +519,7 @@ def _restore_script_events(
                 continue
             raise StoreError(f"the dump's load script holds a statement a restore never runs: {line[:200]!r}")
         try:
-            rc = proc.wait(timeout=_SUBPROCESS_TIMEOUT_S)
+            rc = proc.wait(timeout=stall.LIMIT_S)
         except subprocess.TimeoutExpired as exc:
             raise StoreError("the dump's load script did not finish") from exc
         if rc != 0:
@@ -512,6 +531,7 @@ def _restore_script_events(
         if current is not None or seen != tables:
             raise StoreError("the dump's load script does not match its table of contents")
     finally:
+        lines.close()
         if proc.poll() is None:
             proc.kill()
             try:
@@ -540,11 +560,12 @@ def _load_restore_data(
     """Step 3: stream the listed entries' data rows into the target, each under a COPY written here from the
     table's own columns in the rebuilt schema. No statement from the archive reaches the server."""
     _psycopg_mod, sql, _ts = _psycopg()
-    events_it = _restore_script_events(pg_restore_bin, dump_path, list_path, tables)
+    read = [0, False]  # the load script's lines read so far, and whether the next is awaited
+    events_it = _restore_script_events(pg_restore_bin, dump_path, list_path, tables, read)
     copy_cm: Any = None
     copy: Any = None
     try:
-        with conn.cursor() as cur:
+        with stall.watched_load(conn, lambda: read[0], "the restore's load"), conn.cursor() as cur:
             cur.execute("SET LOCAL row_security = off")
             cur.execute("SET LOCAL statement_timeout = 0")
             for kind, a, b in events_it:
@@ -615,17 +636,13 @@ def inspect_dumped_blobs(dump_path: Path, expected: Iterable[tuple[str, int | No
     results: dict[str, str] = {}
     with tempfile.TemporaryDirectory(dir=Path(dump_path).parent) as work:
         script = Path(work) / "chunks.sql"
-        res = subprocess.run(
+        code, said = stall.run_watched(
             [str(find_pg_binary("pg_restore", preferred_major=pg_major)), "--data-only", "--schema=production",
              "--table=artifact_chunk", "--file", str(script), str(dump_path)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=_SUBPROCESS_TIMEOUT_S,
-            check=False,
+            marks=lambda: stall.file_size(script), what="reading the dump's artifacts",
         )
-        if res.returncode != 0:
-            raise StoreError(f"pg_restore could not read the dump's artifacts: {(res.stderr or '').strip()}")
+        if code != 0:
+            raise StoreError(f"pg_restore could not read the dump's artifacts: {said}")
         columns: list[str] = []
         with script.open("r", encoding="utf-8") as rows:
             for line in rows:
@@ -691,7 +708,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
     Opens a ``REPEATABLE READ, READ ONLY`` transaction, calls ``pg_export_snapshot()``,
     collects row counts, table digests, migrations, schema state, chain head, and partition
     ranges from the exact same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
-    --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
+    --compress=zstd:1 --enable-row-security``
+    (``--compress=6`` with a client without zstd), verifies the TOC with ``pg_restore --list``,
     and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
     """
     datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql", holder=holder)
@@ -757,7 +775,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 f"--snapshot={snapshot_id}",
                 "--data-only",
                 "--format=custom",
-                "--compress=6",
+                "--no-sync",      # synced below, outside the watch: a long flush moves no mark
+                _dump_compression(pg_dump_bin),
                 "--enable-row-security",
                 *_dump_lock_wait_args(),
             ]
@@ -767,27 +786,45 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 cmd.append(f"--exclude-table-data={excl}")
             cmd.extend(["--dbname", params.get("dbname", "spoolwarden"), "--file", str(tmp_path)])
 
-            res = subprocess.run(
-                cmd,
-                env=_libpq_env(params),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=_SUBPROCESS_TIMEOUT_S,
-                check=False,
-            )
-            if res.returncode != 0:
-                raise StoreError(f"pg_dump failed (exit {res.returncode}): {(res.stderr or '').strip()}")
 
-        snap_conn.rollback()
+        app_name = f"sw-dump-{secrets.token_hex(6)}"  # names pg_dump's server processes for the watch
+        server = stall.ServerMarks(snap_conn, app_name)
+        try:
+            code, said = stall.run_watched(
+                cmd,
+                env={**_libpq_env(params), "PGAPPNAME": app_name},
+                marks=lambda: (stall.file_size(tmp_path), server.value),
+                what="the database dump",
+            )
+            if code != 0:
+                lost = snap_conn.broken or snap_conn.closed       # pg_dump needs the snapshot until it takes it
+                why = "the connection that held the dump's snapshot was lost; " if lost else ""
+                raise StoreError(f"{why}pg_dump failed (exit {code}): {said}")
+        except BaseException:
+            server.close()
+            stall.end_sessions(snap_conn, app_name)
+            raise
+        server.close()
+
+        with contextlib.suppress(psycopg.Error):      # pg_dump ended well: a connection lost since takes nothing
+            snap_conn.rollback()
 
         _verify_dump_toc(pg_restore_bin, tmp_path)
         sha256 = _sha256_file(tmp_path)
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
+        unsaved = "the database dump was written but could not be saved to the disk"
+        try:
+            backup_io.sync_file(tmp_path)
+        except OSError as exc:
+            raise StoreError(f"{unsaved}: {exc}") from exc
         if safe_fs.supported():
             safe_fs.rename(tmp_path, out_path)
-            safe_fs.fsync_dir(out_path.parent)
+            try:
+                safe_fs.fsync_dir(out_path.parent)
+            except OSError as exc:
+                _unlink_path(out_path)
+                raise StoreError(f"{unsaved}: {exc}") from exc
         else:
             os.replace(tmp_path, out_path)
 
@@ -828,7 +865,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
         if owned_conn is not None:
             owned_conn.close()
         elif prev_autocommit is not None:
-            conn.autocommit = prev_autocommit
+            with contextlib.suppress(psycopg.Error):      # a lost connection: the first error stays the one raised
+                conn.autocommit = prev_autocommit
 
 
 def _infer_dump_version(dump_path: Path, pg_restore_bin: Path) -> tuple[int, DumpManifest | None]:

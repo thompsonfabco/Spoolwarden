@@ -145,6 +145,8 @@ class _Sink:
     def __call__(self, row: core.Row) -> None:
         if row.table == "audit.event" and not self._event_is_missing(row):
             return
+        if row.table == "inventory.save_intent":    # of this installation, as the running Hub files its new saves
+            row = core.Row(row.table, row.key, {"installation": current_run(self.connection).cutover_id, **row.values})
         if row.table == IDENTITY_TABLE and "imported_identity" in row.values:
             self._keep_identity(row)
         elif row.table in self.adapter.control or row.table.split(".")[0] in STAGED_SCHEMAS:

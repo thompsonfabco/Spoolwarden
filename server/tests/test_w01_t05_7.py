@@ -8,6 +8,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,7 +17,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from at02 import lifecycle_cases
-from spoolwarden import apply, config, hostlayout, modules, native_inventory_service, readiness, storage
+from fakes import serving
+from spoolwarden import apply, config, hostlayout, inventory_backends, modules, native_inventory_service, pairing, readiness, status, storage
 from spoolwarden import datastore_mode as dm
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
@@ -234,3 +236,46 @@ def test_the_toggle_step_stays_split_because_of_the_owners_record(home_hub, monk
     assert guest.toggles("toggle")["mode"] == "LEGACY_SPLIT"
     assert ran == [("locations", "add", guest.OWNER_LOCATION), ("modules", "enable", "enterprise", "--yes"),
                    ("modules", "disable", "enterprise", "--yes")]
+
+
+@pytest.mark.datastore_record
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_a_fresh_activation_asks_for_no_look(home_hub, monkeypatch, tmp_path):
+    """F76: a healthy Hub right after the enable has no row that needs a look; on a later day the missing backup is
+    the one that does."""
+    home_hub.enable()
+    provider = None                                     # the inventory's store, open once the Hub is bound
+    server = None                                       # the inventory service, on a free port
+    try:
+        cfg = config.load()
+        cfg["modules"]["ai_intake"] = False             # no Anthropic key to ask for
+        config.save(cfg)
+        switch_enterprise_on(monkeypatch, tmp_path / "archive")
+        store.reset_for_tests()
+        assert dm.read_mode().mode == dm.ENTERPRISE_PG
+        provider = native_inventory_service._backend()()
+        server = serving.start(native_inventory_service.create_app(home_hub.source.inventory / "inventory.db",
+                                                                   provider=provider))
+        monkeypatch.setattr(inventory_backends, "NATIVE_URL", server.url)
+        modules.native_settings(cfg)
+        config.save(cfg)
+        monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")    # the fixture has no units to ask systemd about
+        (home_hub.source.etc / "cert.pem").write_bytes(b"cert")
+        monkeypatch.setattr(pairing, "fingerprint", lambda pem: "ab" * 32)
+
+        def asked() -> tuple[dict, list]:
+            rows = list(status.rows(live_key=False))
+            return {r.key: r for r in rows}, [r.key for r in rows if r.state == status.FAIL]
+
+        found, failed = asked()
+        assert failed == []
+        assert found["hub.backup"].state == status.INFO
+        assert "sudo spoolwarden backup create" in found["hub.backup"].text
+        monkeypatch.setattr(status, "BACKUP_FIRST_DAY", timedelta(0))
+        found, failed = asked()
+        assert failed == ["hub.backup"] and found["hub.backup"].fix == "sudo spoolwarden backup create"
+    finally:
+        if server is not None:
+            server.stop()
+        if provider is not None:
+            provider.close()

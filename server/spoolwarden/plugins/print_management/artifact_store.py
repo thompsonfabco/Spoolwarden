@@ -15,6 +15,7 @@ from uuid import UUID
 from ... import config, moved_store
 from ...datastore_mode import guard_store
 from ...enterprise import store
+from ...enterprise.store.errors import StoreBusy
 from ...enterprise.store.repos import production_uploads as uploads
 from . import artifact_parser, artifact_snapshot, service
 from .companion import auth as companion_auth
@@ -27,6 +28,12 @@ _PUBLISH_BYTES_PER_SECOND = 20 * CHUNK_BYTES  # One further second for each this
 _PUBLISH_CEILING = 30  # Most seconds one publish statement gets.
 _TIMED_OUT = ("This Hub did not finish checking the file in time, probably because it was busy. Send it again later. "
               "If this keeps happening, split it into smaller print files.")  # Words for a check out of wall time.
+# A transaction that copies a large artifact holds one of the service's write connections for many seconds. Only so many
+# do so at once in one process; the pool's other connections stay free for every other request.
+_LARGE_BYTES = 32 * CHUNK_BYTES  # a file up to this size is copied within a second or so and waits for no turn
+_LARGE_AT_ONCE = 2  # of the four write connections
+_LARGE_WAIT = 120   # seconds one waits for its turn before it answers that the database is busy
+_LARGE_TURNS = threading.BoundedSemaphore(_LARGE_AT_ONCE)  # one held for each such transaction
 _SCAN_LOCK = threading.Lock()  # Advance the local scratch sweep once per batch across racing intake requests.
 _scan_path = None  # The scratch directory associated with the current incremental sweep.
 _scan_iter = None  # Bounded directory iterator, closed at end of scan or state-root change.
@@ -72,6 +79,21 @@ def _write_tx(proof, callback, *, project=None):
     token, user_id = proof
     with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
         return callback(tx)
+
+
+@contextmanager
+def large_turn(size):
+    """For an artifact of `size` bytes: wait for a turn to copy a large one whole. Taken before the transaction opens,
+    so a waiter holds no connection."""
+    if size <= _LARGE_BYTES:
+        yield
+        return
+    if not _LARGE_TURNS.acquire(timeout=_LARGE_WAIT):
+        raise StoreBusy()
+    try:
+        yield
+    finally:
+        _LARGE_TURNS.release()
 
 
 def _sync_dir(path):
@@ -476,7 +498,8 @@ def _finalize_database(proof, upload_id):
             scratch.flush()
             return None
 
-        previous = _write_tx(proof, _copy)
+        with large_turn(row["byte_length"]):
+            previous = _write_tx(proof, _copy)
         if previous:
             path.unlink(missing_ok=True)
             return previous
@@ -503,7 +526,8 @@ def _finalize_database(proof, upload_id):
                 raise UploadError(409, "upload_closed")
             return None
 
-        previous = _write_tx(proof, _publish_tx)
+        with large_turn(row["byte_length"]):
+            previous = _write_tx(proof, _publish_tx)
         if previous:
             return previous
         return _admit(proof, upload_id, row, manifest, lambda: _discard(upload_id), refusal)
@@ -548,22 +572,23 @@ def finalize(proof, upload_id):
                     raise _unchecked(exc) from exc
                 except ValueError:
                     pass
-            lock_cm.__enter__()
-            lock_entered = True
+            with large_turn(row["byte_length"]):  # before the snapshot lock, so a waiter holds no backup back
+                lock_cm.__enter__()
+                lock_entered = True
 
-            def _publish_tx(tx):
-                previous_inner = _ready(_locked(tx, upload_id), upload_id)
-                if previous_inner:
-                    return previous_inner
-                guard_store("O41a", quarantine, backend="file")
-                guard_store("O40", objects, backend="file")
-                if not os.path.samestat(info, path.lstat()):
-                    raise UploadError(503, "storage_unavailable")
-                if manifest is not None:
-                    _publish(tx, upload_id, path, objects, row["digest"], stream)
-                return None
+                def _publish_tx(tx):
+                    previous_inner = _ready(_locked(tx, upload_id), upload_id)
+                    if previous_inner:
+                        return previous_inner
+                    guard_store("O41a", quarantine, backend="file")
+                    guard_store("O40", objects, backend="file")
+                    if not os.path.samestat(info, path.lstat()):
+                        raise UploadError(503, "storage_unavailable")
+                    if manifest is not None:
+                        _publish(tx, upload_id, path, objects, row["digest"], stream)
+                    return None
 
-            previous = _write_tx(proof, _publish_tx)
+                previous = _write_tx(proof, _publish_tx)
             if previous:
                 return previous
         return _admit(proof, upload_id, row, manifest,
