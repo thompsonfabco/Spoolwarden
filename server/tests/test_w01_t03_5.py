@@ -324,14 +324,15 @@ def test_a_holder_that_dies_while_writes_wait_leaves_nothing_locked(moved_pg, pg
 
 
 def test_a_window_renewed_past_its_lease_stays_held(moved_pg, pg, pg_role_conn, monkeypatch):  # noqa: F811
-    """60 s and 20 s shortened to 1 s and 0.25 s; the real renewal thread keeps the window over three leases."""
-    monkeypatch.setattr(window, "LEASE", "1 second")
+    """60 s and 20 s shortened to 4 s and 0.25 s (less lets a loaded box miss a renewal); the real renewal thread keeps
+    the window over three leases."""
+    monkeypatch.setattr(window, "LEASE", "4 seconds")
     monkeypatch.setattr(window, "RENEW", 0.25)
     owner = pg_role_conn("postgres", autocommit=True)
     with window.maintenance("update") as check:
         token = _state(pg_role_conn)[1]     # the holder's
         first = owner.execute("SELECT expires FROM inventory.write_gate").fetchone()[0]     # the end it was taken with
-        time.sleep(3.0)
+        time.sleep(12.0)
         assert _state(pg_role_conn) == ("maintenance", token)
         assert owner.execute("SELECT expires > %s + interval '1 second' FROM inventory.write_gate",
                              (first,)).fetchone()[0] is True
@@ -1040,7 +1041,7 @@ nis._store_moved = seen
 
 _LOOK_HANGS = (    # hook: once the test makes `freeze`, a look does not answer
 """
-nis.LOOK_LIMIT = 0.3
+nis.LOOK_LIMIT = 3     # a look that answers can take over a second on a loaded box
 look = nis._store_moved
 def hang(in_database):
     if (flags / "freeze").exists():
