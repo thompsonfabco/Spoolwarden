@@ -197,11 +197,18 @@ def _looks_like_slicer_dir(kind: str, folder: Path) -> bool:
             or any(store.win_long_path(folder, tree=True).glob("*.json")))
 
 
+_WIN_OPEN_LIMIT = 259  # longest path Windows viewers take (MAX_PATH less its end mark)
+
+
 def _open_log_file(log_path: Path) -> bool:
-    """Open `log_path` in the OS default viewer if it exists; return True when launched."""
+    """Open `log_path` in the OS default viewer if it exists; return True when launched.
+    OSError, with nothing started, when the path is too long for a Windows viewer."""
     if not store.win_long_path(log_path).exists():
         return False
     if sys.platform == "win32":
+        length = len(str(log_path).encode("utf-16-le")) // 2  # as Windows counts it
+        if length > _WIN_OPEN_LIMIT:
+            raise OSError(f"The path is {length} characters long; Windows can open at most {_WIN_OPEN_LIMIT}.")
         os.startfile(str(log_path))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
         subprocess.Popen(["open", str(log_path)])
@@ -550,7 +557,7 @@ class ConfigWindow:
         try:
             if not _open_log_file(log_file):
                 self.messagebox.showinfo("Open Log", f"No log file yet at:\n{log_file}", parent=self.root)
-        except OSError as e:  # e.g. a path over the Windows limit, which the viewer cannot open
+        except OSError as e:  # e.g. a path over the Windows limit (_open_log_file starts nothing then)
             self.messagebox.showinfo("Open Log", f"Could not open the log file at:\n{log_file}\n\n{store.plain_text(e)}",
                                      parent=self.root)
 

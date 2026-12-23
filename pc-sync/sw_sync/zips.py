@@ -67,7 +67,7 @@ def orca_system(orca, max_bytes: int | None = None) -> tuple[bytes, str]:
     `BBL/filament/**.json` from Orca's unpacked %APPDATA%\\OrcaSlicer\\system\\BBL\\filament, plus
     `OrcaFilamentLibrary/index.json` listing the presets packed in OrcaFilamentLibrary.opc (left out when this
     PC has no .opc). The hash is what the server's tree hash of the unpacked zip gives."""
-    files = [(f"BBL/filament/{rel}", p) for rel, p in preset_files(orca.system_bbl)
+    files = [(f"BBL/filament/{rel}", p) for rel, p in preset_files(orca.system_bbl, "BBL/filament/")
              if rel.casefold().endswith(".json")]
     extra = {LIBRARY_INDEX: library_index(orca.library_opc)} if orca.library_opc is not None else {}
     h = hashlib.sha256()    # of exactly the bytes that go into the zip, in the zip's order

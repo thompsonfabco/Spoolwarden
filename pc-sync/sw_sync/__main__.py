@@ -591,6 +591,8 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         note = (st.get("orca") or {}).get("note")
         if note:
             _out(f"Orca Slicer:     {note}")
+    for name in st.get("left_out") or []:
+        _out(f"Not uploaded:    {name} (the Hub does not accept this name; the file stays on this PC)")
     failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
     if failed:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(failed.get("at") or 0)))

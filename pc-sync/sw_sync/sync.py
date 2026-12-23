@@ -10,7 +10,7 @@ from typing import Callable
 from . import installer, store, studio, sync_diff, sync_io, sync_slicers, zips
 from .client import ApiError, CertChanged, Offline
 from .studio import OrcaFolders, StudioFolders
-from .treehash import tree_hash
+from .treehash import left_out, tree_hash
 
 REQUEST_RETRY = 15 * 60
 UPLOAD_BACKOFF = 6 * 3600
@@ -29,6 +29,8 @@ OUTCOMES = (
 # RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
 STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
              "the other slicer only)")  # appended to the stale-preset log lines
+# names the Hub's name rule refuses (treehash.hub_refuses); they stay on this PC
+LEFT_OUT = "left out of the upload, the Hub does not accept these names (the files stay on this PC)"
 REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it, go on
 MAX_HELD_REPORTS = 10                # refused install reports kept for later runs, the newest ones
 HELD_RETRY_MAX = 24 * 3600           # longest wait before a refused report is sent again (the wait doubles up to it)
@@ -65,6 +67,11 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
         if st["heartbeat"].pop("empty_build_pending", None):
             st["heartbeat"].pop("recovery_retry_at", None)
             sync_io.save_state(dirs, st)
+
+
+def _shown(name: str) -> str:
+    """`name` with its unprintable characters escaped, for the log, the state file and `status`."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
 
 
 class Run:
@@ -265,7 +272,26 @@ class Run:
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
             self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
 
+    def _note_left_out(self) -> None:
+        """Keep the names that are not uploaded for `status`, and log each one once."""
+        trees = []  # (label, folder, prefix inside the upload zip)
+        if self.f is not None:
+            trees += [(LABELS["live"], self.f.user_filament, ""), (LABELS["system"], self.f.system_filament, "")]
+        if self.orca_on and self.o is not None:
+            trees += [(LABELS["orca_live"], self.o.user_filament, ""),
+                      (LABELS["orca_system"], self.o.system_bbl, "BBL/filament/")]
+        now = [f'{label}: "{_shown(rel)}"' for label, root, prefix in trees if root is not None
+               for rel in left_out(root, prefix)]
+        before = self.st.get("left_out") or []
+        new = [n for n in now if n not in before]
+        if new:
+            self.log(f"{LEFT_OUT}: {'; '.join(new)}")
+        if now != before:
+            self.st["left_out"] = now
+            self.save()
+
     def upload_live(self) -> None:
+        self._note_left_out()
         if self.f is not None:
             here = self._tree_hash(self.f.user_filament)
             self._send("live", zips.pack(self.f.user_filament, LIVE_MAX), here)
@@ -326,6 +352,7 @@ class Run:
         self.orca_on = self._orca_wanted(server)
         orca: list[tuple[str, bytes, str]] = []
         self._orca_system_fp = None
+        self._note_left_out()
         if self.orca_on:
             kind, h = "orca_live", None
             try:

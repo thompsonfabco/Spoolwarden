@@ -75,6 +75,23 @@ def test_open_log_says_so_when_the_viewer_cannot_open_it(tmp_path, monkeypatch):
     assert len(shown) == 1 and shown[0].startswith("Could not open the log file at:") and DRIVE not in shown[0]
 
 
+@pytest.mark.parametrize("length, starts", [(259, True), (260, False), (291, False)])
+def test_open_log_starts_no_viewer_over_the_windows_limit(monkeypatch, length, starts):
+    path = "C:\\" + "d" * (length - 3)  # a log path of exactly `length` characters
+    started, shown = [], []
+    monkeypatch.setattr(config_gui.store, "win_long_path", lambda p: SimpleNamespace(exists=lambda: True))
+    monkeypatch.setattr(config_gui, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(config_gui, "os", SimpleNamespace(startfile=started.append))
+    app = SimpleNamespace(controller=SimpleNamespace(dirs=SimpleNamespace(log_file=path)), root=None,
+                          messagebox=SimpleNamespace(showinfo=lambda title, text, **kw: shown.append(text)))
+    config_gui.ConfigWindow.on_open_log(app)
+    assert started == ([path] if starts else [])
+    if starts:
+        assert shown == []
+    else:
+        assert len(shown) == 1 and path in shown[0] and f"{length} characters" in shown[0]
+
+
 def test_ca_file_goes_through_the_long_path_helper(monkeypatch):
     seen = []
     monkeypatch.setattr(submit_client, "win_long_path", lambda path: f"long:{path}")
@@ -204,10 +221,10 @@ def test_export_stage_install_status_and_restore(deep):
 @WIN_ONLY
 def test_long_live_preset_is_same_changed_or_absent(deep, tmp_path):
     snap, live = tmp_path / "snap", deep / "live"
-    put(snap / f"{NAME}.json")
-    put(live / f"{NAME}.json")
+    put(snap / f"{NAME}.json", b'{"name": "x", "nozzle_temperature": ["215"]}')
+    put(live / f"{NAME}.json", b'{"name": "x", "nozzle_temperature": ["215"]}')
     assert sync_diff.tree_changed(snap, live) is False
-    put(live / f"{NAME}.json", b'{"name": "y"}')
+    put(live / f"{NAME}.json", b'{"name": "x", "nozzle_temperature": ["230"]}')  # a key the comparison reads
     assert sync_diff.tree_changed(snap, live) is True
     os.remove(DRIVE + str(live / f"{NAME}.json"))
     assert sync_diff.tree_changed(snap, live) is True
