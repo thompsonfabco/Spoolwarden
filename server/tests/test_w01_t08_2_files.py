@@ -244,7 +244,9 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     swapped = restore_journal.completed(_journal())
-    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=None))
+    record = SimpleNamespace(mode=dm.ENTERPRISE_PG, database_name="spool", epoch=1)  # as the re-bind leaves it
+    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=record))
+    monkeypatch.setattr(bound_run.swap, "database_names", lambda _admin: {"spool", "spool_before_restore"})
     monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: None)
     monkeypatch.setattr(bound_run.swap, "open_database", lambda *a: None)
     bound_run._forward(None, swapped)
@@ -255,6 +257,8 @@ def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(
     done = []
     monkeypatch.setattr(restore_files.swap, "open_database", lambda admin, name: done.append(name))
     monkeypatch.setattr(restore_files, "apply", lambda journal: None)
+    monkeypatch.setattr(restore_files.bound_run, "_proven_swapped", lambda *_a: None)
+    monkeypatch.setattr(restore_files.bound_run, "_proven_bound", lambda _journal: None)
     monkeypatch.setattr(restore_files, "finish", lambda journal: None)
     monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
     restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
