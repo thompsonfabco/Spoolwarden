@@ -1552,7 +1552,13 @@ class SetupPage:
         return {"ok": True}
 
     async def apply_start(self, request: Request, body: dict):
-        await self._helper({"op": "apply", "code": body.get("code", "")})
+        word = body.get("trail_word")
+        req = {"op": "apply", "code": body.get("code", "")}
+        if word is not None:        # the owner's word for breaks in the event trail; the helper checks who may give it
+            if not isinstance(word, str) or not word.strip():
+                raise Refused(400, "trail_word must be text", field="trail_word")
+            req["trail_word"] = word.strip()
+        await self._helper(req)
         self.audit(request, "modules apply started")
         return {"ok": True}
 

@@ -1394,6 +1394,17 @@
     <string name="features_always_on">Always on while this page is open.</string>
     <string name="features_apply_again">Apply the features again</string>
     <string name="features_apply_note">Features are applied in the background.</string>
+    <string name="features_trail_wrong">That is not the code shown here.</string>
+    <string name="features_trail_button">Record this and go on</string>
+    <!-- 1=code -->
+    <string name="features_trail_field">To go on all the same, with this kept in the event trail, type this code: %1$s</string>
+    <string name="features_trail_meaning">These events may have been removed by someone, and nobody can tell afterwards.</string>
+    <string name="features_trail_start">the start</string>
+    <!-- 1=first 2=from 3=to -->
+    <string name="features_trail_none">No number is missing before event %1$s, but it does not follow on (%2$s to %3$s)</string>
+    <!-- 1=first 2=last 3=from 4=to -->
+    <string name="features_trail_break">Events %1$s to %2$s (%3$s to %4$s)</string>
+    <string name="features_trail_title">The last apply stopped: the event trail has breaks that nothing explains. Nothing was changed.</string>
     <string name="features_applying_again">Applying the features again…</string>
     <string name="features_col_feature">Feature</string>
     <string name="features_col_needs">Needs</string>
@@ -8087,6 +8098,12 @@
     <string name="event_audit_hole_old">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here</string>
     <!-- 1=first 2=last 3=count 4=ids -->
     <string name="event_audit_hole_old_kept">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here; ids %4$s are there without a chain hash</string>
+    <!-- 1=ids -->
+    <string name="event_audit_lost">Events %1$s are named by the event files and are not in the trail</string>
+    <!-- 1=ids -->
+    <string name="event_audit_passed">Events %1$s are in the event files and were not taken into the trail</string>
+    <!-- 1=first 2=last 3=by -->
+    <string name="event_audit_unexplained">Events %1$s to %2$s are not explained; accepted by %3$s</string>
     <!-- 1=partition -->
     <string name="event_audit_pruned">Audit partition pruned: %1$s</string>
     <string name="event_audit_pruned_anon">Audit partition pruned</string>

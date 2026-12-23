@@ -32,3 +32,35 @@ return { tall: document.documentElement.scrollHeight > innerHeight * 1.2, doc: d
 """)
     assert page["tall"]
     assert "linear-gradient" in page["image"] and page["shell"] >= page["doc"] - 1, page
+
+
+def test_breaks_in_the_event_trail_are_listed_and_only_the_shown_code_is_sent(hub, tmp_path):
+    page = _drive(hub, tmp_path, """
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(look, what) { for (let i = 0; i < 100; i++) { const v = look(); if (v) return v; await sleep(100); } throw new Error("waited for " + what); }
+const log = "Nothing was changed. Not explained:\\n"
+  + Array.from({ length: 60 }, (_, i) => `  not explained: events ${10 * i + 3} to ${10 * i + 4}; 2026-01-01T00:00:00Z to 2026-01-02T00:00:00Z`).join("\\n")
+  + "\\n  sudo spoolwarden features apply --trail-word 0A1B2-C3D4E\\n";
+const real = window.fetch.bind(window), sent = [];
+const answer = (body) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
+window.fetch = (url, opts) => {
+  const u = String(url);
+  if (u.includes("api/apply?from=")) return answer({ name: "apply", running: false, exit: 1, run: "r", next: log.length, text: u.endsWith("from=0") ? log : "" });
+  if (u.endsWith("api/apply") && opts && opts.method === "POST") { sent.push(JSON.parse(opts.body)); return answer({ ok: true }); }
+  return real(url, opts);
+};
+location.hash = "#features";
+const items = () => document.querySelectorAll(".features__trail li");
+await until(() => items().length, "the list");
+const box = document.querySelector(".features__breaks"), input = box.querySelector("input"), button = box.querySelector("button");
+const list = box.querySelector(".features__trail");
+const seen = { count: items().length, first: items()[0].textContent, scrolls: list.scrollHeight > list.clientHeight };
+input.value = "11111-11111"; button.click(); await sleep(300);
+seen.wrong = sent.length;
+input.value = "0a1b2-c3d4e"; button.click();
+await until(() => sent.length, "the word to be sent");
+seen.sent = sent[0].trail_word;
+return seen;
+""")
+    assert page["count"] == 60 and page["first"].startswith("Events 3 to 4 (2026-01-01"), page
+    assert page["scrolls"] and page["wrong"] == 0 and page["sent"] == "0A1B2-C3D4E", page

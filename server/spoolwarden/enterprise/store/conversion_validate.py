@@ -210,10 +210,12 @@ class _Check:
         if self.tables.has(row.table, row.values, row.values):
             return
         there = self._existing(row)
-        anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
+        anchor, newest = self.connection.execute(
+            "SELECT coalesce(max(below_id), 0), (SELECT coalesce(max(last_id), 0) FROM audit.chain_head)"
+            " FROM audit.prune_log").fetchone()
         if there is not None:
             self.find(row.table, key, "collision", wanted, _digest(there))
-        elif int(row.values["id"]) > anchor:
+        elif int(row.values["id"]) > max(anchor, newest):    # an older one is named in the trail (`_removal`)
             self.find(row.table, key, "missing", wanted)
 
     def _existing(self, row: core.Row) -> dict | None:
@@ -353,7 +355,7 @@ def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | No
     then the breaks at a database head. `way`: see `event_import.removal`."""
     from ... import config, watch
     from ...import_adapters.events import chain_gaps, file_trail
-    from . import event_import
+    from . import event_import, trail_word
 
     trail = file_trail(source.state / "events")
     if trail is None:
@@ -369,8 +371,11 @@ def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | No
             if int(row[1]) and (hole is None or hole["partition"] != "events-hole"):     # else that record links them
                 before = (int(row[1]), bytes(row[2]).hex())
     gaps, _broken = chain_gaps((e for e in trail.chain if e[0] > last_id), trail.heads, trail.unchained, before,
-                               trail.old_until)
-    return (([hole] if hole else []) + gaps) or None
+                               trail.old_until, trail.note)
+    with connection.transaction(), connection.cursor() as cur:
+        files = [(ident, entry_hash) for ident, _after, entry_hash in trail.chain] + [(i, None) for i in trail.unchained]
+        named = trail_word.named_records(cur, files, trail_word.claimed_heads(source.state / "events"), last_id)
+    return (([hole] if hole else []) + gaps + named) or None
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
@@ -400,16 +405,28 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         check.extra_waiting()
         check.sequences(source)
     way: list = []       # filled when only waiting keeps a gap from being recorded
-    connection.execute("UPDATE sw_meta.migration_run SET domains = domains || %s WHERE run_id = %s",
-                       (Jsonb({ci.REMOVAL: _removal(connection, source, way)}), run_id))
+    from . import trail_word
+
+    def keep(records: list | None) -> None:
+        connection.execute("UPDATE sw_meta.migration_run SET domains = domains || %s WHERE run_id = %s",
+                           (Jsonb({ci.REMOVAL: records}), run_id))
+
+    removed = _removal(connection, source, way)
+    keep(removed)
     way_on = ""          # what the owner is told when the trail does not verify
     verdict = trail(connection)         # the verifier's result, or a test's plain answer
+    breaks = list(getattr(verdict, "breaks", ()))
+    word, who = trail_word.given()
+    if breaks and word == trail_word.code_of(breaks):      # the activation appends these with the rest, in one go
+        keep((removed or []) + trail_word.records(breaks, word, who))
+        verdict = trail(connection)
+        breaks = list(getattr(verdict, "breaks", ()))
     if not getattr(verdict, "ok", verdict):
         broken = getattr(verdict, "broken_id", 0)
         check.findings.append(Finding("", "audit.event", ci._canonical([broken]) if broken else "", "chain"))
         from . import event_import
 
-        way_on = event_import.stop_words(broken or 0, way)
+        way_on = event_import.stop_words(broken or 0, way) + trail_word.listing(breaks, "datastore migrate --resume")
     holes = [note for note in getattr(verdict, "notes", ()) if "the file store's record accounts for them" in note
              or "a removal looks the same here" in note]
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(

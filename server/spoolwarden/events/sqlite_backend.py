@@ -918,7 +918,8 @@ class EventStore:
     # ---- retention
     def _note_removal(self, d: _Dir, old: list[str], keep_days: int, at: datetime) -> None:
         """Write `pruned.xml` before the month files `old` go: per month the last chained event it holds, so the note
-        fits wherever a stop leaves the deletion. Of the earlier entries the one the kept files start after stays."""
+        fits wherever a stop leaves the deletion. Earlier entries all stay: a wrong clock removes a month between
+        kept ones, and only its entry explains that gap."""
         removed, first = [], 0       # the entries of this removal; the oldest chained id still in the files
         for name in self._months(d):
             if first and name not in old:
@@ -939,10 +940,12 @@ class EventStore:
             return
         prior = self._read_note(d, PRUNE_FILE)
         entries = [e for e in (prior if prior is not None else ()) if e.get("id", "").isdigit()]
-        before = [e for e in entries if e.tag == "removal" and int(e.get("id")) < first]
+        new = {e["id"] for e in removed}
+        before = sorted((e for e in entries if e.tag == "removal" and e.get("id") not in new),
+                        key=lambda e: int(e.get("id")))
         el = ET.Element("pruned", {"version": VERSION})
-        if before:
-            ET.SubElement(el, "removal", max(before, key=lambda e: int(e.get("id"))).attrib)
+        for entry in before:        # ~150 bytes each, one per removed month
+            ET.SubElement(el, "removal", entry.attrib)
         for entry in removed:
             ET.SubElement(el, "removal", entry)
         for head in entries:        # every head a switch off wrote stays: kept events may follow any of them (~100 bytes each)

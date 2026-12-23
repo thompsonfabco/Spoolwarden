@@ -447,6 +447,20 @@ def hole_note(first: int, last: int, record: int, kept: str = "", old: bool = Fa
     return text + (f"; not missing, kept without a chain hash: ids {kept}" if kept else "")
 
 
+def unexplained_note(first: int, last: int, record: int, by: str) -> str:
+    """How a break the owner's word let pass is named, for as long as its record is kept."""
+    ids = f"events {first} to {last}" if first <= last else f"before event {first}"
+    return (f"{ids}: not explained; these events may have been removed by someone, and nobody can tell afterwards; "
+            f"accepted by {by}, recorded at event {record}")
+
+
+def named_note(partition: str, ids: str, record: int) -> str:
+    """How events that are named and not in the trail are told."""
+    why = ("are in the event files and were not taken into the event trail" if partition == PASSED_PARTITION
+           else "are named by the event files and are not in the event trail")
+    return f"events {ids} {why}, recorded at event {record}"
+
+
 def _spans(text: str) -> list[tuple[int, int]] | None:
     """The ascending ranges of "8-10,12", None when `text` is not that."""
     out: list[tuple[int, int]] = []
@@ -536,6 +550,9 @@ _HASH_RE = re.compile(r"[0-9a-f]{64}")   # a chain hash as text
 HOLE_PARTITION = "events-hole"  # partition of the audit.pruned record of a gap the file store's retention left
 HOLE_KEEP_FLOOR_DAYS = 30       # the file store never removes a month that ended less than this long ago
 HEAD_PARTITION = "events-head"  # partition of the record of a file chain break at a database head (no retention rule)
+UNEXPLAINED_PARTITION = "events-unexplained"    # record of a break the owner's word let pass
+PASSED_PARTITION = "events-passed"      # record naming file events not taken into the trail; it accounts for nothing
+LOST_PARTITION = "events-lost"          # record naming events a note or head names; it accounts for nothing
 OLD_PARTITION = "events-old"    # partition of the record of a file chain break older than the heads (no retention rule)
 
 
@@ -559,9 +576,13 @@ def _hole(body: dict) -> tuple[int, int, str, str, str] | None:
 
 
 def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False,
-                 notes: list[str] | None = None, broken: list[int] | None = None) -> bool:
+                 notes: list[str] | None = None, broken: list[int] | None = None,
+                 breaks: list[dict] | None = None) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
-    `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges."""
+    `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
+
+    `breaks`: a link or a start that nothing accounts for is added there instead of failing, so the answer says whether
+    anything else is wrong. A record of partition `events-unexplained` accounts for exactly the break it names."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False  # an always-chained kind with its hash taken off
@@ -602,6 +623,18 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
             return _broken_at(broken, rows_by_id[rid])
         holes[rid] = found
     unused = set(holes)         # records that have not accounted for a gap yet
+    accepted: dict[tuple[str, str, int, int], tuple[int, dict]] = {}    # break the owner's word let pass -> record
+    named: list[tuple[int, str, str]] = []      # (record id, partition, ids) of events named and not in the trail
+    for rid, body in sorted(verified_bodies.items()):
+        data = body.get("data") or {}
+        if body.get("kind") != "audit.pruned" or not _is_db_row(rows_by_id[rid]):
+            continue
+        if data.get("partition") == UNEXPLAINED_PARTITION:
+            key = (str(data.get("before_hash") or ""), str(data.get("anchor_hash") or ""),
+                   _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), -1))
+            accepted[key] = (rid, data)
+        elif data.get("partition") in (PASSED_PARTITION, LOST_PARTITION):
+            named.append((rid, str(data.get("partition")), str(data.get("ids") or "")))
 
     anchor_list = list(anchors or [])
     a_times = usable_anchor_times(anchor_list)
@@ -634,11 +667,16 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         pruned_below = max(pruned_below, below)
         if p_data.get("anchor_hash"):
             start_hashes.add(str(p_data["anchor_hash"]))
-    for rid, (_first, last, before, after, _kept) in sorted(holes.items(), key=lambda item: item[1]):
+    for last, before, after in sorted([(h[1], h[2], h[3]) for h in holes.values()]
+                                      + [(k[3], k[0], k[1]) for k in accepted]):
         if first == last + 1 and before in start_hashes:    # retention has since removed what came before the gap
             start_hashes.add(after)
-    if whole and first_prev not in start_hashes:
-        return _broken_at(broken, rows[0])  # the oldest kept row follows nothing the trail accounts for
+    if whole and first_prev not in start_hashes and ("", first_prev, 1, first - 1) not in accepted:
+        # the oldest kept row follows nothing the trail accounts for
+        if breaks is None:
+            return _broken_at(broken, rows[0])
+        breaks.append({"first": 1, "last": first - 1, "before": "", "after": first_prev, "from": "",
+                       "to": str(rows[0].get("at") or "")})
     if whole and notes is not None and first_prev != events.ZERO_HASH and not any(
         not files and str((verified_bodies[p_id].get("data") or {}).get("anchor_hash") or "") == first_prev
         for p_id, _below, _keep, _told, files in prunes
@@ -664,11 +702,9 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         if gap is not None:
             unused.discard(gap)
         elif prev is not None and r_prev != prev["entry_hash"]:
-            if pending_merge is not None:
-                return _broken_at(broken, r)
             matched = None
             for m_id, m_row, m_body in merges:
-                if m_id <= rid or m_id in consumed_merges:
+                if pending_merge is not None or m_id <= rid or m_id in consumed_merges:
                     continue
                 m_data = m_body.get("data") or {}
                 if m_data.get("db_head_hash") == prev["entry_hash"] and m_data.get("file_base_hash") == r_prev:
@@ -680,10 +716,14 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
                     if based:
                         matched = (m_id, m_row, m_body)
                         break
-            if matched is None:
-                return _broken_at(broken, r)
-            pending_merge = matched
-            consumed_merges.add(matched[0])
+            if matched is not None:
+                pending_merge = matched
+                consumed_merges.add(matched[0])
+            elif (prev["entry_hash"], r_prev, int(prev["id"]) + 1, rid - 1) not in accepted:
+                if breaks is None:
+                    return _broken_at(broken, r)
+                breaks.append({"first": int(prev["id"]) + 1, "last": rid - 1, "before": prev["entry_hash"],
+                               "after": r_prev, "from": str(prev.get("at") or ""), "to": str(r.get("at") or "")})
         if pending_merge is not None and rid == pending_merge[0]:
             m_data = pending_merge[2].get("data") or {}
             if prev is None or r_prev != prev["entry_hash"] or m_data.get("file_head_hash") != prev["entry_hash"]:
@@ -704,6 +744,9 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         notes.extend(hole_note(holes[rid][0], holes[rid][1], rid, holes[rid][4],
                                (verified_bodies[rid].get("data") or {}).get("partition") == OLD_PARTITION)
                      for rid in sorted(holes))
+        notes.extend(unexplained_note(key[2], key[3], rid, str(data.get("by") or ""))
+                     for key, (rid, data) in sorted(accepted.items(), key=lambda item: item[1][0]))
+        notes.extend(named_note(part, ids, rid) for rid, part, ids in named)
 
     last = int(rows[-1]["id"])
     for a in anchor_list:

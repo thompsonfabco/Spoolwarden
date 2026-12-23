@@ -33,3 +33,4 @@
   .coll--features .coll__sub{display:block}
 }
 
+.features__trail { max-height: 16rem; overflow: auto; }

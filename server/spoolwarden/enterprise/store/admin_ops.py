@@ -89,6 +89,7 @@ class AuditVerifyResult:
     start_proven: bool = False      # SIEM anchors were checked: without them nothing proves the start or the prunes
     notes: tuple[str, ...] = ()     # what the check accepted and why (a restored range, an imported start)
     broken_id: int = 0              # the event a failed check breaks at, 0 when none can be named
+    breaks: tuple[dict, ...] = ()   # when only breaks nothing explains fail the check: each of them
 
 
 def database_xml_path() -> Path:
@@ -1093,12 +1094,16 @@ def audit_verify(
     notes: list[str] = []
     broken: list[int] = []      # the event the trail breaks at, to name it
     ok = siem.verify_chain(rows, checked, whole=True, notes=notes, broken=broken)
+    found: list[dict] = []
+    if not ok and not siem.verify_chain(rows, checked, whole=True, breaks=found):
+        found = []      # something else is wrong too: no word covers that
     chained = [r for r in rows if r.get("entry_hash")]
     newest = max(chained, key=lambda r: int(r["id"])) if chained else None
     if newest is None:
-        ok = ok and int(head.chain_id) == 0
+        headed = int(head.chain_id) == 0
     else:
-        ok = ok and int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
+        headed = int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
+    ok = ok and headed
     if not ok and not broken and int(head.chain_id):
         broken.append(int(head.chain_id))       # the chain head names an event the trail does not end with
 
@@ -1123,6 +1128,7 @@ def audit_verify(
         prune_log_unmatched=unmatched,
         notes=tuple(notes),
         broken_id=0 if not broken else broken[0],
+        breaks=tuple(found) if headed and unmatched == 0 else (),
     )
 
 

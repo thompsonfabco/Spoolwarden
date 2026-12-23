@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ... import event_kinds, events, iso_time
+from . import trail_word
 from .repos.events import DB_HIGH_NOTE, _clean_text, _truncate_party
 
 log = logging.getLogger("spoolwarden.enterprise.store.event_import")
@@ -70,10 +71,11 @@ def _verify_file_events(
     chain_starts: dict[str, int],
     heads: frozenset[str] = frozenset(),
     old_until: int = 0,
+    removals: tuple[tuple[int, str, int], ...] = (),
 ) -> list[dict[str, str]]:
-    """Verify the v1 hash chain over `file_events`; raises ValueError on tampering or broken links. Returns the records
-    of the breaks that pass: at a database head in the note, or older than the heads (`old_until`), both as
-    `import_adapters.events.chain_gaps` says."""
+    """Verify the v1 hashes of `file_events`; raises ValueError on tampering. Returns the records of the links that
+    break and pass, as `import_adapters.events.chain_gaps` says (`removals`: the prune note's). A break that does not
+    pass is left to the check of the finished trail, which lists every one of them (`trail_word`)."""
     from ...import_adapters.events import chain_gaps
 
     chain: list[tuple[int, str, str]] = []  # the chained events as (id, hash it follows, own hash)
@@ -97,10 +99,7 @@ def _verify_file_events(
         if expected != entry_hash:
             raise ValueError(f"File event {ev['id']} failed v1 hash-chain verification")
         chain.append((int(ev["id"]), ev_prev, entry_hash))
-    records, broken = chain_gaps(chain, heads, unchained, old_until=old_until)
-    if broken:
-        raise ValueError(f"File event {broken} prev_hash does not match preceding chained file event")
-    return records
+    return chain_gaps(chain, heads, unchained, old_until=old_until, removals=removals)[0]
 
 
 def _file_high_water(file_store: events.EventStore) -> int:
@@ -401,16 +400,17 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             from ...import_adapters.events import chain_gaps, file_trail, mark_covers, note_heads, old_break_until
 
             heads = note_heads(file_store.root)
-            gaps = _verify_file_events(to_import, chain_starts, heads, old_break_until(file_store.root))
+            trail = file_trail(file_store.root)
+            gaps = _verify_file_events(to_import, chain_starts, heads, old_break_until(file_store.root),
+                                       trail.note if trail else ())
             _refuse_owner_kinds(cur, to_import)
 
             from .conversion_validate import _database_trail, _verdict
 
             hole = None     # the record of a gap the file store's retention left behind the database's trail
             way: list = []  # filled when only waiting keeps that gap from being recorded
-            trail = None
-            if (db_chain_id or db_last_id == 0) and to_import:
-                trail = file_trail(file_store.root)
+            if not ((db_chain_id or db_last_id == 0) and to_import):
+                trail = None
             if db_chain_id and to_import:       # only then: a first switch on reads no settings here
                 from ... import config, watch
 
@@ -565,13 +565,24 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             if files_pruned_below:
                 hole = {"anchor_hash": first_prev, "below_id": str(files_pruned_below), "keep_days": "0",
                         "partition": "events-files", "removed": "0"}
-            for record in ([hole] if hole else []) + gaps:     # the start first: its rule allows no database row before it
+            named = trail_word.named_records(
+                cur, [(int(e["id"]), str(e["entry_hash"]) if e.get("entry_hash") else None) for e in all_file_events],
+                trail_word.claimed_heads(file_store.root), db_last_id)
+            # the start first: its rule allows no database row before it
+            for record in ([hole] if hole else []) + gaps + named:
                 append_pruned(cur, record, ensured_months, backup_role)
-            if gaps or db_chain_id and (hole or needs_merge):
+            word, who = trail_word.given()
+            if to_import or gaps or word:
                 verdict = _verdict(conn)
+                # the list is worked out again here, under the chain head's lock and in the transaction that writes
+                if not verdict.ok and verdict.breaks and word == trail_word.code_of(verdict.breaks):
+                    for record in trail_word.records(verdict.breaks, word, who):
+                        append_pruned(cur, record, ensured_months, backup_role)
+                    verdict = _verdict(conn)
                 if not verdict.ok:
                     raise SwitchOnStopped("Enterprise was not switched on and no event was imported. "
-                                          + stop_words(verdict.broken_id, way))
+                                          + stop_words(verdict.broken_id, way)
+                                          + trail_word.listing(list(verdict.breaks), "features apply"))
 
     return len(to_import)
 
@@ -580,7 +591,8 @@ def append_pruned(
     cur: Any, values_map: dict[str, str], ensured_months: set, backup_role: str | None
 ) -> None:
     """Append the chained `audit.pruned` event with these values (what is not in the trail: partition `events-files` or
-    `events-hole` for what the file store's retention removed, `events-head` for a break at a database head, `events-old` for one older than the heads) on the
+    `events-hole` for what the file store's retention removed, `events-head` for a break at a database head, `events-old` for one older than the heads; `trail_word` has the
+    partitions for what the word let pass and for named events) on the
     chain head, as the owner's retention job does for a dropped partition."""
     # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
     cur.execute("SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) FROM audit.chain_head "

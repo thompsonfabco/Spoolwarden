@@ -1161,18 +1161,22 @@ def migrate_and_import_events(
     Returns (schema_version, imported_event_count).
     """
     import psycopg
-    from . import event_import, migrate
+    from . import event_import, migrate, trail_word
 
     kwargs = _owner_connect_kwargs(db_cfg)
-    with psycopg.connect(**kwargs) as conn:
-        version = migrate.run_migrations(conn)
-        if end_sessions:
-            if import_events:       # a switch on that would stop, stops before the sessions end
-                event_import.check_switch_on(conn, events_dir=events_dir)
+    try:
+        with psycopg.connect(**kwargs) as conn:
+            version = migrate.run_migrations(conn)
+            if end_sessions:
+                if import_events:       # a switch on that would stop, stops before the sessions end
+                    event_import.check_switch_on(conn, events_dir=events_dir)
+                    conn.commit()
+                end_all_sessions(conn)
                 conn.commit()
-            end_all_sessions(conn)
-            conn.commit()
-        imported = event_import.import_from_files(conn, events_dir=events_dir) if import_events else 0
+            imported = event_import.import_from_files(conn, events_dir=events_dir) if import_events else 0
+    finally:
+        if import_events:       # a word is good for the one import it was given for
+            trail_word.clear()
     if run_self_check:
         check_helper_health()
     return version, imported

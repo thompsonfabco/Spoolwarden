@@ -197,32 +197,40 @@ class FileTrail:
 
 
 def chain_gaps(chain: Iterable[tuple[int, str, str]], heads: Container[str], unchained: Iterable[int] = (),
-               before: tuple[int, str] | None = None, old_until: int = 0) -> tuple[list[dict[str, str]], int]:
+               before: tuple[int, str] | None = None, old_until: int = 0,
+               removals: Iterable[tuple[int, str, int]] = ()) -> tuple[list[dict[str, str]], int]:
     """Which breaks in the file chain over `chain` (ascending, as `FileTrail.chain`) pass: the event follows a
     database head in the note (partition `events-head`), or it is an event up to `old_until` (`old_break_until`) that
-    follows a break inside `chain` (partition `events-old`). Returns the values of an `audit.pruned` record for each,
-    and the id of the first event after a break that does not pass (0: none). `before`: (id, hash) of the database's
+    follows a break inside `chain` (partition `events-old`), or, inside `chain`, the event follows the hash of a
+    removal in the note (`removals`, as `FileTrail.note`; partition `events-hole`). Returns the values of an
+    `audit.pruned` record for each, and the id of the first event after a break that does not pass (0: none). `before`: (id, hash) of the database's
     newest chained event, where `chain` goes on from it; the step from it is no break inside the files."""
     records: list[dict[str, str]] = []
     kept_ids = sorted(unchained)
     prev = before
     in_files = False    # whether `prev` is an event of `chain`, not `before`
+    removed_at = {entry_hash: (ident, keep) for ident, entry_hash, keep in removals}
+    broken = 0
     for ident, after, entry_hash in chain:
         if prev is not None and after != prev[1]:
             first, last = prev[0] + 1, ident - 1
             kept = [i for i in kept_ids if first <= i <= last]
             removed = last - first + 1 - len(kept)
             old = in_files and ident <= old_until
-            if removed <= 0 or (after not in heads and not old):
-                return records, ident
-            values = {"anchor_hash": after, "before_hash": prev[1], "below_id": str(last), "first_id": str(first),
-                      "keep_days": "0", "partition": "events-head" if after in heads else "events-old",
-                      "removed": str(removed)}
-            if kept:
-                values["unchained"] = id_ranges(kept)
-            records.append(values)
+            entry = removed_at.get(after) if in_files else None
+            noted = entry is not None and first <= entry[0] <= last
+            if removed <= 0 or (after not in heads and not old and not noted):
+                broken = broken or ident
+            else:
+                partition = "events-head" if after in heads else "events-hole" if noted else "events-old"
+                values = {"anchor_hash": after, "before_hash": prev[1], "below_id": str(last), "first_id": str(first),
+                          "keep_days": str(max(entry[1], 30) if partition == "events-hole" else 0),
+                          "partition": partition, "removed": str(removed)}
+                if kept:
+                    values["unchained"] = id_ranges(kept)
+                records.append(values)
         prev, in_files = (ident, entry_hash), True
-    return records, 0
+    return records, broken
 
 
 def id_ranges(ids: list[int]) -> str:
