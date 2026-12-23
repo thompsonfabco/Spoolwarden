@@ -41,7 +41,7 @@ _STOPS = {
 _BOUND = ("after the re-bind", "before the release")    # no abandon from here on
 
 
-def _shell(script: str, start: str, end: str, then: str = "") -> subprocess.CompletedProcess:
+def _shell(script: str, start: str, end: str, then: str = "", answer: str = "") -> subprocess.CompletedProcess:
     """The block of `script` from `start` to the first line `end` after it, run with the record's folder and, as the
     installed program, a stand-in that answers what `restore_held_text` says here."""
     text = (_ROOT / "install" / script).read_text(encoding="utf-8")
@@ -51,7 +51,8 @@ def _shell(script: str, start: str, end: str, then: str = "") -> subprocess.Comp
     (folder / "bin").mkdir(parents=True, exist_ok=True)
     program = folder / "bin" / "python"
     block = re.sub(r"\$\w+/bin/python", program.as_posix(), block)    # the installed program the block asks
-    program.write_text(f"#!/bin/sh\ncat <<'WORDS'\n{dm.restore_held_text()}\nWORDS\n", encoding="utf-8")
+    answer = answer or f"cat <<'WORDS'\n{dm.restore_held_text()}\nWORDS"
+    program.write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8")
     program.chmod(0o755)
     code = ('set -eu\nAUTHORITY_DIR="$1"\ndie() { printf "error: %s\\n" "$*" >&2; exit 1; }\n'
             f"{block}\n{then}\necho went-on\n")

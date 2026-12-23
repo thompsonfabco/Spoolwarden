@@ -15,8 +15,8 @@ from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store.restore import bound_run, command, files, swap
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 import test_w01_f48_abandon as machines
-from test_w01_t08_3_hold_pg import (_NEW_STOPS, _STOPS, _fail_once, _lost, _stopped, _stopped_new,  # noqa: F401
-                                    machine)
+from test_w01_t08_3_hold_pg import (_NEW_STOPS, _ROOT, _STOPS, _fail_once, _lost, _shell, _stopped,  # noqa: F401
+                                    _stopped_new, machine)
 from test_w01_f48_host_files import CUTOVER
 from test_w01_t08_3_pg import _open, hub    # noqa: F401 - the fixture
 
@@ -248,7 +248,17 @@ def test_a_file_restore_on_a_held_hub_is_refused_with_the_held_words(hub, monkey
 
 
 def test_the_installer_calls_its_refusal():
-    from test_w01_t08_3_hold_pg import _ROOT
-
     lines = (_ROOT / "install" / "install.sh").read_text(encoding="utf-8").splitlines()
     assert [line for line in lines if re.fullmatch(r"\s*refuse_held_restore\s*", line)]
+
+
+@pytest.mark.parametrize("script, start, end, then", [
+    ("uninstall.sh", "# An unfinished database restore holds", "    exit 1\nfi", ""),
+    ("install.sh", "refuse_held_restore() {", "}", "refuse_held_restore"),
+], ids=["uninstall", "install"])
+def test_a_script_whose_question_fails_beside_a_restore_note_goes_no_further(tmp_path, monkeypatch, script, start, end, then):
+    monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "authority" / "datastore-mode.xml")
+    (tmp_path / "authority").mkdir()
+    (tmp_path / "authority" / "restore-journal.xml").write_bytes(b"<not the note")
+    done = _shell(script, start, end, then, answer="exit 1")    # the installed program cannot say
+    assert done.returncode == 1 and "went-on" not in done.stdout and "cannot be told" in done.stderr, done.stderr
