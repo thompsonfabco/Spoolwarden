@@ -8,11 +8,14 @@ import re
 import pytest
 
 from spoolwarden import config, datastore_mode, modules, output, status
-from spoolwarden.cli import cmd_datastore, cmd_enterprise, context, enterprise_ops
+from spoolwarden.cli import _build_parser, cmd_datastore, cmd_enterprise, context, enterprise_ops
 from spoolwarden.enterprise import sessions, users
 from spoolwarden.enterprise import policy as enterprise_policy
 from spoolwarden.enterprise.policy import break_glass as policy_break_glass
-from spoolwarden.enterprise.store import admin_ops, audit_spool, break_glass, remote
+from spoolwarden.enterprise.store import activation_archive, admin_ops, audit_spool, break_glass, conversion_freeze
+from spoolwarden.enterprise.store import conversion_preflight, remote
+from spoolwarden.enterprise.store.health import probes
+from spoolwarden.enterprise.store.restore import command as restore_command
 from spoolwarden.setup_page import proxy
 from test_settings_loss_gates import _fault, _hub, _unavailable, install, policy  # noqa: F401 - fixtures
 
@@ -28,8 +31,158 @@ DATASTORE_SUBCOMMANDS = tuple(  # every concrete `datastore <sub>` command regis
 )
 
 
+REFERENCED_ROOTS = ("enterprise", "datastore", "backup", "restore")  # every command under these has a reference row
+GLOBAL_SWITCHES = {"--color", "--plain", "--no-progress", "--numbered", "--json", "--quiet", "-q"}  # any command
+
+
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+def _subcommands(parser: argparse.ArgumentParser) -> argparse._SubParsersAction | None:
+    return next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+
+
+def _options(parser: argparse.ArgumentParser) -> list[tuple[str, ...]]:
+    return [tuple(a.option_strings) for a in parser._actions
+            if a.option_strings and not isinstance(a, argparse._HelpAction) and a.help != argparse.SUPPRESS]
+
+
+def _walk(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()):
+    """Every command the program takes: a parser without subcommands, or one that has options of its own."""
+    subs = _subcommands(parser)
+    if path and (subs is None or _options(parser)):
+        yield path, parser
+    for name, child in (subs.choices.items() if subs else ()):
+        yield from _walk(child, (*path, name))
+
+
+def _reference_rows() -> list[tuple[list[str], str]]:
+    """(the commands of the first column, the whole row) for each row of the command reference."""
+    text = _read(ENTERPRISE_DOC)
+    section = text[text.index("## Break-glass and database command reference"):].split("\n## ")[0]
+    rows = []  # one entry per table row
+    for line in section.splitlines():
+        if line.startswith("| `"):
+            spans = re.findall(r"`([^`]+)`", re.split(r"(?<!\\)\|", line)[1])
+            rows.append(([s if s.split()[0] in REFERENCED_ROOTS else f"enterprise {s}"
+                          for s in spans if s[0].isalpha()], line))
+    return rows
+
+
+def _named_commands(text: str) -> list[str]:
+    """Every command a document writes out: `sudo spoolwarden ...` in text or a code block, and the short forms
+    `datastore ...`, `enterprise ...` and `restore --...`."""
+    fence = re.compile(r"^ *```.*?^ *```", re.M | re.S)
+    spans = [line.strip() for block in fence.findall(text) for line in block.splitlines()]
+    spans += [" ".join(s.split()) for s in re.findall(r"`([^`]+)`", fence.sub("", text))]
+    found = []  # each as the words after `spoolwarden`
+    for span in spans:
+        full = re.match(r"(?:sudo )?spoolwarden (.+)", span)
+        if full:
+            found.append(full[1].split(" # ")[0])
+        elif re.match(r"(?:enterprise|datastore) [a-z]|restore --", span):
+            found.append(span)
+    return found
+
+
+def _unknown_in(command: str) -> str:
+    """What in a written command the program does not take; "" when all of it is known."""
+    parser = _build_parser()[0]
+    options = {flag for action in parser._actions for flag in action.option_strings}
+    words = [w.strip("[].,;") for w in re.split(r"\s+|\\?\|", command)]
+    for word in filter(None, words):
+        subs = _subcommands(parser)
+        if word.startswith("-"):
+            if word.split("=")[0] not in options | GLOBAL_SWITCHES:
+                return word
+        elif subs and word in subs.choices:
+            parser = subs.choices[word]
+            options |= {flag for action in parser._actions for flag in action.option_strings}
+        elif subs and all(a.option_strings or a is subs for a in parser._actions) and re.fullmatch(r"[a-z][a-z-]*", word):
+            return word
+    return ""
+
+
+def test_reference_has_a_row_for_every_command_and_option():
+    rows = _reference_rows()
+    missing = []  # commands and options the program takes and the reference does not name
+    for path, parser in _walk(_build_parser()[0]):
+        if path[0] not in REFERENCED_ROOTS:
+            continue
+        name = " ".join(path)
+        mine = [line for commands, line in rows if any(c == name or c.startswith(name + " ") for c in commands)]
+        if not mine:
+            missing.append(name)
+            continue
+        for flags in _options(parser):
+            if not any(re.search(re.escape(flag) + r"(?![\w-])", line) for flag in flags for line in mine):
+                missing.append(f"{name} {flags[-1]}")
+    assert not missing
+
+
+@pytest.mark.parametrize("doc", (ENTERPRISE_DOC, DATASTORE_DOC, README_DOC), ids=lambda p: p.name)
+def test_docs_write_no_command_or_option_the_program_does_not_take(doc):
+    written = _named_commands(_read(doc))
+    if doc == ENTERPRISE_DOC:
+        written += [c for commands, _line in _reference_rows() for c in commands]
+    assert written
+    assert not {c: _unknown_in(c) for c in written if _unknown_in(c)}
+
+
+def test_the_command_check_sees_an_invented_command_and_option():
+    assert _unknown_in("datastore forget") == "forget"
+    assert _unknown_in("enterprise db restore --force") == "--force"
+    assert _unknown_in("datastore migrate --keep existing|source") == ""
+    assert _named_commands("Run `sudo spoolwarden datastore\nshow`.\n```\nspoolwarden pair\n```\n") == [
+        "pair", "datastore show"]
+
+
+@pytest.mark.parametrize("doc, header, known", (
+    (ENTERPRISE_DOC, "| Mode in Checks |", datastore_mode.MODES),
+    (DATASTORE_DOC, "| Recorded mode |", datastore_mode.MODES),
+    (ENTERPRISE_DOC, "| Reason | Meaning |", datastore_mode.REASONS),
+    (DATASTORE_DOC, "| Reason | Operator message |", datastore_mode.REASONS),
+), ids=("enterprise-modes", "datastore-modes", "enterprise-reasons", "datastore-reasons"))
+def test_mode_and_reason_tables_list_exactly_what_the_code_has(doc, header, known):
+    text = _read(doc)
+    table = text[text.index(header):].split("\n\n")[0]
+    assert set(re.findall(r"^\| `([A-Za-z_]+)` \|", table, re.M)) == set(known)
+
+
+def test_datastore_commands_refuse_demo_mode_as_the_docs_say(monkeypatch):
+    class Refused(Exception):
+        """The demo refusal was reached."""
+
+    def refuse():
+        raise Refused
+
+    monkeypatch.setattr(context, "_is_root", lambda: True)
+    monkeypatch.setattr(cmd_datastore.demo, "stop", refuse)
+    for spec in cmd_datastore.COMMANDS:
+        if len(spec.path) == 2 and spec.path[1] not in ("show", "check-start"):
+            with pytest.raises(Refused):
+                spec.handler(argparse.Namespace())
+    for doc in (ENTERPRISE_DOC, DATASTORE_DOC):
+        assert ("commands other than `datastore show` and `datastore check-start`" in _read(doc)), doc.name
+
+
+def test_conversion_text_states_the_limits_the_code_uses():
+    text = " ".join(_read(ENTERPRISE_DOC).split())
+    assert f"in the last {conversion_preflight.MAX_BACKUP_AGE / 3600:g} hours" in text
+    assert f"at least {conversion_preflight.SPACE_FLOOR >> 20} MiB" in text
+    assert conversion_preflight.STAGING_FACTOR == 4 and "at least four times the size" in text
+    assert f"removed after {activation_archive.RETENTION_DAYS} days" in text
+    assert f"`{activation_archive.ARCHIVE.as_posix()}/<cutover id>`" in text
+    assert f"`{conversion_freeze.WORK.as_posix()}`" in text
+    assert f"exceeds {probes.DISK_WARN_PERCENT:g}% full" in text
+
+
+def test_docs_say_the_postgresql_restore_is_refused_while_it_is():
+    assert restore_command.RESTORE_COMMAND_OPEN is False  # when it opens, the text below has to change
+    text = " ".join(_read(ENTERPRISE_DOC).split())
+    assert "This release cannot restore the backup of a Hub on PostgreSQL" in text
+    assert "The backup of a Hub on PostgreSQL is refused in this release" in text
 
 
 def test_docs_cover_every_datastore_mode():

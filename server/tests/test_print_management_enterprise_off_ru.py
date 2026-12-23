@@ -90,16 +90,16 @@ def run(tmp_path,monkeypatch,enabled,app=None):
     try:
         src=ROOT/"tests/page_drive.mjs"
         driver=tmp_path/'x0343_driver.mjs'  # outside tests/, where a stray runner fails the runner-list test
-        js=src.read_text().replace('if (o.click)',"""if(o.enter)for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:type==='keyDown'?'\\r':''});
+        js=src.read_text(encoding='utf-8').replace('if (o.click)',"""if(o.enter)for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:type==='keyDown'?'\\r':''});
         if (o.click)""").replace('    if (args.shot',EXTRA+'    if (args.shot')
         for sibling in ('aut5_browser_end','aut5_run', 'aut5_profile'):
             js=js.replace(f'"./{sibling}.mjs"',json.dumps((src.parent/f'{sibling}.mjs').as_uri()))
-        driver.write_text(js)
+        driver.write_text(js,encoding='utf-8')
         init=tmp_path/'init.js'
-        init.write_text('localStorage.setItem("spoolwarden.language","ru");')
+        init.write_text('localStorage.setItem("spoolwarden.language","ru");',encoding='utf-8')
         script=tmp_path/'observe.js'
-        script.write_text(SCRIPT.replace('ENABLED',json.dumps(enabled)).replace('CODEHERE',CODE))
-        proc=subprocess.run([_node(),str(driver),'--url',running.url+'/setup#enterprise','--script',str(script),'--init',str(init),'--width','1440','--height','1200'],capture_output=True,text=True,timeout=300)
+        script.write_text(SCRIPT.replace('ENABLED',json.dumps(enabled)).replace('CODEHERE',CODE),encoding='utf-8')
+        proc=subprocess.run([_node(),str(driver),'--url',running.url+'/setup#enterprise','--script',str(script),'--init',str(init),'--width','1440','--height','1200'],capture_output=True,text=True,encoding='utf-8',timeout=300)
         assert proc.returncode==0,proc.stderr
         obs=json.loads(proc.stdout)
     finally:

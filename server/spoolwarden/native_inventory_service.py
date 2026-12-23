@@ -323,6 +323,7 @@ def _backend():
 FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
 MOVED_CHECK = 5.0       # seconds between looks at whether the database mode now names the other store
 LOOK_LIMIT = 10.0       # seconds one such look may take before the log says that it has not answered
+GOOD_STRETCH = 60       # looks in a row that raised nothing, after which earlier failures are no longer counted
 _LOOK_THREADS = ("_look_at_mode", "_watch_looks")    # the functions that wait in threads of their own for the looks
 # Seconds a stopping service waits for its requests. Above what a write may take (lock 2 s, statement 5 s, a database
 # transaction left idle 15 s, 2 s for each event sent) and below systemd's own stop limit (90 s). A write that is past it
@@ -416,20 +417,26 @@ def _look_at_mode(in_database: bool, act, stop: threading.Event, began: list, lo
     """Look at the database mode until it names the other store, then `act` until that returns True. Runs in a thread
     of its own, so requests that hold every thread of the pool do not hide the change. Once a change was seen the mode
     is not read again: a disk that stops answering then does not hold the end. `began[0]`: the start of the look under
-    way, None between looks."""
+    way, None between looks. A look that ends after `stop` was set asks for nothing."""
     seen = False    # a look found the other store
     failed: dict = {}    # how often each kind of failure was met
+    good = 0    # looks in a row that raised nothing
     while not stop.is_set():
         try:
             if not seen:
                 began[0] = time.monotonic()
                 seen = _store_moved(in_database)
                 began[0] = None
-            if seen and act():
+            if seen and not stop.is_set() and act():
                 return
+            good += 1
+            if good >= GOOD_STRETCH:
+                failed.clear()    # the next failure is logged in full again
         except Exception as error:
             began[0] = None
-            _log_failure(log, failed, error)
+            good = 0
+            with contextlib.suppress(Exception):    # such as an exception whose text cannot be made
+                _log_failure(log, failed, error)
         stop.wait(MOVED_CHECK)
 
 
@@ -542,9 +549,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         seeding = None      # the retry of the Hub's fields, while they cannot be written
         # before the first question to the database, so that a start that hangs ends the same way
         stop = threading.Event()    # set when the application ends: the two threads of the look leave
-        if on_store_moved is not None:
-            watch_store(asyncio.get_running_loop(), stop)
         try:
+            if on_store_moved is not None:    # inside the try: a second thread that cannot start stops the first
+                watch_store(asyncio.get_running_loop(), stop)
             if in_database and not nfc_read_only and not await run_in_threadpool(_seed_fields, store, log):
                 seeding = asyncio.create_task(seed_later())
             async with held():
