@@ -692,12 +692,12 @@ class _PooledConnector:
 
     @contextmanager
     def connection(self) -> Iterator[Any]:
-        if self._closed or self._pool is None:
+        pool = self._pool  # the psycopg pool asked here, also when close() drops it meanwhile
+        if self._closed or pool is None:
             raise StoreUnavailable("connection pool is closed", reason="pool_closed")
         _check_before_connect()
         self._checkout.pending = None
         held = False  # whether this caller got a connection
-        pool = self._pool  # the psycopg pool asked here, also when close() drops it meanwhile
         try:
             with pool.connection(timeout=self._spec.timeout) as conn:
                 with self._taken_lock:
