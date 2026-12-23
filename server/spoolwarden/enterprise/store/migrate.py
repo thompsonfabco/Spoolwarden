@@ -582,9 +582,14 @@ def run_migrations(
 
             if render:
                 from . import render as render_mod
+                from .render import fingerprint
 
-                render_mod.apply_manifest(conn, additive=False)
-                render_mod.check_rls_gate(conn)
+                if pending or not fingerprint.unchanged(cur, roles):
+                    render_mod.apply_manifest(conn, additive=False)
+                    render_mod.check_rls_gate(conn)
+                    fingerprint.note(cur, roles)
+                else:       # nothing to change: no table is locked; only the rows a render writes are looked at
+                    render_mod.refresh_rows(conn)
 
             return new_version
 
