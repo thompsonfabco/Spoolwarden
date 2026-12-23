@@ -40,7 +40,7 @@ def test_a_raised_epoch_passes(tmp_path, monkeypatch):
 
 
 def _run(tmp_path, monkeypatch, *, disable=(1, "turning Enterprise off is the uninstall flow"), save=False,
-         ready=True, rebind=b""):
+         ready=True, rebind=b"", disable_seconds=1):
     """The case's measured part on a stand-in installation; each argument is one way the product could answer."""
     etc = tmp_path / "etc"  # stands for the installed settings folder
     etc.mkdir()
@@ -54,6 +54,8 @@ def _run(tmp_path, monkeypatch, *, disable=(1, "turning Enterprise off is the un
             done = subprocess.run([sys.executable, "-c", *argv[3:]], capture_output=True, text=True)
             return done.returncode, done.stdout + done.stderr
         if "disable" in argv:
+            if timeout < disable_seconds:
+                raise subprocess.TimeoutExpired(argv, timeout)
             if save:
                 (etc / "config.xml").write_bytes(b"enterprise off")
             return disable
@@ -83,15 +85,27 @@ def test_a_refused_toggle_and_a_ready_hub_pass(tmp_path, monkeypatch):
     ({"save": True}, "settings changed"),
     ({"rebind": dm.render(replace(BOUND, generation=4))}, "changed the mode record"),
     ({"rebind": dm.render(replace(BOUND, database_name="other", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, cutover_id="d" * 32, epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, system_identifier="8", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, changed_at="2026-12-23T00:00:01Z", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, release="0.8.2", epoch=8))}, "changed the mode record"),
     ({"rebind": dm.render(replace(BOUND, epoch=6))}, "changed the mode record"),
     ({"rebind": _RISEN.replace(b">8</epoch>", b">9</epoch>")}, "changed the mode record"),
     ({"rebind": b"rewritten"}, "changed the mode record"),
     ({"ready": False}, "not ready"),
-], ids=["toggle-allowed", "settings-saved", "generation", "database", "epoch-fell", "checksum", "not-a-record",
+], ids=["toggle-allowed", "settings-saved", "generation", "database", "cutover", "system", "changed-at",
+        "release", "epoch-fell", "checksum", "not-a-record",
         "not-ready"])
 def test_each_fault_fails_the_case(tmp_path, monkeypatch, answers, message):
     with pytest.raises(RuntimeError, match=message):
         _run(tmp_path, monkeypatch, **answers)
+
+
+def test_an_allowed_toggle_that_runs_a_whole_apply_fails_on_the_refusal_check(tmp_path, monkeypatch):
+    """The toggle control: the allowed disable applies for minutes and saves the settings; the case must not end on its
+    command's time limit instead."""
+    with pytest.raises(RuntimeError, match="did not report its refusal"):
+        _run(tmp_path, monkeypatch, disable=(0, ""), save=True, disable_seconds=600)
 
 
 def test_a_result_without_readiness_is_not_accepted(tmp_path, monkeypatch):
