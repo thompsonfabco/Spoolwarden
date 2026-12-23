@@ -1,5 +1,6 @@
 """High-level sync orchestration for sw_sync."""
 
+import re
 import shutil
 import tempfile
 import time
@@ -14,6 +15,7 @@ from .treehash import left_out_for, tree_hash
 
 REQUEST_RETRY = 15 * 60
 UPLOAD_BACKOFF = 6 * 3600
+DOWNLOAD_DIR = re.compile(r"\.download\.[a-z0-9_]{8}\.tmp")  # a download folder as tempfile.mkdtemp names it here
 HEARTBEAT_EVERY = 3600
 LOUD_AFTER = 24 * 3600
 BAMBU, ORCA = sync_slicers.BAMBU, sync_slicers.ORCA
@@ -696,7 +698,7 @@ class Run:
 
         self.st["differing"] = list(getattr(res, "differing", []) or [])
         # before the report is recorded and sent: the Hub stops offering these updates once it has it
-        self._owe_secondaries((accept or {}).get("base"))
+        self._owe_secondaries((accept or {}).get("base"), stamp)
         self.save()
         for f in self.sec:
             try:
@@ -958,18 +960,24 @@ class Run:
         owed = (self.st.get("owed_secondaries") or {}).get(studio.folder_key(f))
         if owed:
             rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(owed))
+            builds = {**(rec.get("owed_build") or {}), **(self.st.get("owed_secondaries_build") or {}).get(studio.folder_key(f), {})}
+            if builds:
+                rec["owed_build"] = builds
         return sd, rec, before
 
-    def _owe_secondaries(self, accepted: list | None) -> None:
+    def _owe_secondaries(self, accepted: list | None, stamp: str) -> None:
         """Note the accepted updates for every secondary folder, so that a run that fails later does not lose them.
         They go into this run's own state first: a folder whose state cannot be written must not cost that save."""
         if not (accepted and self.sec):
             return
         owed = dict(self.st.get("owed_secondaries") or {})  # folder key -> names not yet in that folder's state
+        builds = dict(self.st.get("owed_secondaries_build") or {})  # folder key -> {name: the build it is owed for}
         for f in self.sec:
             key = studio.folder_key(f)
             owed[key] = sorted(set(owed.get(key) or []) | set(accepted))
+            builds[key] = {**(builds.get(key) or {}), **dict.fromkeys(accepted, stamp)}
         self.st["owed_secondaries"] = owed
+        self.st["owed_secondaries_build"] = builds
 
     def _write_secondary(self, f: StudioFolders) -> tuple[store.AppDirs, dict]:
         """The secondary folder's state on disk, with what this run's state holds for it moved there."""
@@ -977,8 +985,28 @@ class Run:
         if rec != before:
             sync_io.save_state(sd, rec)
         if (self.st.get("owed_secondaries") or {}).pop(studio.folder_key(f), None) is not None:
+            (self.st.get("owed_secondaries_build") or {}).pop(studio.folder_key(f), None)
             self.save()
         return sd, rec
+
+    def _drop_earlier_owed(self, f: StudioFolders, sd: store.AppDirs, rec: dict, stamp: str) -> None:
+        """An update accepted for an earlier build is not written from build `stamp`: nobody accepted that build's value.
+        A name without a build (noted by an older Sync) stays owed."""
+        builds = rec.get("owed_build") or {}
+        old = sorted(n for n in rec.get("owed_accept") or [] if builds.get(n, stamp) != stamp)
+        if not old:
+            return
+        rec["owed_accept"] = [n for n in rec["owed_accept"] if n not in old]
+        rec["owed_build"] = {n: b for n, b in builds.items() if n not in old}
+        for key in ("owed_accept", "owed_build"):
+            if not rec[key]:
+                del rec[key]
+        sync_io.save_state(sd, rec)
+        self.log(
+            f"{f.variant} user {f.user_id}: {len(old)} updates you accepted for an earlier build were not written there "
+            f"before build {stamp} came, and are not written from build {stamp}: {', '.join(old)}. Where they are listed "
+            f"as differing, take them with: spoolwarden-sync apply-updates --folder {studio.folder_key(f)} --name <preset>"
+        )
 
     def secondaries(self, stamp: str, build_dir: Path | None = None) -> None:
         if not self.sec:
@@ -989,11 +1017,13 @@ class Run:
                 where = f"{f.variant} user {f.user_id}"
                 try:
                     sd, rec = self._write_secondary(f)
+                    self._drop_earlier_owed(f, sd, rec, stamp)
                     marker = sync_io.read_marker(sd)
                     if (rec.get("installed") or {}).get("stamp") == stamp and not rec.get("owed_accept") and not marker:
                         continue
                     if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
                         continue
+                    sync_io.save_state(sd, rec)  # a state that cannot be written: nothing is installed or backed up
                     if build_dir is None:
                         work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
                         try:
@@ -1001,9 +1031,13 @@ class Run:
                         except Exception as e:  # noqa: BLE001
                             build_dir, meta = None, f"build {stamp} could not be downloaded: {store.plain_text(e)}"
                         if build_dir is None:
-                            rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
-                            sync_io.save_state(sd, rec)
                             self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
+                            rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
+                            try:
+                                sync_io.save_state(sd, rec)
+                            except OSError as e:  # still no further download in this run
+                                failed = failed or e
+                                self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
                             break
                     self._secondary(f, sd, rec, stamp, build_dir, marker)
                 except OSError as e:  # one folder's record does not hold up the ones after it
@@ -1019,7 +1053,8 @@ class Run:
         where = f"{f.variant} user {f.user_id}"
         names = set(rec.get("owed_accept") or [])
         if marker is not None:
-            names |= set((marker.get("accept") or {}).get("base") or [])
+            if marker.get("stamp") == stamp:  # an earlier build's accepted names are not written from this one
+                names |= set((marker.get("accept") or {}).get("base") or [])
             self.log(f"finishing the interrupted install in {where} (build {marker.get('stamp')})")
         accept = {"base": sorted(names)} if names else None
         try:
@@ -1042,7 +1077,7 @@ class Run:
         sync_io.clear_marker(sd)
         differing = list(getattr(res, "differing", []) or [])
         rec.update(installed={"stamp": stamp, "at": self.now}, differing=differing, stale=list(res.stale), skipped=list(getattr(res, "skipped", []) or []))
-        for key in ("owed_accept", "error", "error_stamp", "error_at"):
+        for key in ("owed_accept", "owed_build", "error", "error_stamp", "error_at"):
             rec.pop(key, None)
         detail = f"installed build {stamp} into {where} ({len(res.installed)} presets written, {len(getattr(res, 'kept', []) or [])} kept, backup {res.backup.name})"
         rec["last"] = {"outcome": "installed", "at": self.now, "detail": detail}
@@ -1135,6 +1170,14 @@ def watch_on_close(
     return runs
 
 
+def drop_old_downloads(dirs: store.AppDirs) -> None:
+    """Remove the download folders that an ended run left in this Sync's folder. Runs hold the Sync's lock, so none
+    of them is in use."""
+    for p in store.win_long_path(dirs.base, tree=True).glob(".download.*.tmp"):
+        if DOWNLOAD_DIR.fullmatch(p.name) and p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+
+
 def run_once(
     client,
     folders: StudioFolders | None,
@@ -1156,6 +1199,7 @@ def run_once(
         raise ValueError(f"invalid sync role {role!r}; expected one of {', '.join(store.VALID_ROLES)}")
     dirs.ensure()
     installer.recover_snapshot(dirs)
+    drop_old_downloads(dirs)
     r = Run(
         client, folders, dirs, running, install, now, echo,
         orca, orca_running, others, secondaries, change_reason, role=role,
