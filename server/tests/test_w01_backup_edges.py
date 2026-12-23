@@ -605,6 +605,7 @@ def test_a_dump_that_cannot_be_sealed_is_not_kept(kit, own_dumps, monkeypatch, s
 
 @pytest.mark.parametrize("error", [datastore_mode.DatastoreRefused("stale_dataset"), StoreError("no record")],
                          ids=["refusal", "failure"])
+@pytest.mark.skipif(os.name == "nt", reason="the epoch is recorded only in ENTERPRISE_PG, which a Windows Hub never is")
 def test_a_dump_to_be_sealed_is_not_kept_when_the_epoch_record_fails(kit, own_dumps, monkeypatch, error):  # noqa: F811
     backup.write_password("a-long-backup-password")
 

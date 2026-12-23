@@ -12,6 +12,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Check that the inventory is running, then save again. Nothing else was saved.',
     'Check the Enterprise database connection and permissions: sudo spoolwarden enterprise db status',
     'Check the database service: sudo spoolwarden enterprise db status',
+    'Check the database: sudo spoolwarden enterprise db status',
     "Check the database service: sudo spoolwarden enterprise db status. If the server's CA certificate was changed: sudo spoolwarden features apply",
     'Choose one Bulk storage location for sealed spools.',
     'Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)',

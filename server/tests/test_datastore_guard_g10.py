@@ -169,10 +169,23 @@ def test_seals_appearing_between_opens(authority, tmp_path, monkeypatch):
     with pytest.raises(dm.DatastoreRefused):
         cap.take()
     assert not cap.path.with_suffix(".xml").exists()
-    monkeypatch.setattr(orders_import, "load_orders", lambda: _seal(orders_import.orders_path()) and [])
+    read_orders = orders_import._read_orders  # the real reader, put back below
+    monkeypatch.setattr(orders_import, "_read_orders", lambda: (_seal(orders_import.orders_path()) and [], False))
     with pytest.raises(dm.DatastoreRefused):
         orders_import.import_orders(ORDER)
     assert not orders_import.orders_path().exists()
+    monkeypatch.setattr(orders_import, "_read_orders", read_orders)
+    marker = dm.seal_path(orders_import.orders_path())
+    marker.unlink()
+    orders_import.orders_path().parent.mkdir(parents=True, exist_ok=True)
+    orders_import.orders_path().write_text("damaged", encoding="utf-8")
+    second_name = orders_import._second_name
+    monkeypatch.setattr(orders_import, "_second_name",
+                        lambda path, name: (second_name(path, name), _seal(orders_import.orders_path())))
+    with pytest.raises(dm.DatastoreRefused):
+        orders_import.import_orders(ORDER, replace=True)
+    assert orders_import.orders_path().read_text(encoding="utf-8") == "damaged"
+    assert not list(orders_import.orders_path().parent.glob("*.damaged-*"))
     original = history._write_atomic
 
     def write_then_seal(path, *args, **kwargs):

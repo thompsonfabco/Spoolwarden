@@ -1202,14 +1202,18 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
         resources = config.paths().opt / "resources"
     ex = _Exec(run, Path(resources), Path(root))
     lock = _apply_lock(ex, actions)
-    with _activating(ex, actions, lock):    # until the run is ended, the status does not call it stopped
-        try:
-            _execute(ex, actions, step, lock)
-        finally:
+    umask = os.umask(0o022)     # what this makes is readable by the service accounts, whatever the caller's umask
+    try:
+        with _activating(ex, actions, lock):    # until the run is ended, the status does not call it stopped
+            try:
+                _execute(ex, actions, step, lock)
+            finally:
+                if lock is not None:
+                    lock.release()
             if lock is not None:
-                lock.release()
-        if lock is not None:
-            _finish_activation(ex)
+                _finish_activation(ex)
+    finally:
+        os.umask(umask)
 
 
 def _activating(ex: _Exec, actions: list[Action], lock):
@@ -1236,6 +1240,9 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
         return None
     try:
         return datastore_mode.apply_transition_lock(_under(ex.root, str(datastore_mode.record_path())))
+    except datastore_mode.TransitionBusy as e:
+        _fail(Action("apply_lock", None), ApplyError("another Spoolwarden apply, update or migration is running; "
+                                                     "nothing was changed"))
     except datastore_mode.DatastoreRefused as e:
         _fail(Action("datastore_record", None), ApplyError(f"{e}; {e.action}" if e.action else str(e)))
     except datastore_mode.RecordWriteError as e:

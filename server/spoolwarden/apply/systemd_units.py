@@ -149,6 +149,8 @@ _HINTS = {
     "apt": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "apt_lean": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "user": f"see the useradd message above, then {_AGAIN}",
+    "apply_lock": "another Spoolwarden apply, update or migration is running and nothing was changed; wait until it "
+                  f"ends, then {_AGAIN}",
     "datastore_record": "a leftover record: `sudo spoolwarden datastore verify`, then `sudo spoolwarden datastore "
                         f"clear`; a write failure: check /etc/spoolwarden-authority is writable, then {_AGAIN}",
     "datastore_check_enable": f"see: systemctl status {hostlayout.DATASTORE_CHECK_UNIT}, then {_AGAIN}",
@@ -260,6 +262,8 @@ class _Exec:
     def write(self, dest: str, data: bytes, mode: int, owner: str = "") -> Path:
         path = _under(self.root, dest)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.parent.name.endswith(".d"):
+            os.chmod(path.parent, int(FileMode.PUBLIC_DIR))     # one an earlier run made under a strict umask
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_bytes(data)
         os.chmod(tmp, mode)

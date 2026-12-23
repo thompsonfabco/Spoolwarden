@@ -372,6 +372,8 @@ test_w01_t06_8_chain.py
 test_w01_t06_8_abandon.py
 test_w01_commit_words.py
 test_w01_conv_intake.py
+test_w01_guest_faults.py
+test_w01_guest_reads.py
 test_w01_pool_busy.py
 test_w01_t07_9_pg.py
 test_w01_remote_ca.py
