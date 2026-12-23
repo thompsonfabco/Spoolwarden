@@ -38,6 +38,8 @@ from moved_store_fixtures import moved_pg  # noqa: F401 - the Hub in ENTERPRISE_
 from sw_sources import split_enterprise  # noqa: F401 - the filled Hub
 
 posix = pytest.mark.skipif(os.name != "posix", reason="owners and modes are those of the Linux Hub")  # Linux only
+windows_lock = pytest.mark.skipif(os.name == "nt", reason="the command takes the transition lock, which the Windows Hub refuses "
+                                  "(recovery_required: it has no mode transitions)")  # Linux Hub only
 RUNS = itertools.count(1)       # a new run id for every import
 CUTOVER = "cut-t07-3"           # the cutover id of the test database
 SOURCE_MODULES = (delivery_sources, device_sources, event_sources, intake_sources, payload_sources,
@@ -529,6 +531,7 @@ def command(tmp_path, monkeypatch):
                            running=running, args=args)
 
 
+@windows_lock  # the Windows Hub refuses the transition lock
 def test_the_command_says_what_it_writes_stops_the_hub_and_starts_it_again(command, capsys):
     unit = next(iter(command.running))
     assert command.run() == 0
@@ -538,6 +541,7 @@ def test_the_command_says_what_it_writes_stops_the_hub_and_starts_it_again(comma
     assert "clear files" in said and "a note of the report" in said
 
 
+@windows_lock  # the Windows Hub refuses the transition lock
 def test_a_failed_export_starts_the_hub_again(command, monkeypatch, capsys):
     def broken(*a, **kw):
         raise OSError("disk full")
