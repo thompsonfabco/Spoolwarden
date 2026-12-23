@@ -119,12 +119,11 @@ class SubmitRecord:
     artifact_id: str | None = None  # server-assigned artifact UUID after finalize
     job_id: str | None = None  # server-assigned job UUID after admission
     reconciliation_id: str | None = None  # server reconciliation UUID on 409 conflict
-    last_error: str | None = None  # last non-secret error code or message
+    last_error: str | None = None  # last non-secret error code; the Hub's words, if any, follow ": "
     created_at: str = ""  # ISO-8601 UTC creation timestamp
     updated_at: str = ""  # ISO-8601 UTC last-update timestamp
     attempts: int = 0  # number of submission attempts made
     destination_kind: str = "hub"  # target kind ('hub', 'pool', or 'printer') for routing retries
-    last_error_text: str = ""  # the Hub's own words for last_error; empty when it sent none
 
 
 def utc_now_iso(now: float | None = None) -> str:

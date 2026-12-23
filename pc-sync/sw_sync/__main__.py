@@ -1041,7 +1041,8 @@ def cmd_submit_enroll(
 
 def _hub_words(rec) -> str:
     """The Hub's words for a queued item's last refusal, ready to follow its status line."""
-    return f" - {rec.last_error_text}" if rec.last_error_text else ""
+    words = str(rec.last_error or "").partition(": ")[2]
+    return f" - {words}" if words else ""
 
 
 def cmd_submit(

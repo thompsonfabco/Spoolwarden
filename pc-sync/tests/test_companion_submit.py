@@ -452,12 +452,6 @@ def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkey
 
     context = {"admission_context_id": "c", "admission_epoch": "e", "idempotency_key": "k"}
     queued = submit_queue.enqueue(dirs, None, artifact, context=context)
-    # A queue file written before the text was kept has no such field.
-    rows = json.loads(dirs.journal_file.read_text(encoding="utf-8"))
-    del rows[0]["last_error_text"]
-    dirs.journal_file.write_text(json.dumps(rows), encoding="utf-8")
-    assert submit_store.get_record(dirs, queued.queue_id).last_error_text == ""
-
     monkeypatch.setattr(cli, "_build_submit_client", lambda _dirs: (dirs, Refusing()))
     monkeypatch.setattr(submit_store.SubmitDirs, "from_base", lambda _base: dirs)
     command = SimpleNamespace(queue_cmd="retry")
@@ -466,6 +460,19 @@ def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkey
     command.queue_cmd = "list"
     assert cli.cmd_submit_queue(None, command) == 0
     assert words in capsys.readouterr().out
+    # PC Sync 0.8.2 refuses a journal row with a field it does not know.
+    (row,) = json.loads(dirs.journal_file.read_text(encoding="utf-8"))
+    assert set(row) == {
+        "queue_id", "artifact_path", "staged_path", "filename", "size_bytes", "artifact_sha256", "idempotency_key",
+        "admission_context_id", "admission_epoch", "request_digest", "project_id", "destination",
+        "context_issued_at", "status", "artifact_id", "job_id", "reconciliation_id", "last_error", "created_at",
+        "updated_at", "attempts", "destination_kind"}
+    # A queue without the words, or with something else in their place, lists the job and shows none.
+    for kept in ("422:inspection_too_large", None, 7):
+        dirs.journal_file.write_text(json.dumps([{**row, "last_error": kept}]), encoding="utf-8")
+        assert cli.cmd_submit_queue(None, command) == 0
+        assert capsys.readouterr().out.endswith("part.gcode  hub\n")
+    dirs.journal_file.write_text(json.dumps([row]), encoding="utf-8")
 
     monkeypatch.setattr(submit_queue, "enqueue", lambda *_args, **_kwargs: queued)
     assert cli.cmd_submit(None, file_path=str(artifact), queue_offline=True) == 1

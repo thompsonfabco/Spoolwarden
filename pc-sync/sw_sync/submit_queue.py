@@ -165,6 +165,11 @@ def enqueue(
     return rec
 
 
+def _refusal(code: str, exc: client.ApiError) -> str:
+    """A refusal as the journal keeps it. The Hub's words go inside last_error: released clients reject new fields."""
+    return f"{code}: {exc.message}" if exc.message else code
+
+
 def process_item(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -183,7 +188,6 @@ def process_item(
         def _mark_expired(r: submit_store.SubmitRecord) -> None:
             r.status = "reconciliation_required"
             r.last_error = "context_expired_30d"
-            r.last_error_text = ""
 
         return submit_store.update_record(dirs, queue_id, _mark_expired, now=now)
 
@@ -192,7 +196,6 @@ def process_item(
         def _mark_missing(r: submit_store.SubmitRecord) -> None:
             r.status = "failed"
             r.last_error = "staged_artifact_missing"
-            r.last_error_text = ""
 
         return submit_store.update_record(dirs, queue_id, _mark_missing, now=now)
 
@@ -225,7 +228,6 @@ def process_item(
             r.status = "submitted"
             r.attempts += 1
             r.last_error = None
-            r.last_error_text = ""
             if resp.get("job_id"):
                 r.job_id = str(resp["job_id"])
 
@@ -236,8 +238,7 @@ def process_item(
             r.status = "reconciliation_required"
             r.attempts += 1
             r.reconciliation_id = exc.reconciliation_id
-            r.last_error = exc.code
-            r.last_error_text = exc.message
+            r.last_error = _refusal(exc.code, exc)
 
         return submit_store.update_record(dirs, queue_id, _mark_reconcile, now=now)
 
@@ -245,15 +246,13 @@ def process_item(
         def _mark_retryable(r: submit_store.SubmitRecord) -> None:
             r.attempts += 1
             r.last_error = type(exc).__name__
-            r.last_error_text = ""
 
         return submit_store.update_record(dirs, queue_id, _mark_retryable, now=now)
 
     except client.ApiError as exc:
         def _mark_api_err(r: submit_store.SubmitRecord) -> None:
             r.attempts += 1
-            r.last_error = f"{exc.status}:{exc.code}"
-            r.last_error_text = exc.message
+            r.last_error = _refusal(f"{exc.status}:{exc.code}", exc)
             if exc.status in (403, 422):
                 r.status = "failed"
 
