@@ -573,6 +573,7 @@ _TOKEN_HASHES = ("SELECT token_hash FROM devices.paired_device", "SELECT session
 
 @posix
 def test_the_report_names_the_files_that_hold_the_hashes_of_tokens(moved_pg, connection, tmp_path):
+    pairing.make_cert("swhost", [], config.paths().etc)
     pairing.redeem_code(pairing.issue("phone").code)
     pairing.issue("tablet")                             # a code that still waits
     for statement in _TOKEN_ROWS:
