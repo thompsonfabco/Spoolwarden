@@ -682,6 +682,10 @@ def _violations(source: str) -> list[str]:
                             if a.name not in ("NAME", "DAILY", "HOST_FILES_GLOB", "JOB_UPLOAD")}
             else:
                 aliases |= {a.asname or a.name for a in node.names}
+    stored = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]  # assigned names
+    loggers = {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)  # module loggers
+               and ast.unparse(n.value.func) == "logging.getLogger"
+               for t in n.targets if isinstance(t, ast.Name) and stored.count(t.id) == 1}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
             m = node.value.id
@@ -738,7 +742,8 @@ def _violations(source: str) -> list[str]:
             base = root.id if isinstance(root, ast.Name) else ""
             if base in RESTRICTED and isinstance(node.value, ast.Name) and node.attr not in RESTRICTED[base]:
                 bad.append(f"{line}: {base}.{node.attr}")
-            if node.attr in fs and base not in WRAPPERS:
+            logs = node.attr == "info" and isinstance(node.value, ast.Name) and base in loggers  # not 3.14's Path.info
+            if node.attr in fs and base not in WRAPPERS and not logs:
                 bad.append(f"{line}: .{node.attr} on {ast.unparse(node.value)}")
             if node.attr in ("__dict__", "__builtins__", "__globals__", "__import__"):
                 bad.append(f"{line}: .{node.attr}")
