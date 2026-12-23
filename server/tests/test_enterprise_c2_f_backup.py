@@ -591,7 +591,7 @@ ATTRIBUTES = {
             "open_read_at", "open_scratch_read", "open_tar", "open_trunc", "open_zip", "parse_statexml", "parse_xml",
             "perms_lookup", "pin_copy", "plain_chmod_chown", "plain_open_file", "plain_put_spoolman_db", "plain_walk",
             "put_spoolman_db", "read_bytes", "read_named_file", "read_nofollow", "remove_legacy_enterprise_sessions",
-            "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir", "owned_scratch_dir", "remove_dead_scratch",
+            "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir", "owned_scratch_dir", "remove_dead_scratch", "note_reserved", "remove_dead_dumps",
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},

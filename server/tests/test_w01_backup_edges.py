@@ -23,7 +23,7 @@ from test_backup import kit  # noqa: F401 - fixture
 from test_enterprise_pg_backup_restore import _conninfo
 from test_w01_dump_speed import (admin, backup_conn, load, remote, seeded, short_limit,  # noqa: F401 - fixtures
                                  _slow_load)
-from spoolwarden import backup, backup_io
+from spoolwarden import backup, backup_crypt, backup_io, datastore_mode
 from spoolwarden import safe_fs
 from spoolwarden.enterprise.store import migrate, restore
 from spoolwarden.enterprise.store.errors import StoreError
@@ -401,3 +401,313 @@ def test_two_backups_at_once_leave_each_others_folder(kit, monkeypatch):  # noqa
         first.join(60)
     assert backup.verify(made[0]) and backup.verify(second)
     assert [p.name for p in backup.backups_dir().iterdir() if p.name.startswith(".")] == []
+
+
+# ---------------------------------------------------------------- only what a backup run made, however it fails
+
+_DEAD = ".backup-0123456789ab"  # a working folder's name as a run makes it
+
+
+def _plant(dest: Path, name: str) -> Path:
+    """A folder with a file in it and a free lock beside it."""
+    folder = dest / name
+    (folder / "2025").mkdir(parents=True)
+    (folder / "2025" / "a.jpg").write_text("a photo")
+    (dest / f"{name}.lock").write_text("")
+    return folder
+
+
+@posix_only
+def test_a_folder_that_only_looks_like_a_leftover_is_left(kit, tmp_path):  # noqa: F811
+    dest = tmp_path / "out"
+    photos = _plant(dest, ".backup-photos")
+    dead = _plant(dest, _DEAD)
+    backup.create(dest)
+    assert (photos / "2025" / "a.jpg").is_file() and (dest / ".backup-photos.lock").is_file()
+    assert not dead.exists() and not (dest / f"{_DEAD}.lock").exists()      # a real leftover still goes
+
+
+@posix_only
+@pytest.mark.parametrize("foreign", ["folder-and-lock", "folder", "lock"])
+def test_a_leftover_of_another_account_is_left(tmp_path, monkeypatch, foreign):
+    dead = _plant(tmp_path, _DEAD)
+    if foreign == "lock":
+        real_fstat = os.fstat
+
+        def fstat(fd):
+            st = real_fstat(fd)
+            if os.readlink(f"/proc/self/fd/{fd}").endswith(".lock"):
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 1, *st[5:10]))
+            return st
+
+        monkeypatch.setattr(os, "fstat", fstat)
+    elif foreign == "folder":
+        real = backup_io.lstat
+
+        def lstat(path):
+            st = real(path)
+            if Path(path) == dead:
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid + 1, *st[5:10]))
+            return st
+
+        monkeypatch.setattr(backup_io, "lstat", lstat)
+    else:
+        uid = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+    backup_io.remove_dead_scratch(tmp_path, ".backup-")
+    assert (dead / "2025" / "a.jpg").is_file() and (tmp_path / f"{_DEAD}.lock").is_file()
+
+
+@posix_only
+@pytest.mark.parametrize("password", [None, "a-long-backup-password"], ids=["plain", "sealed"])
+def test_a_folder_without_locks_is_backed_up_and_nothing_stays(kit, tmp_path, monkeypatch, password):  # noqa: F811
+    import fcntl
+
+    real, dest = fcntl.flock, tmp_path / "out"
+
+    def flock(fd, how):
+        if os.readlink(f"/proc/self/fd/{getattr(fd, 'fileno', lambda: fd)()}").startswith(str(dest)):
+            raise OSError(errno.ENOLCK, "No locks available")
+        real(fd, how)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    if password:
+        backup.write_password(password)
+    made = backup.create(dest)
+    assert [p.name for p in dest.iterdir()] == [made.name]
+
+
+@posix_only
+def test_a_planted_tree_too_deep_to_remove_ends_no_backup(kit, tmp_path, monkeypatch, caplog):  # noqa: F811
+    dest = backup.backups_dir()
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = _plant(dest, _DEAD)
+    levels = [folder]  # the planted folders, outermost first
+    for _ in range(1500):
+        levels.append(levels[-1] / "d")
+        levels[-1].mkdir()
+    real = shutil.rmtree
+
+    def recursive(path):      # as shutil.rmtree of Python 3.12.3: one call per level
+        with os.scandir(path) as found:
+            entries = list(found)
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                recursive(entry.path)
+            else:
+                os.unlink(entry.path)
+        os.rmdir(path)
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path) == folder:
+            recursive(path)
+        else:
+            real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    try:
+        assert backup.verify(backup.create())
+        assert [r.getMessage() for r in caplog.records if r.name == backup_io.log.name] == [f"what a dead backup run left was not removed: {folder} (RecursionError)"]
+        out = tmp_path / "n.tar.gz"
+        out.write_bytes(b"")
+        backup.nightly_tar(out, tmp_path, dest / "2030-01-01.tar.gz.enc")
+        assert out.stat().st_size and folder.is_dir()
+    finally:
+        for level in reversed(levels):      # pytest's own removal of tmp_path would meet the same depth
+            if level.is_dir():
+                real(level, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- two backups in one minute
+
+
+@pytest.mark.parametrize("password", [None, "a-long-backup-password"], ids=["plain", "sealed"])
+@pytest.mark.parametrize("order", ["one-after-the-other", "second-inside-first", "first-ends-first",
+                                   "both-named-before-either-writes"])
+def test_two_backups_in_one_minute_give_two_files(kit, own_dumps, monkeypatch, order, password):  # noqa: F811
+    database = password is not None      # the database is in a backup only when a password is set
+    if password:
+        backup.write_password(password)
+    real = backup.archive._capture_inventory_and_state
+    inside = {name: threading.Event() for name in ("A", "B")}  # that run has its file name and is at work
+    go = {name: threading.Event() for name in ("A", "B")}      # that run may write and end
+
+    def capture(w, scratch, step, archive_path):
+        name = threading.current_thread().name
+        inside[name].set()
+        assert go[name].wait(60)
+        real(w, scratch, step, archive_path)
+
+    monkeypatch.setattr(backup.archive, "_capture_inventory_and_state", capture)
+    made: dict[str, Path] = {}  # run -> the file it was told it had written
+
+    def run():
+        made[threading.current_thread().name] = backup.create(now=1_900_000_000, database=database)
+
+    first, second = (threading.Thread(target=run, name=name) for name in ("A", "B"))
+    try:
+        if order == "one-after-the-other":
+            go["A"].set()
+            go["B"].set()
+            first.start()
+            first.join(60)
+            second.start()
+        else:
+            first.start()
+            assert inside["A"].wait(60)
+            second.start()
+            assert inside["B"].wait(60)
+            leads, follows = (second, first) if order == "second-inside-first" else (first, second)
+            go[leads.name].set()
+            leads.join(60)
+            go[follows.name].set()
+    finally:
+        for event in go.values():
+            event.set()
+        for thread in (first, second):
+            if thread.ident:
+                thread.join(60)
+    assert sorted(made) == ["A", "B"] and made["A"] != made["B"]
+    for path in made.values():
+        if password:
+            backup_crypt.decrypt_file(path, kit / "opened.zip", password)
+            path = kit / "opened.zip"
+        manifest = backup.verify(path)
+        assert manifest and (manifest.enterprise_db is not None) == database
+    assert sorted(p.name for p in backup.backups_dir().iterdir()) == sorted(p.name for p in made.values())
+
+
+# ---------------------------------------------------------------- a dump that is not sealed, and a killed one
+
+
+def _nothing_kept() -> None:
+    assert list(backup.backups_dir().iterdir()) == []
+
+
+@pytest.mark.parametrize("step", ["password-unreadable", "disk-full"])
+def test_a_dump_that_cannot_be_sealed_is_not_kept(kit, own_dumps, monkeypatch, step):  # noqa: F811
+    backup.write_password("a-long-backup-password")
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if step == "disk-full":
+        monkeypatch.setattr(backup_crypt, "encrypt_stream", fail)
+        why = "No space left"
+    else:
+        monkeypatch.setattr(backup, "read_password", lambda: None)
+        why = "password file cannot be read"
+    with pytest.raises(StoreError, match=f"{why}.*no dump was kept"):
+        migrate._take_pre_migrate_dump(1, 2)
+    _nothing_kept()
+
+
+@pytest.mark.parametrize("error", [datastore_mode.DatastoreRefused("stale_dataset"), StoreError("no record")],
+                         ids=["refusal", "failure"])
+def test_a_dump_to_be_sealed_is_not_kept_when_the_epoch_record_fails(kit, own_dumps, monkeypatch, error):  # noqa: F811
+    backup.write_password("a-long-backup-password")
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(_MODULE.datastore_epoch, "record_epoch", fail)
+    with pytest.raises(type(error), match="no dump was kept"):
+        migrate._take_pre_migrate_dump(1, 2)
+    _nothing_kept()
+
+
+def _killed(monkeypatch, sig: int, owner, name: str, act, *, when=lambda args: True) -> None:
+    """Run `act` in a child that sends itself `sig` right after the first call of `owner.name` that `when` takes."""
+    real = getattr(owner, name)
+
+    def stop(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if when(args):
+            os.kill(os.getpid(), sig)
+        return result
+
+    child = os.fork()
+    if child == 0:
+        try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            setattr(owner, name, stop)
+            act()
+        finally:
+            os._exit(7)
+    status = os.waitpid(child, 0)[1]
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == sig, f"the step {name} was not reached"
+
+
+_PLAIN = ".dump"  # ends a plain dump's name
+_STEPS = {  # step of a kept dump -> (module, function, which call, what stays with a password, and without one)
+    "marked-empty": ("backup_io", "_lock_new", None, "", ""),
+    "marked": ("backup_io", "mark_dump", None, "", ""),
+    "dumped": ("stall", "run_watched", None, "", ""),
+    "manifest": ("module", "write_dump_manifest", None, "", ""),
+    "named": ("safe_fs", "rename", "dump", "", "plain"),
+    "epoch": ("epoch", "record_epoch", None, "", "plain"),
+    "finished": ("module", "dump_to_file", None, "", "plain"),
+    "sealed-manifest": ("module", "_atomic_write_bytes", None, "", None),
+    "sealed": ("backup_crypt", "encrypt_file", None, "sealed", None),
+    "plain-removed": ("module", "_unlink_path", "dump", "sealed", None),
+    "plain-manifest-removed": ("module", "_unlink_path", "manifest", "sealed", None),
+}
+
+
+@posix_only
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGKILL"])
+@pytest.mark.parametrize("password,step", [(password, step) for password in ("set", "none")
+                                           for step, row in _STEPS.items()
+                                           if password == "set" or row[4] is not None])
+def test_the_next_backup_clears_what_a_killed_dump_left(kit, own_dumps, monkeypatch, sig, password,  # noqa: F811
+                                                        step):
+    if password == "set":
+        backup.write_password("a-long-backup-password")
+    modules = {"backup_io": backup_io, "stall": stall, "module": _MODULE, "safe_fs": safe_fs,
+               "epoch": _MODULE.datastore_epoch, "backup_crypt": backup_crypt}
+    module, name, which, with_password, without = _STEPS[step]
+    ends = {None: "", "dump": _PLAIN, "manifest": ".dump.manifest.xml"}[which]  # the name the call is about
+    when = (lambda args: str(args[-1]).endswith(ends)) if which else (lambda args: True)
+    if step == "finished":      # dump_to_file is reached through the package, as migrate calls it
+        modules["module"] = restore
+    _killed(monkeypatch, getattr(signal, sig), modules[module], name,
+            lambda: migrate._take_pre_migrate_dump(1, 2), when=when)
+    made = backup.create()
+    left = sorted(p.name for p in backup.backups_dir().iterdir() if p != made)
+    stays = with_password if password == "set" else without
+    ends = {"": [], "plain": [".dump", ".dump.manifest.xml"],
+            "sealed": [".dump.enc", ".dump.enc.manifest.xml"]}[stays]
+    assert len(left) == len(ends), left
+    for name, end in zip(left, ends):
+        assert name.startswith("pre-migrate-1-2-") and name.endswith(end), left
+
+
+@posix_only
+def test_a_living_dumps_files_are_left(tmp_path, monkeypatch):
+    out = tmp_path / "pre-migrate-1-2-x.dump"
+    backup_io.mark_dump(out, seal=True)
+    out.write_text("PGDMP")
+    with monkeypatch.context() as other:      # as another process sees it: only the lock tells
+        other.setattr(backup_io, "_DUMPS", {})
+        backup_io.remove_dead_dumps(tmp_path)
+    assert out.is_file()
+    backup_io.finish_dump(out)
+    assert [p.name for p in tmp_path.iterdir()] == [out.name]
+
+
+@posix_only
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGKILL"])
+@pytest.mark.parametrize("password,module,name", [
+    (None, "backup_io", "note_reserved"), (None, "backup_io", "sync_file"),
+    ("a-long-backup-password", "backup_crypt", "encrypt_stream"),
+    ("a-long-backup-password", "backup_io", "encrypt_file"),
+], ids=["named", "written", "encrypting", "encrypted"])
+def test_the_next_backup_clears_what_a_killed_backup_left(kit, monkeypatch, sig, password, module,  # noqa: F811
+                                                          name):
+    if password:
+        backup.write_password(password)
+    _killed(monkeypatch, getattr(signal, sig), {"backup_io": backup_io, "backup_crypt": backup_crypt}[module], name,
+            backup.create)
+    assert any(p.name.endswith(".part") for p in backup.backups_dir().iterdir())
+    made = backup.create(now=time.time() + 3600)
+    assert [p.name for p in backup.backups_dir().iterdir()] == [made.name]
