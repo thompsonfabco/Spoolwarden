@@ -928,7 +928,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if row is None:
                     return None
                 grams = usage.check_reversal(row, key, body)
-                answer = inventory.record_usage(key, -grams)
+                # "confirmed" without `undone_at`: the credit arrived before a conversion, only the undo mark is missing
+                answer = (inventory.get_spool(key) if row["credit_state"] == "confirmed"
+                          else inventory.record_usage(key, -grams))
                 usage.given_back(cursor, claim, row)
                 return answer
             if "usage" not in body:

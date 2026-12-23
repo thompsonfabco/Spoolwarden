@@ -58,6 +58,12 @@ class Run:
     domains: dict       # the journal
 
 
+def journalled_pruned(connection: Any, run_id: str) -> list[int]:
+    """The event ids the run's journal lists as removed by retention, for a resume that imports nothing."""
+    row = connection.execute("SELECT domains FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()
+    return [] if row is None else [i for d in row[0].values() if isinstance(d, dict) for i in d.get("pruned", ())]
+
+
 def _direct_tables(adapters) -> list[str]:
     """The tables rows are inserted into, in import order."""
     control = {t for a in adapters for t in a.control}

@@ -1877,6 +1877,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/break_glass.py": ETC,
     "enterprise/store/cluster.py": SYS + " (local PostgreSQL cluster config and setgid socket)",
     "enterprise/store/conninfo.py": ETC + " (database.xml read only)",
+    "enterprise/store/server_ca.py": ETC + " (the server CA copy, written through safe_fs; the named file read only)",
     "enterprise/store/datastore_rebind.py": ETC + " (database.xml rewritten by root when the database name changed)",
     "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
     "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",

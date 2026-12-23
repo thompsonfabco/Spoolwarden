@@ -240,7 +240,7 @@ Show a Checks row in every mode with generation, reason and one recovery action,
 | `migrating` | The database is being moved (maintenance window). | When no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit). |
 | `recovery_required` | The database mode needs a check by the owner before anything is written. | `sudo spoolwarden datastore verify` shows the facts. When they are right, run `sudo spoolwarden datastore revalidate`. |
 | `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. | Check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`. |
-| `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. | End it with `sudo spoolwarden datastore migrate --resume` or `--abandon`. `datastore revalidate` refuses this record. |
+| `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. | The advice names the command that works: `--resume` once the database is activated, `--abandon` when the sources no longer match the conversion's copy, and both only when the boot check could not tell. `datastore revalidate` refuses this record. |
 
 For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source` and `stale_dataset`. For `sealed_source`, `sudo spoolwarden datastore verify` lists the seals. `datastore revalidate` refuses while one exists. For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, run `sudo spoolwarden datastore rebind`.
 
