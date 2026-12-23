@@ -657,7 +657,7 @@ def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collecto
 # ---------------------------------------------------------------- F-025
 
 def test_f025_audit_retention_is_applied_by_the_daily_prune(pg_role_conn):
-    """D-07: the Enterprise retention is the smaller of events.keep_days and siem.retention_days, at least 365 days;
+    """D-07, F104: siem.retention_days decides the Enterprise retention when set (here shorter than events.keep_days), at least 365 days;
     the retention run drops a monthly audit.event partition wholly older than it (storage design 6.3; the month
     files of the base install are not used with Enterprise on)."""
     pol = policy.load_policy()

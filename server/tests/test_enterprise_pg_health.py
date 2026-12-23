@@ -384,12 +384,12 @@ def test_status_enterprise_db_rows_wired_when_enterprise_on(
 
 # ---------------------------------------------------------------- effective §6.3 retention unit tests
 
-def test_effective_audit_keep_days_enforces_enterprise_floor_and_min() -> None:
+def test_effective_audit_keep_days_enforces_enterprise_floor_and_cap() -> None:
     # siem.retention_days == 0 -> events.keep_days (400)
     assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=0) == 400
-    # siem.retention_days > 0 -> min(events.keep_days, siem.retention_days)
+    # siem.retention_days > 0 decides, shorter or longer than events.keep_days (F104)
     assert health.effective_audit_keep_days(events_keep_days=600, siem_retention_days=500) == 500
-    assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=730) == 400
+    assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=730) == 730
     # Enterprise floor 365 raises values < 365
     assert health.effective_audit_keep_days(events_keep_days=90, siem_retention_days=0) == 365
     assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=180) == 365
