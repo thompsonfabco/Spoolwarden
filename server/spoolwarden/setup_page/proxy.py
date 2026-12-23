@@ -329,11 +329,14 @@ def extra_hosts() -> set[str]:
     return {n.lower() for n in names if isinstance(n, str)}
 
 
-def last_known_hosts() -> set[str]:
-    """`setup.hosts` from the last known copy: files only, for a check that must answer while the settings cannot be
-    read."""
-    names = (config.load_last_known().get("setup") or {}).get("hosts") or []
-    return {n.lower() for n in names if isinstance(n, str)}
+def file_setting(section: str, key: str) -> list:
+    """A list of the settings from files alone, for a check that must answer before the database does or while it
+    cannot: the settings files where they hold it, else the last known copy."""
+    for read in (config.load_files_raw, config.load_last_known):
+        held = read().get(section)
+        if isinstance(held, dict) and key in held:
+            return held[key] or []
+    return []
 
 
 def bad_host_text() -> str:

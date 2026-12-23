@@ -219,9 +219,13 @@ def running(record: Path | None = None):
 
     try:
         own = dm._open_lock_file(Path(folder) / RUN_LOCK_NAME)
-        try:
-            fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        for _ in range(20):         # one that is about to end is waited for
+            try:
+                fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.05)
+        else:
             from .enterprise.store.conversion_freeze import FreezeRefused
 
             os.close(own)

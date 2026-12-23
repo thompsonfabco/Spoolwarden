@@ -1221,7 +1221,7 @@ def test_the_folder_s_lock_refuses_no_command_and_the_run_lock_is_root_s(rec, ho
 def test_a_whole_start_goes_through_under_a_foreign_lock(hub, database, checked, tmp_path, seen, how):
     with _foreign_lock(how):
         _start(hub, tmp_path, Units(hostlayout.HUB_UNIT))
-    assert "activate" in _phases(seen)
+    assert _phases(seen) == ["", "freeze", "snapshot", "check", "seal"]     # as without the lock
 
 
 @posix_only
