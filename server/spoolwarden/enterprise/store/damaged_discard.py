@@ -41,6 +41,7 @@ from typing import BinaryIO
 from ... import config, hostlayout, locks, pairing, safe_fs, work_admission
 from ... import datastore_mode as dm
 from ...import_adapters import core
+from ...station.page import catalogue_text
 from . import conversion_files as files
 from . import conversion_freeze, conversion_replay, import_registry
 from .damaged_records import COMMAND, DAMAGED, SETTLES, SLOT_MAP, damaged, linked, unfinished, whole_file
@@ -94,7 +95,7 @@ class Plan:
 
     @property
     def shown_path(self) -> str:
-        return _clean(str(self.path))
+        return _safe(str(self.path))
 
     @property
     def store(self) -> str:
@@ -109,7 +110,8 @@ class Plan:
         """What to do about a file this command does not touch."""
         if self.link:
             also = f"; {self.fix}" if self.fix else ""
-            return f"remove the link itself (never what it points to) in {self.shown_path}{also}"
+            return (f"remove the link itself (never what it points to) in {self.shown_path} and put the printer's own "
+                    f"folder there{also}")
         if self.fix:
             return f"this file is not changed: {self.fix}"
         if self.unread:
@@ -135,6 +137,58 @@ def _clean(text: str) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
 
+def _safe(text: str) -> str:
+    """A name or a text that holds names (never one with the program's own commands): escaped as `_clean` does, and
+    so are the backquote and "$(", which a console's reader could take for a command (D668)."""
+    return _clean(text).replace("`", "\\x60").replace("$(", "\\x24(")
+
+
+def _other_names(source: core.Source, path: Path) -> list[Path]:
+    """The other names, below the program's folders, of the file `path`. By lstat alone: nothing is opened."""
+    mine, found = os.path.abspath(path), {}
+    with core.anchored(source):
+        try:
+            own = core.lstat(path)
+        except (core.Unreadable, OSError):
+            return []
+        for top in (source.state, source.inventory, source.etc, source.web):
+            with suppress(core.Unreadable, OSError):        # a folder that cannot be listed: the words do without
+                for other, info in core.tree(top):
+                    if own and (info.st_dev, info.st_ino) == (own.st_dev, own.st_ino):
+                        if os.path.abspath(other) != mine:
+                            found[os.path.abspath(other)] = other
+    return [found[name] for name in sorted(found)]
+
+
+def _second_name(source: core.Source, where: Path) -> str:
+    """What to remove and what to keep for a file with a second name. A name that is a store's own is not said to be
+    removed."""
+    others = _other_names(source, where)
+    stores = {name for _store, _root, name in DAMAGED.values()} | set(MAP_FORMS)
+    if not others or any(other.name in stores for other in others):
+        return catalogue_text("damaged_second_name_unfound", "{where} has a second name that cannot safely be removed "
+                              "from here: put a new copy of the file in place of {where}, and keep that",
+                              where=str(where))
+    return catalogue_text("damaged_second_name", "{where} has a second name, {other}: remove {other} and keep {where}",
+                          where=str(where), other=", ".join(map(str, others)))
+
+
+def _link_words(where: Path, *, folder: bool) -> str:
+    """What to remove and what must come back for a link; the link's own text is read, never followed."""
+    try:
+        target = os.path.normpath(os.path.join(os.path.dirname(where), os.readlink(where)))
+    except OSError:
+        target = "?"
+    if folder:
+        return catalogue_text("damaged_link_folder", "a link stands at {where}: remove the link, never what it points "
+                              "to, and put the folder itself at {where}. The link points to {target}: put a copy of "
+                              "that folder there if it is the program's own, else restore it from a backup",
+                              where=str(where), target=target)
+    return catalogue_text("damaged_link_file", "a link stands at {where}: remove the link, never what it points to, and "
+                          "put the file itself at {where}. The link points to {target}: put a copy of that file there "
+                          "if it is this store's own, else restore it from a backup", where=str(where), target=target)
+
+
 def _theirs(text: str) -> str:
     """A text of the reading process: escaped, and no backquote, which marks a command, comes through (D633)."""
     return _clean(text.replace("`", "'"))
@@ -158,7 +212,7 @@ def _read(source: core.Source, code: str, *, live: bool = True) -> tuple[list[co
         with core.anchored(source) if live else nullcontext():
             result = core.run(adapter, source)
     except core.Linked as e:
-        raise _linked(e) from None
+        raise _linked(source, e) from None
     except core.CopyFailed as e:
         raise Refused(f"{e}; {e.advice}") from None
     return [i for i in result.refused if i.code == code and damaged(i)], result.rows
@@ -274,9 +328,11 @@ def _memory(image: bytes | None) -> sqlite3.Connection:
     return db
 
 
-def _linked(error: core.Linked) -> Refused:
-    return Refused(f"{error.path} cannot be read: {error}. Remove the link or extra name itself, never what it points "
-                   "to")
+def _linked(source: core.Source, error: core.Linked) -> Refused:
+    where = Path(error.path)
+    words = (_second_name(source, where) if str(error) == core.SECOND_NAME
+             else _link_words(where, folder=str(error) == core.LINK_FOLDER))
+    return Refused(_safe(f"{where} cannot be read: {error}; {words}"))
 
 
 def _lock(handle: BinaryIO, path: Path) -> None:
@@ -322,7 +378,7 @@ def _bytes(source: core.Source, path: Path) -> dict[str, bytes]:
                     if data is not None:
                         found[side] = data
     except core.Linked as e:
-        raise _linked(e) from None
+        raise _linked(source, e) from None
     except (core.Unreadable, OSError) as e:
         raise Refused(f"{path} could not be read ({getattr(e, 'strerror', None) or e}); nothing was removed") from None
     if len(found[""]) > core.MAX_FILE:
@@ -337,10 +393,11 @@ def _named(source: core.Source, path: Path) -> tuple[int, int]:
         with core.anchored(source):
             for side in ("-wal", "-journal", ""):      # the store last: `info` is its own
                 info = core.lstat(path.with_name(path.name + side))
-                if info is not None and (stat.S_ISLNK(info.st_mode)
-                                         or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
-                    raise Refused(f"{path.with_name(path.name + side)} cannot be read: a link stands there. Remove the "
-                                  "link or extra name itself, never what it points to")
+                where = path.with_name(path.name + side)
+                if info is not None and stat.S_ISLNK(info.st_mode):
+                    raise Refused(_safe(_link_words(where, folder=False)))
+                if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    raise Refused(_safe(_second_name(source, where)))
     except (core.Unreadable, OSError) as e:
         raise Refused(f"{path} could not be read ({getattr(e, 'strerror', None) or e}); nothing was removed") from None
     if info is None or not stat.S_ISREG(info.st_mode):
@@ -462,6 +519,7 @@ class Look:
     stands: bool = False        # something else than a plain file or folder stands there: it is not read
     store: bool = False         # a store's file is in the folder, or it cannot be seen whether
     blind: bool = False         # this run has no right to look
+    linked: bool = False        # a link stands there, or on the way there
 
 
 def _look(source: core.Source, code: str, path: Path) -> Look:
@@ -475,14 +533,21 @@ def _look(source: core.Source, code: str, path: Path) -> Look:
     name = hostlayout.HUB_USER if DAMAGED[code][1] == "state" else hostlayout.INVENTORY_USER
     uid = config.uid_of(name)
     seen: list[tuple[Path, os.stat_result]] = []        # what is there, the folder first
+    above: list[tuple[Path, os.stat_result]] = []       # the state folder over `printers`, looked at like it (D668)
+    if code == SLOT_MAP and folder == source.state / "printers":
+        with suppress(core.Unreadable, OSError), core.anchored(source):
+            info = core.lstat(source.state)
+            if info is not None and stat.S_ISDIR(info.st_mode):
+                above.append((source.state, info))
     read_only, target = False, folder
 
     def stop(text: str) -> None:            # something stands there that is not read
         look.wrong.append(text)
         look.stands = True
 
-    def link(where) -> None:
-        stop(f"a link stands at {where}: remove the link or extra name itself, never what it points to")
+    def link(where, *, a_folder: bool = True) -> None:
+        look.linked = True
+        stop(_link_words(Path(where), folder=a_folder))
 
     try:
         with core.anchored(source), core.held(folder) as fd:
@@ -495,8 +560,10 @@ def _look(source: core.Source, code: str, path: Path) -> Look:
                 except FileNotFoundError:
                     continue
                 look.store = True
-                if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
-                    link(target)
+                if stat.S_ISLNK(info.st_mode):
+                    link(target, a_folder=False)
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    stop(_second_name(source, target))
                 elif not stat.S_ISREG(info.st_mode):
                     stop(f"{target} is not a plain file, which it should be: move it away")
                 else:
@@ -524,7 +591,7 @@ def _look(source: core.Source, code: str, path: Path) -> Look:
         return look
     if read_only:
         look.wrong.append(f"{folder} is on a file system mounted read-only: it should be writable")
-    for target, info in seen:
+    for target, info in above + seen:
         need = 0o700 if stat.S_ISDIR(info.st_mode) else 0o600      # what its owner has to be able to do
         blind = not root and not os.access(target, os.R_OK if need == 0o600 else os.X_OK)
         look.blind = look.blind or blind
@@ -548,7 +615,7 @@ def _words(*looks: Look) -> str:
         return ""
     then = (f"correct that; `{COMMAND}` lists it again afterwards" if safe_fs.really_root()
             else f"look again as root: `{COMMAND}`")
-    return f"{_clean('; '.join(wrong))}; {then}"
+    return f"{_safe('; '.join(wrong))}; {then}"
 
 
 def _absent(source: core.Source, path: Path) -> bool:
@@ -587,7 +654,10 @@ def _plans(source: core.Source, code: str) -> list[Plan]:
         plans.setdefault(path, Plan(code, path))
     for plan in plans.values():
         if plan.path == path:
-            mine = list(looks.values()) if failed else [top]
+            # a harmless entry, such as a plain file among the printer folders, adds no words (D668)
+            mine = [top, *(look for where, look in looks.items()
+                           if where != path and (look.linked or (failed and look.store)))
+                    ] if failed or plan.link else [top]
         else:
             mine = [top, looks.get(plan.path) or _look(source, code, plan.path)]
         plan.fix = _words(*mine)
@@ -599,7 +669,7 @@ def _plans(source: core.Source, code: str) -> list[Plan]:
 
 
 def _unread(code: str, path: Path, why: str, fix: str) -> Plan:
-    return Plan(code, path, blocked=[f"{DAMAGED[code][0]}: {_clean(why)}"], fix=fix, unread=True)
+    return Plan(code, path, blocked=[f"{DAMAGED[code][0]}: {_safe(why)}"], fix=fix, unread=True)
 
 
 def _listed(source: core.Source, code: str) -> list[Plan]:
@@ -664,9 +734,13 @@ def allowed(code: str, path: Path) -> None:
 def survey(source: core.Source | None = None) -> list[Plan]:
     """Every damaged record of the five stores, one plan per file. Changes nothing."""
     source = source or core.Source.installed()
-    for code in DAMAGED:
-        allowed(code, _file(source, code) if code != SLOT_MAP else source.state / "printers" / "slotmap.xml")
-    return [plan for code in DAMAGED for plan in _plans(source, code)]
+    try:
+        for code in DAMAGED:
+            allowed(code, _file(source, code) if code != SLOT_MAP else source.state / "printers" / "slotmap.xml")
+        return [plan for code in DAMAGED for plan in _plans(source, code)]
+    except (core.Unreadable, OSError) as e:     # a file or folder was swapped under the listing (D668)
+        raise Refused(_safe(f"the listing stopped, a file or folder changed while it was read ({e}); run the command "
+                            "again")) from None
 
 
 def check_plans(source: core.Source | None = None) -> list[Plan] | None:
@@ -751,8 +825,13 @@ def _same(plan: Plan, now: list[Plan]) -> Plan:
 def _check(plan: Plan, source: core.Source, rows: list[core.Row], kept: Path) -> None:
     """Read the file again: no damaged record of it is left and every sound record is as it was. (A SQLite store is
     checked before its commit, in `_remove_in_child`.)"""
-    left = [p for p in _plans(source, plan.code) if p.path == plan.path]
-    if left or _read(source, plan.code)[1] != rows:
+    if plan.code == SLOT_MAP:      # one read, and no look at every printer's folder: removal stays quick (D668)
+        found, now = _read(source, plan.code)
+        left = [p for p in _map_plans(source, found) if p.path == plan.path]
+    else:
+        left = [p for p in _plans(source, plan.code) if p.path == plan.path]
+        now = _read(source, plan.code)[1]
+    if left or now != rows:
         raise Refused(f"{plan.path} does not read as expected after the removal. The whole file as it was is kept in "
                       f"{kept}; put it back from there")
 

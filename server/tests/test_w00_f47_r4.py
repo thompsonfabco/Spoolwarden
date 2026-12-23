@@ -406,5 +406,5 @@ def test_a_link_beside_the_hubs_own_store_is_refused(source, tmp_path, side):
     path = _store(source, "M19")
     os.symlink(tmp_path / "nothing", f"{path}{side}")
     text = _why(lambda: dd.survey(source), path)
-    assert "a link stands there" in text
+    assert "a link stands at" in text
     assert str(path) in text

@@ -8292,6 +8292,14 @@
     <string name="check_damaged_unread">Damaged records could not be looked for (%1$s)</string>
     <!-- 1=reason -->
     <string name="check_damaged_unused">The Hub cannot use a store a conversion reads (%1$s)</string>
+    <!-- 1=where 2=target -->
+    <string name="damaged_link_file">a link stands at %1$s: remove the link, never what it points to, and put the file itself at %1$s. The link points to %2$s: put a copy of that file there if it is this store\'s own, else restore it from a backup</string>
+    <!-- 1=where 2=target -->
+    <string name="damaged_link_folder">a link stands at %1$s: remove the link, never what it points to, and put the folder itself at %1$s. The link points to %2$s: put a copy of that folder there if it is the program\'s own, else restore it from a backup</string>
+    <!-- 1=where 2=other -->
+    <string name="damaged_second_name">%1$s has a second name, %2$s: remove %2$s and keep %1$s</string>
+    <!-- 1=where -->
+    <string name="damaged_second_name_unfound">%1$s has a second name that cannot safely be removed from here: put a new copy of the file in place of %1$s, and keep that</string>
     <string name="check_saves_none">This save is finished or gone.</string>
     <!-- 1=count -->
     <string name="check_not_sent">%1$d inventory changes made before the restore were not confirmed and are not sent again</string>
