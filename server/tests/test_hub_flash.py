@@ -69,7 +69,7 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
     from spoolwarden import reader_flash, reader_setup
     import spoolwarden.setup_page as sp
     ctl = tmp_path / "ctl.json"
-    ctl.write_text(json.dumps({"boards": 0, "jobfail": False, "instant": False, "stationdown": False}))
+    ctl.write_text(json.dumps({"boards": 0, "jobfail": False, "instant": False, "stationdown": False, "flashed": False}))
     answers = []
     real_pending = reader_flash.write_pending
     monkeypatch.setattr(reader_flash, "write_pending", lambda a: (answers.append(a["buzzer"]), real_pending(a))[1])
@@ -89,7 +89,8 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
         log = setup_helper.job_log()
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(setup_helper.header("reader_setup") + "\n")
-        fail, instant, down = (json.loads(ctl.read_text()).get(k, False) for k in ("jobfail", "instant", "stationdown"))
+        fail, instant, down, flashed = (json.loads(ctl.read_text()).get(k, False)
+                                        for k in ("jobfail", "instant", "stationdown", "flashed"))
         if instant:         # a job that is over before the page looks
             with log.open("a") as f:
                 f.write(f"==> step 1 of 5 {flash_path[0]}\n==> finished (exit 1)\n")
@@ -103,7 +104,9 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
         with log.open("a") as f:
             if down:
                 f.write(f"==> station not started {hostlayout.STATION_UNIT}\n")
-            f.write(f"==> finished (exit {1 if fail or down else 0})\n")
+            if flashed:
+                f.write("==> reader flashed\n")
+            f.write(f"==> finished (exit {1 if fail or down or flashed else 0})\n")
     monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", checked=False: threading.Thread(target=job, daemon=True).start())
     node = _node()
     if not node:
@@ -145,3 +148,14 @@ def test_the_job_view_names_the_station_a_flash_left_down(monkeypatch, tmp_path,
     path.write_text(setup_helper.header(name) + f"\n==> station not started {hostlayout.STATION_UNIT}\n"
                     "==> finished (exit 1)\n", encoding="utf-8", newline="\n")
     assert jobs.view(0, with_text=False).get("station_down") == (hostlayout.STATION_UNIT if marked else None)
+
+
+@pytest.mark.parametrize("name,marked", [("reader_setup", True), ("backup", False)])
+def test_the_job_view_says_a_failed_job_flashed_the_reader(monkeypatch, tmp_path, name: str, marked: bool):
+    from spoolwarden.setup_console import jobs
+    path = tmp_path / "job.log"
+    monkeypatch.setattr(setup_helper, "job_log", lambda: path)
+    path.write_text(setup_helper.header(name) + "\n==> reader flashed\n==> finished (exit 1)\n",
+                    encoding="utf-8", newline="\n")
+    view = jobs.view(0, with_text=False)
+    assert view.get("flashed", False) is marked and "station_down" not in view

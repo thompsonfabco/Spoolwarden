@@ -76,7 +76,7 @@ function hubJobEnds(run, r) {
   }
   run.running = false;
   const down = r && !r.lost && r.station_down;     // flashed and reported; only the station did not start again
-  if (r && !r.lost && (r.exit === 0 || down)) run.done = true; else run.failed = run.at;
+  if (r && !r.lost && (r.exit === 0 || down || r.flashed)) run.done = true; else run.failed = run.at;
   fill(boxFor("flash"));
   drawRun();
   if (down) say(boxFor("flash"), SW.t("flash_done_station_down", { unit: down }), "warn");

@@ -601,3 +601,26 @@ def test_the_pages_job_marks_a_flash_whose_station_did_not_start(usb, monkeypatc
     out = capsys.readouterr().out
     assert rc == output.FAILED and "Reader token " in out and "tag-reader revoke " in out
     assert (f"==> station not started {hostlayout.STATION_UNIT}\n" in out) is pending
+
+
+@pytest.mark.parametrize("board,flash,marker", [
+    (0, 0, None), (1, 0, "==> reader flashed"),
+    (0, 1, "==> station not started "), (1, 1, "==> station not started "),
+])
+def test_the_pages_marker_follows_what_runs_at_the_end(usb, monkeypatch, capsys, board: int, flash: int, marker):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(rf, "take_pending", lambda: {"ssid": "Home", "pass": "password1", "buzzer": "high"})
+    codes = [board, flash]              # the exit codes of the start after the board question and after the flash
+    states = ["active"]
+    def run(cmd, **kw):
+        if cmd[1] == "start":
+            code = codes.pop(0)
+            states.append("active" if code == 0 else "failed")
+            return subprocess.CompletedProcess(cmd, code)
+        up = states[-1] == "active"
+        return subprocess.CompletedProcess(cmd, 0 if cmd[1] != "is-active" or up else 3, states[-1] if cmd[1] == "is-active" else "")
+    rc = reader_usb._reader_setup_usb(_args(pending=True), _answers("y"), _answers("password1", "password1"), run=run)
+    marked = [line for line in capsys.readouterr().out.splitlines() if line.startswith("==> reader") or line.startswith("==> station")]
+    assert not codes and rc == (output.FAILED if board or flash else 0)
+    want = [] if marker is None else [marker if marker.endswith("flashed") else marker + hostlayout.STATION_UNIT]
+    assert marked == want
