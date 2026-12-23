@@ -40,6 +40,8 @@ from test_enterprise_pg_drill import _seed_basic_state
 from test_w01_t03_5 import Away
 from test_w01_t03_9 import _bambu, _report, _sql, source  # noqa: F401
 
+mode_record = pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record")  # its other modes: Linux
+
 # every inventory operation the service's dispatch decides on (test_at03_6_* checks the list against the service)
 OPERATIONS = [
     ("GET", "health"), ("GET", "info"), ("GET", "spool"), ("GET", "spool/1"), ("POST", "spool"), ("PATCH", "spool/1"),
@@ -186,7 +188,8 @@ def test_at03_6_the_list_covers_the_printer_listeners_routes(tmp_path, inventory
 
 
 @pytest.mark.parametrize("mode,reason", [
-    (None, "inventory_unavailable"), (dm.MIGRATING, "migrating"), (dm.RECOVERY_REQUIRED, "stale_dataset"),
+    (None, "inventory_unavailable"), pytest.param(dm.MIGRATING, "migrating", marks=mode_record),
+    pytest.param(dm.RECOVERY_REQUIRED, "stale_dataset", marks=mode_record),
 ], ids=["database-away", "migrating", "recovery-required"])
 def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path, monkeypatch, inventory_api,
                                                               mode, reason):
@@ -408,6 +411,7 @@ def _append_event(stores):
             data={"method": "local", "surface": "hub", "ip": "192.0.2.10"})
 
 
+@mode_record
 def test_at04_4_no_high_water_file_is_written_in_enterprise_pg(moved_pg):
     events_repo.reset_high_note_throttle()
     _append_event(moved_pg)
@@ -466,6 +470,7 @@ def test_at04_4_the_siem_cursor_goes_on_after_a_restart(moved_pg, monkeypatch):
 # ---------------------------------------------------------------- AT04-9
 
 
+@mode_record
 def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_path, monkeypatch):
     base = Path(tempfile.mkdtemp(prefix="fkdrill-"))      # the drill's throwaway target
     monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))

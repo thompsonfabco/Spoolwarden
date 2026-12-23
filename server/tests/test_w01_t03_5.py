@@ -369,6 +369,7 @@ def test_an_update_with_a_new_kit_field_gets_it_after_the_window(moved_pg, tmp_p
 
 # --------------------------------------------------------------------------------- a restore with kept requests
 
+@pytest.mark.skipif(datastore_mode.windows(), reason="the Windows Hub has no mode record, so no database-backed Hub")
 def test_requests_kept_before_a_restore_are_set_aside_counted_and_never_sent(moved_pg, pg_role_conn,  # noqa: F811
                                                                             monkeypatch):
     """D457 with the database's own identity: the restore raises the selection's generation (as `backup_io` does), and

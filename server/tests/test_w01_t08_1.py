@@ -324,8 +324,10 @@ OTHER = {                                    # the other files of the sample Hub
 }
 SEALED = [(STATE, "moved.json"), (STATE, "moved-folder/rows.xml")]  # stores whose content is in the database
 SEALS = [(STATE, "moved.json" + dm.SEAL_SUFFIX), (STATE, "moved-folder" + dm.SEAL_SUFFIX)]  # their seals, kept
+narrowed = pytest.mark.skipif(dm.windows(), reason="a converted Hub's narrowed backup is made on Linux")  # seals apply
 
 
+@narrowed
 def test_a_converted_hub_backs_up_every_file_that_is_not_in_the_database(hub, tmp_path, monkeypatch):
     files = [*BOOTSTRAP, *OTHER, *SEALED, *SEALS, (ETC, "reader-setup.xml")]
     root, names = made_backup(tmp_path, monkeypatch, files)
@@ -359,6 +361,7 @@ CACHE = (STATE, "events/db-high.xml")     # O04a
 LATE = [(STATE, "library/late/added.bin"), (STATE, "production/added.bin")]  # files put in sealed folders
 
 
+@narrowed
 def test_the_real_seal_places_leave_out_no_file_class_and_name_what_they_hold(hub, tmp_path, monkeypatch):
     roots = {"etc": ETC, "state": STATE, "web": WEB}    # conversion_seals.PLACES folder -> backup root
     seals = [(roots[top], place.replace("*", "x") + dm.SEAL_SUFFIX)
