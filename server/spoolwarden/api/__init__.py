@@ -45,6 +45,7 @@ from . import (
     routes_spools,
     routes_web_unit,
 )
+from .commit_unknown import TellUnconfirmed
 from .context import build_context
 from .middleware import (
     ENTERPRISE_WEB_ROUTES,
@@ -166,7 +167,8 @@ def create_app(
     routes.extend(_plugin_api_routes(routes, on))
     app = Starlette(
         routes=routes,
-        middleware=[Middleware(RefuseControlPaths)],   # before any route or access check
+        middleware=[Middleware(RefuseControlPaths),    # before any route or access check
+                    Middleware(TellUnconfirmed)],
         exception_handlers={HTTPException: routes_core.http_error},
     )
     app.state.ctx = ctx

@@ -37,6 +37,7 @@ from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, 
                                  verify_snapshot)
 from . import (datastore_mode, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover,
                moved_store, tags)
+from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
 from .inventory.repository import StoreProvider
 from .inventory.sqlite_repository import SqliteStoreProvider
@@ -1300,11 +1301,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if in_database and not moonraker_only:
             routes.append(Route("/ready", native_ready, methods=["GET"]))
     return Starlette(routes=routes, lifespan=lifespan, middleware=[
-        Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])])
+        Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"]), Middleware(TellUnconfirmed)])
 
 
 def _legacy_app(routes, lifespan=None):
-    app = Starlette(routes=routes, lifespan=lifespan)
+    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(TellUnconfirmed)])
     app.router.redirect_slashes = False
     return app
 
