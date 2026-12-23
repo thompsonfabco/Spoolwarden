@@ -386,7 +386,6 @@ def test_schema_version_plates_printer_destination_and_watcher_fail_closed(tmp_p
         assert done.status == "submitted"
 
         ctx_reqs = [json.loads(r["body"]) for r in hub.requests if r["path"] == "/api/production/v1/admission-contexts"]
-        ctx_reqs = [c for c in ctx_reqs if c["artifact_id"] != submit_client.PROBE_ARTIFACT_ID]  # the check before
         job_reqs = [json.loads(r["body"]) for r in hub.requests if r["path"] == "/api/production/v1/jobs"]
         assert len(ctx_reqs) == 1
         assert len(job_reqs) == 1
@@ -553,7 +552,7 @@ def test_a_refusal_without_words_keeps_only_its_code(tmp_path: Path, monkeypatch
 
 def test_the_other_texts_from_the_hub_are_cleaned_too(tmp_path: Path, monkeypatch, capsys) -> None:
     sender = SimpleNamespace(
-        upload_file=lambda *_a, **_kw: {"artifact_id": "a\n1"},
+        upload_file=lambda *_a, **_kw: {"artifact_id": "a\n1"}, account_key=lambda: "a",
         submit_job=lambda **_kw: {"job_id": "j\x1b\ud800 1", "outcome": "o\nk"},
         create_admission_context=lambda *_a, **_kw: {"admission_context_id": "c\n", "admission_epoch": "e"},
         get_submission_reconciliation=lambda **_kw: {"state": ["held\n\ud800", {"n\t": 2}]})

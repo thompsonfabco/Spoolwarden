@@ -319,7 +319,7 @@ def test_the_ids_and_context_the_queue_keeps_are_cleaned(tmp_path):
         return {name: name + HOSTILE for name in fields}
 
     sender = SimpleNamespace(upload_file=lambda *_a, **_kw: {"artifact_id": "art" + HOSTILE},
-                             create_admission_context=context, check_destination=lambda **_kw: None)
+                             create_admission_context=context, account_key=lambda: "a")
     wanted = client.hub_text("art" + HOSTILE)
     queued = submit_queue.enqueue(dirs, sender, artifact)
     submit_store.update_record(dirs, queued.queue_id, lambda r: setattr(r, "artifact_id", None))
@@ -451,8 +451,7 @@ def test_the_watch_ends_when_the_certificate_changes(tmp_path, monkeypatch):
     def upload_file(*_args, **_kwargs):
         raise client.CertChanged("a" * 64, "b" * 64)
 
-    sender = SimpleNamespace(upload_file=upload_file, check_destination=lambda **_kw: None,
-                             discard_upload=lambda *_a: None)
+    sender = SimpleNamespace(upload_file=upload_file, account_key=lambda: "a")
     _dirs_, _folder, command = _watch_setup(tmp_path, monkeypatch, sender)
     _ticks(monkeypatch, count=5)
     out = _output(monkeypatch, "utf-8")
@@ -494,12 +493,13 @@ def _tried_at(tmp_path, monkeypatch, status: int, code: str, *, ticks: int, step
     return tried, said
 
 
-def test_the_waits_double_up_to_an_hour_and_end_after_a_day(tmp_path, monkeypatch):
+def test_the_waits_double_up_to_an_hour_and_end_after_30_tries(tmp_path, monkeypatch):
     tried, said = _tried_at(tmp_path, monkeypatch, 503, "unavailable", ticks=1600, step=60.0, takes=100.0)
     gaps = [round(later - earlier - 100.0) for earlier, later in zip(tried, tried[1:])]  # from the end of the try
     assert gaps[:7] == [60, 120, 240, 480, 960, 1920, 3600] and set(gaps[6:]) == {3600}
-    assert 86400 <= tried[-1] - tried[0] <= 86400 + 3700  # the last try is the first past a day, and none follows
-    assert len(said) == 2 and said[1].startswith("b.gcode: still not queued after a day")
+    assert 86400 <= tried[-1] - tried[0] <= 2 * 86400  # about a day of trying, and none follows
+    assert len(tried) == submit_queue.WATCH_GIVE_UP_TRIES
+    assert len(said) == 2 and said[1].startswith("b.gcode: still not queued after 30 tries")
 
 
 def test_a_file_too_large_to_check_in_time_is_tried_again(tmp_path, monkeypatch):
@@ -597,6 +597,51 @@ def test_an_upload_position_of_a_wrong_shape_does_not_end_the_watch(tmp_path, mo
             submit_queue.watch_folder(dirs, sender, folder, say=said.append)
     assert _queued_names(dirs) == ["a.gcode", "c.gcode"]
     assert len(said) == 1 and "upload position that cannot be used" in said[0]
+
+
+@pytest.mark.parametrize("how", ["folder", "held"])
+def test_an_uploads_file_in_the_way_sends_nothing_and_the_watch_goes_on(tmp_path, monkeypatch, how):
+    if how == "held" and sys.platform != "win32":
+        pytest.skip("only Windows refuses to replace a file another program has open")
+    said: list[str] = []
+    with MockSubmitHub(tmp_path) as hub:
+        sender = _client_for(hub)
+        dirs, folder, _command = _watch_setup(tmp_path, monkeypatch, sender)
+        dirs.ensure()
+        path = dirs.queue_dir / submit_store.UPLOADS_FILE
+        if how == "folder":
+            path.mkdir()
+        else:
+            path.write_text("[]", encoding="utf-8")
+        holder = open(path, "rb") if how == "held" else None
+
+        def clear() -> None:  # in the same run of the watch: the trouble goes, nothing has been sent till then
+            assert hub.requests == [] and len(said) == 1 and submit_store.UPLOADS_FILE in said[0], said
+            if holder:
+                holder.close()
+            else:
+                path.rmdir()
+
+        _ticks(monkeypatch, count=12, step=100.0, at={4: clear})
+        try:
+            with pytest.raises(_Watched):
+                submit_queue.watch_folder(dirs, sender, folder, say=said.append)
+        finally:
+            if holder:
+                holder.close()
+    assert _queued_names(dirs) == ["a.gcode", "b.gcode", "c.gcode"] and len(said) == 1
+
+
+def test_a_second_watch_of_the_same_folder_and_pairing_says_so_and_ends(tmp_path):
+    said: list[str] = []
+    with MockSubmitHub(tmp_path) as hub:
+        sender = _client_for(hub)
+        dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
+        with submit_store.watch_lock(dirs, tmp_path, sender.account_key()):
+            assert submit_queue.watch_folder(dirs, sender, tmp_path, max_ticks=1, say=said.append) == []
+        assert len(said) == 1 and "already running" in said[0]
+        submit_queue.watch_folder(dirs, sender, tmp_path, max_ticks=1, say=said.append)
+    assert len(said) == 1
 
 
 def test_retry_with_an_issue_date_that_is_none_ends_in_a_status(tmp_path):
