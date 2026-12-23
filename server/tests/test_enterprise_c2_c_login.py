@@ -455,7 +455,9 @@ def _key_misuses(tree, names: set[str]):
             if not (isinstance(call, ast.Call) and call.func is node):
                 continue
             use = parents.get(call)
-            if isinstance(use, ast.Attribute) and use.attr in _READS:
+            opened = (isinstance(use, ast.Call) and ast.unparse(use.func) in ("open", "io.open")
+                      and node.attr.endswith("_path"))    # the path handed to open()
+            if opened or isinstance(use, ast.Attribute) and use.attr in _READS:
                 yield f"{node.attr} read"
             elif node.attr == "_loaded_web_key" and not (
                     isinstance(use, ast.Compare) and isinstance(use.ops[0], (ast.Is, ast.IsNot))):
@@ -493,10 +495,11 @@ def _hidden_mints() -> list[str]:
     for path in sorted(PKG.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             renamed = isinstance(node, ast.Import) and any(
-                alias.name == "secrets" and alias.asname not in (None, "secrets")
+                alias.name in ("secrets", "os") and alias.asname not in (None, alias.name)
                 for alias in node.names)
             taken = isinstance(node, ast.ImportFrom) and node.level == 0 and any(
-                f"{node.module}.{alias.name}" in _MINTS for alias in node.names)
+                f"{node.module}.{alias.name}" in _MINTS or (node.module, alias.name) == ("secrets", "*")
+                for alias in node.names)
             if renamed or taken:
                 found.append(f"{path.relative_to(PKG).as_posix()}:{node.lineno}")
     return found

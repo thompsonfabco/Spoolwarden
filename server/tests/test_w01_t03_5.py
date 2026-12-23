@@ -609,13 +609,11 @@ nis._store_moved = once
 # A Windows Hub's mode is fixed in code, and it has no database store. The service's end is the same code there, so on
 # Windows a test starts it on its two files, and a file of the test's own says that the mode names the other store.
 _STAND_IN = """
+import os
 from spoolwarden import datastore_mode
+datastore_mode._flag_there = os.path.exists     # only asks: the record's reader refuses a file just written on ReFS
 def stand_in(in_database):
-    try:
-        datastore_mode._record_bytes(flags / "moved")
-    except FileNotFoundError:
-        return False
-    return True
+    return datastore_mode._flag_there(flags / "moved")    # looked up each time, so that a test can make it hang
 nis._store_moved = stand_in
 """
 # the exit code of a stop that was asked for and went through: what ends the process is the signal asked with
@@ -761,10 +759,24 @@ def test_a_look_that_raises_is_logged_and_made_again(moved_pg, tmp_path):  # noq
     assert "it is looked at again" in text and "can't start new thread" in text
 
 
+_TELLS_ASKED = (    # hook: a flag once the service asks for its own end, which begins the limits of the hard end
+"""
+arm = nis._arm_end
+def armed(asked):
+    begin = asked.set
+    def seen():
+        (flags / "asked").touch()
+        begin()
+    asked.set = seen
+    arm(asked)
+nis._arm_end = armed
+""")
+
+
 def test_a_stop_asked_for_is_not_forced_by_a_change_of_mode(moved_pg, pg, tmp_path,  # noqa: F811
                                                             inventory_api):
     original = datastore_mode.read_mode().record
-    with _service(tmp_path, hooks=_HELD_WRITE) as (process, port, flags, log), _client(port) as client, \
+    with _service(tmp_path, hooks=_HELD_WRITE + _TELLS_ASKED) as (process, port, flags, log), _client(port) as client, \
             ThreadPoolExecutor(1) as pool:
         request = pool.submit(client.post, inventory_api + "vendor", json={"name": "kept"})
         _until((flags / "entered").exists, "the write did not begin")
@@ -773,6 +785,7 @@ def test_a_stop_asked_for_is_not_forced_by_a_change_of_mode(moved_pg, pg, tmp_pa
         _change_mode(tmp_path, original, datastore_mode.HOME)
         time.sleep(1.0)     # several looks
         assert not request.done() and process.poll() is None
+        assert not (flags / "asked").exists()     # the requested stop stays the only one: no hard end is armed
         (flags / "release").touch()
         assert request.result(20).status_code == 200
         assert process.wait(20) == STOPPED, log.read_text(errors="replace")     # a clean stop to systemd
@@ -1019,7 +1032,8 @@ look = nis._store_moved
 def seen(in_database):
     moved = look(in_database)
     if moved:
-        datastore_mode._record_bytes = lambda path: time.sleep(3600)
+        # the second is what the look of a Windows Hub asks
+        datastore_mode._record_bytes = datastore_mode._flag_there = lambda path: time.sleep(3600)
     return moved
 nis._store_moved = seen
 """)
