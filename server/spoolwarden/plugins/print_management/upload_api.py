@@ -12,7 +12,8 @@ from .private_api import _reply
 
 _MESSAGES = {  # Words the sender reads, for a refusal whose code alone does not say what to do.
     "inspection_too_large": "This file is too large for this Hub to check in time. "
-                            "Split it into smaller print files and send them again.",
+                            "Split it into smaller print files and send them again. "
+                            "If the Hub was busy, sending the same file again may work.",
 }
 
 
@@ -66,7 +67,7 @@ async def handle(request):
                 raise ValueError
         return _reply(result)
     except artifact_store.UploadError as exc:
-        message = _MESSAGES.get(exc.code)
+        message = exc.message or _MESSAGES.get(exc.code)
         return _reply({"error": exc.code, **({"message": message} if message else {})}, exc.status)
     except http_body.BodyTooLarge:
         return _reply({"error": "request_too_large"}, 413)

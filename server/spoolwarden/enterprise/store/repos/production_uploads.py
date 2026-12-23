@@ -68,6 +68,12 @@ def discard(tx, upload_id):
     return tx.cur.fetchone()[0]
 
 
+def claim(tx, upload_id):
+    """Take the upload's locks for this transaction without waiting. False: it is in work, so leave it."""
+    tx.cur.execute("SELECT api.production_upload_claim(%s)", (upload_id,))
+    return tx.cur.fetchone()[0]
+
+
 def blob_chunk(tx, digest, seq):
     tx.cur.execute("SELECT data,chunk_sha256,chunk_count FROM api.production_blob_chunk(%s,%s)", (digest,seq))
     return tx.cur.fetchone()

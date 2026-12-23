@@ -193,6 +193,10 @@ class ParserUnavailable(RuntimeError):
     """The host could not establish the isolation required to inspect an upload."""
 
 
+class InspectionTimedOut(ParserUnavailable):
+    """The check did not end in its wall time, as on a busy host."""
+
+
 class InspectionTooLarge(RuntimeError):
     """The check used all the CPU time its file size earns. The content is neither accepted nor refused."""
 
@@ -288,7 +292,9 @@ def inspect_file(stream, filename):
             return {"format": kind, "policy": "inert-reference", "policy_revision": 1,
                     "parser_revision": "quarantine/1", "disposition": "validated" if verdict == b"inert" else "held",
                     "reason": reason}
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise InspectionTimedOut("artifact inspection timed out") from exc
+    except OSError as exc:
         raise ParserUnavailable("artifact inspection unavailable") from exc
 
 

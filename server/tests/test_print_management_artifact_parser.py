@@ -399,3 +399,13 @@ def test_a_line_without_an_end_stops_the_check_at_once():
     with pytest.raises(ValueError):
         artifact_parser._gcode(Endless())
     assert len(reads) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the parser sandbox is Linux only")
+def test_a_check_out_of_wall_time_is_told_apart(monkeypatch):
+    def late(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(artifact_parser.subprocess, "run", late)
+    with pytest.raises(artifact_parser.InspectionTimedOut):
+        artifact_parser.inspect_file(io.BytesIO(b"; sample\n"), "part.gcode")

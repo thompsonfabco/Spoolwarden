@@ -25,6 +25,8 @@ MAX_BYTES = 512 * CHUNK_BYTES  # Default maximum declared artifact size.
 _PUBLISH_BASE = 5  # Seconds every publish statement gets: the service role's own statement limit.
 _PUBLISH_BYTES_PER_SECOND = 20 * CHUNK_BYTES  # One further second for each this many bytes, or part, to copy.
 _PUBLISH_CEILING = 30  # Most seconds one publish statement gets.
+_TIMED_OUT = ("This Hub did not finish checking the file in time, probably because it was busy. Send it again later. "
+              "If this keeps happening, split it into smaller print files.")  # Words for a check out of wall time.
 _SCAN_LOCK = threading.Lock()  # Advance the local scratch sweep once per batch across racing intake requests.
 _scan_path = None  # The scratch directory associated with the current incremental sweep.
 _scan_iter = None  # Bounded directory iterator, closed at end of scan or state-root change.
@@ -33,10 +35,11 @@ _scan_iter = None  # Bounded directory iterator, closed at end of scan or state-
 class UploadError(Exception):
     """An intake refusal with a stable public code."""
 
-    def __init__(self, status, code):
+    def __init__(self, status, code, message=None):
         super().__init__(code)
         self.status = status
         self.code = code
+        self.message = message  # Words for this one refusal, where the code covers other cases too.
 
 
 class PayloadDamaged(UploadError):
@@ -142,12 +145,18 @@ def _checksum(stream):
     return digest.hexdigest()
 
 
-def _reap_one(upload_id, quarantine, objects, *, locked: bool = False):
+def _reap_one(upload_id, quarantine, objects, *, locked: bool = False, sweeping: bool = False):
+    """`sweeping`: never wait for an upload in work; what is held is left for a later sweep."""
     guard_store("O41a", quarantine, backend="file")
     guard_store("O40", objects, backend="file")
     # The same digest lock protects object promotion. Only discard a newly linked orphan of this scratch inode.
-    with nullcontext() if locked else artifact_snapshot.snapshot_lock(config.paths().state):
+    wait = {"wait": False} if sweeping else {}
+    with nullcontext() if locked else artifact_snapshot.snapshot_lock(config.paths().state, **wait) as held:
+        if sweeping and not held:
+            return
         with store.get("service").write.task("production_artifact_seal") as tx:
+            if sweeping and not uploads.claim(tx, upload_id):
+                return
             path = quarantine / str(upload_id)
             outcome = uploads.reap(tx, upload_id, path.exists())
             if not outcome:
@@ -190,9 +199,9 @@ def open_stored(tx, digest, size):
     return stream
 
 
-def _discard(upload_id):
+def _discard(upload_id, *, sweeping: bool = False):
     with store.get("service").write.task("production_artifact_seal") as tx:
-        gone = uploads.discard(tx, upload_id)
+        gone = (not sweeping or uploads.claim(tx, upload_id)) and uploads.discard(tx, upload_id)
     if gone:
         (_scratch_dir() / str(upload_id)).unlink(missing_ok=True)
 
@@ -225,9 +234,9 @@ def _sweep(quarantine, objects):
                 candidates.append(ident)
     for ident in dict.fromkeys(candidates):
         if objects is None:
-            _discard(ident)
+            _discard(ident, sweeping=True)
         else:
-            _reap_one(ident, quarantine, objects)
+            _reap_one(ident, quarantine, objects, sweeping=True)
 
 
 def sweep_expired():
@@ -400,6 +409,12 @@ def _ready(row, upload_id):
         raise UploadError(409, "upload_incomplete")
 
 
+def _unchecked(exc):
+    """The refusal when the check could not run to a verdict. The upload stays open."""
+    late = isinstance(exc, artifact_parser.InspectionTimedOut)
+    return UploadError(503, "inspection_unavailable", _TIMED_OUT if late else None)
+
+
 def _publish_seconds(size):
     """Statement time for copying an upload into its blob: more for a larger file, never more than the ceiling."""
     return min(_PUBLISH_CEILING, _PUBLISH_BASE - (-size // _PUBLISH_BYTES_PER_SECOND))
@@ -473,7 +488,7 @@ def _finalize_database(proof, upload_id):
                 except artifact_parser.InspectionTooLarge:
                     refusal = "inspection_too_large"  # Final: a new try is a new upload.
                 except artifact_parser.ParserUnavailable as exc:
-                    raise UploadError(503, "inspection_unavailable") from exc
+                    raise _unchecked(exc) from exc
                 except ValueError:
                     pass
 
@@ -530,7 +545,7 @@ def finalize(proof, upload_id):
                 except artifact_parser.InspectionTooLarge:
                     refusal = "inspection_too_large"  # Final: a new try is a new upload.
                 except artifact_parser.ParserUnavailable as exc:
-                    raise UploadError(503, "inspection_unavailable") from exc
+                    raise _unchecked(exc) from exc
                 except ValueError:
                     pass
             lock_cm.__enter__()
