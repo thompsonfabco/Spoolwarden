@@ -5,6 +5,7 @@ behind them. After a full render its inputs and the catalog it left are noted in
 are still the same a render has nothing to do; a right changed by hand changes the catalog, and the next run mends it."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -38,10 +39,25 @@ _CATALOG = (    # each query gives, in a fixed order, everything of one kind tha
 )
 
 
+def _plain(value: Any) -> Any:
+    """The manifest as lists in an order that is the same in every process."""
+    if dataclasses.is_dataclass(value):
+        return [(f.name, _plain(getattr(value, f.name))) for f in dataclasses.fields(value)]
+    if isinstance(value, dict):
+        return sorted((repr(key), _plain(item)) for key, item in value.items())
+    if isinstance(value, (set, frozenset)):
+        return sorted(map(repr, value))
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
 def _inputs(roles: dict[str, str]) -> str:
     """The digest of what a render reads: its code, the manifest, the configured roles and the month (partitions)."""
-    digest = hashlib.sha256()
-    for path in (_RENDER_DIR.parent / "manifest.xml", *sorted(_RENDER_DIR.glob("*.py"))):
+    from . import _load_manifest
+
+    digest = hashlib.sha256(repr(_plain(_load_manifest())).encode("utf-8"))
+    for path in sorted(_RENDER_DIR.glob("*.py")):
         digest.update(path.read_bytes())
     digest.update(json.dumps(roles, sort_keys=True).encode("utf-8"))
     digest.update(datetime.now(timezone.utc).strftime("%Y-%m").encode("ascii"))
