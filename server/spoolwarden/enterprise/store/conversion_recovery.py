@@ -332,7 +332,8 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
             if info is None:
                 continue
             if not stat.S_ISREG(info.st_mode):      # judging the file without it could answer wrongly
-                raise safe_fs.Refused(1, f"{sidecar} is not a regular file. Remove it, then run the command again",
+                raise safe_fs.Refused(1, f"{sidecar} is not a regular file. Move it away and keep it, then run the "
+                                      "command again",
                                       str(sidecar))
             sidecars.append(sidecar)
     with conversion_replay.stage(live, path, [s.name for s in sidecars], folder) as own:
@@ -415,14 +416,30 @@ def _restored_line(folder: Path) -> str:
     return f"Restored from the snapshot, missing or damaged: {', '.join(sorted(set(names)))}."
 
 
-def _way_on(folder: Path, frozen: bool) -> str:
-    """How an abandon that was refused over a source goes on. Only a frozen Hub gets the snapshot's copy put back, so
-    only then is the owner told to move a file away."""
+def _copy_comes(folder: Path, refused: list[str]) -> bool:
+    """Whether every refused source is one the snapshot holds a copy of. `refused` are paths, or lines that start with
+    "path: " or end with "(path)". A
+    database's log or journal is never held, nor is a file that came after the snapshot."""
+    try:
+        entries = ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")
+    except (OSError, ET.ParseError):
+        return False
+    held = [str(Path(e.get("source"))) for e in entries if e.get("kind") != "other"]     # what abandon can put back
+    return bool(refused) and all(
+        any(line == path or line.startswith(f"{path}: ") or line.endswith(f"({path})") for path in held) for line in refused)
+
+
+def _way_on(folder: Path, frozen: bool, refused: list[str]) -> str:
+    """How an abandon that was refused over a source goes on. Only a frozen Hub gets the snapshot's copy put back, and
+    only for a source the snapshot holds, so only then is a copy promised."""
     again = "then `sudo spoolwarden datastore migrate --abandon` again."
     if frozen:
+        other = ("move the named file away first: --abandon then puts the snapshot's copy in its place."
+                 if _copy_comes(folder, refused) else
+                 "move the named file away and keep it: the snapshot holds no copy of it, so none is put back, and "
+                 "changes written only there stay in the moved file.")
         return (f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again} If the "
-                "cause cannot be corrected, move the named file away first: --abandon then puts the snapshot's copy in "
-                "its place.")
+                f"cause cannot be corrected, {other}")
     return ("The Hub has run since, so what is there now is newer than the snapshot and is left alone: nothing needs to "
             f"be moved. The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again}")
 
@@ -520,7 +537,8 @@ def abandon(live: core.Source | None = None, *, probe=None,
                     units = ("These services are still stopped, and stay so until the abandon or a resume ends: "
                              f"{', '.join(dm.freeze_units())}." if frozen else "This abandon stopped no service.")
                     refusal = freezer.FreezeRefused("link", " ".join(filter(None, (
-                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units, _way_on(folder, frozen)))))
+                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units,
+                        _way_on(folder, frozen, [str(exc.filename)])))))
                     refusal.says_next = True    # its own next command: a resume is not offered beside it
                     raise refusal from exc
                 except freezer.FreezeRefused:
@@ -536,7 +554,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
             if unchecked:
                 raise freezer.FreezeRefused("not_checked", " ".join(filter(None, (
                     _restored_line(folder), f"Not checked, so left as it is: {'; '.join(unchecked)}.",
-                    _way_on(folder, frozen)))))
+                    _way_on(folder, frozen, unchecked)))))
             if restored := _restored_line(folder):
                 told.append(restored)
             if hasattr(os, "sync"):

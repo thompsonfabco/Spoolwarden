@@ -368,6 +368,7 @@ def test_an_abandon_says_to_move_a_file_away_only_while_the_hub_is_frozen(hub, d
         made.execute("create table u (x)")      # changed, so a frozen abandon judges it, sidecars and all
         made.commit()
     named, kept = plant(hub.state, tmp_path / "outside")
+    held = plant in (_second_name, _linked_folder)      # the snapshot has a copy to put in its place
     before = kept.read_bytes()
     if plant is _linked_journal and not frozen:     # no sidecar is judged once the Hub has run: nothing to refuse
         told = recovery.abandon(run=units.run, is_active=units.active)
@@ -381,8 +382,14 @@ def test_an_abandon_says_to_move_a_file_away_only_while_the_hub_is_frozen(hub, d
     if not frozen:
         assert "newer than the snapshot and is left alone: nothing needs to be moved" in message
         assert "move the named file" not in message and "copy in its place" not in message
+        assert "This abandon stopped no service." in message
         return
-    assert "move the named file away first: --abandon then puts the snapshot's copy in its place" in message
+    assert "This abandon stopped no service." not in message and "are still stopped" in message
+    if held:
+        assert "move the named file away first: --abandon then puts the snapshot's copy in its place" in message
+    else:
+        assert "move the named file away and keep it: the snapshot holds no copy of it" in message
+        assert "changes written only there stay in the moved file" in message and "copy in its place" not in message
     named.rename(tmp_path / "moved-away")
     recovery.abandon(run=units.run, is_active=units.active)     # the words followed
     assert not freezer.run_file().exists()
@@ -461,7 +468,7 @@ def test_a_read_error_while_comparing_names_the_file_and_moving_it_away_goes_thr
     with pytest.raises(freezer.FreezeRefused) as refused:
         recovery.abandon(run=units.run, is_active=units.active)
     assert refused.value.code == "not_checked" and str(hub.state / "a.xml") in refused.value.message
-    assert "move the named file away" in refused.value.message
+    assert "puts the snapshot's copy in its place" in refused.value.message
     (hub.state / "a.xml").rename(tmp_path / "moved-away.xml")
     recovery.abandon(run=units.run, is_active=units.active)
     assert (hub.state / "a.xml").read_text() == "<a/>" and not freezer.run_file().exists()
@@ -550,3 +557,23 @@ def test_the_walk_lists_files_and_leaves_pending_names(tmp_path):
     (roots[1] / ("half" + conversion_files.PENDING_SUFFIX)).write_text("x")
     found = [name for name, _path, _info in conversion_freeze._walk(core.Source(*roots, tmp_path / "backups"))]
     assert found == ["state/reads.xml"]
+
+
+@pytest.mark.parametrize("refused,held", [
+    (["{state}/a.xml"], True),
+    (["{state}/a.xml: OSError"], True),
+    (["{state}/j.db-wal"], False),
+    (["{state}/j.db-journal: OSError"], False),
+    (["{state}/new.db"], False),
+    (["{state}/a.xml: OSError", "{state}/new.db: OSError"], False),
+    (["the sources: OSError"], False),
+    (["the sources: Input/output error ({state}/a.xml)"], True),
+])
+def test_a_copy_is_promised_only_for_files_the_snapshot_holds(tmp_path, refused, held):
+    state = tmp_path / "state"      # the source folder the snapshot was taken of
+    entries = "".join(f'<entry name="state/{n}" source="{state / n}" kind="{k}"/>'
+                      for n, k in (("a.xml", "file"), ("j.db", "database")))
+    (tmp_path / freezer.MANIFEST).write_text(f"<manifest>{entries}</manifest>", encoding="utf-8")
+    message = recovery._way_on(tmp_path, True, [line.format(state=state) for line in refused])
+    assert ("puts the snapshot's copy in its place" in message) is held
+    assert ("keep it: the snapshot holds no copy" in message) is not held
