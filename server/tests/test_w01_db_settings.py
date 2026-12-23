@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import audit_read, config, events, helper, modules, setting_keys, status
+from spoolwarden import audit_read, cli, config, events, helper, modules, setting_keys, status
 from spoolwarden.cli import cmd_config, context
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 
@@ -212,3 +212,13 @@ def test_checks_names_the_file_values_that_are_not_used(moved_pg):
 def test_checks_has_no_such_row_without_a_database():
     assert cmd_config.cmd_config_set("presets_orca", "on") == 0
     assert list(status.settings_file_rows()) == []
+
+
+def test_the_command_line_takes_get_and_file(tmp_path, capsys):
+    source = tmp_path / "printers.json"
+    source.write_text(SAMPLES["slicer_printers"][0], encoding="utf-8")
+    assert cli.main(["config", "set", "slicer_printers", "--file", str(source)]) == 0
+    capsys.readouterr()
+    assert cli.main(["config", "get", "slicer_printers", "--json"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["ok"] is True and answer["value"] == SAMPLES["slicer_printers"][1]
