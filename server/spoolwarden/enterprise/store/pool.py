@@ -14,6 +14,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
+from ... import database_ask
 from ... import datastore_mode as dm
 from . import conninfo
 from .datastore_identity import check_binding
@@ -162,6 +163,7 @@ def _check_before_connect() -> None:
     """Refuse a disallowed backend before a missing configuration or outage can mask the mode."""
     dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
     check_restore_pending_file()
+    database_ask.check()
 
 
 @contextmanager
@@ -599,6 +601,8 @@ class _PooledConnector:
                              or refused == "PoolTimeout" and self._taken >= self._spec.max_size):
                 raise StoreBusy() from exc
             translated = translate_db_error(exc)
+            if translated is not None:
+                database_ask.missed(translated)
             if translated is not None and translated is not exc:
                 raise translated from exc
             raise
@@ -723,7 +727,11 @@ class _OnDemandConnector:
         if not acquired:
             raise StoreBusy()
         try:
-            conn = self._ensure_connected_locked()
+            try:
+                conn = self._ensure_connected_locked()
+            except StoreUnavailable as exc:
+                database_ask.missed(exc)
+                raise
             self._in_use = True
             try:
                 yield conn
@@ -731,6 +739,8 @@ class _OnDemandConnector:
                 if getattr(conn, "closed", False) or getattr(conn, "broken", False):
                     self._conn = None
                 translated = translate_db_error(exc)
+                if translated is not None:
+                    database_ask.missed(translated)
                 if translated is not None and translated is not exc:
                     raise translated from exc
                 raise
@@ -873,6 +883,22 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     return {}
 
 
+def ask_database(process: ProcessName) -> None:
+    """One new connection with the read role of `process`, closed at once; StoreUnavailable when none is had."""
+    _check_before_connect()
+    cfg = conninfo.require_config(process=process)
+    role_key = PROCESS_ROLE_MAP[process][0]
+    psycopg, _psycopg_pool = _import_psycopg()
+    try:
+        psycopg.connect(conninfo.build_conninfo(cfg, role_key),
+                        **conninfo.build_connect_kwargs(cfg, role_key)).close()
+    except Exception as exc:
+        translated = translate_db_error(exc)
+        if translated is not None:
+            raise translated from exc
+        raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+
+
 def open_store(
     process: ProcessName = "service",
     *,
@@ -881,6 +907,15 @@ def open_store(
     writer: bool = True,
 ) -> Store:
     """Open a Store for the given process with §7.7 start-up self-checks. `writer=False`: its read role only."""
+    try:
+        return _open_store(process, config, prepare_threshold, writer)
+    except StoreUnavailable as exc:
+        database_ask.missed(exc)
+        raise
+
+
+def _open_store(process: ProcessName, config: DatabaseConfig | None, prepare_threshold: int | None | object,
+                writer: bool) -> Store:
     if process not in PROCESS_ROLE_MAP:
         raise ValueError(f"unknown process name: {process!r}")
 

@@ -469,7 +469,8 @@ def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
     """Keep the recovery action in both CLI formats without exposing local paths."""
     fields = datastore_mode.refusal_fields(exc)
     message = f"{fields['message']} ({exc.reason})"
-    output.error(message, exc.action)
+    mode = f"; database mode: {exc.mode}" if context._invoked[:1] == ["status"] else ""
+    output.error(message + mode, exc.action)
     output.emit({"ok": False, "error": message, "fix": exc.action, **fields})
     return output.FAILED
 

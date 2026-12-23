@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
+from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -931,7 +931,12 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
         bad = worst = None
     except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
         bad, worst = ("unreadable", str(exc)), None
-    if bad:
+    if bad and database_ask.away() and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+        from .station.page import say as page_say     # these settings are in the database: no file is at fault
+        yield Row(FAIL, page_say("ent_db_unavailable_banner"),
+                  page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
+                  key="hub.alerts-settings")
+    elif bad:
         kind, reason = bad
         yield Row(FAIL, say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}", reason=reason),
                   say(f"status_alerts_{'unsaved' if kind == 'unsaved' else 'unreadable'}_fix"), group="Hub",
@@ -1296,6 +1301,12 @@ def hub_web_rows(cfg: dict | None = None) -> list[Row]:
 
 def collect(cfg: dict | None = None, client_factory=None, station_pairing: str | None = None) -> list[Row]:
     """The console's Overview: `status` without spending an Anthropic call, and `web status` when the web module is on."""
+    with database_ask.once():
+        database_ask.ask()
+        return _collect(cfg, client_factory, station_pairing)
+
+
+def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> list[Row]:
     cfg = cfg if cfg is not None else checks_settings()[0]
     on = modules.enabled(cfg)
     out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing))

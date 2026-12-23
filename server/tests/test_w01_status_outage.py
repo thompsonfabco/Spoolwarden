@@ -10,7 +10,7 @@ def _away(*_args, **_kwargs):
 
 
 def test_status_rows_answer_without_the_database(monkeypatch):
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     short = {**{k: v for k, v in config.DEFAULTS.items() if k != "server_name"}, "modules": {"server": True}, "inventory_backend": "native"}   # no server_name, as at a start
     monkeypatch.setattr(config, "load", _away)
     monkeypatch.setattr(config, "load_short", lambda own=None: dict(short))

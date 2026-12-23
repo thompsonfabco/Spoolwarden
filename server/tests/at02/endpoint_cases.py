@@ -364,7 +364,7 @@ def _check_spool_auth(hub, phone):
     assert anonymous.status_code == 401 and anonymous.json()["error"] == "unauthorized"
     paired = hub.get("/api/spools", headers={"Authorization": f"Bearer {phone}"})
     _refusal(paired)
-    assert paired.json()["code"] == "ent_db_unavailable"      # both modes: the pairing is looked up in the database
+    assert paired.json()["code"] == "ent_db_unavailable"      # both modes: fails when the pairing is read from files
 
 
 def test_explicit_off(stopped_pg, tmp_path, monkeypatch):

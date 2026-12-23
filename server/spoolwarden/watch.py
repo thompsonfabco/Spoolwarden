@@ -25,7 +25,7 @@ import math
 import threading
 import time
 
-from . import alerts, config, datastore_mode, event_sink
+from . import alerts, config, database_ask, datastore_mode, event_sink
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
 
@@ -497,10 +497,21 @@ FIRST_AFTER = 30.0          # seconds after the Hub starts until the first round
 HUMIDITY_HYSTERESIS = 3     # % RH below humidity_high_pct before humidity.ok clears the condition
 
 
+class _Away(Exception):
+    """The database stopped answering: an empty list of conditions is no answer to compare with."""
+
+
+def _conditions(sink) -> list:
+    out = sink.conditions()
+    if database_ask.away():
+        raise _Away
+    return out
+
+
 def _raised(sink, base: str) -> dict:
     """{suffix: the event that raised it} of the raised conditions whose key starts with `base:`."""
     out = {}
-    for ev in sink.conditions():
+    for ev in _conditions(sink):
         b, _, rest = ev["condition"]["key"].partition(":")
         if b == base:
             out[rest] = ev
@@ -514,7 +525,7 @@ def check_disk(sink, settings: dict | None = None) -> None:
     fs = alerts.worst(alerts.filesystems(s))
     if fs is None:
         return
-    raised = next((e for e in sink.conditions() if e["condition"]["key"] == "storage-low"), None)
+    raised = next((e for e in _conditions(sink) if e["condition"]["key"] == "storage-low"), None)
     data = {"free": fs["free"], "total": fs["total"], "percent": fs["percent_used"]}
     subject = {"type": "hub"}
     if fs["state"] == "ok":
@@ -691,6 +702,10 @@ def check_rows(sink, rows) -> None:
             sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
 
 
+# the steps of a round that compare what they see with the raised conditions, which live in the database
+COMPARING = frozenset({"printers", "disk", "spools", "devices", "humidity", "checks", "prune"})
+
+
 class Loop:
     """Every 5 minutes: the disk, low spools, the Weigh Station, the Checks rows, the printers' raised conditions
     against the present state, and once a day the deletion of old month files. A step that fails is logged and the
@@ -707,6 +722,7 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
+        self._database_away = False  # the outage has been recorded and its end has not
         self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -745,11 +761,28 @@ class Loop:
                  ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
-        for name, step in steps:
-            try:
-                _attempt(self._paused, name, step)
-            except Exception:  # noqa: BLE001 - one step must not stop the rest
-                log.exception("the 5-minute round: %s failed", name)
+        with database_ask.once():
+            database_ask.ask()
+            self._note_database()
+            for name, step in steps:
+                if name in COMPARING and database_ask.away():
+                    continue        # nothing to compare with: nothing is raised or cleared
+                try:
+                    _attempt(self._paused, name, step)
+                except _Away:
+                    pass
+                except Exception:  # noqa: BLE001 - one step must not stop the rest
+                    log.exception("the 5-minute round: %s failed", name)
+            self._note_database()
+
+    def _note_database(self) -> None:
+        """One event when an outage begins and one when it ends, none for the rounds between."""
+        away = database_ask.away()
+        if away == self._database_away:
+            return
+        self._database_away = away
+        self.sink.write("enterprise.db_state", {"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
+                        HUB, {"state": "unreachable" if away else "reachable"}, severity="bad" if away else "ok")
 
     def _check_hardware(self) -> None:
         if self.hardware_readers is not None:
