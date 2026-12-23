@@ -228,3 +228,40 @@ def test_quarantine_io_failure_returns_private_service_error(uploads, monkeypatc
     response = call(alice, "POST", "uploads", json=declaration(b"; sample\n"))
     assert response.status_code == 503 and response.json() == {"error": "unavailable"}
     assert db.execute("SELECT count(*) FROM production.artifact").fetchone() == (0,)
+
+
+@_LINUX_INTAKE
+def test_a_file_too_large_to_check_in_time_says_so(uploads, monkeypatch):
+    call, db, alice, _, _ = uploads
+
+    def out_of_time(*_args):
+        raise artifact_store.artifact_parser.InspectionTooLarge("artifact inspection time limit")
+
+    monkeypatch.setattr(artifact_store.artifact_parser, "inspect_file", out_of_time)
+    data = b"; sample\n"
+    upload = "uploads/" + call(alice, "POST", "uploads", json=declaration(data)).json()["upload_id"]
+    assert call(alice, "PUT", upload + "/chunks", content=data, headers={"Upload-Offset": "0"}).status_code == 200
+    response = call(alice, "POST", upload + "/finalize")
+    assert response.status_code == 422 and response.json()["error"] == "inspection_too_large"
+    assert "too large for this Hub to check in time" in response.json()["message"]
+    assert "sending the same file again may work" in response.json()["message"]
+    assert db.execute("SELECT state FROM production.upload_session").fetchone() == ("rejected",)
+    assert db.execute("SELECT count(*) FROM production.artifact").fetchone() == (0,)
+
+
+@_LINUX_INTAKE
+@pytest.mark.parametrize("late", [True, False], ids=["out-of-wall-time", "no-sandbox"])
+def test_a_check_that_could_not_run_says_why_only_when_out_of_time(uploads, monkeypatch, late):
+    call, _db, alice, _, _ = uploads
+    parser = artifact_store.artifact_parser
+
+    def unchecked(*_args):
+        raise (parser.InspectionTimedOut if late else parser.ParserUnavailable)("not checked")
+
+    monkeypatch.setattr(parser, "inspect_file", unchecked)
+    data = b"; sample\n"
+    upload = "uploads/" + call(alice, "POST", "uploads", json=declaration(data)).json()["upload_id"]
+    assert call(alice, "PUT", upload + "/chunks", content=data, headers={"Upload-Offset": "0"}).status_code == 200
+    response = call(alice, "POST", upload + "/finalize")
+    assert response.status_code == 503 and response.json()["error"] == "inspection_unavailable"
+    assert ("Send it again later" in response.json().get("message", "")) is late
