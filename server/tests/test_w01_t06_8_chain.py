@@ -19,6 +19,7 @@ from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_validate as cv
 from spoolwarden.enterprise.store import event_import, import_registry
 from spoolwarden.enterprise.store.health import pg_checks
+from spoolwarden.enterprise.store.repos import events as repo
 from spoolwarden.events.sqlite_backend import EventStore
 from spoolwarden.import_adapters import core, events
 from spoolwarden.inventory import import_look
@@ -34,6 +35,16 @@ def connection(pg_db, pg_cluster):
 
     with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), autocommit=True) as found:
         yield found
+
+
+@pytest.fixture(autouse=True)
+def no_late_note(monkeypatch):
+    """A history runs in one process, so a `db-high.xml` the throttle held back would be written while a later step
+    reads the files. On a Hub the conversion is a process of its own and holds none."""
+    repo.reset_high_note_throttle()
+    monkeypatch.setattr(repo, "flush_db_high_note", lambda: None)
+    yield
+    repo.reset_high_note_throttle()
 
 
 @pytest.fixture

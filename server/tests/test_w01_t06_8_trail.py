@@ -16,7 +16,8 @@ import pytest
 from test_backup import native_inventory
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
 from test_w01_t06_6 import Database, _dump, _interrupted, database  # noqa: F401 - database is a fixture
-from test_w01_t06_8_chain import RUN, History, _edit, chain_findings, connection, history, superuser  # noqa: F401
+from test_w01_t06_8_chain import (RUN, History, _edit, chain_findings, connection, history, no_late_note,  # noqa: F401
+                                  superuser)
 
 from spoolwarden import alerts_api, backup, config, datastore_mode as dm, event_kinds, events, hostlayout, inventory_backends
 from spoolwarden.enterprise import db_cli, siem
@@ -32,6 +33,7 @@ from spoolwarden.events.sqlite_backend import EventStore
 from spoolwarden.import_adapters import core, events as imports
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)     # the time the histories are told from
+FLUSH = repo.flush_db_high_note     # the real one, which `no_late_note` stands in for
 ANCIENT, REMOVED, KEPT = (NOW - timedelta(days=d) for d in (900, 800, 200))    # database, removed files, kept files
 
 
@@ -889,6 +891,7 @@ def test_a_database_older_than_the_last_switch_off_takes_the_file_events(history
 def test_a_note_held_back_is_written_when_the_interval_ends(history, monkeypatch):
     repo.reset_high_note_throttle()
     monkeypatch.setattr(repo, "_HIGH_NOTE_INTERVAL_S", 0.3)
+    monkeypatch.setattr(repo, "flush_db_high_note", FLUSH)
     note = history.folder / "db-high.xml"
     assert write_db_high_note(700, force=True)
     assert not write_db_high_note(900)
