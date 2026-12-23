@@ -375,3 +375,19 @@ def test_a_new_machine_restore_stopped_before_the_first_rename_is_not_resumed(ho
     with pytest.raises(restore_journal.Refused) as refused:
         restore_files.resume_new(lambda *a: MagicMock())
     assert refused.value.code == "stale" and restore_journal.load() is not None
+
+
+def test_a_new_machine_restore_asks_about_the_activation_archive_before_the_swap(host, monkeypatch):
+    ask = restore_files._ask_archive    # the real question; `_new_machine` replaces it
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files, "_ask_archive", ask)
+    monkeypatch.setattr(restore_files.core.Source, "installed", classmethod(lambda cls: None))
+    monkeypatch.setattr(restore_files.conversion_seals, "places", lambda _live: [])
+
+    def refuse(*_args, **_kwargs):
+        raise restore_files.conversion_freeze.FreezeRefused("activation_archive", "a bad link")
+
+    monkeypatch.setattr(restore_files.activation_archive, "check_archivable", refuse)
+    with pytest.raises(restore_journal.Refused) as refused:
+        new.run()
+    assert refused.value.code == "archive" and not {"create", "swap"} & set(new.done), new.done
