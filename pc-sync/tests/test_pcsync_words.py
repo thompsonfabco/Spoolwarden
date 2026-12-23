@@ -3,7 +3,6 @@ characters), an answer of a wrong shape is one line, a build copy that cannot be
 damaged note of a change of folder ends no run with an error."""
 import json
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -95,7 +94,7 @@ def _refuse_removal(patch, folder):
     real = shutil.rmtree
 
     def rmtree(path, ignore_errors=False, **kw):
-        if Path(path) != folder:
+        if store.plain_path(path) != folder:  # Windows names it with the long-path prefix
             return real(path, ignore_errors=ignore_errors, **kw)
         if not ignore_errors:
             raise PermissionError(13, "Permission denied", str(folder / "left.json"))
