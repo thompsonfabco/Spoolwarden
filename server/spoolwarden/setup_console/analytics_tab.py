@@ -26,13 +26,23 @@ from .texts import say
 EMPTY = {"months": [], "insights": [], "notes": []}
 
 
+def _orders_summary(read: tuple[list[dict], bool] | None = None) -> dict:
+    """The orders summary; a damaged history is flagged and its file named. `read` is one `read_orders` answer."""
+    items, damaged = read or orders_import.read_orders()
+    summary = orders_import.summarize_orders(items)
+    if damaged:
+        summary.update(damaged=True, damaged_file=str(orders_import.orders_path()),
+                       damaged_folder=orders_import.orders_is_folder())
+    return summary
+
+
 def read(months: int, printer: str | None) -> dict:
     """The kit's analytics for `months` months (one printer when `printer`), in the shape the Hub page reads. Until the kit has
     its analytics module the answer is the shape with nothing in it, which the page shows as "No usage yet"."""
     view = getattr(_analytics, "view", None)
     out = view(months=months, printer=printer) if callable(view) else dict(EMPTY)
     if "orders" not in out:
-        out["orders"] = orders_import.summarize_orders()
+        out["orders"] = _orders_summary()
     cfg = config.load()
     if callable(view) and cfg.get("spoolman_url"):
         out["price_currency"] = usage_cost.inventory_currency(authority_id(cfg))
@@ -162,8 +172,9 @@ def routes(page) -> list[tuple]:
 
     async def get_orders(request, body):
         def _load():
-            items = orders_import.load_orders()
-            return {"orders": items, "summary": orders_import.summarize_orders(items)}
+            items, damaged = orders_import.read_orders()
+            summary = _orders_summary((items, damaged))
+            return {"orders": items, "summary": summary}
         return await anyio.to_thread.run_sync(_load)
 
     async def import_orders_route(request, body):
@@ -177,15 +188,17 @@ def routes(page) -> list[tuple]:
         replace = bool(body.get("replace", False))
         try:
             out = await anyio.to_thread.run_sync(
-                lambda: orders_import.import_orders(body["data"], fmt=fmt, replace=replace)
+                lambda: orders_import.import_orders(body["data"], fmt=fmt, replace=replace, only_damaged=True)
             )
         except orders_import.OrderImportError as e:
             raise Refused(e.status, str(e), reason=e.code, field="order_data") from None
-        page.audit(request, f"imported {out['imported']} filament orders")
+        kept = f"; the damaged history is kept as {out['kept_as']}" if out["kept_as"] else ""
+        page.audit(request, f"imported {out['imported']} filament orders{kept}")
         return {
             "imported": out["imported"],
             "skipped": out["skipped"],
             "total": out["total"],
+            "kept_as": out["kept_as"],
             "summary": orders_import.summarize_orders(out["orders"]),
         }
 
