@@ -333,7 +333,7 @@ COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 90
 COUNT | N4 | install/ | 44
 COUNT | N6 | install/ | 36
-COUNT | N7 | install/ | 28
+COUNT | N7 | install/ | 29
 COUNT | N7 | install/install.sh | 4
 COUNT | N7 | install/migrate_preflight.py | 0
 COUNT | N1 | pc-sync/ | 89
@@ -382,13 +382,13 @@ COUNT | N7 | server/spoolwarden/web/ | 41
 COUNT | N1 | server/tests/ | 844
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1015
+COUNT | N4 | server/tests/ | 1016
 COUNT | N5 | server/tests/ | 47
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
 # +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
-COUNT | N7 | server/tests/ | 1971
+COUNT | N7 | server/tests/ | 1972
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0
