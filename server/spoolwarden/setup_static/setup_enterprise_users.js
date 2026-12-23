@@ -42,18 +42,17 @@ function entUserDialog(roles, existing, box) {
   });
 }
 
-function entPermSegment(name, value, labelText, onChange, locked) {
+function entPermSegment(name, value, labelText, onChange) {
   const seg = SW.segmented({ legend: labelText, legendSr: true, name, value: ENT_PERM_LEVELS.includes(value) ? value : "NA",
     options: ENT_PERM_LEVELS.map((lvl) => ({ value: lvl, label: SW.t("ent_perm_" + lvl.toLowerCase()) })) });
   seg.addEventListener("change", (e) => { if (e.target && e.target.name === name) onChange(e.target.value); });
-  if (locked) for (const inp of seg.querySelectorAll("input[type=radio]")) {   // not `disabled`: it stays focusable and shows its level
-    inp.setAttribute("aria-disabled", "true");
-    inp.addEventListener("click", (e) => e.preventDefault());                   // arrow keys click too
-  }
   return seg;
 }
 
-function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, locked) {
+// A built-in role cannot be changed, so its level is read as text rather than offered as a control.
+const entPermText = (value) => h("span", { class: "ent__func-level", textContent: SW.t("ent_perm_" + (ENT_PERM_LEVELS.includes(value) ? value : "NA").toLowerCase()) });
+
+function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, builtin) {
   const fnKey = (secId, fn) => (fn.includes(".") ? fn : `${secId}.${fn}`);
   const secLabel = sec.labelKey ? SW.t(sec.labelKey) : (sec.label || sec.id);
   const funcs = Array.isArray(sec.functions) && sec.functions.length ? sec.functions : ["view"];
@@ -62,16 +61,16 @@ function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, lo
   const masterVal = secLevels[sec.id] || (currentVals.every((v) => v === currentVals[0]) ? currentVals[0] : "NA");
   secLevels[sec.id] = ENT_PERM_LEVELS.includes(masterVal) ? masterVal : "NA";
   const funcSegs = {};
-  const masterSeg = entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
+  const masterSeg = builtin ? entPermText(secLevels[sec.id]) : entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
     secLevels[sec.id] = lvl;
     for (const fn of funcs) { funcLevels[fnKey(sec.id, fn)] = lvl; const fSeg = funcSegs[fn]; if (fSeg) for (const inp of fSeg.querySelectorAll("input[type=radio]")) inp.checked = inp.value === lvl; }
-  }, locked);
+  });
   const funcEls = funcs.map((fn, idx) => {
     const k = fnKey(sec.id, fn);
     funcLevels[k] = ENT_PERM_LEVELS.includes(currentVals[idx]) ? currentVals[idx] : "NA";
-    const fSeg = entPermSegment(`fn-${roleId}-${sec.id}-${fn}`, funcLevels[k], `${secLabel} ${fn}`, (lvl) => {
+    const fSeg = builtin ? entPermText(funcLevels[k]) : entPermSegment(`fn-${roleId}-${sec.id}-${fn}`, funcLevels[k], `${secLabel} ${fn}`, (lvl) => {
       funcLevels[k] = lvl; if (funcs.every((f) => funcLevels[fnKey(sec.id, f)] === lvl)) secLevels[sec.id] = lvl;
-    }, locked);
+    });
     funcSegs[fn] = fSeg;
     return h("div", { class: "ent__func-row" }, h("span", { class: "ent__func-name", textContent: fn }), fSeg);
   });
@@ -87,7 +86,9 @@ function entRoleCard(role, sections, box) {
   const saveBtn = role.builtin ? null : SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, ...(role.baseline ? { baseline: role.baseline } : {}), name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
   const delBtn = role.builtin ? null : SW.btn(SW.t("ent_role_delete"), { cls: "danger", run: () => asking(box, `enterprise/roles/${encodeURIComponent(roleId)}/delete`,
     destroy("ent_role_delete_title", "ent_role_delete_text", "ent_role_delete", { role: role.name }), () => ({}), () => say(box, SW.t("ent_role_deleted"), true)) });
-  return h("div", { class: "ent__role-card" }, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), role.builtin ? h("p", { class: "field__hint", textContent: SW.t("ent_role_builtin_hint") }) : null, ...sectionRows);
+  const hintId = `ent-role-${roleId}-hint`, nameId = `ent-role-${roleId}-name`;   // tie a built-in card's name and hint to the card
+  const cardProps = { class: "ent__role-card", ...(role.builtin ? { role: "group", "aria-labelledby": nameId, "aria-describedby": hintId } : {}) };
+  return h("div", cardProps, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", ...(role.builtin ? { id: nameId } : {}), textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), role.builtin ? h("p", { class: "field__hint", id: hintId, textContent: SW.t("ent_role_builtin_hint") }) : null, ...sectionRows);
 }
 
 async function openUserPasskeysDialog(u, userBox) {

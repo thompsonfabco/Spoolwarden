@@ -1196,7 +1196,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
 def test_install_guides_name_the_apk_as_the_hub_downloads_it():
     for rel in ("docs/install-android-app.md", "docs/install-server.md"):
         text = _read(rel)
-        assert "spoolwarden.apk" in text and "filament-kit.apk" not in text, rel
+        assert set(re.findall(r"[\w-]+\.apk", text)) == {"spoolwarden.apk", "app.apk"}, rel
 
 
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------

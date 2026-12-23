@@ -13,7 +13,7 @@
 .ent__section { display: grid; gap: var(--s2); padding-top: var(--s2); border-top: var(--hairline) solid var(--border); }
 .ent__section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
 .ent__section-title { font-size: var(--fs-m); font-weight: var(--fw-label); line-height: var(--lh-title); margin: 0; }
-.ent__role-card .segmented__input[aria-disabled=true] + .segmented__option { cursor: default; }
+.ent__func-level { font-size: var(--fs-s); line-height: var(--lh-body); font-weight: var(--fw-label); }
 .ent__funcs { display: grid; gap: var(--s2); padding-left: var(--s4); }
 .ent__func-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
 .ent__func-name { font-size: var(--fs-s); line-height: var(--lh-body); color: var(--muted); }
