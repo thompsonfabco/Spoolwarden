@@ -285,7 +285,8 @@ def test_the_settings_window_shows_an_older_pairing_and_session_cleaned(tmp_path
 
 # ---------- the upload: ids, the quota, the fields the queue keeps ----------
 
-@pytest.mark.parametrize("bad", ["a/../b", "a b", "a\r\nHost: x", "\u00fcber", "\u0661\u0662", "a.b", HOSTILE])
+@pytest.mark.parametrize("bad", ["a/../b", "a b", "a\r\nHost: x", "\u00fcber", "\u0661\u0662", "a.b",
+                                 pytest.param(HOSTILE, id="hostile")])  # the value is no id
 def test_an_upload_id_that_is_not_plain_is_refused(tmp_path, bad):
     artifact = tmp_path / "part.gcode"
     artifact.write_bytes(b"G28\n")
