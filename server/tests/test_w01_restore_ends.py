@@ -218,3 +218,17 @@ def test_the_finished_restore_writes_the_line_to_the_system_log(monkeypatch):
         closelog=lambda: None, LOG_WARNING=4))
     lost_key.log_codes_lost(["Restored.", f"{LINE} for: amy."])
     assert written == ["spoolwarden-restore", f"{LINE} for: amy."]
+
+
+def test_the_end_of_a_new_machine_restore_hands_its_notes_to_the_system_log(monkeypatch, tmp_path):
+    notes = tmp_path / "notes"      # as the load left them
+    notes.write_text(f"{LINE} for: amy.\n", encoding="utf-8")
+    logged: list[str] = []          # what was handed to the system log
+    for module, name in ((files.restore_journal, "hold"), (files.restore_journal, "release"),
+                         (files.bound_run, "_proven_bound"), (files.bound_run, "_forget"), (files, "finish")):
+        monkeypatch.setattr(module, name, lambda *_a: None)
+    monkeypatch.setattr(files, "closing_lines", lambda *_a, **_k: [])
+    monkeypatch.setattr(files.bound_run, "_notes", lambda: notes)
+    monkeypatch.setattr(lost_key, "log_codes_lost", logged.extend)
+    lines = files._forward_new(None, None, SimpleNamespace(phase="rebound", done=True, kept_db="kept"))
+    assert logged == [f"{LINE} for: amy."] and logged[0] in lines
