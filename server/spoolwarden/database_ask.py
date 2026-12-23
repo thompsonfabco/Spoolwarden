@@ -61,6 +61,27 @@ def unread() -> str:
     return "away" if held.failed else held.why
 
 
+# why rows could not be read -> (what to say of the database, what to do)
+_UNREAD = {
+    "away": ("the database does not answer", "Check the database service: sudo spoolwarden enterprise db status"),
+    "restore_incomplete": ("a database restore did not finish",
+                           "Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)"),
+    "schema_incompatible": ("the database schema does not fit this Hub",
+                            "Check it: sudo spoolwarden enterprise db status, then update the Hub or run: "
+                            "sudo spoolwarden enterprise db migrate"),
+    "pool_exhausted": ("the database is busy: no connection is free",
+                       "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
+}
+
+
+def say_unread() -> tuple[str, str]:
+    """What to say of rows that could not be read: (what is wrong with the database, the fix). With nothing
+    remembered (outside a scope) it is a database that does not answer."""
+    reason = unread() or "away"
+    return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
+                                   "Check the database: sudo spoolwarden enterprise db status")
+
+
 def check() -> None:
     """Called before a connection is made or taken from a pool."""
     if away():

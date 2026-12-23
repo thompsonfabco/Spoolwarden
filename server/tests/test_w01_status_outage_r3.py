@@ -176,7 +176,15 @@ def test_reachable_is_said_only_after_an_answer_and_a_mode_without_the_database_
     assert sink.states == ["unreachable", "not used"]
 
 
-def test_the_outage_note_outlives_the_watcher():
+def test_the_steps_that_compare_are_left_out_of_a_round_with_unread_rows(monkeypatch):
+    monkeypatch.setattr(database_ask, "ask", lambda: database_ask.missed(StoreUnavailable(reason="connect_failed")))
+    monkeypatch.setattr(watch, "check_disk", lambda *_a: pytest.fail("the disk was compared"))
+    loop = watch.Loop(_Sink(), rows=lambda: pytest.fail("the Checks rows were read"), devices=lambda: [])
+    loop._check_devices = loop._check_humidity = loop._prune = lambda: pytest.fail("a comparing step ran")
+    loop.tick()
+
+
+def test_the_outage_mark_outlives_the_watcher():
     sink = _Sink()
     watch.Loop(sink)._note_database(_asked(failed=True))
     watch.Loop(sink)._note_database(_asked(failed=True))

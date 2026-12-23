@@ -16,7 +16,7 @@ import re
 import threading
 import time
 
-from .. import config, datastore_mode, demo, moved_store, operational_state
+from .. import config, database_ask, datastore_mode, demo, moved_store, operational_state
 from .registry import ContributionRegistry
 
 log = logging.getLogger(__name__)
@@ -132,8 +132,8 @@ def health_rows(cfg):
     try:
         checks.extend(_growth_checks(cfg))
     except moved_store.Unreachable:
-        rows.append(Row(FAIL, "Storage growth could not be read (the database does not answer).",
-                        "Check the database service: sudo spoolwarden enterprise db status",
+        why, fix = database_ask.say_unread()
+        rows.append(Row(FAIL, f"Storage growth could not be read ({why}).", fix,
                         group="Hub", key="extension.maintenance"))
     except datastore_mode.DatastoreRefused as exc:
         rows.append(Row(FAIL, datastore_mode.refusal_fields(exc)["message"], exc.action,

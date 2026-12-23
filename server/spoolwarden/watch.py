@@ -24,7 +24,6 @@ import logging
 import math
 import threading
 import time
-import xml.etree.ElementTree as ET
 
 from . import alerts, config, database_ask, datastore_mode, event_sink
 from .bridge import registry, status
@@ -703,19 +702,15 @@ def check_rows(sink, rows) -> None:
             sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
 
 
-# the note beside the event files that an outage is open: it outlives a restart of the Hub
-OUTAGE_NOTE = "database-away.xml"
+# the file in the state folder that says an outage is open: it outlives a restart of the Hub. Not beside the event
+# files, which are sealed in ENTERPRISE_PG
+OUTAGE_MARK = "database-away"
+# the steps of a round that compare what they see with the raised conditions, which live in the database
+COMPARING = frozenset({"printers", "disk", "spools", "devices", "humidity", "checks", "prune"})
 
 
-def _read_outage_note() -> bool:
-    """True when an outage was recorded and its end was not."""
-    from . import events
-    try:
-        note = events.EventStore().read_note(OUTAGE_NOTE)
-    except Exception:  # noqa: BLE001 - no note to go by: as at a first start
-        log.warning("the note of a database outage could not be read", exc_info=True)
-        return False
-    return note is not None and note.get("away") == "yes"
+def _outage_mark():
+    return config.paths().state / OUTAGE_MARK
 
 
 class Loop:
@@ -734,8 +729,8 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
-        self._database_away: bool | None = None  # an outage is recorded and its end is not; None: note not read yet
-        self._noted = False  # what the outage note on disk says
+        self._database_away: bool | None = None  # an outage is recorded and its end is not; None: mark not read yet
+        self._noted = False  # what the outage mark on disk says
         self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -778,6 +773,8 @@ class Loop:
             database_ask.ask()
             self._note_database(asked)
             for name, step in steps:
+                if name in COMPARING and database_ask.unread():
+                    continue        # nothing to compare with: nothing is raised or cleared
                 try:
                     _attempt(self._paused, name, step)
                 except _Away:
@@ -796,7 +793,7 @@ class Loop:
 
     def _record_outage(self, asked) -> None:
         if self._database_away is None:
-            self._database_away = self._noted = _read_outage_note()
+            self._database_away = self._noted = _outage_mark().exists()
         if asked.failed:
             if not self._database_away:
                 self._write_db_state({"state": "unreachable"}, "bad")
@@ -814,9 +811,10 @@ class Loop:
                 self._write_db_state({"state": "reachable"}, "ok")
                 self._database_away = False
         if self._noted != self._database_away:
-            from . import events
-            note = ET.Element("database", away="yes" if self._database_away else "no")
-            events.EventStore().write_note(OUTAGE_NOTE, note)
+            if self._database_away:
+                _outage_mark().touch()
+            else:
+                _outage_mark().unlink(missing_ok=True)
             self._noted = self._database_away
 
     def _write_db_state(self, data: dict, severity: str) -> None:

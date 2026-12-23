@@ -72,28 +72,8 @@ def checks_settings() -> tuple[dict, bool]:
         return config.load_short(), True
 
 
-# why rows could not be read -> (what to say of the database, what to do); "away" and "" are a database with no answer
-_UNREAD = {
-    "away": ("the database does not answer", "Check the database service: sudo spoolwarden enterprise db status"),
-    "restore_incomplete": ("a database restore did not finish",
-                           "Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)"),
-    "schema_incompatible": ("the database schema does not fit this Hub",
-                            "Check it: sudo spoolwarden enterprise db status, then update the Hub or run: "
-                            "sudo spoolwarden enterprise db migrate"),
-    "pool_exhausted": ("the database is busy: no connection is free",
-                       "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
-}
-
-
-def _why_unread() -> tuple[str, str]:
-    """What to say of rows that could not be read: (what is wrong with the database, the fix)."""
-    reason = database_ask.unread() or "away"
-    return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
-                                   "Check the database: sudo spoolwarden enterprise db status")
-
-
 def _unread_row(what: str, key: str, group: str) -> Row:
-    why, fix = _why_unread()
+    why, fix = database_ask.say_unread()
     return Row(FAIL, f"{what} could not be read ({why}).", fix, group=group, key=key)
 
 
@@ -596,7 +576,7 @@ def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
                 yield Row(OK, "Anthropic key set (Check it under Settings)", key="label-reader.anthropic-key")
                 return
         except moved_store.Unreachable:
-            why, fix = _why_unread()
+            why, fix = database_ask.say_unread()
             yield Row(FAIL, f"Anthropic key not read: {why}", fix, key="label-reader.anthropic-key")
             return
         except OSError:

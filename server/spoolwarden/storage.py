@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import moved_store, config, datastore_mode, demo, iso_time, locks, safe_fs
+from . import moved_store, config, database_ask, datastore_mode, demo, iso_time, locks, safe_fs
 
 log = logging.getLogger("spoolwarden.storage")
 
@@ -426,9 +426,10 @@ class Unanswered(Unreadable):
 
 
 def _no_answer() -> Unanswered:
-    why = "the database does not answer"
-    return Unanswered([Problem(None, "file", f"The storage locations cannot be read: {why}.",
-                               "Check that PostgreSQL is running, then try again.")], why)
+    why, fix = database_ask.say_unread()
+    if database_ask.unread() in ("", "away"):
+        fix = "Check that PostgreSQL is running, then try again."
+    return Unanswered([Problem(None, "file", f"The storage locations cannot be read: {why}.", fix)], why)
 
 
 def _cannot_read(f: Path, why: str) -> Unreadable:
