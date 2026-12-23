@@ -165,7 +165,7 @@ def test_readme_final_review_points():
     assert "Unpair a device" in row
     assert "sudo spoolwarden devices forget <device>" in pair  # the PC is removed with the same command
     lib = readme[readme.index("## Filament Catalog updates"):readme.index("## Troubleshooting")]
-    assert '"schedule": "off"' in lib and "rollback" in lib and "next" in lib
+    assert "config set library.schedule off" in lib and "rollback" in lib and "next" in lib
 
 
 def test_server_unit_does_not_name_spoolman():

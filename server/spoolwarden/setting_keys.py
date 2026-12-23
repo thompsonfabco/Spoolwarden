@@ -137,7 +137,13 @@ def _policy_saved() -> bool:
     if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
         return False
     from .enterprise import policy
-    return policy.public_policy(apply_break_glass=False).version > 0
+    from .enterprise.store.errors import StoreUnavailable
+    try:
+        return policy.public_policy(apply_break_glass=False).version > 0
+    except StoreUnavailable as e:
+        if e.reason == "policy_missing":      # no policy was ever saved
+            return False
+        raise
 
 
 def _keep_days(value, _cfg) -> None:
@@ -187,9 +193,8 @@ def _library_url(value, _cfg) -> None:
 
 def _orders_file(value, _cfg) -> None:
     from . import modules
-    problem = modules.orders_file_error(value) if isinstance(value, str) else "a full path"
-    if problem:
-        raise Refused(problem + ".")
+    problem = modules.orders_file_error(value) if isinstance(value, str) else "orders.file must be a full path"
+    _need(not problem, str(problem).split("must be ", 1)[-1])
 
 
 def _updates_schedule(value, cfg) -> None:

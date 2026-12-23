@@ -1932,7 +1932,7 @@ tool of yours, in this shape:
 ```
 
 The Feature needs a Label Reader, `ai_intake` or `local_intake`, so turn one on first (the order history is used by Claude's reads only). Then turn `orders` on; at a terminal it asks for the path to
-the file (change it later with `sudo spoolwarden config set orders.file <path>`, which, like the setup page, takes
+the file (change it later with `sudo spoolwarden config set orders.file <path>`, which, like the Hub page, takes
 only an existing `.json` file in the Hub's state folder, `/var/lib/filament-kit`):
 
 ```

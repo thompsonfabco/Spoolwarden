@@ -9,6 +9,7 @@ import pytest
 from spoolwarden import audit_read, config, events, modules, setting_keys, status
 from spoolwarden.cli import cmd_config, context
 from spoolwarden.enterprise import policy
+from spoolwarden.enterprise.store.errors import StoreUnavailable
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 
 PRINTERS = '[{"name": "Sovol SV08 MAX", "slicer": "orca", "nozzles": ["0.4"]}]'   # a value of slicer_printers, as typed
@@ -63,10 +64,18 @@ def test_checks_names_the_file_values_that_are_not_used():
 
 
 def test_the_days_to_keep_are_refused_once_a_policy_is_saved(capsys):
-    assert cmd_config.cmd_config_set("events.keep_days", "500") == 0
-    assert "at least 365 days" in " ".join(capsys.readouterr().out.split())
     policy.save_policy(policy.load_policy(apply_break_glass=False, allow_empty=True))
     before = config.load()
     assert cmd_config.cmd_config_set("events.keep_days", "600") == 2
     assert "Enterprise > SIEM Forwarding" in " ".join(capsys.readouterr().err.split())
-    assert config.load() == before and setting_keys.value_of(before, "events.keep_days") == 500
+    assert config.load() == before
+
+
+def test_the_days_to_keep_are_saved_where_no_policy_was(monkeypatch, capsys):
+    def none(**_kw):
+        raise StoreUnavailable("no row", reason="policy_missing")
+
+    monkeypatch.setattr(policy, "public_policy", none)
+    assert cmd_config.cmd_config_set("events.keep_days", "500") == 0
+    assert "at least 365 days" in " ".join(capsys.readouterr().out.split())
+    assert config.load()["events"]["keep_days"] == 500

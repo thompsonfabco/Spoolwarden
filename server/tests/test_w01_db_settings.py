@@ -2,6 +2,7 @@
 changes at once, and when each change takes effect. The database's own cases are in test_w01_db_settings_pg.py."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -13,11 +14,11 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import cli, config, helper, intake, library, local_intake_install, modules, remote, setting_keys, status
-from spoolwarden import tagsources, updates, watch
+from spoolwarden import rule_execution, rules, tagsources, updates, watch
 from spoolwarden.api import context as api_context
 from spoolwarden.bridge import mapping, slottest
 from spoolwarden.cli import cmd_config, context
-from spoolwarden.plugins.print_management import service
+from spoolwarden.plugins.print_management import control_gate, service
 from spoolwarden.profiles import builds
 from spoolwarden.web import app as web_app
 
@@ -134,7 +135,7 @@ def test_a_value_is_saved_and_read_back(key, capsys):
     assert cmd_config.cmd_config_set(key, typed) == 0
     out = capsys.readouterr().out
     spec = setting_keys.KEYS[key]
-    assert (spec.off_after if value is False and spec.off_after else spec.after) in out
+    assert (spec.off_after if value is False and spec.off_after else spec.after) in " ".join(out.split())
     assert setting_keys.value_of(config.load(), key) == value
     shown = _get(capsys, key)
     assert (shown if isinstance(value, str) else json.loads(shown)) == value
@@ -303,7 +304,7 @@ def test_a_file_that_is_too_large_or_no_file_is_not_read(tmp_path, capsys):
 def test_orders_file_outside_the_state_folder_is_refused(tmp_path, capsys):
     outside = tmp_path / "orders.json"
     outside.write_text("{}", encoding="utf-8")
-    assert "must be an existing .json file in" in _refused(capsys, "orders.file", str(outside))
+    assert "expected an existing .json file in" in _refused(capsys, "orders.file", str(outside))
 
 
 def test_source_and_exposure_keys_warn(capsys):
@@ -364,8 +365,8 @@ def _running(monkeypatch):
 def _remap(held):
     watcher = SimpleNamespace(_settle=0, _retry=0, _m=SimpleNamespace(state=lambda _s: next(iter(slottest.ONLINE))),
                               _mapper=SimpleNamespace(in_progress=lambda _s: False))
-    seen = SimpleNamespace(tries=0, since=0, last_try=None)
-    return mapping.LayoutWatch._due(watcher, "s", seen, {"gcode_state": "IDLE"}, 1.0)
+    seen = SimpleNamespace(tries=0, since=0, last_try=None, pending=True)
+    return mapping.LayoutWatch._due(watcher, "s", seen, {"print": {"gcode_state": "IDLE"}, "gcode_state": "IDLE"}, 1.0)
 
 
 def _remote(name):
@@ -406,12 +407,20 @@ PROBES = {
     "updates.repo": lambda h: updates.settings(config.load())["repo"],
     "updates.api": lambda h: updates.settings(config.load())["api"],
     "updates.token_file": lambda h: updates.settings(config.load())["token_file"],
-    "telemetry.humidity_history": lambda h: h["hub"].telemetry is not None,
+    "telemetry.humidity_history": lambda h: (h["hub"].telemetry is not None
+                                             and "environment.humidity" in h["hub"].telemetry.registry.keys()),
     "operational_rules": lambda h: h["hub"].rule_journal._rules()[1],
     "print_management.profile": lambda h: service._effective_capabilities(config.load()),
     "print_management.extensions": lambda h: service._effective_capabilities(config.load()),
 }
-RULE = '[{"key": "failure", "trigger": "print.failed", "action": "print.notify", "enabled": true}]'   # one rule
+RULE = '[{"key": "failure", "trigger": "print.failed", "action": "bench.note", "enabled": true}]'   # one rule
+
+
+def _bench_action(monkeypatch) -> None:
+    """A rule action of the test's own: the shipped ones need the Enterprise database."""
+    actions = rules.build_registry((rules.ActionSpec("bench.note"),))
+    monkeypatch.setattr(rules, "configured_registry", lambda _cfg=None: actions)
+    monkeypatch.setattr(rule_execution, "configured_registry", lambda *_a: None)
 
 
 def test_every_key_has_a_probe():
@@ -428,10 +437,18 @@ def test_a_change_takes_effect_when_the_answer_says(key, monkeypatch):
         cfg["web"].pop("public_url")             # else the name can only be the address's own
     if key == "presets_orca_nozzles":
         cfg["presets_orca"] = True
+    if key == "operational_rules":
+        _bench_action(monkeypatch)
     config.save(cfg)
+    if key == "auto_remap":                      # a printer at rest whose slot map is out of date
+        monkeypatch.setattr(mapping.ams, "load_map", lambda _s: SimpleNamespace(stale=True, suspect=False))
+        monkeypatch.setattr(control_gate, "acquire_printer", lambda *_a, **_kw: contextlib.nullcontext())
     if key == "remote.hostname":
         monkeypatch.setattr(web_app, "public_url", lambda _c: "https://hub.example.com/filament")
     typed = RULE if key == "operational_rules" else _sample(key)[0]
+    if key == "telemetry.humidity_history":      # on first, so that turning it off shows
+        assert cmd_config.cmd_config_set(key, "on") == 0
+        typed = "off"
     probe, after = PROBES[key], setting_keys.KEYS[key].after
     held = _running(monkeypatch)
     old = probe(held)
@@ -443,6 +460,9 @@ def test_a_change_takes_effect_when_the_answer_says(key, monkeypatch):
 
 
 def test_the_connector_text_takes_new_tares_at_the_web_restart(monkeypatch):
+    cfg = config.load()
+    cfg["web"] = {**cfg.get("web", {}), "public_url": "https://hub.example.com/filament"}
+    config.save(cfg)
     held = _running(monkeypatch)
     assert cmd_config.cmd_config_set("intake.tare_hints", SAMPLES["intake.tare_hints"][0]) == 0
     assert "Sunlu 137" not in held["instructions"] and "Sunlu 137" in _running(monkeypatch)["instructions"]
