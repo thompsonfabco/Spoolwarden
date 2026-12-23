@@ -36,7 +36,11 @@ def main(record: str, conninfo: str, work: str, password: str) -> None:
         return pp.main(["--record", record, "--trust", str(folder), "--tree", str(purged), "--backup", str(proof),
                         "--backup-password-file", str(secret)])
 
-    codes = {"good": check(made, right), "wrong password": check(made, wrong), "cut": check(cut, right),
+    os.link(made, kept / "second-name.zip.enc")
+    linked = check(made, right)
+    (kept / "second-name.zip.enc").unlink()
+    codes = {"hard linked": linked, "good": check(made, right),
+             "wrong password": check(made, wrong), "cut": check(cut, right),
              "password purged": check(made, purged / "right"),
              "purged": check(next(p for p in purged.rglob("*.zip.enc")), right)}
     copies = len(list(kept.glob("spoolwarden-audit-copy-*")))

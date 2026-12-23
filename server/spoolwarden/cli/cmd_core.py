@@ -250,7 +250,8 @@ def _run_removal(cmd: list[str], stdin_file: Path | None) -> tuple[int, str]:
 
 
 def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None = None,
-                  password_file: str | None = None, accept_older: str | None = None) -> int:
+                  password_file: str | None = None, accept_older: str | None = None,
+                  discard: list[str] | None = None) -> int:
     """Remove Spoolwarden from this machine."""
     from .. import release, updates
 
@@ -258,8 +259,10 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None =
              if value is not None for word in (name, os.path.abspath(value))]   # the script runs elsewhere
     if accept_older is not None:
         proof += ["--accept-older", accept_older]
+    for cluster in discard or []:
+        proof += ["--discard-database", cluster]
     if proof and not purge:
-        output.error("--backup, --backup-password-file and --accept-older belong to --purge.")
+        output.error("--backup, --backup-password-file, --accept-older and --discard-database belong to --purge.")
         return output.USAGE
     if not context._no_systemd() and not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden uninstall"))
@@ -395,10 +398,11 @@ COMMANDS: tuple[CommandSpec, ...] = (    # this module's commands, in the order 
             ArgSpec(("--backup",), {"metavar": "FILE", "help": "with --purge on a Hub on PostgreSQL: an encrypted backup with the database, or an export's export-report.json"}),
             ArgSpec(("--backup-password-file",), {"metavar": "FILE", "help": "the file that holds the backup's password; this command cannot ask for it"}),
             ArgSpec(("--accept-older",), {"metavar": "TIME", "help": "go on with a proof older than the database: the snapshot's time, as the refusal shows it"}),
+            ArgSpec(("--discard-database",), {"metavar": "CLUSTER", "action": "append", "help": "where no new backup can be made any more: delete the database of this cluster unchecked (MAJOR/spoolwarden)"}),
         ),
         requires_root=True,
         handler=lambda a, **_kw: cmd_uninstall(a.purge, yes=a.yes, backup=a.backup,
-                                               password_file=a.backup_password_file, accept_older=a.accept_older),
+                                               password_file=a.backup_password_file, accept_older=a.accept_older, discard=a.discard_database),
     ),
     *cmd_features.COMMANDS,
 )

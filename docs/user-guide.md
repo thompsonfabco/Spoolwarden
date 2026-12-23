@@ -460,7 +460,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `spoolman fields` | Ensure Spoolwarden's extra fields exist in the built-in inventory (legacy command name) | Overview, Make the fields |
 | `spoolman address [<url>]` | Say that the inventory is built into the Hub: it has no address to set (an address is refused) | (none) |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
-| `uninstall [--purge [--backup FILE] [--backup-password-file FILE] [--accept-older TIME]]` | Remove Spoolwarden (asks) | Updates, footer line |
+| `uninstall [--purge [--backup FILE] [--backup-password-file FILE] [--accept-older TIME] [--discard-database CLUSTER]]` | Remove Spoolwarden (asks) | Updates, footer line |
 | `logs [<service>] [--lines 50\|100\|200]` | The end of a service's log | Logs |
 | `add` | Prints where spools are added | (none) |
 | `help [<command> \| aliases \| --markdown]` | Help; `--markdown` prints the command table for the user guide | (none) |

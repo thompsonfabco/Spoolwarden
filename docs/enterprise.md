@@ -887,20 +887,32 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 
 ### Proof before a purge
 
-On a Hub whose database mode is not `HOME` or `LEGACY_SPLIT` (`MIGRATING` and `RECOVERY_REQUIRED` included), or whose mode record cannot be read, `--purge` removes and stops nothing until it is shown a way back:
+On a Hub whose database mode is not `HOME` or `LEGACY_SPLIT` (`MIGRATING` and `RECOVERY_REQUIRED` included), or whose mode record cannot be read, `--purge` removes nothing until it is shown a way back. The same holds with a `HOME` or `LEGACY_SPLIT` record beside a `spoolwarden` cluster in which a database holds an activated conversion, or whose database cannot be asked:
 
 ```bash
-sudo ./uninstall.sh --purge --backup FILE [--backup-password-file FILE] [--accept-older TIME]
+sudo ./uninstall.sh --purge --backup FILE [--backup-password-file FILE] [--accept-older TIME] [--discard-database CLUSTER]
 ```
 
-Run it from the unpacked release file (or the kept release copy), or give the same three options to `sudo spoolwarden uninstall --purge`, which passes them on. That command cannot ask for a password: with an encrypted backup name `--backup-password-file`. The script reads the mode from the kept record itself; a record that is a link, is not root's, can be written by others or is not exactly as the Hub writes it counts as unreadable. `FILE` is one of:
+Run it from the unpacked release file (or the kept release copy), or give the same options to `sudo spoolwarden uninstall --purge`, which passes them on. That command cannot ask for a password: with an encrypted backup name `--backup-password-file`. A cluster that does not answer is started so that the proof can be checked against it. The script reads the mode from the kept record itself, and the check goes by the same reading; a record that is a link, is not root's, can be written by others or is not exactly as the Hub writes it counts as unreadable. `FILE` is one of:
 
 - an encrypted backup made by this Hub after the move, which holds the database. It is decrypted and verified whole. The password is asked for, or read from the file named by `--backup-password-file`;
 - the `export-report.json` of `datastore export-legacy`. The signature is checked with the key in `/etc/spoolwarden-export-trust`, and every listed file with its hash.
 
-The file, every file of an export and the password file must lie outside every folder the purge removes, also when reached through a link or a bind mount. A hard link is mentioned and accepted. The check prints the proof's age. It refuses when the database holds events newer than the snapshot, or does not answer and so cannot show that there are none. The Hub's own notes about itself (start, checks, cleared conditions, storage, devices not seen or seen again, certificate expiry) do not count; everything a person or a printer caused does. This has a limit: the check reads the audit events only, so a change that writes no audit event is not noticed, and such a change made after the snapshot is lost with the purge. `--accept-older TIME`, with the snapshot time exactly as printed, goes on anyway. A copy of the audit records (the audit spools and the audit events of the database) is written to a new `spoolwarden-audit-copy-<time>` folder beside the backup, or beside the export folder. Then the script asks you to type `purge`.
+The file, every file of an export and the password file must lie outside every folder the purge removes, also when reached through a link or a bind mount. A hard link is mentioned and accepted. In a chroot whose `/` is no mount point the check refuses, because it cannot tell which file system a file is on. The check prints the proof's age. It refuses when the database holds events newer than the snapshot, when its events up to the snapshot's last one are not the ones the snapshot has (by the chain hash, and for an export also by the last event's time), or when it does not answer and so cannot show either. For an export it also refuses when vendors, filaments, spools or settings were changed since. The Hub's own notes about itself (start, checks, cleared conditions, storage, devices not seen or seen again, certificate expiry) do not count; everything a person or a printer caused does. It then says:
 
-A Hub whose record says `HOME` or `LEGACY_SPLIT`, and an installation with no mode record and without Enterprise, purge as before, with or without the program. If another record or a Spoolwarden cluster is left and the program is gone, the purge refuses and says how to go on: install again (it binds to the kept record), or remove the named paths by hand. A purge that passed its check and was cut off can be run again. `/etc/spoolwarden-export-trust` stays after a purge when it holds the export's key.
+> Proven: FILE is this installation's and holds everything recorded up to event N of TIME; changes that make no event are not seen.
+
+That is the limit: with a backup, a change that writes no audit event is not noticed, and with an export only the four tables named above are compared besides. Such a change made after the snapshot is lost with the purge. The chain hash covers security events only, so with a backup, events of other kinds that were written again under old numbers after a restored snapshot of the machine are not told apart. `--accept-older TIME`, with the snapshot time exactly as printed, goes on anyway. A copy of the audit records (the audit spools and the audit events of the database) is written to a new `spoolwarden-audit-copy-<time>` folder beside the backup, or beside the export folder. Then the script asks you to type `purge`. After that word it stops the Hub's services and looks at the proof and the database once more; if anything changed it removes nothing and starts the services again.
+
+Where no new backup or export can be made any more (the record says `RECOVERY_REQUIRED` or `MIGRATING`, or cannot be read, or the database does not answer, or a `HOME` or `LEGACY_SPLIT` record stands beside an activated conversion), an earlier one of this installation still counts. Without one, the refusal names the option that gives the database up, and only then is it taken:
+
+```
+sudo ./uninstall.sh --purge --discard-database MAJOR/spoolwarden
+```
+
+It names each local cluster that is deleted unchecked.
+
+A Hub whose record says `HOME` or `LEGACY_SPLIT` and has no activated conversion in a cluster, and an installation with no mode record and without Enterprise, purge as before, with or without the program. If another record or a Spoolwarden cluster is left and the program is gone, the purge refuses and says how to go on: install again (it binds to the kept record), or remove the named paths by hand. A purge that was cut off can be run again. Once it has stopped the database after its check it keeps a note (`purge-started`, with the conversion, the proof and the last event), and goes on with the same proof without checking again, as long as that file is unchanged and no cluster has run since. A purge that did not get that far asks for a proof again. `install.sh` removes the note. `/etc/spoolwarden-export-trust` stays after a purge when it holds the export's key.
 
 ## Data handling
 

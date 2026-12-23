@@ -27,7 +27,7 @@ UDEV_RULE_FILES=(
 )
 
 usage() {
-    echo "usage: sudo ./uninstall.sh [--purge [--backup FILE] [--backup-password-file FILE] [--accept-older TIME]]" >&2
+    echo "usage: sudo ./uninstall.sh [--purge [--backup FILE] [--backup-password-file FILE] [--accept-older TIME] [--discard-database CLUSTER]...]" >&2
     exit 2
 }
 PURGE=0
@@ -40,7 +40,7 @@ esac
 [ $# -eq 0 ] || shift
 while [ $# -gt 0 ]; do
     case "$PURGE:$1" in
-        1:--backup|1:--backup-password-file|1:--accept-older) [ $# -ge 2 ] || usage; PROOF+=("$1=$2"); shift 2 ;;
+        1:--backup|1:--backup-password-file|1:--accept-older|1:--discard-database) [ $# -ge 2 ] || usage; PROOF+=("$1=$2"); shift 2 ;;
         *) usage ;;
     esac
 done
@@ -58,10 +58,11 @@ fi
 
 # BEGIN purge proof
 # A purge of a Hub on PostgreSQL, or of one whose mode record cannot be read, deletes what nothing else holds. Before
-# anything is stopped or removed the installed program asks for a proven backup or export report (purge_proof.py).
+# anything is stopped or removed the installed program asks for a proven backup or export report (purge_proof.py). After
+# the word, the Hub's services are stopped and it looks once more; then the cluster is stopped and the note written.
 MODE_RECORD="${AUTHORITY_DIR:-/etc/spoolwarden-authority}/datastore-mode.xml"
 EXPORT_TRUST_DIR=${EXPORT_TRUST_DIR:-/etc/spoolwarden-export-trust}  # the export's public key; no purge removes it
-PURGE_NOTE="$EXPORT_TRUST_DIR/purge-started"    # a purge passed the check: run again without the program, it finishes
+PURGE_NOTE="$EXPORT_TRUST_DIR/purge-started"    # a purge stopped the database after its check: run again, it finishes
 PROVER=spoolwarden.enterprise.store.purge_proof             # the installed program's check
 HAS_PROVER=0
 if [ -x "$FK_VENV/bin/python" ] && "$FK_VENV/bin/python" -I -c "import $PROVER" >/dev/null 2>&1; then HAS_PROVER=1; fi
@@ -78,16 +79,20 @@ if [ "$KIT_SPOOLMAN" -eq 1 ]; then
     PURGE_TREES+=(/opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d" /var/lib/spoolman)
 fi
 PURGE_DATA=()                                           # the data folders of Spoolwarden's PostgreSQL clusters
+CLUSTERS=()                                             # those clusters, as MAJOR/NAME
+DATA_MAJORS=()                                          # the versions whose cluster has data in one of its folders
 for d in "$PG_ETC"/*/spoolwarden; do
     [ -d "$d" ] || continue
     ver=$(basename "$(dirname "$d")")
     case "$ver" in *[!0-9]*|"") continue ;; esac
     PURGE_TREES+=("$d")
+    CLUSTERS+=("$ver/spoolwarden")
     found=$(pg_conftool -s "$ver" spoolwarden show data_directory 2>/dev/null </dev/null) || found=""
     noted=""                                            # where an earlier purge saw the data
     [ -L "$d/.fk-installed" ] || noted=$(sed -n 's/^data_folder=//p' "$d/.fk-installed" 2>/dev/null | head -n 1) || noted=""
     for folder in "$PG_VAR/$ver/spoolwarden" "$found" "$noted"; do
         case "$folder" in /?*) PURGE_DATA+=("$folder") ;; esac
+        case "$folder" in /?*) [ ! -f "$folder/PG_VERSION" ] || DATA_MAJORS+=("$ver") ;; esac
     done
 done
 # The mode the kept record says, read here so that a Hub on files is purged without any program. Nothing is guessed:
@@ -118,11 +123,61 @@ record_mode() {
     [ "${lines[12]}" = "  <checksum algorithm=\"sha256\">${rest%% *}</checksum>" ] || return 0
     echo "$mode"
 }
-# A Hub on files is purged as it always was. Without a mode record and without Enterprise there is nothing only this
-# Hub holds.
+# pg_ask MAJOR DATABASE SQL: the answer of that version's spoolwarden cluster, as its superuser.
+pg_ask() {
+    local port
+    port=$(pg_conftool -s "$1" spoolwarden show port 2>/dev/null </dev/null) || port=""
+    runuser -u postgres -- psql -X -qtA -v ON_ERROR_STOP=1 -p "${port:-5432}" -d "$2" -c "$3" </dev/null 2>/dev/null
+}
+# pg_wake MAJOR: the cluster answers, started if it has to be: a proof is checked against it.
+pg_wake() {
+    pg_ask "$1" postgres 'SELECT 1' >/dev/null && return 0
+    timeout 90 systemctl start "postgresql@$1-spoolwarden.service" >/dev/null 2>&1 || return 1
+    pg_ask "$1" postgres 'SELECT 1' >/dev/null
+}
+# pg_activated MAJOR: a database there holds an activated conversion, or that cannot be seen.
+pg_activated() {
+    local db names found
+    pg_wake "$1" || return 0
+    names=$(pg_ask "$1" postgres 'SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate') || return 0
+    while IFS= read -r db; do
+        [ -n "$db" ] || continue
+        found=$(pg_ask "$1" "$db" "SELECT to_regclass('sw_meta.datastore_singleton') IS NOT NULL") || return 0
+        [ "$found" = t ] || continue
+        found=$(pg_ask "$1" "$db" 'SELECT count(*) FROM sw_meta.datastore_singleton') || return 0
+        [ "$found" = 0 ] || return 0
+    done <<< "$names"
+    return 1
+}
+note_value() { sed -n "s/^$1=//p" "$PURGE_NOTE" | head -n 1; }
+control_sum() { sha256sum < "$1/global/pg_control" | cut -d' ' -f1; }  # changes whenever a cluster is started or stopped
+# The note of an earlier purge counts only when that purge stopped the database after its check: the proof it names is
+# unchanged, and no cluster has run since (or its data is gone).
+note_counts() {
+    local proof data
+    [ -f "$PURGE_NOTE" ] && [ ! -L "$PURGE_NOTE" ] && grep -qx 'cluster=stopped' "$PURGE_NOTE" || return 1
+    proof=$(note_value proof)
+    [ -n "$proof" ] || return 1
+    if [ "$proof" != discard ]; then
+        [ -f "$proof" ] && [ "$(sha256sum < "$proof" | cut -d' ' -f1)" = "$(note_value proof_sha256)" ] || return 1
+    fi
+    for data in "${PURGE_DATA[@]}"; do
+        [ ! -f "$data/global/pg_control" ] || grep -qxF "stopped=$(control_sum "$data") $data" "$PURGE_NOTE" || return 1
+    done
+}
+# A Hub on files is purged as it always was, unless its cluster holds a conversion that was activated. Without a mode
+# record and without Enterprise there is nothing only this Hub holds.
 NEEDS_PROOF=0
-case "$(record_mode)" in
-    HOME|LEGACY_SPLIT) ;;
+ACTIVATED=()                                            # tells the check that a file mode needs a proof too
+NOTED=0                                                 # an earlier purge's note stands for the check
+READ_MODE=$(record_mode)
+case "$READ_MODE" in
+    HOME|LEGACY_SPLIT)
+        if [ "$PURGE" -eq 1 ]; then
+            for v in "${DATA_MAJORS[@]}"; do
+                if pg_activated "$v"; then NEEDS_PROOF=1 ACTIVATED=(--activated); fi
+            done
+        fi ;;
     *)
         if [ -e "$MODE_RECORD" ] || [ -L "$MODE_RECORD" ] || [ "${#PURGE_DATA[@]}" -gt 0 ] \
                 || [ -e "$SETTINGS_DIR/enterprise/database.xml" ]; then
@@ -130,13 +185,21 @@ case "$(record_mode)" in
         fi ;;
 esac
 if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
-    if [ "$HAS_PROVER" -eq 1 ]; then
-        proof_args=(--record "$MODE_RECORD" --trust "$EXPORT_TRUST_DIR")
+    if note_counts; then
+        NOTED=1
+        echo "An earlier purge stopped the database after its check and did not finish; going on with it."
+        [ "$(note_value proof)" = discard ] \
+            || echo "Its proof: $(note_value proof), up to event $(note_value last) of $(note_value at)."
+    elif [ "$HAS_PROVER" -eq 1 ]; then
+        FACTS=$(mktemp)                                 # what the check saw, for the second check and the note
+        trap 'rm -f "$FACTS"' EXIT
+        proof_args=(--record "$MODE_RECORD" --trust "$EXPORT_TRUST_DIR" --facts "$FACTS")
         for d in "${PURGE_TREES[@]}"; do proof_args+=(--tree "$d"); done
         for d in "${PURGE_DATA[@]}"; do proof_args+=(--data "$d"); done
-        "$FK_VENV/bin/python" -I -m "$PROVER" "${proof_args[@]}" "${PROOF[@]}" || exit 1
-    elif [ -f "$PURGE_NOTE" ]; then
-        echo "An earlier purge passed its check and did not finish; going on with it."
+        for c in "${CLUSTERS[@]}"; do proof_args+=(--cluster "$c"); done
+        for v in "${DATA_MAJORS[@]}"; do pg_wake "$v" || true; done
+        "$FK_VENV/bin/python" -I -m "$PROVER" "${proof_args[@]}" --read "$READ_MODE" "${ACTIVATED[@]}" "${PROOF[@]}" \
+            || exit 1
     else
         {
             echo "Nothing was stopped or removed. This Hub's database record or PostgreSQL database is still here, and"
@@ -162,10 +225,6 @@ if [ "$PURGE" -eq 1 ]; then
     answer=""
     read -r -p "Type 'purge' to confirm: " answer || true
     [ "$answer" = purge ] || { echo "Cancelled; nothing removed."; exit 1; }
-    if [ "$NEEDS_PROOF" -eq 1 ]; then
-        install -d -m 0755 "$EXPORT_TRUST_DIR"
-        : > "$PURGE_NOTE"
-    fi
 fi
 
 # Every unit of every module, from the installed program; the list below if it is already gone.
@@ -178,6 +237,37 @@ if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-station-ota.path filament-kit-station-ota.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
     UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service spoolwarden-archive-expire.timer spoolwarden-archive-expire.service"
 fi
+# BEGIN last check
+if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ] && [ "$NOTED" -eq 0 ]; then
+    STOPPED=()                                          # the units that ran, started again when the check says no
+    for u in $UNITS; do
+        if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
+        if systemctl is-active -q "$u" 2>/dev/null; then STOPPED+=("$u"); fi
+        systemctl stop "$u" 2>/dev/null || true
+    done
+    if ! "$FK_VENV/bin/python" -I -m "$PROVER" --recheck "${proof_args[@]}"; then
+        for u in "${STOPPED[@]}"; do systemctl start "$u" 2>/dev/null || echo "Start it by hand: sudo systemctl start $u"; done
+        echo "The Hub's services were started again." >&2
+        exit 1
+    fi
+    down=1                                              # every cluster is stopped
+    for c in "${CLUSTERS[@]}"; do
+        unit="postgresql@${c%/*}-spoolwarden.service"
+        systemctl stop "$unit" 2>/dev/null || down=0
+        ! systemctl is-active -q "$unit" 2>/dev/null || down=0
+    done
+    if [ "$down" -eq 1 ]; then
+        install -d -m 0755 "$EXPORT_TRUST_DIR"
+        {
+            cat "$FACTS"
+            echo "cluster=stopped"
+            for data in "${PURGE_DATA[@]}"; do
+                [ ! -f "$data/global/pg_control" ] || echo "stopped=$(control_sum "$data") $data"
+            done
+        } > "$PURGE_NOTE"
+    fi
+fi
+# END last check
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
         continue

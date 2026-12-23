@@ -1198,6 +1198,7 @@ for entry in /proc/"$BASHPID"/fd/*; do
 done
 prepare_install "$@"
 [ -d "$AUTHORITY_DIR" ] || install -d -o root -g root -m 755 "$AUTHORITY_DIR"
+rm -f /etc/spoolwarden-export-trust/purge-started   # installed again: an earlier purge's note says nothing now
 values=()
 for field in "${INSTALL_FIELDS[@]}"; do values+=("${!field}"); done
 installer_owner "${values[@]}" "${MIGRATE_FLAGS[@]}"

@@ -215,11 +215,12 @@ def test_uninstall_passes_a_purges_proof_on_with_the_paths_made_whole(tmp_path, 
     monkeypatch.setattr(cmd_core, "cmd_uninstall", functools.partial(cmd_core.cmd_uninstall,
                                                                      run=lambda cmd: ran.append(cmd) or 0))
     assert cli.main(["uninstall", "--purge", "--yes", "--backup", "hub.zip.enc", "--backup-password-file", "word",
-                     "--accept-older", "2026-01-02T03:04:05Z"]) == 0
+                     "--accept-older", "2026-01-02T03:04:05Z", "--discard-database", "16/spoolwarden"]) == 0
     assert ran[0][2:] == ["--purge", "--backup", str(tmp_path / "hub.zip.enc"), "--backup-password-file",
-                          str(tmp_path / "word"), "--accept-older", "2026-01-02T03:04:05Z"]
+                          str(tmp_path / "word"), "--accept-older", "2026-01-02T03:04:05Z",
+                          "--discard-database", "16/spoolwarden"]
     capsys.readouterr()
-    for name in ("--backup", "--backup-password-file", "--accept-older"):
+    for name in ("--backup", "--backup-password-file", "--accept-older", "--discard-database"):
         assert cli.main(["uninstall", "--yes", name, "x"]) == output.USAGE
         assert "belong to --purge" in capsys.readouterr().err
     assert len(ran) == 1
