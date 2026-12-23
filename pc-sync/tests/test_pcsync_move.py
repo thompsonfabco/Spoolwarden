@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import studio_fixture
-from sw_sync import studio, sync_io
+from sw_sync import studio, sync, sync_io
 from test_both_studios import (A, INFO, NEW, STAMP, T0, _bs, _build, _live, _log, _p, _run, _sec, _zip)
 from test_pcsync_older_version import _held, _kept, _state_locked, _world
 from test_pcsync_owed import BETA_KEY, HOUR, STABLE_KEY, STAMP3, Killed, _stopped_change
@@ -208,9 +208,15 @@ def test_a_deleted_backup_leaves_the_note_while_the_change_waits(tmp_path):
 
 def test_a_deleted_backup_is_named_beside_an_unknown_folders_one_of_the_same_name(tmp_path):
     folders, dirs, c = _setup(tmp_path)     # an unknown old folder's backups stay, so Beta's get other names
-    _stopped_change(dirs, None, folders["new"], T0 + HOUR, "noted")
+    def killed(*args, **kw):
+        raise Killed()
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(Killed):
+        patch.setattr(sync_io, "_move_backups", killed)     # the first backups moved here are Beta's
+        sync_io.migrate_primary_records(dirs, sync_io.load_state(dirs), None, None, folders["new"],
+                                        sync.Run._folder_rec(folders["new"]), T0 + HOUR)
     shutil.rmtree(_sec(dirs).backups / GONE)
     st = sync_io.load_state(dirs)
+    assert st["moving"]["old_moved"]
     assert sync_io.forget_gone_backups(dirs, st) == [f"{GONE} ({BETA_KEY})"]
     assert sync_io.forget_gone_backups(dirs, st) == []
 
