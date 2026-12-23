@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import shutil
 from dataclasses import replace
 
 import pytest
@@ -192,6 +193,17 @@ def test_both_notes_lost_is_held_or_goes_on_and_drops_nothing_of_unknown_owner(h
     assert hub.databases() == databases    # a boot and the words change nothing
     _finish(hub.word)
     _old_data_kept(hub, before)
+
+
+@pytest.mark.parametrize("where", ["at the first rename", "after the first rename", "after the swap"])
+def test_a_boot_with_only_the_databases_left_writes_no_file_mode(machine, monkeypatch, where):
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    _stopped_new(machine, monkeypatch, where)
+    _lose("journal", "missing")
+    _lose("record", "missing")
+    shutil.rmtree(files._own_folder(), ignore_errors=True)    # nothing of the restore is left beside the record
+    _boot()
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED, dm.show_lines(dm.read_mode())
 
 
 @pytest.mark.parametrize("note", _NOTES)
