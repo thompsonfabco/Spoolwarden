@@ -2,7 +2,8 @@
 (etc/enterprise/restore-pending.xml) is there, or it must take a restore as running: so it may search the two folders
 on the way, by a POSIX ACL entry of its own (acl.py), and do nothing else there. It gets no group and may not list a
 name. Search also opens what every account may read by its name, so each such file in those two folders gets an entry
-that gives this account nothing."""
+that gives this account nothing. It has the search only while the database holds the data or is being moved to (D657):
+the writer of the mode record calls `follow` at every change, so the search is there before the service first looks."""
 from __future__ import annotations
 
 import errno
@@ -10,10 +11,11 @@ import os
 import stat
 from pathlib import Path
 
-from . import acl
+from . import acl, datastore_mode
 
 USER = "spoolwarden-inventory"  # the account of the inventory service and of its printer listener
 SUBFOLDER = "enterprise"        # the folder below the settings folder that holds the restore marker
+DATABASE_MODES = (datastore_mode.MIGRATING, datastore_mode.ENTERPRISE_PG)    # the modes the account has its search in
 NO_ACL = (                      # what apply prints where the account cannot be given its search
     "The file system of {etc} keeps no access lists, so the inventory service cannot see whether a restore is "
     "running and stays closed while the database holds the data. Keep {etc} on a file system with POSIX ACLs.")
@@ -30,8 +32,8 @@ def _uid() -> int | None:
         return None
 
 
-def _open_to_all(folder: Path) -> list[Path]:
-    """What in `folder` every account may read or enter; a link is left alone, and so is the marker's folder."""
+def _entries(folder: Path) -> list[tuple[Path, int]]:
+    """What is in `folder`, with its mode; a link is left alone, and so is the marker's folder."""
     try:
         names = os.listdir(folder)
     except FileNotFoundError:
@@ -42,8 +44,8 @@ def _open_to_all(folder: Path) -> list[Path]:
             mode = os.lstat(folder / name).st_mode
         except FileNotFoundError:
             continue
-        if mode & stat.S_IRWXO and not stat.S_ISLNK(mode) and name != SUBFOLDER:
-            found.append(folder / name)
+        if not stat.S_ISLNK(mode) and name != SUBFOLDER:
+            found.append((folder / name, mode))
     return found
 
 
@@ -55,8 +57,9 @@ def grant(etc: Path) -> None:
         return
     try:
         for folder in (etc, etc / SUBFOLDER):
-            for path in _open_to_all(folder):
-                acl.grant(path, {uid: 0})
+            for path, mode in _entries(folder):
+                if mode & stat.S_IRWXO:     # what every account may read or enter
+                    acl.grant(path, {uid: 0})
             acl.grant(folder, {uid: acl.X})
     except OSError as e:
         if e.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
@@ -65,14 +68,19 @@ def grant(etc: Path) -> None:
 
 
 def revoke(etc: Path) -> None:
-    """Take the account's entries off again, the search first."""
+    """Take every entry of the account in the two folders off again, the search first."""
     uid = _uid()
     if uid is None:
         return
     for folder in (etc / SUBFOLDER, etc):
         acl.revoke(folder, {uid})
-        for path in _open_to_all(folder):
+        for path, _mode in _entries(folder):
             acl.revoke(path, {uid})
+
+
+def follow(etc: Path, mode: str) -> None:
+    """Give or take the search as the database mode `mode` asks."""
+    (grant if mode in DATABASE_MODES else revoke)(etc)
 
 
 def shield(path: Path) -> None:

@@ -157,14 +157,18 @@ def _user(ex: _Exec, arg) -> None:
 
 
 def _inventory_access(ex: _Exec, unit: str, *, on: bool = True) -> None:
-    """For the native inventory's own unit: give its account the search it needs in the settings folder before it
-    runs, or take it back when the unit is switched off (inventory_access, D642). Other units: nothing."""
-    from .. import inventory_access
+    """For the native inventory's own unit: before it runs, give its account the search in the settings folder that
+    the database mode asks for (only while the database holds the data or is being moved to, D657), and take it back
+    when the unit is switched off (inventory_access, D642). Other units: nothing."""
+    from .. import datastore_mode, inventory_access
     from ..inventory_backends import NATIVE_UNIT
     if unit != NATIVE_UNIT or ex.dry:
         return
     etc = _under(ex.root, str(config.paths().etc))
-    (inventory_access.grant if on else inventory_access.revoke)(etc)
+    if on:
+        inventory_access.follow(etc, datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path()))).mode)
+    else:
+        inventory_access.revoke(etc)
 
 
 NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory unit runs
