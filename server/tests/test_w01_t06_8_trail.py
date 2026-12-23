@@ -902,6 +902,16 @@ def test_a_note_held_back_is_written_when_the_interval_ends(history, monkeypatch
     repo.reset_high_note_throttle()
 
 
+def test_a_switch_off_writes_the_note_held_back_at_once(history, monkeypatch):
+    repo.reset_high_note_throttle()
+    monkeypatch.setattr(repo, "flush_db_high_note", FLUSH)
+    assert write_db_high_note(700000, force=True)
+    assert not write_db_high_note(900000)
+    assert event_import.carry_to_files(conn=None, events_dir=history.folder) == 900000 + event_import.UNREACHABLE_CARRY_MARGIN
+    assert 'id="900000"' in (history.folder / "db-high.xml").read_text(encoding="utf-8")
+    assert repo._HIGH_PENDING is None and repo._HIGH_TIMER is None     # nothing is left to write under a reader
+
+
 @pytest.fixture
 def split_history(split_enterprise, connection) -> History:
     """One of the two filled Hubs, for the rows and histories that are many."""

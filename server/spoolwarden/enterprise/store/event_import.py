@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ... import event_kinds, events, iso_time
+from .repos import events as event_repo
 from .repos.events import DB_HIGH_NOTE, _clean_text, _truncate_party
 
 log = logging.getLogger("spoolwarden.enterprise.store.event_import")
@@ -621,6 +622,7 @@ def carry_to_files(*, conn: Any | None = None, events_dir: Path | None = None) -
 
     Returns the carried high-water event id.
     """
+    event_repo.flush_db_high_note()     # a held back note is written now, not later under a reader of the files
     file_store = events.EventStore(events_dir)
     file_last_id = file_store.last_id()
 
