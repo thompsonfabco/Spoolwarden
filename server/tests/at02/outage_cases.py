@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -31,6 +32,11 @@ pytestmark = [pytest.mark.datastore_record,  # these cases replace the mode reco
               pytest.mark.skipif(sys.platform != "linux", reason="Linux services")]
 
 STATUS_LIMIT = 15.0  # seconds `status` may take against a database that hangs (D589 3)
+
+
+def _database_words(said):
+    """Without the inventory service's own row: the rig runs none, and that row rightly says so."""
+    return [one for one in said if not one.startswith("inventory service")]
 
 
 class _Hub:
@@ -430,6 +436,7 @@ def test_the_advice_names_what_is_wrong(hub, state):
         text = report.build(journal_fn=lambda *_a: [])
     said = [f"{row.text} {row.fix}" for row in found if row.state == status.FAIL]
     assert any(_UNREAD[state] in one.lower() for one in said), said
+    assert not [one for one in _database_words(said) if "unreachable" in one.lower()], said     # one word (D661 F5)
     assert not [one for one in said
                 if "does not answer" in one or "did not answer" in one or "alerts.xml" in one], said
     assert any(row.key == "hub.alerts-waiting" and "alerts" in row.text.lower() for row in found), found
@@ -558,6 +565,136 @@ def test_a_locked_table_holds_only_what_it_hides(hub, caplog):
     begun = [one for one in said if one.startswith("alerts wait:")]
     ended = [one for one in said if one.startswith("alerts no longer wait")]
     assert begun and len(begun) == len(set(begun)) == len(ended), said
+
+
+@contextlib.contextmanager
+def _file_gone(hub):
+    """The file of one table is not there; the server runs."""
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+        name = conn.execute("SELECT pg_relation_filepath('devices.reader_token')").fetchone()[0]
+    held, aside = hub.data / name, hub.root / "table-file"
+    hub.stop()
+    held.rename(aside)
+    hub.start()
+    store.reset_for_tests()
+    try:
+        yield
+    finally:
+        hub.stop()
+        held.unlink(missing_ok=True)
+        aside.rename(held)
+        hub.start()
+        store.reset_for_tests()
+
+
+@contextlib.contextmanager
+def _reader_tokens_held(hub):
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as holder:
+        holder.execute("LOCK TABLE devices.reader_token IN ACCESS EXCLUSIVE MODE")
+        try:
+            yield
+        finally:
+            holder.rollback()
+
+
+@pytest.mark.parametrize("state", ["lock", "file_gone", "pool"])
+def test_a_database_that_answers_raises_what_it_can_read(hub, state):
+    full: list = []  # "now" while the pool is to be taken for the reading of the rows
+
+    def rows():
+        if full:
+            with _pool_full():
+                return status.collect()
+        return status.collect()
+    loop = _loop(rows)
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    cert = config.paths().etc / "cert.pem"
+    kept = cert.read_bytes()
+    held = {"lock": _reader_tokens_held, "file_gone": _file_gone}.get(state)
+    with held(hub) if held else contextlib.nullcontext():
+        if not held:
+            full.append("now")
+        cert.unlink()
+        for _ in range(3):
+            loop.tick()
+        assert "check:hub.certificate" in _raised(loop) - raised
+        said = [f"{row.text} {row.fix}" for row in rows() if row.state == status.FAIL or row.key == "hub.alerts-waiting"]
+        assert not [one for one in _database_words(said) if "does not answer" in one or "unreachable" in one], said
+        if state == "file_gone":
+            assert any("58P01" in one for one in said), said
+        full.clear()
+    cert.write_bytes(kept)
+    loop.tick()
+    loop.tick()
+    new = hub.events() - before
+    assert not new["enterprise.db_state"] and new["check.failed"] == new["check.ok"] == 1, new
+    assert _raised(loop) == raised
+
+
+_IN_NAMESPACE = "AT02_OWN_MOUNTS"  # set for the run that may mount a disk of its own
+
+
+def test_a_full_database_disk_is_no_outage(request, tmp_path):
+    """The database's own disk is really full while the Hub's is not: the server goes on answering."""
+    if not os.environ.get(_IN_NAMESPACE):
+        done = subprocess.run(["unshare", "--user", "--mount", "--map-current-user", "--keep-caps", sys.executable,
+                               "-m", "pytest", f"{__file__}::{request.node.name}", "-q", "-p", "no:cacheprovider", "--show-capture=no",
+                               f"--basetemp={tmp_path / 'inner'}"], env={**os.environ, _IN_NAMESPACE: "1"},
+                              capture_output=True, text=True, timeout=600)
+        assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-2000:]
+        return
+    hub = request.getfixturevalue("hub")
+    hub.stop()
+    aside = hub.root / "cluster-aside"
+    shutil.copytree(hub.data, aside, symlinks=True)
+    size = sum(f.stat().st_size for f in aside.rglob("*") if f.is_file()) // 1048576 + 60
+    subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={size}m,mode=0700", "disk", str(hub.data)], check=True)
+    try:
+        shutil.copytree(aside, hub.data, symlinks=True, dirs_exist_ok=True)
+        hub.start()
+        store.reset_for_tests()
+        _full_disk_rounds(hub)
+    finally:
+        store.reset_for_tests()
+        with contextlib.suppress(Exception):
+            hub.stop()
+        subprocess.run(["umount", "-l", str(hub.data)], check=True)
+        shutil.copytree(aside, hub.data, symlinks=True, dirs_exist_ok=True)
+
+
+def _full_disk_rounds(hub):
+    grow: list = []  # one entry per round on the full disk: more long rows, so that storing them needs new pages
+
+    def rows():
+        more = [status.Row(status.FAIL, f"part {n} {i} " + "x" * 1500, key=f"test.part-{n}-{i}", group="Hub")
+                for n in range(len(grow)) for i in range(12)]
+        return status.collect() + more
+    loop = _loop(rows)
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    cert = config.paths().etc / "cert.pem"
+    filler = hub.data / "filler"
+    with open(filler, "wb", buffering=0) as out, contextlib.suppress(OSError):
+        while True:
+            out.write(b"x" * 4096)
+    cert.unlink()
+    for _ in range(4):
+        grow.append(1)
+        loop.tick()
+        _sql(hub, "SELECT 1")   # it answers
+    waiting = [f.read_text(encoding="utf-8") for f in audit_spool.spool_dir("service").glob("2*.xml")]
+    assert waiting, "nothing failed to be stored: the disk was not full enough"
+    said = [f"{row.text} {row.fix}" for row in status.collect()]
+    assert not [one for one in _database_words(said) if "does not answer" in one or "unreachable" in one], said
+    filler.unlink()
+    grow.clear()
+    loop.tick()
+    new = hub.events() - before
+    assert not new["enterprise.db_state"] and not new["audit.spool_broken"], new
+    assert "check:hub.certificate" in _raised(loop) - raised
 
 
 class _Killed(BaseException):
