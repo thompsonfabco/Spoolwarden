@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -141,7 +142,7 @@ def test_no_change_of_an_entry_widens_what_the_owner_tightened(folder, first):
     assert before["web"] == [False, False] and before["tells"] is False
     for step in ("revoke", "grant"):
         assert got[step] == before, step            # modes, every other entry in effect, both accounts
-    assert "enterprise gives its group no search" in printed and got["opened"] is True
+    assert "enterprise has mode 700, which keeps out spoolwarden-inventory" in printed and got["opened"] is True
 
 
 @needs_accounts
@@ -151,14 +152,91 @@ def test_a_read_only_mount_hears_nothing_where_the_entries_are_right(folder):
     assert got["missing"].count("warning:") == 1 and "Read-only file system" in got["missing"]
 
 
-@pytest.mark.parametrize("keep", [False, True], ids=["another's grant", "kept mask"])
-def test_a_grant_leaves_the_others_as_they_were_in_effect(keep):
-    narrowed = [(acl.USER_OBJ, 6, acl.UNDEFINED), (acl.USER, 6, 11), (acl.GROUP_OBJ, 4, acl.UNDEFINED),
-                (acl.MASK, 0, acl.UNDEFINED), (acl.OTHER, 0, acl.UNDEFINED)]     # an entry and group, then chmod 0600
-    after = acl._with_users(narrowed, {12: 6}, keep_mask=keep)
-    mask = next(perm for tag, perm, _ in after if tag == acl.MASK)
-    held = {(tag, eid): perm & mask for tag, perm, eid in after if tag in (acl.USER, acl.GROUP_OBJ)}
-    assert held == {(acl.USER, 11): 0, (acl.GROUP_OBJ, acl.UNDEFINED): 0, (acl.USER, 12): 0 if keep else 6}
+def _in_effect(entries) -> dict:
+    """(tag, id) -> what that entry may do, the mask applied."""
+    mask = next((perm for tag, perm, _ in entries if tag == acl.MASK), 7)
+    masked = (acl.USER, acl.GROUP, acl.GROUP_OBJ)          # the tags the mask limits
+    return {(tag, eid): perm & mask if tag in masked else perm for tag, perm, eid in entries if tag != acl.MASK}
+
+
+def _mode_group(entries) -> int:
+    """The group bits `ls` shows: the mask, or without one the group's entry."""
+    found = {tag: perm for tag, perm, _ in entries}
+    return found.get(acl.MASK, found[acl.GROUP_OBJ])
+
+
+def _chmod_group(entries, bits):
+    tag_set = acl.MASK if any(tag == acl.MASK for tag, _, _ in entries) else acl.GROUP_OBJ
+    return [(tag, bits if tag == tag_set else perm, eid) for tag, perm, eid in entries]
+
+
+def test_no_grant_or_take_moves_another_right_fuzz():
+    """Random entries, then chmods, grants and takes in a row (fixed seed): the mode (while a named entry is left) and every other account's
+    right in effect stay at every grant and take, and the owner's chmod back restores the group's right."""
+    rng = random.Random(8669)
+    for _ in range(4000):
+        start = rng.randrange(8)                           # the group bits the path began with
+        entries = [(acl.USER_OBJ, rng.randrange(8), acl.UNDEFINED), (acl.GROUP_OBJ, start, acl.UNDEFINED),
+                   (acl.OTHER, rng.randrange(8), acl.UNDEFINED)]
+        owners = start                                     # what the owner's last chmod asked for
+        for _step in range(8):
+            what = rng.choice(("chmod", "grant", "take"))
+            uid = rng.choice((11, 12, 13))
+            if what == "chmod":
+                owners = rng.randrange(8)
+                entries = _chmod_group(entries, owners)
+                continue
+            before = _in_effect(entries)
+            after = (acl._with_users(entries, {uid: rng.randrange(8)}) if what == "grant"
+                     else acl._without_users(entries, {uid}))
+            held = _in_effect(after)
+            mine = (acl.USER, uid)
+            assert {k: v for k, v in held.items() if k != mine} == {k: v for k, v in before.items() if k != mine}
+            named = any(tag == acl.USER for tag, _, _ in after)    # without one the mode is the group's entry
+            assert _mode_group(after) == (_mode_group(entries) if named else before[(acl.GROUP_OBJ, acl.UNDEFINED)])
+            entries = after
+        restored = _in_effect(_chmod_group(entries, start))
+        if any(tag == acl.MASK for tag, _, _ in entries):
+            assert restored[(acl.GROUP_OBJ, acl.UNDEFINED)] == next(
+                perm for tag, perm, _ in entries if tag == acl.GROUP_OBJ) & start
+
+
+@needs_accounts
+def test_a_chmod_back_restores_what_every_account_could_do(folder):
+    got, _ = _drive("chmod_back", folder)
+    assert len(got["rows"]) > 50
+    for name, row in got["rows"].items():
+        assert row["shut_modes"] == row["granted_modes"], name          # no grant widened or narrowed a mode
+        assert row["after"]["hub"] == row["before"]["hub"], (name, row["differs"])
+        for who, seen in row["before"].items():                         # nothing lost, nothing beyond a healthy Hub
+            for path, could in seen.items():
+                can = row["after"][who][path]
+                assert can & could == could and can | got["healthy"][who][path] | could == got["healthy"][who][path] | could, (
+                    name, who, path, row["differs"])
+        assert row["applied"] == got["healthy"], name                   # and the next apply gives the rest
+
+
+@needs_accounts
+def test_a_file_made_after_a_grant_is_readable_as_before(folder):
+    got, _ = _drive("new_files", folder)
+    assert got["new"] == got["old"]
+
+
+@needs_accounts
+def test_a_short_group_entry_is_named_and_set_back_only_where_the_mode_allows(folder):
+    got, printed = _drive("short_group", folder)
+    assert got["shut"] == {"mode": 0o700, "group": 0} and got["again"] == got["shut"]
+    assert got["opened"] == {"mode": 0o750, "group": 5} and got["hub"] is True
+    assert got["said"].count("warning:") == 1 and "needs 750" in got["said"] and "its group" in got["said"]
+    assert got["said_again"] == "" and "lacked r-x; it is set back" in printed
+
+
+@needs_accounts
+def test_a_shut_path_is_told_once_a_day(folder):
+    got, _ = _drive("told", folder)
+    assert got["first"].count("warning:") == 1 and "needs 2750" in got["first"]
+    assert got["second"] == ""
+    assert got["next_day"] == got["first"]
 
 
 @pytest.fixture

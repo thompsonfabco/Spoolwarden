@@ -18,8 +18,10 @@ from spoolwarden.inventory_backends import NATIVE_UNIT
 UID = GID = 999       # the inventory service's account in the namespace
 KIT = 998             # the Hub's group there
 PASSWD = (f"root:x:0:0::/root:/bin/sh\n{HUB_GROUP}:x:998:998::/nonexistent:/usr/sbin/nologin\n"
-          "spoolwarden-inventory:x:999:999::/nonexistent:/usr/sbin/nologin\n")    # the namespace's accounts
-GROUPS = f"root:x:0:\n{HUB_GROUP}:x:998:\nspoolwarden-inventory:x:999:\n"          # and their groups
+          "spoolwarden-inventory:x:999:999::/nonexistent:/usr/sbin/nologin\n"
+          "filament-kit-web:x:997:997::/nonexistent:/usr/sbin/nologin\n")    # the namespace's accounts
+GROUPS = (f"root:x:0:\n{HUB_GROUP}:x:998:\nspoolwarden-inventory:x:999:\n"
+          "filament-kit-web:x:997:\n")                                    # and their groups
 MARKER = '<?xml version="1.0"?><restore-pending restore_id="r1" step="loaded"/>'    # a restore's own marker
 # The settings folder as install and apply leave it: name -> (mode, group).
 FILES = {"config.xml": (0o640, KIT), "config.json": (0o640, KIT), "key.pem": (0o640, KIT), "cert.pem": (0o644, KIT),
@@ -371,6 +373,180 @@ def read_only(base: Path) -> dict:
     return out
 
 
+# The accounts that read the settings: name -> (uid, gid). The Hub reaches root's files by its group.
+ACCOUNTS = {"hub": (KIT, KIT), "web": (WEB, WEB), "inventory": (UID, GID)}
+# The paths the owner shuts: name -> (the shut mode, the usual mode). "s:" is below the state folder.
+SHUT = {"": (0o700, 0o2750), "enterprise": (0o700, 0o750), "config.json": (0o600, 0o640),
+        "anthropic_key": (0o600, 0o640), "enterprise/database.xml": (0o600, 0o640),
+        "s:profiles": (0o700, 0o750), "s:profiles/build.lock": (0o600, 0o644)}
+PROBED = [*SHUT, "cert.pem", "s:", "s:profiles/stored.json"]      # what every account is asked about
+
+
+def where(base: Path, name: str) -> Path:
+    return base / "state" / name[2:] if name.startswith("s:") else base / "etc" / name
+
+
+def rights(base: Path) -> dict:
+    """Account -> path -> what it can do there (R_OK | W_OK | X_OK, as the kernel answers it)."""
+    paths = {name: where(base, name) for name in PROBED}
+    out = {}
+    for account, (uid, gid) in ACCOUNTS.items():
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.setgroups([])
+            os.setgid(gid)
+            os.setuid(uid)
+            found = {n: sum(bit for bit in (os.R_OK, os.W_OK, os.X_OK) if os.access(p, bit))
+                     for n, p in paths.items()}
+            os.write(write, json.dumps(found).encode())
+            os._exit(0)
+        os.close(write)
+        with os.fdopen(read) as result:
+            out[account] = json.loads(result.read())
+        os.waitpid(pid, 0)
+    return out
+
+
+def settings_and_state(base: Path) -> None:
+    """Both folders made anew, without an ACL entry."""
+    for name in ("etc", "state"):
+        shutil.rmtree(base / name, ignore_errors=True)
+    os.environ["SPOOLWARDEN_ETC"] = str(base / "etc")
+    os.environ["SPOOLWARDEN_STATE"] = str(base / "state")
+    make_settings(base / "etc")
+    state = base / "state"
+    (state / "profiles").mkdir(parents=True)
+    (state / "profiles" / "stored.json").write_text("{}")
+    (state / "profiles" / "build.lock").write_text("")
+    for path, mode in ((state, 0o750), (state / "profiles", 0o750), (state / "profiles" / "stored.json", 0o644),
+                       (state / "profiles" / "build.lock", 0o644)):
+        os.chown(path, KIT, KIT)
+        os.chmod(path, mode)
+    reachable(base / "etc")
+
+
+def callers(base: Path) -> dict:
+    """Every caller that gives an entry, by name."""
+    from spoolwarden import config, web_access
+    etc = base / "etc"
+
+    def web_read() -> None:
+        for name in ("config.json", "anthropic_key"):
+            config.grant_web_read(etc / name)
+
+    def shield() -> None:
+        for name in ("config.json", "cert.pem"):
+            inventory_access.shield(etc / name)
+
+    return {"web": lambda: web_access.grant(WEB, KIT), "web_read": web_read,
+            "inventory": lambda: inventory_access.grant(etc), "shield": shield,
+            "revoke": lambda: inventory_access.revoke(etc)}
+
+
+def apply_all(base: Path) -> None:
+    for name in ("web", "web_read", "inventory"):
+        callers(base)[name]()
+
+
+def mode_of(path: Path) -> int:
+    return path.stat().st_mode & 0o7777
+
+
+def chmod_back(base: Path) -> dict:
+    """For every shut path and caller: chmod shut, grant once or three times, chmod back; with entries there from an
+    apply and with the path shut before its first entry."""
+    own_record(base)
+    settings_and_state(base)
+    apply_all(base)
+    out = {"healthy": rights(base), "rows": {}}
+    for name, (shut, usual) in SHUT.items():
+        for caller in callers(base):
+            for times in (1, 3):
+                for entered in (True, False):
+                    settings_and_state(base)
+                    if entered:
+                        apply_all(base)
+                    path = where(base, name)
+                    row = {"before": rights(base)}
+                    os.chmod(path, shut)
+                    row["shut_modes"] = [mode_of(where(base, n)) for n in SHUT]
+                    for _ in range(times):
+                        callers(base)[caller]()
+                    row["granted_modes"] = [mode_of(where(base, n)) for n in SHUT]
+                    os.chmod(path, usual)
+                    row["after"] = rights(base)
+                    if caller == "revoke":          # what was taken stays taken until the next apply
+                        row["before"]["inventory"] = row["after"]["inventory"]
+                    apply_all(base)
+                    row["applied"] = rights(base)
+                    row["differs"] = {who: {n: [v, row["after"][who][n]] for n, v in seen.items()
+                                            if row["after"][who][n] != v} for who, seen in row["before"].items()}
+                    out["rows"][f"{name or 'etc'} {caller} x{times} {'entered' if entered else 'first'}"] = row
+    return out
+
+
+def new_files(base: Path) -> dict:
+    """Files the product writes after the grants, next to files that were there."""
+    from spoolwarden import config, pairing
+    own_record(base)
+    settings_and_state(base)
+    apply_all(base)
+    old = rights(base)
+    for name in ("config.json", "anthropic_key"):
+        where(base, name).unlink()
+        config._write(where(base, name), lambda fh: fh.write(b"{}"))
+    stored = where(base, "s:profiles/stored.json")
+    stored.unlink()
+    pairing._write_atomic(stored, b"{}", 0o644, state_owned=True)
+    return {"old": old, "new": rights(base)}
+
+
+def said(work) -> str:
+    import contextlib
+    import io
+    text = io.StringIO()
+    with contextlib.redirect_stdout(text):
+        work()
+    return text.getvalue()
+
+
+def group_entry(path: Path) -> int:
+    from spoolwarden import acl
+    return next(perm for tag, perm, _ in acl._read(path, acl.ACCESS) if tag == acl.GROUP_OBJ)
+
+
+def short_group(base: Path) -> dict:
+    """A folder whose group entry is short (as an earlier grant left it), shut and then opened by the owner."""
+    from spoolwarden import acl
+    own_record(base)
+    settings_and_state(base)
+    folder = base / "etc" / "enterprise"
+    os.setxattr(folder, acl.ACCESS, acl.encode([
+        (acl.USER_OBJ, 7, acl.UNDEFINED), (acl.USER, 1, UID), (acl.GROUP_OBJ, 0, acl.UNDEFINED),
+        (acl.MASK, 0, acl.UNDEFINED), (acl.OTHER, 0, acl.UNDEFINED)]))
+    grant = lambda: inventory_access.grant(base / "etc")
+    state = lambda: {"mode": mode_of(folder), "group": group_entry(folder)}
+    out = {"said": said(grant), "shut": state(), "said_again": said(grant), "again": state()}
+    os.chmod(folder, 0o750)
+    grant()
+    out.update(opened=state(), hub=rights(base)["hub"]["enterprise"] == os.R_OK | os.X_OK)
+    return out
+
+
+def told(base: Path) -> dict:
+    """A shut folder met by two grants in one day and one on the next."""
+    from spoolwarden import acl
+    own_record(base)
+    settings_and_state(base)
+    os.chmod(base / "etc", 0o700)
+    grant = lambda: inventory_access.grant(base / "etc")
+    out = {"first": said(grant), "second": said(grant)}
+    os.setxattr(base / "etc", acl.SAID, b"2000-01-01")
+    out["next_day"] = said(grant)
+    return out
+
+
 def modes(etc: Path) -> dict:
     return {str(p.relative_to(etc)): p.stat().st_mode for p in [etc, *etc.rglob("*")]}
 
@@ -472,5 +648,7 @@ if __name__ == "__main__":
         spoolwarden_record_hook.install()
     accounts(folder)
     result = {"access": access, "no_acl": no_acl, "ready": ready, "modes": each_mode,
-              "tightened": tightened, "read_only": read_only}[case](folder)
+              "tightened": tightened, "read_only": read_only, "chmod_back": chmod_back, "new_files": new_files,
+              "short_group": short_group, "told": told}[case](folder)
+    shutil.rmtree(folder / "state", ignore_errors=True)    # the Hub's own: the calling test cannot remove it
     print("RESULT " + json.dumps(result))
