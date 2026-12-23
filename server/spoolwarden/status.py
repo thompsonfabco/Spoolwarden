@@ -1373,6 +1373,11 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
               "sudo systemctl restart filament-kit-web; "
               + "journalctl -u filament-kit-web", key="web.unit")
     if "remote" in on:
+        window = str((cfg.get("remote") or {}).get("acme_window") or "")
+        if window and not remote.window_ok(window):
+            yield Row(FAIL, catalogue_text("check_acme_window", "remote.acme_window is {value}, which the renewal timer does not accept, so the renewal is not pinned to a time.", value=address_texts.clean_line(window)),
+                      catalogue_text("check_acme_window_fix", "Set it again: sudo {command} config set remote.acme_window 03:30"),
+                      key="web.acme-window")
         warn = remote.certificate_warning(remote.served_certificate())
         if warn:
             expired, text, fix = warn

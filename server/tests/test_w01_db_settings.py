@@ -1,18 +1,25 @@
 """Every setting the database holds can be changed (D754, F97): `config set` and `config get`, their checks, two
-changes at once, the event, and the Checks row for a file value that is not used."""
+changes at once, and when each change takes effect. The database's own cases are in test_w01_db_settings_pg.py."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import audit_read, cli, config, events, helper, modules, setting_keys, status
+from spoolwarden import cli, config, helper, intake, library, local_intake_install, modules, remote, setting_keys, status
+from spoolwarden import tagsources, updates, watch
+from spoolwarden.api import context as api_context
+from spoolwarden.bridge import mapping, slottest
 from spoolwarden.cli import cmd_config, context
-from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
+from spoolwarden.plugins.print_management import service
+from spoolwarden.profiles import builds
+from spoolwarden.web import app as web_app
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "datastore-mode.md"    # the key lists
 
@@ -24,7 +31,7 @@ SAMPLES = {
     "remote.acme_window": ("03:30 Europe/Berlin", "03:30 Europe/Berlin", "25:00"),
     "library.url": ("https://example.com/library.json", "https://example.com/library.json", "ftp://example.com/x"),
     "library.schedule": ("weekly", "weekly", "hourly"),
-    "orders.file": ("/srv/orders.json", "/srv/orders.json", "orders.json"),
+    "orders.file": ("{orders}", "{orders}", "/srv/orders.json"),        # filled in by `_sample`
     "tag_sources": ('[{"name": "bench", "url": "http://bench.local/last-tag"}]',
                     [{"name": "bench", "url": "http://bench.local/last-tag"}], '[{"name": "bench"}]'),
     "slicer_printers": ('[{"name": "Sovol SV08 MAX", "slicer": "orca", "nozzles": ["0.4"]}]',
@@ -34,7 +41,6 @@ SAMPLES = {
     "presets_orca_nozzles": ('["0.4", "0.6"]', ["0.4", "0.6"], '["big"]'),
     "auto_remap": ("off", False, "sometimes"),
     "intake.tare_hints": ('{"Sunlu": 137}', {"Sunlu": 137}, '{"Sunlu": "heavy"}'),
-    "intake.model": ("claude-test", "claude-test", "x" * 101),
     "local_intake.repo": ("someone/reader", "someone/reader", "reader"),
     "local_intake.api": ("https://api.example.com", "https://api.example.com", "http://api.example.com"),
     "local_intake.token_file": ("/etc/hub/token", "/etc/hub/token", "token"),
@@ -47,7 +53,6 @@ SAMPLES = {
     "telemetry.humidity_history": ("on", True, "often"),
     "operational_rules": ("[]", [], '{"key": "x"}'),
     "print_management.profile": ("observe_only", "observe_only", "everything"),
-    "print_management.draining": ("on", True, "later"),
     "print_management.extensions": ('["webhooks"]', ["webhooks"], '["other"]'),
 }
 
@@ -61,6 +66,21 @@ def installed(request, monkeypatch):
     cfg = config.load()
     modules.native_settings(cfg)
     config.save(cfg)
+
+
+def _orders(name="orders.json") -> str:
+    """An order history file in the state folder, holding one order; its path."""
+    path = config.paths().state / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"items": [{"title": name}]}), encoding="utf-8")
+    return str(path.resolve())
+
+
+def _sample(key):
+    typed, value, bad = SAMPLES[key]
+    if key == "orders.file":
+        typed = value = _orders()
+    return typed, value, bad
 
 
 def _get(capsys, key):
@@ -110,10 +130,11 @@ def test_samples_cover_every_key():
 
 @pytest.mark.parametrize("key", sorted(SAMPLES))
 def test_a_value_is_saved_and_read_back(key, capsys):
-    typed, value, _bad = SAMPLES[key]
+    typed, value, _bad = _sample(key)
     assert cmd_config.cmd_config_set(key, typed) == 0
     out = capsys.readouterr().out
-    assert setting_keys.KEYS[key].after in out
+    spec = setting_keys.KEYS[key]
+    assert (spec.off_after if value is False and spec.off_after else spec.after) in out
     assert setting_keys.value_of(config.load(), key) == value
     shown = _get(capsys, key)
     assert (shown if isinstance(value, str) else json.loads(shown)) == value
@@ -176,39 +197,6 @@ def test_two_changes_at_once_lose_none(pair, monkeypatch):
         assert setting_keys.value_of(cfg, key) == {"on": True, "off": False}.get(typed, typed)
 
 
-def _changes():
-    return [e for e in events.store().read(0, 1000, ["settings.changed"], audit=audit_read.token("cli"))["events"]]
-
-
-def test_the_database_is_changed_and_the_event_names_the_key_only(moved_pg, monkeypatch, capsys):
-    monkeypatch.setenv("SUDO_USER", "pat")
-    monkeypatch.setattr(events.sink, "_is_root", lambda: True)    # the command runs as root: the database takes a cli actor from the helper's role only
-    assert cmd_config.cmd_config_set("slicer_printers", SAMPLES["slicer_printers"][0]) == 0
-    assert config.load()["slicer_printers"] == SAMPLES["slicer_printers"][1]
-    assert "slicer_printers" not in config.load_files_raw()
-    assert json.loads(_get(capsys, "slicer_printers")) == SAMPLES["slicer_printers"][1]
-    assert cmd_config.cmd_config_set("server_name", "Bench Hub") == 0
-    found = _changes()
-    assert [e["data"]["names"] for e in found] == ["slicer_printers", "server_name"]
-    assert {e["actor"]["name"] for e in found} == {"pat"}
-    assert "Sovol" not in json.dumps(found) and "Bench Hub" not in json.dumps([e["data"] for e in found])
-
-
-def test_checks_names_the_file_values_that_are_not_used(moved_pg):
-    assert cmd_config.cmd_config_set("presets_orca", "on") == 0
-    assert list(status.settings_file_rows()) == []
-    path = config.paths().etc / "config.json"
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    stored.update({"presets_orca": False, "server_name": "Edited", "web": {**stored.get("web", {}), "push": True}})
-    path.write_text(json.dumps(stored), encoding="utf-8")
-    assert config.load()["presets_orca"] is True
-    rows = list(status.settings_file_rows())
-    assert [r.key for r in rows] == ["hub.settings-file"]
-    assert "presets_orca, server_name, web.push" in rows[0].text
-    assert "config set KEY VALUE" in rows[0].fix
-    assert any(r.key == "hub.settings-file" for r in status.rows())
-
-
 def test_checks_has_no_such_row_without_a_database():
     assert cmd_config.cmd_config_set("presets_orca", "on") == 0
     assert list(status.settings_file_rows()) == []
@@ -222,3 +210,240 @@ def test_the_command_line_takes_get_and_file(tmp_path, capsys):
     assert cli.main(["config", "get", "slicer_printers", "--json"]) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer["ok"] is True and answer["value"] == SAMPLES["slicer_printers"][1]
+
+
+# ---- the review's findings ----------------------------------------------------------------------------
+
+def _refused(capsys, key, typed, rc=2) -> str:
+    before = config.load()
+    capsys.readouterr()
+    assert cmd_config.cmd_config_set(key, typed) == rc
+    assert config.load() == before
+    return " ".join(capsys.readouterr().err.split())
+
+
+@pytest.mark.parametrize("window", ["03:30 Bad/Zone", "3:30 --"])
+def test_a_window_with_an_unknown_zone_is_refused_and_never_written(window, capsys):
+    assert "a time zone this system knows" in _refused(capsys, "remote.acme_window", window)
+    cfg = {"web": {"public_url": "https://hub.example.com/filament"}, "remote": {"acme_window": window}}
+    assert remote.settings(cfg)["window"] is None        # what the apply writes the timer drop-in from
+    cfg["remote"]["acme_window"] = "03:30 UTC"
+    assert remote.settings(cfg)["window"] == "03:30 UTC"
+
+
+def test_checks_names_a_window_the_timer_refuses(monkeypatch):
+    cfg = config.load()
+    cfg["modules"] = {**cfg.get("modules", {}), "server": True, "web": True, "remote": True}
+    cfg["web"] = {**cfg.get("web", {}), "public_url": "https://hub.example.com/filament"}
+    cfg["remote"] = {"acme_window": "03:30 Bad/Zone"}
+    config.save(cfg)
+    monkeypatch.setattr(remote, "served_certificate", lambda: None)
+    monkeypatch.setattr(remote, "certificate_warning", lambda _c: None)
+    rows = {r.key: r for r in status.web_rows(config.load())}
+    assert "03:30 Bad/Zone" in rows["web.acme-window"].text
+    assert "config set remote.acme_window" in rows["web.acme-window"].fix
+
+
+def test_draining_is_left_to_its_command(capsys):
+    err = _refused(capsys, "print_management.draining", "on")
+    assert "sudo spoolwarden print-management drain" in err
+    capsys.readouterr()
+    assert cmd_config.cmd_config_get("print_management.draining") == 0
+
+
+def test_library_url_follows_the_readers_rule(capsys):
+    assert "must be https://" in _refused(capsys, "library.url", "http://example.com/library/")
+
+
+@pytest.mark.parametrize("key, typed", [
+    ("intake.tare_hints", '{"Sun\\u0000lu": 1}'), ("intake.tare_hints", '{"Sunlu": Infinity}'),
+    ("intake.tare_hints", '{"Sunlu": 1e999}'), ("updates.api", "https://api.example.com/\nx"),
+    ("web_instructions", "a\x00b"), ("web_instructions", "a\udcffb"), ("server_name", "a\x00b")])
+def test_what_the_settings_cannot_keep_is_refused(key, typed, capsys):
+    assert "nothing was saved" in _refused(capsys, key, typed)
+
+
+def test_text_for_the_connector_keeps_its_lines(tmp_path):
+    source = tmp_path / "text.txt"
+    source.write_bytes(b"one\r\ntwo\r\n")
+    assert cmd_config.cmd_config_set("web_instructions", None, str(source)) == 0
+    assert config.load()["web_instructions"] == "one\ntwo"
+
+
+@pytest.mark.parametrize("error, words", [("ConstraintViolation", "nothing was saved"),
+                                          ("CommitUnknown", "may or may not be saved")])
+@pytest.mark.parametrize("key, typed", [("presets_orca", "on"), ("server_name", "Bench")])
+def test_a_database_failure_is_told_truthfully(error, words, key, typed, monkeypatch, capsys):
+    from spoolwarden.enterprise.store import errors
+
+    def fail(*_a, **_kw):
+        raise getattr(errors, error)("boom")
+
+    monkeypatch.setattr(config, "save", fail)
+    assert cmd_config.cmd_config_set(key, typed) == 1
+    err = " ".join(capsys.readouterr().err.split())
+    assert words in err
+    assert (f"spoolwarden config get {key}" in err) == (error == "CommitUnknown")
+
+
+def test_a_file_that_is_too_large_or_no_file_is_not_read(tmp_path, capsys):
+    big = tmp_path / "big.json"
+    big.write_text(" " * 1_000_001, encoding="utf-8")
+    assert cmd_config.cmd_config_set("slicer_printers", None, str(big)) == 2
+    assert "larger than 1 MB" in " ".join(capsys.readouterr().err.split())
+    pipe = tmp_path / "pipe"
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(pipe)
+    else:
+        pipe.mkdir()
+    assert cmd_config.cmd_config_set("slicer_printers", None, str(pipe)) == 2
+    assert "not a regular file" in " ".join(capsys.readouterr().err.split())
+
+
+def test_orders_file_outside_the_state_folder_is_refused(tmp_path, capsys):
+    outside = tmp_path / "orders.json"
+    outside.write_text("{}", encoding="utf-8")
+    assert "must be an existing .json file in" in _refused(capsys, "orders.file", str(outside))
+
+
+def test_source_and_exposure_keys_warn(capsys):
+    assert cmd_config.cmd_config_set("updates.repo", "someone/hub") == 0
+    assert setting_keys.WARNING in " ".join(capsys.readouterr().out.split())
+    assert cmd_config.cmd_config_set("updates.repo", "null") == 0
+    assert "Warning" not in capsys.readouterr().out
+    assert cmd_config.cmd_config_set("presets_orca", "on") == 0
+    assert "Warning" not in capsys.readouterr().out
+    for key in setting_keys.KEYS:
+        assert setting_keys.KEYS[key].warn == (key == "web.push" or key.startswith(("remote.", "updates.", "local_intake."))
+                                               and key != "updates.schedule"), key
+    for typed in ("../..", "a/..", "./b"):
+        assert "a repository" in _refused(capsys, "updates.repo", typed)
+
+
+def test_a_wrong_choice_is_not_printed_back(capsys):
+    err = _refused(capsys, "appearance.theme", "hunter2-secret")
+    assert "hunter2" not in err and "choose one of:" in err
+
+
+def test_the_push_sentence_names_what_else_it_needs(capsys):
+    assert cmd_config.cmd_config_set("web.push", "on") == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "spoolwarden[push]" in out and "IPAddressAllow=any" in out
+    assert cmd_config.cmd_config_set("web.push", "off") == 0
+    assert "IPAddressAllow" not in capsys.readouterr().out
+
+
+def test_a_broken_address_is_refused_with_what_is_expected(capsys):
+    err = _refused(capsys, "updates.api", "https://[")
+    assert "expected an https address" in err and "IPv6" not in err
+
+
+# ---- when a change takes effect: each group is run against the program that reads it ----------------------
+
+def _running(monkeypatch):
+    """The long-lived parts as a started Hub and web unit hold them."""
+    held = {}
+    real_mcp, real_intake = web_app.MCPServer, web_app.IntakeApp
+
+    def mcp(*a, **kw):
+        held["instructions"] = kw["instructions"]
+        return real_mcp(*a, **kw)
+
+    def app(*a, **kw):
+        held["intake"] = real_intake(*a, **kw)
+        return held["intake"]
+
+    with monkeypatch.context() as m:
+        m.setattr(web_app, "MCPServer", mcp)
+        m.setattr(web_app, "IntakeApp", app)
+        web_app.build_app(config.load(), sm=object(), claude=object())
+    held["hub"] = api_context.build_context(sm=object(), enabled_modules=frozenset({"server", "environment_monitoring"}))
+    return held
+
+
+def _remap(held):
+    watcher = SimpleNamespace(_settle=0, _retry=0, _m=SimpleNamespace(state=lambda _s: next(iter(slottest.ONLINE))),
+                              _mapper=SimpleNamespace(in_progress=lambda _s: False))
+    seen = SimpleNamespace(tries=0, since=0, last_try=None)
+    return mapping.LayoutWatch._due(watcher, "s", seen, {"gcode_state": "IDLE"}, 1.0)
+
+
+def _remote(name):
+    def read(_held):
+        try:
+            return remote.settings(config.load())[name]
+        except modules.ModuleError:
+            return "not usable"
+
+    return read
+
+
+def _web(held):
+    return held["intake"].tools.cfg()         # the web unit's live read
+
+
+# per key: what the program does with it. Run on parts built before the change and on parts built after.
+PROBES = {
+    "web.push": lambda h: h["intake"].printers.push_on,
+    "remote.hostname": _remote("hostname"),
+    "remote.email": _remote("email"),
+    "remote.acme_window": _remote("window"),
+    "library.url": lambda h: library.configured_url(config.load()),
+    "library.schedule": lambda h: library.schedule(config.load()),
+    "orders.file": lambda h: intake.available_orders(_web(h)),
+    "tag_sources": lambda h: tagsources._sources(_web(h)),
+    "slicer_printers": lambda h: builds._orca_config(),
+    "presets_orca": lambda h: builds._orca_config(),
+    "presets_orca_nozzles": lambda h: builds._orca_config(),
+    "auto_remap": _remap,
+    "intake.tare_hints": lambda h: (_web(h).get("intake") or {}).get("tare_hints"),      # a label read
+    "local_intake.repo": lambda h: local_intake_install.settings(config.load())["repo"],
+    "local_intake.api": lambda h: local_intake_install.settings(config.load())["api"],
+    "local_intake.token_file": lambda h: local_intake_install.settings(config.load())["token_file"],
+    "web_instructions": lambda h: h["instructions"],
+    "events.keep_days": lambda h: watch.keep_days_now(config.load()),
+    "updates.schedule": lambda h: updates.settings(config.load())["schedule"],
+    "updates.repo": lambda h: updates.settings(config.load())["repo"],
+    "updates.api": lambda h: updates.settings(config.load())["api"],
+    "updates.token_file": lambda h: updates.settings(config.load())["token_file"],
+    "telemetry.humidity_history": lambda h: h["hub"].telemetry is not None,
+    "operational_rules": lambda h: h["hub"].rule_journal._rules()[1],
+    "print_management.profile": lambda h: service._effective_capabilities(config.load()),
+    "print_management.extensions": lambda h: service._effective_capabilities(config.load()),
+}
+RULE = '[{"key": "failure", "trigger": "print.failed", "action": "print.notify", "enabled": true}]'   # one rule
+
+
+def test_every_key_has_a_probe():
+    assert set(PROBES) == set(setting_keys.KEYS)
+
+
+@pytest.mark.parametrize("key", sorted(PROBES))
+def test_a_change_takes_effect_when_the_answer_says(key, monkeypatch):
+    cfg = config.load()
+    cfg["modules"] = {**cfg.get("modules", {}), "server": True, "web": True, "printers": True, "ai_intake": True,
+                      "orders": True}
+    cfg["web"] = {**cfg.get("web", {}), "public_url": "https://hub.example.com/filament"}
+    if key == "remote.hostname":
+        cfg["web"].pop("public_url")             # else the name can only be the address's own
+    if key == "presets_orca_nozzles":
+        cfg["presets_orca"] = True
+    config.save(cfg)
+    if key == "remote.hostname":
+        monkeypatch.setattr(web_app, "public_url", lambda _c: "https://hub.example.com/filament")
+    typed = RULE if key == "operational_rules" else _sample(key)[0]
+    probe, after = PROBES[key], setting_keys.KEYS[key].after
+    held = _running(monkeypatch)
+    old = probe(held)
+    assert cmd_config.cmd_config_set(key, typed) == 0
+    new = probe(_running(monkeypatch))
+    assert new != old, "the change changes nothing the program does"
+    needs_restart = after in (setting_keys.RESTART_HUB, setting_keys.RESTART_WEB, setting_keys.RESTART_PUSH)
+    assert (probe(held) == old) == needs_restart, after
+
+
+def test_the_connector_text_takes_new_tares_at_the_web_restart(monkeypatch):
+    held = _running(monkeypatch)
+    assert cmd_config.cmd_config_set("intake.tare_hints", SAMPLES["intake.tare_hints"][0]) == 0
+    assert "Sunlu 137" not in held["instructions"] and "Sunlu 137" in _running(monkeypatch)["instructions"]
+    assert "sudo systemctl restart" in setting_keys.KEYS["intake.tare_hints"].after

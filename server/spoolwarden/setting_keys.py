@@ -6,14 +6,16 @@ it, and names what has to happen before the change is in effect. `OTHER_WAYS` na
 from __future__ import annotations
 
 import json
+import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlparse
 
 from .hostlayout import HUB_UNIT, WEB_UNIT
 
-_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")    # an "owner/name" release repository
+_REPO = re.compile(r"(?!\.\.?/)[A-Za-z0-9_.-]+/(?!\.\.?$)[A-Za-z0-9_.-]+")   # an "owner/name" repository, no "." or ".." part
 
 # what a saved change still needs, as the sentence printed after it
 NOW = "It is in effect now."   # nothing to do
@@ -22,6 +24,20 @@ RESTART_HUB = f"To have it take effect, run: sudo systemctl restart {HUB_UNIT.re
 RESTART_WEB = f"To have it take effect, run: sudo systemctl restart {WEB_UNIT.removesuffix('.service')}"   # read when the web unit starts
 APPLY = "To have it take effect, run: sudo spoolwarden features apply"   # written into the system by the apply
 BUILD = "To have it take effect, run: sudo spoolwarden presets build"   # read by the preset build
+RESTART_PUSH = ("To have it take effect, install the push package (pip install 'spoolwarden[push]'), let the web service "   # web.push on
+                f"reach the push services (sudo systemctl edit {WEB_UNIT.removesuffix('.service')}, then under [Service] add "
+                f"IPAddressAllow=any), and run: sudo systemctl restart {WEB_UNIT.removesuffix('.service')}")
+TARES = f"Label reads use it now. For the connector's text, run: sudo systemctl restart {WEB_UNIT.removesuffix('.service')}"   # intake.tare_hints
+CLEANUP = ("It counts from the next daily cleanup; with Enterprise on, audit records in the database are kept for at least "   # events.keep_days
+           "365 days.")
+POLICY_DECIDES = ("a saved Enterprise policy decides how long records are kept; change it on the page Enterprise > SIEM "   # events.keep_days refused
+                  "Forwarding.")
+WARNING = ("Warning: this setting changes where the Hub gets program files from, or what can reach it from outside; "   # printed for source and exposure keys
+           "check that this is what you want.")
+
+
+class Refused(ValueError):
+    """A value refused with a whole sentence, not with what was expected."""
 
 
 @dataclass(frozen=True)
@@ -33,6 +49,8 @@ class SettingKey:
     expected: str                          # what a value of this key is, for the refusal of one that cannot be read
     after: str                             # the sentence after a saved change (one of the above)
     optional: bool = False                 # "null" takes the key back to its default
+    off_after: str = ""                    # the sentence after turning it off, when it differs from `after`
+    warn: bool = False                     # the value points at a program source or opens the Hub outwards
 
 
 def _need(ok: bool, expected: str) -> None:
@@ -52,8 +70,11 @@ def _text(expected: str, ok: Callable[[str], bool]) -> Callable[[object, dict], 
 
 
 def _web_url(value: str, schemes: tuple[str, ...] = ("http", "https")) -> bool:
-    u = urlparse(value)
-    return u.scheme in schemes and bool(u.hostname)
+    try:
+        u = urlparse(value)
+        return u.scheme in schemes and bool(u.hostname)
+    except ValueError:
+        return False
 
 
 def _schedule(names) -> Callable[[object, dict], None]:
@@ -79,8 +100,8 @@ def _email(value, _cfg) -> None:
 
 def _acme_window(value, _cfg) -> None:
     from . import remote
-    m = remote._WINDOW.match(value.strip()) if isinstance(value, str) else None
-    _need(bool(m) and int(m.group(1)) <= 23 and int(m.group(2)) <= 59, "a time, HH:MM or HH:MM Zone/Name")
+    _need(isinstance(value, str) and remote.window_ok(value),
+          "a time, HH:MM or HH:MM Zone/Name, with a time zone this system knows")
 
 
 def _tag_sources(value, _cfg) -> None:
@@ -110,8 +131,19 @@ def _tare_hints(value, _cfg) -> None:
         'an object of brand and empty-spool grams, such as {"Sunlu": 137}')
 
 
+def _policy_saved() -> bool:
+    """Whether the database holds an Enterprise policy, which then sets how long records are kept."""
+    from . import datastore_mode
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+        return False
+    from .enterprise import policy
+    return policy.public_policy(apply_break_glass=False).version > 0
+
+
 def _keep_days(value, _cfg) -> None:
     from . import config
+    if _policy_saved():
+        raise Refused(POLICY_DECIDES)
     low, high = config.KEEP_DAYS_MIN, config.KEEP_DAYS_MAX
     _need(type(value) is int and low <= value <= high, f"a whole number of days from {low} to {high}")
 
@@ -144,6 +176,22 @@ def _library_schedule(value, cfg) -> None:
     _schedule(tuple(library.SCHEDULES))(value, cfg)
 
 
+def _library_url(value, _cfg) -> None:
+    from . import library
+    _need(isinstance(value, str) and bool(value.strip()), "an address")
+    try:
+        library._check_url(value)             # the reader's own rule
+    except library.LibraryError as e:
+        raise ValueError(f"an address the library accepts ({e})") from None
+
+
+def _orders_file(value, _cfg) -> None:
+    from . import modules
+    problem = modules.orders_file_error(value) if isinstance(value, str) else "a full path"
+    if problem:
+        raise Refused(problem + ".")
+
+
 def _updates_schedule(value, cfg) -> None:
     from . import updates
     _schedule(tuple(updates.SCHEDULES))(value, cfg)
@@ -154,38 +202,37 @@ _HTTPS = _text("an https address", lambda v: _web_url(v, ("https",)))   # check 
 _REPOSITORY = _text("a repository, owner/name", lambda v: bool(_REPO.fullmatch(v)))   # check of a repository name
 
 
-def _key(kind: str, check, expected: str, after: str, optional: bool = False) -> SettingKey:
-    return SettingKey(kind, check, expected, after, optional)
+def _key(kind: str, check, expected: str, after: str, optional: bool = False, *, off_after: str = "",
+         warn: bool = False) -> SettingKey:
+    return SettingKey(kind, check, expected, after, optional, off_after, warn)
 
 
 KEYS: dict[str, SettingKey] = {       # every database key with no page or command of its own
-    "web.push": _key("bool", _is_bool, "on or off", RESTART_WEB),
-    "remote.hostname": _key("text", _hostname, "a host name", APPLY, True),
-    "remote.email": _key("text", _email, "an email address", APPLY, True),
-    "remote.acme_window": _key("text", _acme_window, "a time, HH:MM", APPLY, True),
-    "library.url": _key("text", _text("an http or https address", _web_url), "an address", NEXT_CHECK, True),
+    "web.push": _key("bool", _is_bool, "on or off", RESTART_PUSH, off_after=RESTART_WEB, warn=True),
+    "remote.hostname": _key("text", _hostname, "a host name", APPLY, True, warn=True),
+    "remote.email": _key("text", _email, "an email address", APPLY, True, warn=True),
+    "remote.acme_window": _key("text", _acme_window, "a time, HH:MM", APPLY, True, warn=True),
+    "library.url": _key("text", _library_url, "an address", NEXT_CHECK, True),
     "library.schedule": _key("text", _library_schedule, "a schedule", NOW),
-    "orders.file": _key("text", _ABSOLUTE, "a full path", NOW, True),
+    "orders.file": _key("text", _orders_file, "a full path", NOW, True),
     "tag_sources": _key("json", _tag_sources, "a list of readers, as JSON", NOW),
     "slicer_printers": _key("json", _slicer_printers, "a list of printers, as JSON", BUILD),
     "presets_orca": _key("bool", _is_bool, "on or off", BUILD),
     "presets_orca_nozzles": _key("json", _nozzles, 'a list of sizes, as JSON such as ["0.4"]', BUILD, True),
     "auto_remap": _key("bool", _is_bool, "on or off", NOW),
-    "intake.tare_hints": _key("json", _tare_hints, "an object of brand and grams, as JSON", NOW),
-    "intake.model": _key("text", _text("a model name", lambda v: len(v) <= 100), "a model name", NOW, True),
-    "local_intake.repo": _key("text", _REPOSITORY, "a repository", NOW, True),
-    "local_intake.api": _key("text", _HTTPS, "an address", NOW, True),
-    "local_intake.token_file": _key("text", _ABSOLUTE, "a full path", NOW, True),
-    "web_instructions": _key("text", _text("the text to show", lambda v: True), "text", NOW, True),
-    "events.keep_days": _key("int", _keep_days, "a whole number of days", NOW),
+    "intake.tare_hints": _key("json", _tare_hints, "an object of brand and grams, as JSON", TARES),
+    "local_intake.repo": _key("text", _REPOSITORY, "a repository", NOW, True, warn=True),
+    "local_intake.api": _key("text", _HTTPS, "an address", NOW, True, warn=True),
+    "local_intake.token_file": _key("text", _ABSOLUTE, "a full path", NOW, True, warn=True),
+    "web_instructions": _key("text", _text("the text to show", lambda v: True), "text", RESTART_WEB, True),
+    "events.keep_days": _key("int", _keep_days, "a whole number of days", CLEANUP),
     "updates.schedule": _key("text", _updates_schedule, "a schedule", NEXT_CHECK),
-    "updates.repo": _key("text", _REPOSITORY, "a repository", NEXT_CHECK, True),
-    "updates.api": _key("text", _HTTPS, "an address", NEXT_CHECK, True),
-    "updates.token_file": _key("text", _ABSOLUTE, "a full path", NEXT_CHECK, True),
+    "updates.repo": _key("text", _REPOSITORY, "a repository", NEXT_CHECK, True, warn=True),
+    "updates.api": _key("text", _HTTPS, "an address", NEXT_CHECK, True, warn=True),
+    "updates.token_file": _key("text", _ABSOLUTE, "a full path", NEXT_CHECK, True, warn=True),
     "telemetry.humidity_history": _key("bool", _is_bool, "on or off", RESTART_HUB),
-    "operational_rules": _key("json", _operational_rules, "a list of rules, as JSON", RESTART_HUB),
+    "operational_rules": _key("json", _operational_rules, "a list of rules, as JSON", NOW),
     "print_management.profile": _key("text", _print_management("profile"), "a profile name", NOW),
-    "print_management.draining": _key("bool", _print_management("draining"), "on or off", NOW),
     "print_management.extensions": _key("json", _print_management("extensions"), "a list, as JSON", NOW),
 }
 
@@ -193,8 +240,28 @@ OTHER_WAYS: dict[str, str] = {        # database keys `config set` does not take
     "locations": "sudo spoolwarden locations",
     "placement": "sudo spoolwarden locations",
     "printers": "sudo spoolwarden printer",
-    "web.lan": "the setup page",
+    "web.lan": "the Hub page under Settings > Security",
+    "intake.model": "sudo spoolwarden config set model NAME",              # nothing reads it: `model` is the label model
+    "print_management.draining": "sudo spoolwarden print-management drain",   # the command also closes intake
 }
+READ_ONLY = ("print_management.draining",)   # keys of OTHER_WAYS that `config get` still shows
+
+
+def unstorable(value: object, lines: bool = False) -> bool:
+    """Whether `value` holds what the settings cannot keep alike in a file and a database: a control character (a line
+    break or tab passes with `lines`), half a surrogate pair, or a number that is not finite."""
+    if isinstance(value, str):
+        return any(unicodedata.category(c) in ("Cc", "Cs") and not (lines and c in "\n\t") for c in value)
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(unstorable(v) for pair in value.items() for v in pair)
+    if isinstance(value, list):
+        return any(unstorable(v) for v in value)
+    return False
+
+
+_UNSTORABLE = "text without control characters, and finite numbers"   # the refusal of an unstorable value
 
 
 def parse(key: str, raw: str) -> object:
@@ -215,9 +282,16 @@ def parse(key: str, raw: str) -> object:
         return int(word)
     if spec.kind == "json":
         try:
-            return json.loads(word)
-        except (ValueError, RecursionError):
+            value = json.loads(word)
+            _need(not unstorable(value), _UNSTORABLE)
+        except RecursionError:
             raise ValueError(spec.expected) from None
+        except json.JSONDecodeError:
+            raise ValueError(spec.expected) from None
+        return value
+    if key == "web_instructions":
+        word = word.replace("\r\n", "\n")
+    _need(not unstorable(word, lines=key == "web_instructions"), _UNSTORABLE)
     return word
 
 

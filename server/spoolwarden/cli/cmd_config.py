@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import shlex
+import stat
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item
 from .config_menu import _ConfigMenu
 from .registry import ArgSpec, CommandSpec
 
+_FILE_LIMIT = 1_000_000   # the most bytes `config set --file` reads
 _KEY_ALIASES = {"backups.keep_days": "backup.keep_days"}
 _SECRET_WHERE = {"apikey": "Label Reader", "passphrase": "Web passphrase"}
 _OLD_STORAGE_KEYS = (
@@ -190,7 +192,8 @@ def _config_set_value(it: _Item, raw: str):
         by_name = {words.split(" (")[0].split(":")[0].lower(): value for value, words in it.choices}
         value = word if word in dict(it.choices) else by_name.get(word)
         if value is None:
-            raise _Sentence(f"{raw!r} is not a choice for {_lower_first(it.label)}.")
+            names = ", ".join(dict(it.choices))       # the typed value is not printed back: it may be a file's content
+            raise _Sentence(f"that is not a choice for {_lower_first(it.label)}; choose one of: {names}.")
         return value
     if it.kind == "bool":
         word = raw.strip().lower()
@@ -219,6 +222,13 @@ def _refuse_key(key: str) -> tuple[_Item | None, int]:
     """(the menu's item of `key`, 0); (None, the exit code) after saying why `key` is not one `config` takes."""
     if key in _OLD_STORAGE_KEYS:
         output.error("storage locations are a list now.", "spoolwarden locations")
+        return None, output.USAGE
+    if key in setting_keys.OTHER_WAYS:
+        way = setting_keys.OTHER_WAYS[key]
+        if way.startswith("sudo "):
+            output.error(f"{key} is not changed with config set.", "to change it, run:", cmd=way)
+        else:
+            output.error(f"{key} is not changed with config set.", f"change it on {way}.")
         return None, output.USAGE
     item = next((it for it in _ITEMS.values() if it.key == key), None)
     if item is not None and item.kind == "secret":
@@ -259,8 +269,19 @@ def _load_error(cfg: dict) -> str | None:
     return None
 
 
+def _not_saved(e: Exception, key: str) -> None:
+    """Say what a failed save left behind: nothing, or, after a commit with no answer, something unknown."""
+    from ..enterprise.store.errors import CommitUnknown
+    if isinstance(e, CommitUnknown):
+        output.error("the database did not confirm the change, so it may or may not be saved.",
+                     "check it with:", cmd="spoolwarden config " + ("theme" if key == "appearance.theme" else f"get {key}"))
+    else:
+        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+
+
 def _set_database_key(key: str, raw: str) -> int:
     """Change a key of `setting_keys.KEYS`: checked as the code that loads it reads it, and as `modules.validate`."""
+    from ..enterprise.store.errors import StoreError
     spec = setting_keys.KEYS[key]
     try:
         value = setting_keys.parse(key, raw)
@@ -281,17 +302,27 @@ def _set_database_key(key: str, raw: str) -> int:
                 return output.FAILED
             try:
                 config.save(new)
-            except (GroupMissing, ValueError, library.LibraryError, modules.ModuleError, OSError) as e:
-                output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+            except (GroupMissing, ValueError, library.LibraryError, modules.ModuleError, OSError, StoreError) as e:
+                _not_saved(e, key)
                 return output.FAILED
+    except setting_keys.Refused as e:
+        output.error(f"nothing was saved: {key}: {e}")
+        return output.USAGE
+    except StoreError as e:                                  # reading the saved policy
+        _not_saved(e, key)
+        return output.FAILED
     except ValueError as e:
         output.error(f"nothing was saved: {key}: expected {str(e).rstrip('.')}.")
         return output.USAGE
     context._hub_audit(f"setting {key} changed")
     _changed_event(key)
-    output.emit({"ok": True, "key": key, "changed": True, "next": spec.after})
+    after = spec.off_after if value is False and spec.off_after else spec.after
+    warning = {"warning": setting_keys.WARNING} if spec.warn and value not in (None, False) else {}
+    output.emit({"ok": True, "key": key, "changed": True, "next": after, **warning})
     output.result(f"Saved: {key}. Read it back with: spoolwarden config get {key}")
-    output.result(spec.after)
+    if warning:
+        output.result(setting_keys.WARNING)
+    output.result(after)
     return 0
 
 
@@ -304,7 +335,15 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
     words = [key, raw] if file is None else [key, "--file", file]     # the command as typed, for the sudo line
     if file is not None:
         try:
-            raw = Path(file).read_text(encoding="utf-8-sig").strip()
+            if not stat.S_ISREG(os.stat(file).st_mode):      # a pipe would never end
+                output.error(f"nothing was saved: {file} is not a regular file.")
+                return output.USAGE
+            with open(file, "rb") as stream:
+                data = stream.read(_FILE_LIMIT + 1)
+            if len(data) > _FILE_LIMIT:
+                output.error(f"nothing was saved: {file} is larger than 1 MB.")
+                return output.USAGE
+            raw = data.decode("utf-8-sig").replace("\r\n", "\n").strip()
         except (OSError, UnicodeError) as e:
             output.error(f"nothing was saved: {file} could not be read ({getattr(e, 'strerror', None) or 'not UTF-8 text'}).")
             return output.USAGE
@@ -313,6 +352,9 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
     item, rc = _refuse_key(key)
     if item is None:
         return rc
+    if setting_keys.unstorable(raw):
+        output.error(f"nothing was saved: {key}: expected text without control characters.")
+        return output.USAGE
     if rc := _root_needed(words):
         return rc
     lock, held = config.editing(), [True]     # held from the read of the settings until they are saved
@@ -365,10 +407,11 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
     if err:
         output.error(f"nothing was saved: {err.rstrip('.')}.")
         return 1
+    from ..enterprise.store.errors import StoreError
     try:
         config.save(new)
-    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+    except (GroupMissing, ValueError, library.LibraryError, OSError, StoreError) as e:
+        _not_saved(e, item.key)
         return 1
     saved()                                 # before the apply and the restart, which may save too
     context._hub_audit(f"setting {item.key} changed")
@@ -401,7 +444,7 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
 def cmd_config_get(key: str) -> int:
     """Print one setting's value as `config set` takes it: text as it is, anything else as JSON."""
     key = _KEY_ALIASES.get(key, key)
-    if key in setting_keys.KEYS:
+    if key in setting_keys.KEYS or key in setting_keys.READ_ONLY:
         value = setting_keys.value_of(config.load(), key)
     else:
         item, rc = _refuse_key(key)
@@ -446,10 +489,11 @@ def cmd_config_theme(raw: str | None) -> int:
         if err:
             output.error(f"nothing was saved: {err.rstrip('.')}.")
             return 1
+        from ..enterprise.store.errors import StoreError
         try:
             config.save(new)
-        except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-            output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+        except (GroupMissing, ValueError, library.LibraryError, OSError, StoreError) as e:
+            _not_saved(e, "appearance.theme")
             return 1
     context._hub_audit("setting appearance.theme changed")
     _changed_event("appearance.theme")

@@ -117,7 +117,7 @@ printer's screen under **Filament used (last 7 days)**.
 Once a printer has been mapped, the Hub maps it again by itself when its AMS layout changes (you add or remove a
 unit) and stays unchanged for 30 seconds, or after two prints in a row that disagreed with the map. It waits until
 the printer is idle and tries up to 3 times, 10 minutes apart. The slot colours change briefly while it runs, without
-you tapping anything. To switch this off, set `"auto_remap": false` in `/etc/filament-kit/config.json`.
+you tapping anything. To switch this off, run `sudo spoolwarden config set auto_remap off` on the Hub.
 
 1. Open the printer, make sure it's idle, and tap **Map slots**.
 2. Read the box and tap **Map slots** again. The app briefly changes each slot's colour on the printer, one at a
