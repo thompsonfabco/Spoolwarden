@@ -62,6 +62,11 @@ def write_marker(
     statexml.write(marker_path(dirs), m, old_format={})
 
 
+def drop_marker_accept(dirs: store.AppDirs, marker: dict) -> None:
+    """Rewrite the installing marker without the names accepted for its build."""
+    statexml.write(marker_path(dirs), {k: v for k, v in marker.items() if k != "accept"}, old_format={})
+
+
 def clear_marker(dirs: store.AppDirs) -> None:
     """Remove the installing marker if it exists."""
     statexml.unlink(marker_path(dirs))
