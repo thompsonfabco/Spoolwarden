@@ -199,7 +199,7 @@ def test_a_link_too_long_for_a_code_gives_none_and_the_link_itself():
 
 
 def test_the_cli_qr_is_the_blocks_not_the_link(capsys):
-    url = "https://kit.local:8710/filament-kit.apk"
+    url = "https://kit.local:8710/app.apk"
     print(cli._qr_text(url))
     assert decode(from_text(capsys.readouterr().out.rstrip("\n"))) == url
 

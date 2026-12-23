@@ -63,7 +63,10 @@ def editor(enterprise_env, pg_role_conn):
         assert result["ok"], result.get("error")
 
     save(id="crew", name="Crew", sections={}, functions={"production.gateway.manage": 2})
-    return SimpleNamespace(save=save, read=read, events=events, direct=direct)
+    def listed():
+        return asyncio.run(routes.roles_list(ctx, req, {}))["roles"]
+
+    return SimpleNamespace(save=save, read=read, events=events, direct=direct, listed=listed)
 
 
 def submission(editor):
@@ -105,6 +108,26 @@ def test_stale_role(editor, change):
     fresh, _ = editor.read()
     assert fresh["functions"]["printers.manage"] == 1
     assert fresh["functions"]["production.gateway.manage"] == current["functions"]["production.gateway.manage"]
+
+
+def test_every_builtin_role_is_refused_in_plain_words(editor):
+    from spoolwarden.enterprise import rbac
+
+    builtin_ids = [*rbac.BUILTIN_ROLES, *rbac.DEVICE_ROLES]
+    assert len(builtin_ids) == 11
+    stored = editor.listed()
+    assert {row["id"] for row in stored if row["builtin"]} == set(builtin_ids)
+    before = editor.events()
+    # by id, as a card posts it, and by a name that yields a built-in id, as the Add role dialog posts it
+    for role_id, body in [*((rid, {"id": rid, "name": rid}) for rid in builtin_ids), ("operator", {"name": "Operator"})]:
+        with pytest.raises(Refused) as refused:
+            editor.save(**body, sections={}, functions={})
+        assert refused.value.status == 400
+        assert refused.value.message == f"built-in role {role_id!r} cannot be changed; make a custom role instead"
+    assert editor.events() == before and editor.listed() == stored
+    crew, _ = editor.read()
+    assert editor.save(id="crew", name="Night crew", sections={}, baseline=crew["baseline"])["ok"]
+    assert editor.read()[0]["name"] == "Night crew"
 
 
 def test_preserve_omitted_clear_explicit_and_isolate_roles(editor):

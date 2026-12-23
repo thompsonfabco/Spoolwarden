@@ -102,7 +102,7 @@ def test_two_threads_importing_at_once_keep_both_orders(state_env, monkeypatch, 
 @pytest.mark.skipif(os.name == "nt", reason="no fcntl on Windows: the lock covers threads only")
 @pytest.mark.parametrize("mode", MODES)
 def test_two_processes_importing_at_once_keep_both_orders(state_env, mode):
-    env = dict(os.environ)  # carries FK_ETC, FK_STATE and the test datastore record to the children
+    env = dict(os.environ)  # carries the test folders and the test datastore record to the children
     env["PYTHONPATH"] = str(SERVER_DIR) + os.pathsep + env.get("PYTHONPATH", "")
     procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(state_env), tag, other, str(MEET_S)], env=env)
              for tag, other in (("A", "B"), ("B", "A"))]

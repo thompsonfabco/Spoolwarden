@@ -36,10 +36,12 @@ class _Scratch:
         yield self
 
     def execute(self, statement, params=None):
-        self.log.append(str(statement))
-        if "SELECT name FROM policy.config_secret" in str(statement):
+        if not isinstance(statement, str):     # composed: read it as the server would, without the names' quotes
+            statement = statement.as_string(None).replace('"', "")
+        self.log.append(statement)
+        if "SELECT name FROM policy.config_secret" in statement:
             self._rows = [(name,) for name in self.names]
-        elif "credential_totp" in str(statement):
+        elif "credential_totp" in statement:
             self._rows = self.seeds
 
     def fetchall(self):

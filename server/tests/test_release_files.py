@@ -1193,6 +1193,12 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     assert "filament-kit-sync-" not in listed + files                    # and both PC sync downloads
 
 
+def test_install_guides_name_the_apk_as_the_hub_downloads_it():
+    for rel in ("docs/install-android-app.md", "docs/install-server.md"):
+        text = _read(rel)
+        assert set(re.findall(r"[\w-]+\.apk", text)) == {"spoolwarden.apk", "app.apk"}, rel
+
+
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------
 
 def _get_sh_hold_function() -> str:
@@ -1385,7 +1391,7 @@ def test_install_restore_prints_once_only_rename_notice_and_uses_features_wordin
     mods = (ROOT / "server" / "spoolwarden" / "modules.py").read_text(encoding="utf-8")
     assert "module names" not in sh and "module names" not in mods
     fns = "\n".join(re.findall(r"^(?:from_old_name|renamed_note)\(\) \{.*\}$", sh, re.M))
-    restore_block = re.search(r"# ---------- restore:.*?^fi$", sh, re.M | re.S).group(0)
+    restore_block = sh[sh.index("# ---------- restore:"):sh.index("# ---------- 4. install mode")]
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "filament-kit").write_text("#!/bin/sh\n", encoding="utf-8")

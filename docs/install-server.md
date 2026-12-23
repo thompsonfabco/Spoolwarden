@@ -212,7 +212,7 @@ OK   certificate present, fingerprint 7616...2eb8
 
 ==> Android app: scan this code with the phone's camera to download it
 (a large QR code)
-It downloads filament-kit.apk from this server (https://192.0.2.10/app.apk); the browser warns about the
+It downloads spoolwarden.apk from this server (https://192.0.2.10/app.apk); the browser warns about the
 kit's own certificate: continue, then open the file to install the app.
 Press Enter when the app is installed and you're ready to pair (or s to skip)
 
