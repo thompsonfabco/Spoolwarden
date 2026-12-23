@@ -8067,6 +8067,15 @@
     <!-- 1=state -->
     <string name="event_enterprise_db_state">Enterprise database state: %1$s</string>
     <string name="event_enterprise_db_state_anon">Enterprise database state changed</string>
+    <string name="event_enterprise_db_refused_password">the database does not accept the Hub\'s password</string>
+    <string name="event_enterprise_db_refused_rules">the database\'s access rules do not let the Hub connect</string>
+    <string name="event_enterprise_db_refused_login_off">the Hub\'s database account is not allowed to sign in</string>
+    <string name="event_enterprise_db_refused_no_role">the Hub\'s database account does not exist</string>
+    <string name="event_enterprise_db_refused_no_database">the Hub\'s database is not on the server</string>
+    <string name="event_enterprise_db_refused_no_permission">the Hub\'s database account may not use the database</string>
+    <string name="event_enterprise_db_refused_slots">the database has no free connection for the Hub</string>
+    <string name="event_enterprise_db_refused_closed">the database is not accepting connections</string>
+    <string name="event_enterprise_db_refused_other">the database refuses the Hub\'s login</string>
     <string name="event_enterprise_db_drill_ok">Enterprise restore drill passed</string>
     <string name="event_enterprise_db_drill_failed">Enterprise restore drill failed</string>
     <!-- 1=major -->
