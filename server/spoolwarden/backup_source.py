@@ -11,6 +11,8 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 from . import backup_io as bio, config, nofollow, safe_fs
 
@@ -154,6 +156,8 @@ _TIMEOUT_S = 1200  # the child is killed after this: its account can stop it or 
 _SWEEP_TIMEOUT_S = 60  # the same limit for the run that only removes what a killed child left
 _REASON_LIMIT = 200  # characters of a failure's reason that are shown
 _SET = ("", "-wal", "-journal")  # a database and the files that hold its content, by suffix
+_LOOKS = 10  # how often root looks at a set that changes under its own copy before it gives up
+_LOOK_WAIT_S = 0.1  # the wait before the second look; each later one waits this much longer
 _JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")  # ends a rollback journal that names a second journal
 
 
@@ -219,12 +223,24 @@ def _run(args: list[str], *, timeout: float, **how) -> None:
         raise subprocess.CalledProcessError(child.returncode, args, stderr=said)
 
 
+def _up_to(source, size: int) -> SimpleNamespace:
+    """A reader of `source` that ends after `size` bytes, however far the file has grown since."""
+    left = size  # bytes still to give out
+
+    def read(count: int) -> bytes:
+        nonlocal left
+        got = source.read(min(count, left))
+        left -= len(got)
+        return got
+
+    return SimpleNamespace(read=read)
+
+
 def _copy_closed(db: Path, pinned: bio.StatResult, user: str, uid: int, gid: int, copy: Path) -> bool:
     """Where a file of the database's set is root's, writable by root alone and not readable by an account of the group
     `gid` alone, make `copy` here and say True: root reads the whole set through descriptors opened in the folder's,
     never through a link, into its own scratch, and SQLite opens it there only. No byte of it reaches the account."""
     folder = safe_fs.open_dir(db.parent)
-    opened: dict[str, int] = {}  # suffix -> descriptor
     changed = f"{db}: the database changed while it was being copied; no backup was written"
 
     def look() -> dict[str, os.stat_result]:
@@ -233,37 +249,57 @@ def _copy_closed(db: Path, pinned: bio.StatResult, user: str, uid: int, gid: int
     def state(found) -> list:
         return [(end, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) for end, s in found.items()]
 
+    def take(found) -> bool:
+        """Copy the files of `found`, each to the size it had there; False, and no copy left, if one changed."""
+        opened: dict[str, int] = {}  # suffix -> descriptor
+        try:
+            for end, seen in found.items():
+                opened[end] = bio.open_read_at(folder, db.name + end, f"{db}{end}")
+                got = bio.fstat(opened[end])
+                if (got.st_dev, got.st_ino) != (seen.st_dev, seen.st_ino):
+                    return False  # another file than the one looked at, even if the name is given back
+                if not (got.st_uid == uid and got.st_mode & stat.S_IRUSR) and (got.st_uid or got.st_mode & 0o022):
+                    raise CopyFailed(f"{db}{end} cannot be read; it should belong to {user}, mode 0600; "
+                                     "no backup was written")
+            main = found.get("")
+            if main is None or (main.st_dev, main.st_ino) != (pinned.st_dev, pinned.st_ino):
+                raise CopyFailed(changed)
+            need = sum(s.st_size for s in found.values()) + (found["-wal"].st_size if "-wal" in found else 0)
+            need += max(16 << 20, need // 10)
+            room = os.statvfs(copy.parent)
+            if room.f_bavail * room.f_frsize < need:
+                raise CopyFailed(f"{db}: no room for the copy: {(need >> 20) + 1} MB free are needed in "
+                                 f"{copy.parent.parent}; no backup was written")
+            for end, fd in opened.items():
+                with bio.create_excl(Path(f"{copy}{end}")) as out, bio.fdopen(fd, "rb", closefd=False) as source:
+                    shutil.copyfileobj(_up_to(source, found[end].st_size), out, bio.CHUNK)
+            if state(look()) == state(found):
+                return True
+            for end in opened:
+                bio.unlink(Path(f"{copy}{end}"))
+        except FileNotFoundError:  # gone since the look: SQLite removes a log or a journal it is done with
+            pass
+        finally:
+            for fd in opened.values():
+                bio.close(fd)
+        return False
+
     try:
-        found = look()
-        if all(s.st_uid or s.st_mode & 0o026 or (s.st_gid == gid and s.st_mode & 0o040) for s in found.values()):
-            return False
-        for end in found:
-            opened[end] = bio.open_read_at(folder, db.name + end, f"{db}{end}")
-            got = bio.fstat(opened[end])
-            if not (got.st_uid == uid and got.st_mode & stat.S_IRUSR) and (got.st_uid or got.st_mode & 0o022):
-                raise CopyFailed(f"{db}{end} cannot be read; it should belong to {user}, mode 0600; "
-                                 "no backup was written")
-        main = bio.fstat(opened[""]) if "" in opened else None
-        if main is None or (main.st_dev, main.st_ino) != (pinned.st_dev, pinned.st_ino):
-            raise CopyFailed(changed)
-        need = sum(s.st_size for s in found.values()) + (found["-wal"].st_size if "-wal" in found else 0)
-        need += max(16 << 20, need // 10)
-        room = os.statvfs(copy.parent)
-        if room.f_bavail * room.f_frsize < need:
-            raise CopyFailed(f"{db}: no room for the copy: {(need >> 20) + 1} MB free are needed in "
-                             f"{copy.parent.parent}; no backup was written")
-        for end, fd in opened.items():
-            with bio.create_excl(Path(f"{copy}{end}")) as out, bio.fdopen(fd, "rb", closefd=False) as source:
-                shutil.copyfileobj(source, out, bio.CHUNK)
-        if state(look()) != state(found):
+        for looked in range(_LOOKS):  # a database in use changes now and then
+            time.sleep(looked * _LOOK_WAIT_S)
+            found = look()
+            if all(s.st_uid or s.st_mode & 0o026 or (s.st_gid == gid and s.st_mode & 0o040) for s in found.values()):
+                return False
+            if take(found):
+                break
+        else:
             raise CopyFailed(changed)
     finally:
-        for fd in opened.values():
-            bio.close(fd)
         bio.close(folder)
-    if "-journal" in opened:  # recovery as root would delete the file such a journal names
+    if "-journal" in found:  # recovery as root would delete the file such a journal names
         with bio.open_scratch_read(Path(f"{copy}-journal")) as journal:
-            if journal.read().endswith(_JOURNAL_MAGIC):
+            journal.seek(max(0, journal.seek(0, os.SEEK_END) - len(_JOURNAL_MAGIC)))  # its end only: any size
+            if journal.read() == _JOURNAL_MAGIC:
                 raise CopyFailed(f"{db}-journal names a second journal; no backup was written")
     with closing(bio.sqlite_scratch(copy)) as made:
         made.execute("SELECT count(*) FROM sqlite_master").fetchone()

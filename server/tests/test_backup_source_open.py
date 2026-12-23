@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import tracemalloc
 from types import SimpleNamespace
 import zipfile
 
@@ -820,3 +821,111 @@ def test_too_little_room_is_the_plain_line_first_and_no_write_is_lost(box, monke
         thread.join()
     assert not failed and not _leftovers(box)
     assert not (kept / "copy.db").exists() or not (kept / "copy.db").stat().st_size
+
+
+def _live(box):
+    """A database in use that is root's, so root copies the set itself; and the open writer."""
+    path = _source(box)
+    writer = sqlite3.connect(path, check_same_thread=False)
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("INSERT INTO t VALUES ('in the log')")
+    writer.commit()
+    _own(OWNER, Path(f"{path}-wal"))
+    _roots(path)
+    return path, writer
+
+
+def _at_each_copy(monkeypatch, before):
+    """`before()` run ahead of each file root copies itself; the bytes each copy took are written down."""
+    took = []  # size of each copy
+    real = shutil.copyfileobj
+
+    def copy(source, out, *rest):
+        before()
+        real(source, out, *rest)
+        took.append(out.tell())
+
+    monkeypatch.setattr(backup_source.shutil, "copyfileobj", copy)
+    return took
+
+
+@as_root
+def test_a_log_that_grows_under_roots_copy_still_gives_a_whole_copy(box, monkeypatch):
+    path, writer = _live(box)
+    rows = ["later"]  # committed once, during the first copy
+
+    def commit():
+        if rows:
+            writer.execute("INSERT INTO t VALUES (?)", (rows.pop(),))
+            writer.commit()
+
+    _at_each_copy(monkeypatch, commit)
+    with closing(writer):
+        assert _values(_take(box, path)) == ["kept", "in the log", "later"]
+
+
+@as_root
+def test_a_log_without_end_is_copied_to_the_size_seen_and_refused(box, monkeypatch):
+    path, writer = _live(box)
+    log = Path(f"{path}-wal")
+    seen = []  # the log's size before it grows, at each of its copies
+    turn = []  # one item for each file copied: the database, then its log
+
+    def grow():
+        turn.append(None)
+        if not len(turn) % 2:
+            seen.append(log.stat().st_size)
+            with log.open("ab") as more:
+                more.write(b"x" * (1 << 20))
+
+    took = _at_each_copy(monkeypatch, grow)
+    monkeypatch.setattr(backup_source, "_LOOK_WAIT_S", 0)
+    with closing(writer), pytest.raises(backup.BackupError) as told:
+        _take(box, path)
+    assert "changed while it was being copied" in str(told.value) and "\n" not in str(told.value)
+    assert len(seen) == backup_source._LOOKS and took[1::2] == seen
+    assert not list((box / "scratch").iterdir())
+
+
+@as_root
+@pytest.mark.parametrize("instead", ["another log", "nothing"])
+def test_a_log_swapped_for_one_open_and_given_back_loses_no_rows(box, monkeypatch, instead):
+    path, writer = _live(box)
+    log, aside = Path(f"{path}-wal"), box / "secret" / "true-log"
+    real = backup_source.bio.open_read_at
+    swapped = []  # filled at the one swap
+
+    def open_read_at(folder, name, where):
+        if not name.endswith("-wal") or swapped:
+            return real(folder, name, where)
+        swapped.append(name)
+        os.rename(log, aside)
+        try:
+            if instead == "another log":
+                log.write_bytes(b"")
+                _own(OWNER, log)
+            return real(folder, name, where)
+        finally:
+            os.replace(aside, log)
+
+    monkeypatch.setattr(backup_source.bio, "open_read_at", open_read_at)
+    with closing(writer):
+        assert _values(_take(box, path)) == ["kept", "in the log"]
+    assert swapped
+
+
+@as_root
+def test_a_large_journal_is_not_held_in_memory(box):
+    path = _source(box, wal=False)
+    _roots(path)
+    journal = Path(f"{path}-journal")
+    with journal.open("wb") as out:
+        out.truncate(64 << 20)
+    _own(OWNER, journal)
+    tracemalloc.start()
+    try:
+        _take(box, path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 << 20
