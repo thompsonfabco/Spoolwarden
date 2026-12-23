@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ... import config
-from ... import datastore_mode as dm, safe_fs
+from ... import datastore_mode as dm, datastore_status, safe_fs
 from ...import_adapters import core
 from ...inventory import import_look, import_rows
 from . import conversion_files as files
@@ -137,6 +137,7 @@ def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]],
                                         + "\n  ".join(new))
         run.accepted += tuple(_line_digest(line) for line in new)
         run.set_phase(run.phase)
+    datastore_status.publish("check", run=run.run_id, record=run.record)
     _validate(owner, run)
     agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
     import_look.check_frozen(owner, run, agreed)
@@ -210,6 +211,8 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
     if not accept(report):
         raise freezer.FreezeRefused("declined", "nothing was changed")
+    if report.backup_at is not None:    # read here, by root: the Hub's account reads the time from the status
+        datastore_status.publish("", backup_at=report.backup_at, record=conversion.get("record"))
     with _connections() as (owner, helper), freezer.conversion(live, **conversion) as run:
         run.accepted = tuple(_line_digest(line) for line in report.listed)
         run.set_phase(run.phase)
@@ -626,6 +629,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 still = dm.stop_units(dm.freeze_units(), run, is_active)
                 if still:
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
+            datastore_status.publish("abandoning", run=conversion.run_id, record=getattr(conversion, "record", None))
             conversion_import.drop(owner, helper, conversion.run_id)
             written = [folder.parent, *_source_folders_written(folder, live)]    # listed before the copies go
             # the pending copies of this run: root's own, whether or not the Hub has run since
@@ -694,5 +698,6 @@ def abandon(live: core.Source | None = None, *, probe=None,
         _flush([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
         if failed:
             told.append(f"These units did not start, start them by hand: {', '.join(failed)}.")
+        datastore_status.publish("abandoned", run=conversion.run_id, record=getattr(conversion, "record", None))
     told.append("The conversion was abandoned.")
     return told

@@ -12,13 +12,13 @@ import base64
 import hashlib
 import json
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from ... import datastore_mode as dm
+from ... import datastore_mode as dm, datastore_status
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import import_registry
@@ -322,9 +322,11 @@ def _advance(connection, run_id: str, source: core.Source, tables: Sequence[str]
             connection.execute("SELECT setval(%s, %s)", (sequence, top))
 
 
-def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS) -> Imported:
+def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
+               progress: Callable[[int, int], None] | None = None) -> Imported:
     """Import every domain the journal does not have yet. `helper`: an autocommit connection as the helper's role. Call it again after an interruption. ImportStopped or a
-    database error leaves the run open; SourceChanged means nothing of it can be used (`drop` it)."""
+    database error leaves the run open; SourceChanged means nothing of it can be used (`drop` it). `progress` is told
+    how many of the adapters are through, each after its domain is committed."""
     run = current_run(connection)
     if run is None or run.run_id != run_id:
         raise ImportStopped("there is no open run with this id")
@@ -334,8 +336,12 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
     done = Imported()
     try:
         with core.unchanged(source):
-            for adapter in adapters:
+            if progress:
+                progress(0, len(adapters))
+            for count, adapter in enumerate(adapters, 1):
                 _import_domain(connection, helper, run_id, source, adapter, run.domains, done)
+                if progress:
+                    progress(count, len(adapters))
             _advance(connection, run_id, source, _direct_tables(adapters))
     except ImportStopped as e:
         e.done = done
@@ -372,7 +378,10 @@ def import_frozen(connection: Any, helper: Any, run: Any, adapters=import_regist
     elif found.run_id != run.run_id:
         raise ImportStopped("an earlier run is not finished")
     _record_hashes(connection, run.run_id, run.source)
-    return import_all(connection, helper, run.run_id, run.source, adapters)
+    def progress(done: int, total: int) -> None:
+        datastore_status.publish("import", run=run.run_id, done=done, total=total, record=getattr(run, "record", None))
+
+    return import_all(connection, helper, run.run_id, run.source, adapters, progress=progress)
 
 
 def drop(connection: Any, helper: Any, run_id: str) -> None:

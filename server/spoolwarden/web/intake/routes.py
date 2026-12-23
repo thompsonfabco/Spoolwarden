@@ -71,6 +71,7 @@ class IntakeRoutesMixin:
             ("/intake/api/activity", self.activity_twin, ["GET"]),
             ("/intake/api/events/{event}/undo", self.undo_twin, ["POST"]),
             ("/intake/api/health", self.health_twin, ["GET"]),
+            ("/intake/api/datastore-status", self.datastore_status_twin, ["GET"]),
             ("/intake/api/analytics", self.analytics_twin, ["GET"]),
             ("/intake/api/export/{name}", self.export_twin, ["GET"]),
             ("/intake/api/presets", self.presets, ["GET"]),
@@ -416,6 +417,9 @@ class IntakeRoutesMixin:
             return await anyio.to_thread.run_sync(self.kit.post, f"/api/events/{quote(event, safe='')}/undo", {})
         except SlotError as e:
             return self._kit_refusal(e)
+
+    async def datastore_status_twin(self, request: Request):
+        return await self._hub_get("/api/datastore-status")
 
     async def health_twin(self, request: Request):
         days = request.query_params.get("days", "7")

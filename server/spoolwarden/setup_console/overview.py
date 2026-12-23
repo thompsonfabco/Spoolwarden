@@ -9,7 +9,7 @@ from dataclasses import asdict
 
 import anyio
 
-from .. import __version__, config, datastore_mode, redact, status, updates
+from .. import __version__, config, datastore_mode, datastore_status, hub_view, redact, status, updates
 from . import jobs
 
 
@@ -105,6 +105,19 @@ def routes(page) -> list[tuple]:
     async def read(request, body):
         return await anyio.to_thread.run_sync(answer, page, False)
 
+    async def read_status(request, body):
+        state = request.state
+        principal = state.principal
+        restricted = state.enterprise_on and (state.enterprise_user is None or principal is None
+                                              or bool(principal.restrictions))      # as _device_access
+
+        def view():
+            if restricted:
+                return datastore_status.withheld()
+            return datastore_status.view(ready=datastore_status.ask_hub, last_backup=hub_view.last_backup)
+
+        return await anyio.to_thread.run_sync(view)
+
     async def read_whole(request, body):
         r = await page._helper({"op": "station_pairing", "code": body.get("code", "")})
         state = request.state
@@ -119,4 +132,4 @@ def routes(page) -> list[tuple]:
                 verified_admin = await page.code_grant(request) == ref
         return await anyio.to_thread.run_sync(answer, page, True, r.get("state"), state, verified_admin)
 
-    return [("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]
+    return [("/datastore-status", page.guard(read_status), "GET"), ("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]

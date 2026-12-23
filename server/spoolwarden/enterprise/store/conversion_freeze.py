@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ... import datastore_mode as dm
-from ... import hostlayout, safe_fs, work_admission
+from ... import datastore_status, hostlayout, safe_fs, work_admission
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_preflight
@@ -505,7 +505,7 @@ class Conversion:
         self.set_phase(self.phase)
 
     def set_phase(self, phase: str) -> None:
-        """Write the run file. It goes before the database commit of the phase."""
+        """Write the run file, then publish the status. It goes before the database commit of the phase."""
         self.phase = phase
         root = ET.Element("migration-run", version="1", run_id=self.run_id, cutover_id=self.cutover_id,
                           earlier_mode=self.earlier, phase=phase, hashes_complete=str(int(self.hashes_complete)),
@@ -524,6 +524,7 @@ class Conversion:
                 os.fsync(folder)
             finally:
                 os.close(folder)
+        datastore_status.publish(phase, run=self.run_id, record=self.record)
 
 
 def load_run(record: Path | None = None) -> Conversion | None:
@@ -592,6 +593,7 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
                         shutil.rmtree(folder, ignore_errors=True)
                         if dm.read_mode().mode != dm.MIGRATING:     # else it is what a recovery goes by
                             run_file(record).unlink(missing_ok=True)
+                            datastore_status.publish("", record=record)     # no run is left to report
                 raise
         try:
             yield run

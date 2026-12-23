@@ -20,6 +20,26 @@ STORE_ACTIONS = {       # what to do about a database that answers and cannot be
 }
 LISTENER_ACTION = ("wait a few seconds for the printer listener to restart with the new settings; if it stays pending, "
                    "run `sudo spoolwarden modules apply`")  # What to do while the listener serves an older policy.
+READY_REASONS = {       # the reasons only the readiness check gives -> one plain sentence
+    "database_unreachable": "The database does not answer.",
+    "database_binding_mismatch": "The database that answers is not the one this installation is bound to.",
+    "schema_mismatch": "The database schema does not fit this release.",
+    "privilege_missing": "The Hub's database account lacks rights it needs.",
+    "restore_pending": "A database restore is unfinished.",
+    "write_unavailable": "The database takes no writes.",
+    "listener_pending": "The printer listener has not yet taken the new settings.",
+    "inventory_unavailable": "The inventory service does not answer.",
+}
+READY_ACTIONS = {       # every reason /api/ready can add to the mode's own -> the one action that helps
+    **STORE_ACTIONS,
+    "database_unreachable": "check the database connection and run `sudo spoolwarden datastore verify`",
+    "database_binding_mismatch": dm.ACTIONS["identity_mismatch"],
+    "listener_pending": LISTENER_ACTION,
+    "inventory_unavailable": f"check `systemctl status {hostlayout.INVENTORY_UNIT}` and run "
+                             "`sudo spoolwarden datastore verify`",
+    "cutover_unreadable": dm.ACTIONS["cutover_unreadable"],
+    "stale_dataset": dm.ACTIONS["stale_dataset"],
+}
 
 
 def probe() -> dict[str, str | bool]:
@@ -38,7 +58,7 @@ def probe() -> dict[str, str | bool]:
             return _cache[2].copy()
         result = _probe_database()
         if result["ready"] and _listener_pending():
-            result = {"ready": False, "mode": dm.ENTERPRISE_PG, "reason": "listener_pending", "action": LISTENER_ACTION}
+            result = {"ready": False, "mode": dm.ENTERPRISE_PG, "reason": "listener_pending", "action": READY_ACTIONS["listener_pending"]}
         if result["ready"]:
             result = _probe_inventory() or result
         if state.record is not None:
@@ -64,11 +84,11 @@ def _probe_database() -> dict[str, str | bool]:
         if exc.reason in ("cutover_unreadable", "stale_dataset"):
             return {"ready": False, "mode": mode, "reason": exc.reason, "action": dm.ACTIONS[exc.reason]}
         return {"ready": False, "mode": mode, "reason": "database_binding_mismatch",
-                "action": dm.ACTIONS["identity_mismatch"]}
+                "action": READY_ACTIONS["database_binding_mismatch"]}
     except Exception as exc:  # Driver errors may contain connection details.
         _log.warning("Database readiness probe failed (%s)", type(exc).__name__)
         return {"ready": False, "mode": mode, "reason": "database_unreachable",
-                "action": "check the database connection and run `sudo spoolwarden datastore verify`"}
+                "action": READY_ACTIONS["database_unreachable"]}
     if problem:
         return {"ready": False, "mode": mode, "reason": problem, "action": STORE_ACTIONS[problem]}
     return {"ready": True, "mode": mode}
@@ -90,4 +110,4 @@ def _probe_inventory() -> dict[str, str | bool] | None:
     except Exception as exc:  # A refused connection, a 503 or settings that cannot be read.
         _log.warning("Native inventory readiness probe failed (%s)", type(exc).__name__)
     return {"ready": False, "mode": dm.ENTERPRISE_PG, "reason": "inventory_unavailable",
-            "action": f"check `systemctl status {hostlayout.INVENTORY_UNIT}` and run `sudo spoolwarden datastore verify`"}
+            "action": READY_ACTIONS["inventory_unavailable"]}

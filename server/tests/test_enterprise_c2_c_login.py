@@ -257,6 +257,7 @@ _CTX_KEY = "the database context key: signs each database session's user context
 NOT_CREDENTIALS = {
     "cli/cmd_enterprise.py:_remove_enterprise_locked": "the id of one Enterprise removal: it is part of the names of the journal's second copy and of the moved database.xml (never a credential)",
     "datastore_mode.py:write_record": "a random part of the mode record's temporary file name (never a credential)",
+    "datastore_status.py:_write": "a random part of the status file's temporary name (never a credential)",
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
     "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",
     "inventory_identity.py:_new_epoch": "an inventory generation identifier; resource permissions are checked separately",

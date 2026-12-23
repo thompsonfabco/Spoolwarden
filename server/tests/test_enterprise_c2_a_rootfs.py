@@ -1908,6 +1908,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
     "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
                          "0755, written by root only, O_NOFOLLOW opens); every other process only reads the record",
+    "datastore_status.py": "the conversion's published status beside the mode record (root's folder, written by root "
+                           "only: O_EXCL O_NOFOLLOW temporary file, renamed; bounded read by every account)",
     "enterprise/store/health/__init__.py": READ,
     "enterprise/store/health/pg_checks.py": READ + " (bundled manifest.xml and backups dir probe)",
     "enterprise/store/health/probes.py": READ + " (database.xml, restore-pending.xml, and disk usage probe)",

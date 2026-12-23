@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from ... import config, datastore_mode as dm, hostlayout, hub_ready, moonraker_takeover, safe_fs
+from ... import config, datastore_mode as dm, datastore_status, hostlayout, hub_ready, moonraker_takeover, safe_fs
 from ...import_adapters import core
 from . import conversion_files as files
 from . import conversion_freeze as freezer
@@ -603,6 +603,7 @@ def _move_activated(live: core.Source, run_units, is_active, archive: Path | Non
                                     "moved or started")
     kept = (archive or ARCHIVE) / run.cutover_id
     _trusted(kept)      # the run's own folder, before a unit stops
+    datastore_status.publish("archive", run=run.run_id, record=run.record)
     if _Journal(kept, run.cutover_id, date.today()).root.get("moved") != "yes":
         for unit in run.active:     # one started by a reboot would write into the folders being moved
             run_units(["systemctl", "stop", unit])
@@ -675,6 +676,7 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
     with dm.transition_lock():
         journal = _Journal(kept, run.cutover_id, date.today())
         journal.mark("finished")        # every source is in; only now may retention remove it
+        datastore_status.publish("finished", run=run.run_id, record=run.record)
         gone, line = drop_snapshot(snapshot, kept)
         told.append(line)
     if gone:

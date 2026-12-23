@@ -459,6 +459,7 @@ WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("GET", "/api/spools/low"),
     ("GET", "/api/storage-use"),
     ("GET", "/api/health"),
+    ("GET", "/api/datastore-status"),
     ("GET", "/api/analytics"),
     ("GET", "/api/export/{set}.csv"),
     ("GET", "/api/hub"),
@@ -518,6 +519,7 @@ VIEWER_ROUTES = (
     ("GET", "/api/storage"),
     ("GET", "/api/storage-use"),
     ("GET", "/api/health"),
+    ("GET", "/api/datastore-status"),
     ("GET", "/api/analytics"),
 )
 
@@ -1313,10 +1315,14 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
     except Exception as exc:
         # A paired device can hit the policy store before health_get. Keep the recovery action
         # if the missing mode record forced that lookup on a Hub with no Enterprise database.
-        if path == "/api/health" and request.method in ("GET", "HEAD"):
+        if path in ("/api/health", "/api/datastore-status") and request.method in ("GET", "HEAD"):
             from ..enterprise.store.errors import StoreUnavailable
             if isinstance(exc, (StoreUnavailable, datastore_mode.DatastoreRefused)):
                 mode = await run_in_threadpool(datastore_mode.health_fields)
+                if path == "/api/datastore-status":      # no rights can be read: the mode and no more
+                    from .. import datastore_status
+                    return JSONResponse(await run_in_threadpool(datastore_status.withheld),
+                                        headers={"Cache-Control": "no-store"})
                 if mode["state"] != "ok":
                     code = datastore_mode.REFUSAL_CODE
                     response = _err(503, code, mode["message"], code=code, mode=mode["mode"], reason=mode["reason"],

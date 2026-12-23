@@ -1132,6 +1132,10 @@ def datastore_rows() -> Iterator[Row]:
         if f["state"] == "maintenance":
             text += " (maintenance)"
         text += f": {f['reason']}: {f['message']}"
+    from . import datastore_status
+    shown = datastore_status.view()     # the files only: the Hub collects these rows too
+    if shown["progress"] == "unavailable" or shown.get("phase") not in (None, "finished"):
+        text += f", {datastore_status.detail_lines(shown)[0]}"
     if warning:
         text += f", {warning}"
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
