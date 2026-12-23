@@ -663,9 +663,9 @@ class SetupPage:
     ) -> tuple[dict, str | None, dict | None] | JSONResponse:
         if any(k in request.headers for k in ("x-display-session", "x-display-pairing")):
             return JSONResponse({"error": "Read-only display credential."}, 403)
-        if not self._lan(request):
+        if not await anyio.to_thread.run_sync(self._lan, request):     # it reads the settings: never on the loop
             return JSONResponse({"error": HOME_ONLY}, 403)
-        if not self._host_ok(request):
+        if not await anyio.to_thread.run_sync(self._host_ok, request):
             return JSONResponse({"error": bad_host_text()}, 403)
         ent_on, damaged = await anyio.to_thread.run_sync(sign_in_gate)
         request.state.enterprise_on = ent_on

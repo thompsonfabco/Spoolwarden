@@ -33,6 +33,7 @@ from spoolwarden import config, datastore_mode as dm, datastore_status as ds, ho
 from spoolwarden.api import middleware, router, routes_core
 from spoolwarden.cli import cmd_datastore
 from spoolwarden.enterprise import rbac
+from spoolwarden.enterprise.store import activation_archive
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_preflight, conversion_seals, conversion_validate
 from spoolwarden.enterprise.store import conversion_recovery as recovery
@@ -878,10 +879,9 @@ def _away(how, cluster, name):
                 os.kill(pid, signal.SIGCONT)
 
 
-@posix_only
-@pytest.mark.datastore_record      # it has a record of its own
-@pytest.mark.parametrize("how", ["healthy", "stopped", "frozen", "refusing"])
-def test_the_three_routes_with_a_real_database_and_pairing(bound_database, pg_cluster, app, monkeypatch, how):  # noqa: F811
+@pytest.fixture
+def three(bound_database, app, monkeypatch):  # noqa: F811
+    """The phone's, the web app's and the setup console's status over one real database with real pairing."""
     from spoolwarden import api as hub_api
 
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", os.urandom(32).hex())
@@ -906,13 +906,21 @@ def test_the_three_routes_with_a_real_database_and_pairing(bound_database, pg_cl
     console = client(app)
 
     def setup():
-        return console.get("/setup/api/datastore-status")
+        reply = console.get("/setup/api/datastore-status")
+        return reply.status_code, reply.json()
 
-    routes = {"hub": lambda: (hub(phone).status_code, hub(phone).json()), "web": twin.ask,
-              "setup": lambda: (setup().status_code, setup().json())}
-    assert hub(phone).json()["available"] is True
-    with contextlib.nullcontext() if how == "healthy" else _away(how, pg_cluster, bound_database.database_name):
-        for name, ask in routes.items():
+    routes = {"hub": lambda: (lambda r: (r.status_code, r.json()))(hub(phone)), "web": twin.ask, "setup": setup}
+    with c, console:        # one event loop for all of a server's requests, as in the Hub and the console
+        yield SimpleNamespace(hub=hub, phone=phone, routes=routes, name=bound_database.database_name)
+
+
+@posix_only
+@pytest.mark.datastore_record      # it has a record of its own
+@pytest.mark.parametrize("how", ["healthy", "stopped", "frozen", "refusing"])
+def test_the_three_routes_with_a_real_database_and_pairing(three, pg_cluster, how):
+    assert three.hub(three.phone).json()["available"] is True
+    with contextlib.nullcontext() if how == "healthy" else _away(how, pg_cluster, three.name):
+        for name, ask in three.routes.items():
             readiness._cache = None
             start = time.monotonic()
             code, body = ask()
@@ -925,7 +933,81 @@ def test_the_three_routes_with_a_real_database_and_pairing(bound_database, pg_cl
                 assert body["reason"] == readiness.probe()["reason"], (name, body)
         readiness._cache = None
         start = time.monotonic()
-        assert hub(None).status_code == 401 and time.monotonic() - start < 3.0
+        assert three.hub(None).status_code == 401 and time.monotonic() - start < 3.0
+    if how == "healthy":
+        with ThreadPoolExecutor(60) as pool:
+            replies = list(pool.map(lambda _n: three.hub(three.phone), range(60)))
+        assert [r.json()["available"] for r in replies] == [True] * 60
+
+
+@posix_only
+@pytest.mark.datastore_record
+@pytest.mark.parametrize("name", ["hub", "web", "setup"])
+def test_a_database_that_goes_silent_under_a_kept_readiness_answer(three, pg_cluster, monkeypatch, name):
+    """Readiness still says ready for a moment: the sign-in lookup has the readiness check's limit of its own."""
+    ask = three.routes[name]
+    assert ask()[0] == 200
+    readiness._cache = None
+    assert readiness.probe()["ready"] is True
+    kept = readiness._cache
+    monkeypatch.setattr(readiness, "_cache", (kept[0], time.monotonic() + 600, kept[2]))    # still kept
+    with _away("frozen", pg_cluster, three.name):
+        for _again in range(2):          # the second one meets the lookup that is still waiting
+            start = time.monotonic()
+            code, body = ask()
+            took = time.monotonic() - start
+            print(f"kept answer, frozen: {name} {took:.2f} s {body.get('reason')}")
+            assert code == 200 and took < 3.0, (name, code, took, body)
+            assert set(body) == PUBLIC and body["reason"] == "database_unreachable", (name, body)
+    readiness._cache = None
+    until = time.monotonic() + 15
+    while ask()[1].get("reason") and time.monotonic() < until:     # the waiting lookup ends by itself
+        time.sleep(0.2)
+    assert ask()[1]["reason"] == ""
+
+
+@posix_only
+@pytest.mark.parametrize("slow", ["lookup", "answer"])
+def test_phones_at_once_on_a_healthy_hub_all_get_the_status(rec, monkeypatch, slow):
+    """One lookup at a time, but only the lookup: what follows it does not hold the others up."""
+    rec(dm.LEGACY_SPLIT)
+    lock = threading.Lock()
+
+    def authorize(token, client=None):
+        with lock:
+            time.sleep(0.05 if slow == "lookup" else 0)     # 60 of them take longer than one waits for a stuck one
+        return ("phone", None)
+
+    def last_backup():
+        time.sleep(0.2 if slow == "answer" else 0)
+
+    monkeypatch.setattr(pairing, "authorize", authorize)
+    monkeypatch.setattr(hub_view, "last_backup", last_backup)
+    with TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES))) as c, ThreadPoolExecutor(60) as pool:
+        replies = list(pool.map(lambda _n: c.get("/api/datastore-status", headers=PAIRED), range(60)))
+    assert [r.json()["available"] for r in replies] == [True] * 60
+
+
+@posix_only
+def test_no_worker_waits_its_turn_without_a_limit_on_a_slow_database(rec, monkeypatch):
+    rec(dm.LEGACY_SPLIT)
+    lock = threading.Lock()
+
+    def authorize(token, client=None):
+        with lock:
+            time.sleep(1.5)
+        return ("phone", None)
+
+    monkeypatch.setattr(pairing, "authorize", authorize)
+    monkeypatch.setattr(hub_view, "last_backup", lambda: None)
+    with TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES))) as c, ThreadPoolExecutor(8) as pool:
+        def ask(_n):
+            start = time.monotonic()
+            reply = c.get("/api/datastore-status", headers=PAIRED)
+            return reply.status_code, time.monotonic() - start
+
+        answers = list(pool.map(ask, range(8)))
+    assert {code for code, _t in answers} == {200} and max(took for _c, took in answers) < 4.5
 
 
 @posix_only
@@ -938,3 +1020,47 @@ def test_a_fresh_activation_s_run_is_not_called_stopped_while_its_apply_goes_on(
     with executor._activating(ex, [executor.Action("datastore_activate_fresh")], lock=object()):
         assert ds.view()["reason"] == ""
     assert ds.view()["action_id"] == "conversion_stopped.resume"
+
+
+# ---- an abandon never ends a run that is finished elsewhere; one command at a time ----
+
+@posix_only
+def test_an_abandon_that_finds_no_run_file_does_not_write_finished(hub, sources, activated, tmp_path):
+    now = iter(range(0, 10_000, 100))
+    with pytest.raises(freezer.FreezeRefused):
+        _finish(hub, activated, tmp_path, failing=lambda: [_Row()], clock=lambda: next(now), sleep=lambda s: None)
+    freezer.run_file().unlink()         # lost; the archive's journal still says what is left
+    with pytest.raises(freezer.FreezeRefused, match="no conversion is unfinished"):
+        recovery.abandon(hub)
+    assert (ds.view()["phase"], ds.view()["action_id"]) == ("archive", "conversion_stopped.resume")
+
+
+@contextlib.contextmanager
+def _another_command(seconds: float | None = None):
+    """The run lock as another process holds it, for `seconds` or until the block ends."""
+    import fcntl
+
+    fd = os.open(ds.path().parent, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    timer = threading.Timer(seconds or 3600, fcntl.flock, (fd, fcntl.LOCK_UN))
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        os.close(fd)
+
+
+@posix_only
+def test_a_second_command_never_carries_a_run_on_without_the_lock(rec, tmp_path):
+    rec(dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT)
+    live = SimpleNamespace()
+    with _another_command():
+        for work in (lambda: recovery.resume(live), lambda: recovery.abandon(live),
+                     lambda: activation_archive.finish(live)):
+            with pytest.raises(freezer.FreezeRefused) as refused:
+                work()
+            assert refused.value.code == "running"
+    with _another_command(0.3), ds.running():      # one that ends is waited for
+        assert ds._alive()

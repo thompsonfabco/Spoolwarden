@@ -13,15 +13,14 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
-import anyio
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import audit_read, config, datastore_mode, demo, event_kinds, event_sink, http_body, modules, pairing
+from .. import audit_read, config, datastore_mode, datastore_status, demo, event_kinds, event_sink, http_body, modules, pairing
 from ..bridge import auto_slot, camera, family, loading, mapping, usage
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
@@ -1521,47 +1520,40 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *
 
 
 STATUS_PATH = "/api/datastore-status"  # the one route that answers when no sign-in can be read
-_RIGHTS_WAIT = 2.0  # seconds one status request waits for another's sign-in lookup: the database's own limit
-_rights_busy = False  # a status request is looking the caller's sign-in up: one at a time (set on the event loop)
-_rights_failed = 0.0  # monotonic time of the last status lookup that could not read the rights
+_status_lookups = datastore_status.Lookups()  # the sign-in lookups of the status requests, one at a time
 
 
 async def _status_answer(request: Request, sign_in):
     """The status with the caller's rights, or what /api/ready tells anyone when they cannot be read (D741). No worker
     waits for the database longer than the readiness check does."""
-    global _rights_busy, _rights_failed
-    from .. import datastore_status, readiness
+    from .. import readiness
     from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
 
-    async def public(body=None):
-        body = body or await run_in_threadpool(datastore_status.withheld, readiness.probe)
+    async def public(ready=readiness.probe):
+        body = await run_in_threadpool(datastore_status.withheld, ready)
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     body = await run_in_threadpool(datastore_status.blocked, readiness.probe)
     if body:
-        return await public(body)
-    asked = time.monotonic()
-    while _rights_busy:
-        if time.monotonic() - asked >= _RIGHTS_WAIT:
-            return await public()
-        await anyio.sleep(0.01)
-    _rights_busy = True
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
     try:
-        if _rights_failed >= asked:  # it failed while this request waited for it
-            return await public()
-        response = await sign_in(request)
-        if response.status_code != 503:
+        said, response = await _status_lookups.look(request, sign_in)
+        if said == "silent":
+            return await public(datastore_status.silent)
+        if said == "answer" and response.status_code != 503:
             return response
     except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError, datastore_mode.DatastoreRefused):
-        pass
-    finally:
-        _rights_busy = False
-    _rights_failed = time.monotonic()
+        said = "answer"
+    if said == "answer":
+        _status_lookups.failed = time.monotonic()
     return await public()
 
 
 def _authed(handler):
     async def fn(request: Request):
+        rights_read = getattr(request.state, "rights_read", None)    # only a status request has one
+        if rights_read is not None and not rights_read():
+            return Response(status_code=503)                         # this caller has been answered
         await run_in_threadpool(datastore_mode.refuse_damaged_modules)
         return await handler(request)
 

@@ -617,7 +617,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
     told: list[str] = []
     with dm.transition_lock() as lock, datastore_status.running():
         if freezer.load_run() is None:
-            datastore_status.settle()
+            datastore_status.settle(abandon=True)
         conversion = _unfinished_run()
         folder = conversion.source.state.parent
         state = dm.read_mode()

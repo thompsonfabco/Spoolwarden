@@ -106,8 +106,11 @@ def answer(page, whole: bool, station_pairing: str | None = None, state=None, ve
 def _status_route(page, guarded):
     """The status, or what /api/ready tells anyone when no sign-in can be read (D741): a home caller never waits for
     the database longer than the Hub's readiness check."""
-    def public():
-        return JSONResponse(datastore_status.withheld(datastore_status.ask_hub), headers={"Cache-Control": "no-store"})
+    lookups = datastore_status.Lookups()        # the console's sign-in lookups for this route, one at a time
+
+    def public(ready=None):
+        return JSONResponse(datastore_status.withheld(ready or datastore_status.ask_hub),
+                            headers={"Cache-Control": "no-store"})
 
     def home(request) -> bool:
         nets = lan.parse_lan((config.load_last_known().get("web") or {}).get("lan") or ())    # files only
@@ -116,8 +119,12 @@ def _status_route(page, guarded):
     async def route(request):
         body = await anyio.to_thread.run_sync(datastore_status.blocked, datastore_status.ask_hub)
         if body is None:
-            response = await guarded(request)
-            return response if response.status_code != 503 else await anyio.to_thread.run_sync(public)
+            said, response = await lookups.look(request, guarded)
+            if said == "answer" and response.status_code != 503:
+                return response
+            if said != "silent":
+                return await anyio.to_thread.run_sync(public)
+            body = await anyio.to_thread.run_sync(datastore_status.withheld, datastore_status.silent)
         if not await anyio.to_thread.run_sync(home, request):
             return JSONResponse({"error": HOME_ONLY}, 403)
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
@@ -136,6 +143,8 @@ def routes(page) -> list[tuple]:
                                               or bool(principal.restrictions))      # as _device_access
 
         def view():
+            if not getattr(state, "rights_read", lambda: True)():
+                return {}                   # answered already: the lookup was too late
             if restricted:
                 return datastore_status.withheld(datastore_status.ask_hub)
             return datastore_status.view(ready=datastore_status.ask_hub, last_backup=hub_view.last_backup)

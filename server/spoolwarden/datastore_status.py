@@ -7,6 +7,7 @@ store that has moved, or the root-only run file or journal. A file that is damag
 unavailable, and "finished" is only ever what the conversion itself wrote."""
 from __future__ import annotations
 
+import asyncio
 import calendar
 import contextlib
 import hashlib
@@ -27,6 +28,8 @@ FORMAT = 1                                  # the format this code writes, and t
 FILE_NAME = "datastore-status.json"         # beside the mode record
 MAX_BYTES = 4096                            # a larger file is not a status
 ASK_SECONDS = 2.5                           # a Hub that answers takes at most its database's 2 s and the way
+LOOKUP_SECONDS = 2.0                        # a status request's sign-in lookup: the readiness check's own limit
+LOOKUPS_PER_SECOND = 4                      # a queue of lookups slower than this is a database too slow to wait for
 PHASES = ("", "freeze", "snapshot", "import", "check", "seal", "activate", "archive", "finished",
           "abandoning", "abandoned")        # "" holds only the last backup's time: no run has published yet
 COMPONENTS = ("inventory", "listener", "schema", "privileges")    # what stands behind /api/ready
@@ -186,12 +189,15 @@ def publish(phase: str, *, run: str = "", done: int | None = None, total: int | 
         log.warning("the conversion's status was not published: %s: %s", type(e).__name__, e)
 
 
-def settle(record: Path | None = None) -> None:
-    """For an answer that says no run is left: write the end that a kill or a full disk kept from the file."""
+def settle(record: Path | None = None, *, abandon: bool = False) -> None:
+    """For an answer that says no run is left: write the end that a kill or a full disk kept from the file. An
+    abandon can end only an abandoned run or one of a file mode: "finished" is for the step that finishes."""
     _status, last = load(record)
     if last is None or last["phase"] in _ENDED:
         return
     mode = _mode(record).mode
+    if abandon and last["phase"] != "abandoning" and mode not in dm.FILE_MODES:
+        return
     end = "abandoned" if last["phase"] == "abandoning" else "finished" if mode == dm.ENTERPRISE_PG else ""
     publish(end, run=last["run"] if end else "", record=record)
 
@@ -199,7 +205,8 @@ def settle(record: Path | None = None) -> None:
 @contextlib.contextmanager
 def running(record: Path | None = None):
     """Held by the process that is carrying a run on: a lock on the record's folder, which the kernel drops with the
-    process. It never stops the conversion: without it readers only see a stopped run."""
+    process. A second command that carries a run on is refused (FreezeRefused "running"). Where the folder cannot be
+    locked at all, the run goes on and readers only see a stopped one."""
     folder, fd = str(path(record).parent), -1
     if os.name != "posix" or folder in _holding:
         yield
@@ -215,6 +222,12 @@ def running(record: Path | None = None):
                 break
             except BlockingIOError:
                 time.sleep(0.05)
+        else:
+            from .enterprise.store.conversion_freeze import FreezeRefused
+
+            os.close(fd)
+            raise FreezeRefused("running", "another command is carrying the move to PostgreSQL on: wait for it to "
+                                "end, then look at `sudo spoolwarden datastore show`")
     except OSError as e:
         log.warning("the run could not be marked as running: %s", type(e).__name__)
     try:
@@ -267,6 +280,73 @@ def follow(record: Path) -> None:
 def forget(record: Path) -> None:
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path(record))
+
+
+# ---- the sign-in lookup of a status request ----
+
+class Lookups:
+    """One sign-in lookup at a time, so that a silent database holds one worker and not all of them. A route calls
+    `request.state.rights_read()` once its lookup is done: the next one may start, and False says that this caller has
+    been answered already. All of it runs on the server's event loop."""
+
+    def __init__(self) -> None:
+        self.since: float | None = None     # monotonic start of the lookup that is running, None without one
+        self.done = 0                       # lookups that have ended
+        self.failed = 0.0                   # monotonic time of the last one that could not read the rights
+        self._tasks: set = set()            # the lookups still running, some of them past their limit
+
+    async def look(self, request, lookup) -> tuple[str, object]:
+        """("answer", what `lookup` gave); ("silent", None) when the database did not answer within the limit;
+        ("busy", None) when this request's turn is not worth waiting for."""
+        asked, first = time.monotonic(), self.done
+        while self.since is not None:
+            now = time.monotonic()
+            if now - self.since >= LOOKUP_SECONDS:
+                return "silent", None
+            waited = now - asked
+            if waited >= LOOKUP_SECONDS and self.done - first < waited * LOOKUPS_PER_SECOND:
+                return "busy", None
+            await asyncio.sleep(0.01)
+        if self.failed >= asked:            # it failed while this request waited for it
+            return "busy", None
+        self.since = time.monotonic()
+        read, held, late = asyncio.Event(), [True], []
+
+        def release() -> None:
+            if held:
+                held.clear()
+                self.since = None
+                self.done += 1
+
+        def rights_read() -> bool:
+            release()
+            read.set()
+            return not late
+
+        def ended(task) -> None:
+            release()
+            self._tasks.discard(task)
+            if not task.cancelled():
+                task.exception()            # a late one's error has no caller left
+
+        request.state.rights_read = rights_read
+        task = asyncio.ensure_future(lookup(request))
+        self._tasks.add(task)
+        task.add_done_callback(ended)
+        waiter = asyncio.ensure_future(read.wait())
+        try:
+            await asyncio.wait({task, waiter}, timeout=LOOKUP_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+        if task.done() or read.is_set():
+            return "answer", await task
+        late.append(True)                   # it goes on alone and keeps the others out until it ends
+        return "silent", None
+
+
+def silent() -> dict:
+    """What `ready` would say of a database that does not answer: no second check is made to learn it."""
+    return {"ready": False, "reason": "database_unreachable"}
 
 
 # ---- the projection ----
