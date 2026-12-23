@@ -80,6 +80,12 @@ def _identity(live: core.Source, path: Path) -> tuple[int, int] | None:
     return uid, gid
 
 
+def sweep() -> None:
+    """Remove what killed replays left, for an abandon."""
+    if os.name == "posix":
+        _sweep()
+
+
 def _sweep() -> None:
     """Remove the working folders that runs which were killed left: ours (made by this user) and locked by nobody."""
     import fcntl
