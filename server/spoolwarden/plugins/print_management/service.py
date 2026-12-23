@@ -1,6 +1,7 @@
 """Runtime admission and read-only status for the installed print management profile."""
 from __future__ import annotations
 
+import contextlib
 import json
 
 from ... import config, demo
@@ -25,6 +26,7 @@ _PROFILES = {
 }
 
 _OPTIONAL_EXTENSIONS = frozenset({"webhooks"})  # Opt-in extension capabilities disabled by default in all profiles.
+END_DRAIN_COMMAND = "sudo spoolwarden print-management end-drain"  # What every DRAINING message names as the way out.
 
 
 def _options(cfg):
@@ -207,6 +209,55 @@ def capability_enabled(capability, cfg=None, *, during_drain=False) -> bool:
         return True
     except modules.ModuleError:
         return False
+
+
+@contextlib.contextmanager
+def _end_refusals():
+    """Say why a drain stays, with the way on, at either check: the one before the change and the one inside the save."""
+    from ... import modules
+
+    try:
+        yield
+    except modules.DrainError as exc:
+        if exc.stage == "unknown":
+            raise modules.DrainError("the drain cannot be ended: the database could not be asked about open work",
+                                     "unknown") from exc
+        raise modules.DrainError(
+            "the drain cannot be ended yet: a run, command or material reservation is open, a recovery hold is set, "
+            "or closing job intake is not confirmed. Finish or reconcile the open work under Production; clear a "
+            "recovery hold with: sudo spoolwarden print-management admission-anchor --clear-recovery-hold "
+            "--evidence TEXT; otherwise run sudo spoolwarden print-management drain again", "pending") from exc
+
+
+def check_drain_may_end(cfg, *, from_helper: bool = False) -> None:
+    """The one rule for ending a drain, for every writer of `print_management.draining`; raises with the reason. Print
+    management is on and approved on this host, and, as for a switch-off, intake is closed, no recovery hold is set and
+    no run, command or reservation is open. `cfg` is the saved settings, the drain still set or not."""
+    from ... import modules
+
+    if demo.is_on():
+        raise modules.ModuleError("print management is unavailable")
+    if not _enabled(cfg):
+        raise modules.ModuleError("print management is switched off; switch it on first: "
+                                  "sudo spoolwarden features on print_management")
+    if config.print_management_activation() in (None, b"release-approved\n"):
+        raise modules.ModuleError("print management has no active local policy")
+    ended = {**cfg, "print_management": {**cfg.get("print_management", {}), "draining": False}}
+    with _end_refusals():
+        validate_transition(cfg, ended, from_helper=from_helper)
+
+
+def end_drain(*, from_helper: bool = False) -> bool:
+    """Clear the saved drain; False when none is set. Intake stays closed."""
+    with config._save_lock(config.paths().etc):
+        cfg = config.load_raw()
+        check_drain_may_end(cfg, from_helper=from_helper)
+        if not _options(cfg)[1]:
+            return False
+        cfg["print_management"]["draining"] = False
+        with _end_refusals():
+            config.save(cfg, from_helper=from_helper)
+    return True
 
 
 def status():

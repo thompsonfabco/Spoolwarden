@@ -879,6 +879,8 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so is `--without-sealed-secrets`, which is only for such a backup |
 | `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
 
+**Ending a Print Management drain.** On the Hub, run `sudo spoolwarden print-management end-drain`, or press **End drain** under Production on the Hub page. It is refused while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`.
+
 ## Uninstall behaviour
 
 - **Default (`uninstall.sh`):** stops and disables `postgresql@<major>-spoolwarden`, keeping the cluster, its data directory and its configuration intact.
