@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
-TESTS = REPO / "server/tests"
+REPO = Path(__file__).resolve().parents[2]  # the checkout under test
+TESTS = REPO / "server/tests"  # the server tests that are split
 sys.path.insert(0, str(REPO / "tools/testenv_plugin"))
 import sw_shard  # noqa: E402
 import sw_timings  # noqa: E402,F401
 
-FLOW = (REPO / ".github/workflows/server.yml").read_text(encoding="utf-8")
+FLOW = (REPO / ".github/workflows/server.yml").read_text(encoding="utf-8")  # the workflow's text
+AUDIT_JOBS = 8  # how many jobs server.yml splits the browser_audit tests over
 
 
 def _jobs():
@@ -109,11 +110,20 @@ def test_the_workflow_runs_every_shard_number_once_for_the_n_it_tells_the_recipe
     assert matrix == list(range(1, n + 1)), f"the matrix is {matrix}, the shards are 1..{n}"
 
 
+def test_no_audit_job_is_longer_than_a_quarter_hour_by_the_recorded_times():
+    """testenv.sh ends a part after 1500 s. A job runs its files over AUDIT_WORKERS workers; the worst recorded job took
+    1.42 times that even share, so the share has to stay under 900 / 1.42 seconds."""
+    known = sw_shard.load_timings()["audit"]
+    workers = int(re.search(r"vars\.SW_CI_AUDIT_WORKERS \|\| '(\d+)'", FLOW).group(1))  # audit workers per job
+    shares = [sum(known.get(f, 0) for f in part) / workers for part in sw_shard.audit_shards(TESTS, AUDIT_JOBS)]
+    assert max(shares) <= 900 / 1.42, f"seconds per worker in each audit job: {[round(s) for s in shares]}"
+
+
 def test_the_workflow_runs_the_audit_group_and_every_other_suite_too():
     runs = _recipe_runs()
     commands = [cmd for _, cmd in runs]
-    assert commands.count("--shard audit:${{ matrix.audit }}/4") == 1, commands
-    assert "audit: [1, 2, 3, 4]" in _jobs()["server-audit"]
+    assert commands.count(f"--shard audit:${{{{ matrix.audit }}}}/{AUDIT_JOBS}") == 1, commands
+    assert f"audit: {list(range(1, AUDIT_JOBS + 1))}" in _jobs()["server-audit"]
     assert "fail-fast: false" in _jobs()["server-audit"]
     rest = [cmd for cmd in commands if "--shard" not in cmd]
     assert len(rest) == 1, commands
@@ -153,15 +163,15 @@ def test_the_four_shards_are_balanced_and_exact():
 
 
 def test_audit_shards_cover_every_file_once():
-    groups = sw_shard.audit_shards(TESTS, 4)
+    groups = sw_shard.audit_shards(TESTS, AUDIT_JOBS)
     assert all(groups)
     assert sorted(f for group in groups for f in group) == sw_shard.all_files(TESTS)
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="Linux recipe")
 def test_audit_recipe_lists_exact_partition():
-    for i, group in enumerate(sw_shard.audit_shards(TESTS, 4), 1):
-        r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/4", "--list"], capture_output=True, text=True, timeout=60)
+    for i, group in enumerate(sw_shard.audit_shards(TESTS, AUDIT_JOBS), 1):
+        r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/{AUDIT_JOBS}", "--list"], capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
         assert r.stdout.split() == [f"tests/{f}" for f in group]
 

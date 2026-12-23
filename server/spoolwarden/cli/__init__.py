@@ -58,6 +58,7 @@ from . import (
     cmd_spools,
     cmd_station,
     cmd_update_migrate,
+    demo_gate,
     context,
     event_handover,
     help_text,
@@ -443,6 +444,7 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
         refused = _json_refusal(args)
         if refused is not None:
             return refused
+    demo_gate.stop(*_cmd_and_sub(args), args)    # root in the demo does no more than an ordinary user
     before = event_sink.sink()
     handover = None
     if context._is_root() or context._no_systemd():
