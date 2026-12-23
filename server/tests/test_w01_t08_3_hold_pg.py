@@ -67,28 +67,37 @@ def _scripts() -> tuple[subprocess.CompletedProcess, ...]:
             _shell("install.sh", "refuse_held_restore() {", "}", "refuse_held_restore"))
 
 
-def _held(monkeypatch, capsys) -> None:
+def _goes_on(where: str) -> set[str]:
+    """The words that go on after a stop at `where`."""
+    if where == "at the first rename":
+        return {"abandon"}
+    return {"resume"} if where in _BOUND + _NEW_BOUND else {"resume", "abandon"}
+
+
+def _held(monkeypatch, capsys, where: str) -> None:
     """What every place says and does while the restore holds the record."""
-    words = f"{dm.REASONS[_REASON]} {dm.ACTIONS[_REASON]}"
-    assert "restore --resume" in words and "restore --abandon" in words
+    words = dm.restore_held_text()
+    action = words.removeprefix(dm.REASONS[_REASON]).strip()
+    named = set(re.findall(r"restore --(resume|abandon)", words))
+    assert words.startswith(dm.REASONS[_REASON]) and named == _goes_on(where), words
     status, line = dm.check_start()      # the boot check, as after a restart
     assert status == 0 and words in line and dm.RECOVERY_REQUIRED in line, line
     state = dm.read_mode()
-    assert (state.mode, state.reason, state.action) == (dm.RECOVERY_REQUIRED, _REASON, dm.ACTIONS[_REASON])
-    assert dm.health_fields()["action"] == dm.ACTIONS[_REASON]
-    assert f"fix: {dm.ACTIONS[_REASON]}" in dm.show_lines(state)
+    assert (state.mode, state.reason, state.action) == (dm.RECOVERY_REQUIRED, _REASON, action)
+    assert dm.health_fields()["action"] == action
+    assert f"fix: {action}" in dm.show_lines(state)
     with pytest.raises(dm.DatastoreRefused) as start:    # the Hub opens no store
         dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
-    assert start.value.action == dm.ACTIONS[_REASON]
+    assert start.value.action == action
     with pytest.raises(dm.DatastoreRefused) as revalidate:
         dm.revalidate()
-    assert revalidate.value.reason == _REASON and revalidate.value.action == dm.ACTIONS[_REASON]
+    assert revalidate.value.reason == _REASON and revalidate.value.action == action
     consistent, lines = dm.verify()
-    assert not consistent and f"fix: {dm.ACTIONS[_REASON]}" in lines, lines
+    assert not consistent and f"fix: {action}" in lines, lines
     with pytest.raises(dm.DatastoreRefused) as rebind:
         datastore_rebind.inspect()
     assert rebind.value.reason == _REASON
-    with pytest.raises(modules.ModuleError, match="restore --abandon"):
+    with pytest.raises(modules.ModuleError, match="restore --"):
         modules.check_enterprise_disable({"modules": {}}, saved={"modules": {"enterprise": True}})
     assert updates.job_refusal("update") == words and updates.job_refusal("rollback", verified="0.8.0") == words
     assert updates._mode_unfit_text("99.0.0") == words
@@ -103,7 +112,7 @@ def _held(monkeypatch, capsys) -> None:
         assert words in capsys.readouterr().err
         assert cmd_core.cmd_uninstall(False, yes=True) == 1
         said = " ".join("".join(capsys.readouterr()).split())
-        assert "restore --resume" in said and "restore --abandon" in said, said
+        assert set(re.findall(r"restore --(resume|abandon)", said)) == named, said
     for script in _scripts():
         assert script.returncode == 1 and "went-on" not in script.stdout and words in script.stderr, script.stderr
     assert dm.read_mode().reason == _REASON and restore_journal.load() is not None     # none of that moved it
@@ -123,14 +132,14 @@ def _stopped(hub, monkeypatch, where: str):
     rc, said = hub.restore(path, with_host_files=True)
     if not hub.epg.cluster.is_running():
         hub.epg.cluster.start()
-    assert rc == 1 and restore_journal.load() is not None and "--resume" in said, said
+    assert rc == 1 and restore_journal.load() is not None and ("restore --" in said or "does not answer" in said), said
     return record, before
 
 
 @pytest.mark.parametrize("where", _STOPS)
 def test_a_stopped_restore_is_held_and_a_resume_releases_it(hub, monkeypatch, capsys, where):
     record, _before = _stopped(hub, monkeypatch, where)
-    _held(monkeypatch, capsys)
+    _held(monkeypatch, capsys, where)
     if where == "at the first rename":    # the restore rules: nothing was renamed, so it is taken back, not resumed
         rc, said = hub.word(command.resume)
         assert rc == 1 and "restore --abandon" in said and dm.read_mode().reason == _REASON, said
@@ -146,7 +155,7 @@ def test_a_stopped_restore_is_held_and_a_resume_releases_it(hub, monkeypatch, ca
 @pytest.mark.parametrize("where", [name for name in _STOPS if name not in _BOUND])
 def test_an_abandon_puts_back_exactly_the_record_from_before(hub, monkeypatch, capsys, where):
     record, before = _stopped(hub, monkeypatch, where)
-    _held(monkeypatch, capsys)
+    _held(monkeypatch, capsys, where)
     rc, said = hub.word(command.abandon)
     assert rc == 0, said
     assert _stored() == record and dm.read_mode().ok
@@ -158,7 +167,7 @@ def test_a_bound_restore_stays_held_after_a_refused_abandon(hub, monkeypatch, ca
     _stopped(hub, monkeypatch, where)
     rc, said = hub.word(command.abandon)
     assert rc == 1 and "--resume" in said, said
-    _held(monkeypatch, capsys)
+    _held(monkeypatch, capsys, where)
 
 
 def test_a_stop_before_the_mark_leaves_the_untouched_hub(hub, monkeypatch):
@@ -205,8 +214,8 @@ def test_revalidate_refuses_while_the_journal_is_there(hub, monkeypatch, damaged
             dm.revalidate()
         assert refused.value.reason == _REASON
     if damaged:
-        rc, said = hub.word(command.abandon)
-        assert rc == 1 and "cannot be read" in said, said
+        rc, said = hub.word(command.abandon)     # the note is written again from the record and the databases
+        assert rc == 0 and "written again" in said and restore_journal.load() is None, said
 
 
 def test_a_held_record_is_never_a_leftover(hub, monkeypatch):
@@ -266,7 +275,7 @@ def _stopped_new(made, monkeypatch, where: str) -> dm.Record:
 @pytest.mark.parametrize("where", _NEW_STOPS)
 def test_a_new_machine_is_held_and_a_resume_releases_it(machine, monkeypatch, capsys, where):
     _stopped_new(machine, monkeypatch, where)
-    _held(monkeypatch, capsys)
+    _held(monkeypatch, capsys, where)
     rc, said = machines._say(command.resume)
     if where == "at the first rename":
         assert rc == 1 and "restore --abandon" in said and dm.read_mode().reason == _REASON, said
@@ -279,7 +288,7 @@ def test_a_new_machine_is_held_and_a_resume_releases_it(machine, monkeypatch, ca
 @pytest.mark.parametrize("where", [name for name in _NEW_STOPS if name not in _NEW_BOUND])
 def test_a_new_machine_abandon_puts_back_exactly_the_record_from_before(machine, monkeypatch, capsys, where):
     record = _stopped_new(machine, monkeypatch, where)
-    _held(monkeypatch, capsys)
+    _held(monkeypatch, capsys, where)
     rc, said = machines._say(command.abandon)
     assert rc == 0, said
     assert _stored() == record and dm.read_mode().mode == dm.LEGACY_SPLIT

@@ -15,7 +15,7 @@ import pytest
 
 from spoolwarden import __version__, datastore_mode as dm, safe_fs
 from spoolwarden.backup import policy
-from spoolwarden.enterprise.store.restore import bound_run, command
+from spoolwarden.enterprise.store.restore import bound_run, command, situation
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -210,6 +210,7 @@ def test_confirmed_shows_host_files_line_when_enabled():
 def test_resume_skips_own_certificate_notice_when_restoring_cert(monkeypatch, host, restores_cert):
     said: list[str] = []  # captured resume lines
     monkeypatch.setattr(command, "_unfinished_restore", lambda: None)
+    monkeypatch.setattr(command, "_step", lambda _word, run_word: run_word)    # the facts are not read here
     # a new machine stopped between `finish` and `_forget`: the journal is there, the staged state is gone
     restore_journal.save(replace(_journal("rebound", start=""), host_files=restores_cert))
     monkeypatch.setattr(command.bound_run, "resume", lambda _connect: ["finished"])
@@ -263,6 +264,7 @@ def test_restore_new_stages_with_host_files(monkeypatch, tmp_path):
         raise Staged
 
     monkeypatch.setattr(restore_files, "prepare", prepare)
+    monkeypatch.setattr(restore_files, "_ask_archive", lambda: None)    # the machine's stores are not asked here
     monkeypatch.setattr(restore_files.dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(restore_files.dm, "read_mode", lambda: SimpleNamespace(
         record=SimpleNamespace(mode=dm.ENTERPRISE_PG, generation=1)))
@@ -361,6 +363,8 @@ def test_require_host_files_refuses_a_pair_listed_but_not_held(tmp_path):
 def _bound_stand_ins(monkeypatch) -> None:
     """`bound_run.resume` and `abandon` with the database, the locks and the journal recheck replaced."""
     record = SimpleNamespace(epoch=1)  # the installation record
+    monkeypatch.setattr(situation, "look", lambda _connect: None)    # there are no databases to read
+    monkeypatch.setattr(situation, "decide", lambda _seen: SimpleNamespace(bound=False))
     monkeypatch.setattr(bound_run.dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(bound_run.dm, "read_mode", lambda: SimpleNamespace(record=record))
     monkeypatch.setattr(bound_run, "_drains_excluded", contextlib.nullcontext)

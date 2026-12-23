@@ -15,7 +15,7 @@ import pytest
 from spoolwarden import config, datastore_mode as dm, perms, safe_fs
 from spoolwarden.backup import policy
 from spoolwarden.enterprise.auth import helper_client
-from spoolwarden.enterprise.store import activation_archive, datastore_rebind, restore
+from spoolwarden.enterprise.store import activation_archive, conninfo, datastore_rebind, restore
 from spoolwarden.enterprise.store.restore import bound_run, command, swap
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
@@ -175,6 +175,7 @@ def _clean_install(epg, tmp_path, monkeypatch, *, generation: int = 0) -> Simple
     token.write_bytes(b"token")
     events.chmod(0o750)
     token.chmod(0o640)
+    monkeypatch.setattr(conninfo, "load_config", lambda *_a, **_k: SimpleNamespace(dbname=live))    # its database.xml
     monkeypatch.setattr(dm, "seal_roots", lambda: tuple(host.roots.values()))
     monkeypatch.setattr(activation_archive, "ARCHIVE", tmp_path / "archive")
     record = SimpleNamespace(mode=dm.LEGACY_SPLIT, cutover_id="", generation=generation, epoch=0, database_name=live, reason="")

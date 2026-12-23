@@ -274,6 +274,7 @@ def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     monkeypatch.setattr(dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(dm, "read_mode", lambda *a: state)
     monkeypatch.setattr(restore_files, "_admit_new", lambda *a: None)
+    monkeypatch.setattr(restore_files, "_ask_archive", lambda: None)    # the machine's stores are not asked here
     monkeypatch.setattr(restore_files.conninfo, "load_config", lambda: SimpleNamespace(dbname="spool"))
     monkeypatch.setattr(restore_files.bound_run, "_services_stopped", lambda: done.append("services"))
     monkeypatch.setattr(restore_files, "prepare", lambda *a: done.append("prepare"))

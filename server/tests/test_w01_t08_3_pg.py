@@ -370,7 +370,9 @@ def _broken(hub, monkeypatch, where: str) -> SimpleNamespace:
     rc, said = hub.restore(path, with_host_files=True)
     if not hub.epg.cluster.is_running():
         hub.epg.cluster.start()
-    assert rc == 1 and restore_journal.load() is not None and "--resume" in said, said
+    # with PostgreSQL gone at the end it is told that the word cannot be said yet (D667 (2))
+    assert rc == 1 and restore_journal.load() is not None, said
+    assert "--resume" in said or "does not answer" in said, said
     return before
 
 

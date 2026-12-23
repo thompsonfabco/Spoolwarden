@@ -17,7 +17,7 @@ import test_w01_f48_abandon as hubs
 import test_w01_f48_r5 as r5
 from spoolwarden import safe_fs
 from spoolwarden.enterprise.store import activation_archive, conversion_seals
-from spoolwarden.enterprise.store.restore import command, swap
+from spoolwarden.enterprise.store.restore import command, situation, swap
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from test_w01_f48_abandon import new_machine, same_hub    # noqa: F401 - fixtures
@@ -401,9 +401,12 @@ def unbegun_new(epg, tmp_path, monkeypatch):
     hubs._drop_databases(made.raw, *made.names)
 
 
-@pytest.mark.parametrize("abandoning, word", [(True, "--abandon."), (False, "--resume (or --abandon).")])
-def test_services_left_stopped_name_the_way_on(monkeypatch, abandoning, word):
-    monkeypatch.setattr(restore_journal, "load", lambda *a: type("J", (), {"abandoning": abandoning})())
-    said: list[str] = []
-    assert command._start_services(lambda argv: 1, said.append)
-    assert said[0].endswith(f"sudo spoolwarden restore {word}"), said
+@pytest.mark.parametrize("words", [("abandon",), ("resume", "abandon")], ids=["abandon only", "both"])
+def test_services_left_stopped_name_the_way_on(monkeypatch, tmp_path, words):
+    note = tmp_path / "restore-journal"    # a journal is there, so the services are not started
+    note.write_bytes(b"x")
+    monkeypatch.setattr(restore_journal, "path", lambda: note)
+    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Decision(words))
+    said: list[str] = []    # the lines the owner was shown
+    assert command._start_services(lambda argv: pytest.fail("the services were started"), said.append)
+    assert set(re.findall(r"restore --(resume|abandon)", said[0])) == set(words), said
