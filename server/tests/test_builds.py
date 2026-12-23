@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import random
+import shutil
 import time
 import zipfile
 from pathlib import Path
@@ -111,6 +113,118 @@ def test_tree_hash_matches_pc_sync(tmp_path):
         (root / rel).write_bytes(data)
     assert builds.tree_hash(root) == mod.tree_hash(root)
     assert builds.tree_hash(tmp_path / "nope") == mod.tree_hash(tmp_path / "nope")
+
+
+def test_pc_sync_hashes_only_the_names_the_hub_accepts(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def refused(name):
+        try:
+            builds._safe_rel(name)
+        except builds.BadZip:
+            return True
+        return False
+
+    bad = ["dir./a.json", "dir /a.json", "a\\b.json", "a:b.json", "C:/a.json", "x/q?.info", 'a".json', "a<.json",
+           "a>.json", "a|.json", "a*.json", "a\x01.json", "a\x7f.json", "\udcff.json", "\u00fc" * 126 + ".json",
+           "/".join(["d" * 200] * 3) + ".json"]
+    good = ["a.json", "base/b.info", "CON.json", "stem .json", "x/y/\u00fc.json", "a" * 250 + ".json",
+            "/".join(["d" * 100] * 5) + "/a.json"]
+    for name in good:
+        assert not mod.hub_refuses(name) and not refused(name), name
+    for name in bad:
+        assert mod.hub_refuses(name), name
+        if "\udcff" not in name:  # the Hub never gets a name that is not text
+            assert refused(name), name
+    if os.name == "nt":  # the folder part below needs a file system that keeps a trailing dot
+        return
+    root = tmp_path / "t"
+    for rel in ("a.json", "base/b.info", "dir./c.json", "q?.json"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"{}")
+    assert [rel for rel, _ in mod.preset_files(root)] == ["a.json", "base/b.info"]
+    assert mod.left_out(root) == ["dir./c.json", "q?.json"]
+    assert mod.tree_hash(root) == formula(root, ["a.json", "base/b.info"])
+    zpath = tmp_path / "up.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root):
+            zf.write(path, rel)
+    builds._extract(zpath, tmp_path / "hub")
+    assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
+
+
+def test_pc_sync_sends_one_of_two_names_the_hub_takes_for_the_same(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tmp_path / "t"
+    root.mkdir()
+    for name in ("Stra\u00dfe.json", "Strasse.json"):
+        (root / name).write_bytes(b"{}")
+    zpath = tmp_path / "up.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root):
+            zf.write(path, rel)
+    builds._extract(zpath, tmp_path / "hub")  # refuses the zip when both are in it
+    assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
+
+
+def _pc_sync_as_the_hub(mod, root, tmp_path, generated=frozenset()):
+    """The names PC Sync sends from `root`, after the Hub took their zip and hashed it as PC Sync does."""
+    zpath = tmp_path / "up.zip"  # the upload as PC Sync names its entries
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root, generated=generated):
+            zf.write(path, rel)
+    hub = tmp_path / "hub"  # where the Hub puts it
+    shutil.rmtree(hub, ignore_errors=True)
+    builds._extract(zpath, hub, strict_json=False)
+    assert builds.tree_hash(hub) == mod.tree_hash(root, generated)
+    return [rel for rel, _ in mod.preset_files(root, generated=generated)]
+
+
+@pytest.mark.parametrize("json_name,info_name", [("A @bambu Lab", "A @Bambu Lab"), ("My pla", "My PLA")])
+@pytest.mark.parametrize("kit", [True, False])
+def test_pc_sync_sends_a_json_and_an_info_that_differ_only_in_case(tmp_path, json_name, info_name, kit):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tmp_path / "t"
+    root.mkdir()
+    (root / f"{json_name}.json").write_bytes(b"{}")
+    (root / f"{info_name}.info").write_bytes(b"x")
+    sent = _pc_sync_as_the_hub(mod, root, tmp_path, frozenset({info_name}) if kit else frozenset())
+    assert sorted(sent) == sorted([f"{json_name}.json", f"{info_name}.info"])
+
+
+def test_pc_sync_leaves_out_only_what_the_hub_would_not_take(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    atoms = ["\u00df", "\u1e9e", "ss", "SS", "\u0130", "i\u0307", "\u0131", "I", "i", "\u03a3", "\u03c3", "\u03c2",
+             "\u00e9", "e\u0301", "\u00c9", "a", "A"]  # letters the two sides could compare differently
+    rnd = random.Random(606)  # the same folders in every run
+    left_out = 0  # files left out over all folders: the folders must hold rivals
+    for tree in range(80):
+        root = tmp_path / f"t{tree}"
+        for _ in range(rnd.randint(8, 30)):
+            parts = ["".join(rnd.choice(atoms) for _ in range(rnd.randint(1, 2))) for _ in range(rnd.randint(1, 2))]
+            stem, kinds = "/".join(parts), rnd.choice([(".json",), (".info",), (".json", ".info")])
+            (root / stem).parent.mkdir(parents=True, exist_ok=True)
+            for suffix in kinds:
+                (root / (stem + suffix)).write_bytes(str(rnd.random()).encode())
+        stems = sorted({p.relative_to(root).with_suffix("").as_posix() for p in root.rglob("*") if p.is_file()})
+        generated = frozenset(rnd.sample(stems, len(stems) // 3))
+        sent = _pc_sync_as_the_hub(mod, root, tmp_path, generated)
+        for rel in mod.left_out(root, generated=generated):
+            with zipfile.ZipFile(tmp_path / "one.zip", "w") as zf:
+                for name in [*sent, rel]:
+                    zf.writestr(name, "{}")
+            with pytest.raises(builds.BadZip):
+                builds._extract(tmp_path / "one.zip", tmp_path / "no", strict_json=False)
+            left_out += 1
+    assert left_out > 20  # fewer on Windows, where names differing only in case are one file
 
 
 # ---------- uploads ----------
