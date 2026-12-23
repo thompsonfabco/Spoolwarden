@@ -76,6 +76,25 @@ possible. If two records collide, the message names a report: choose with
 `sudo spoolwarden datastore migrate --resolve REPORT --keep existing` (or `--keep source`; `--row N` picks single
 rows), then run `--resume`.
 
+### Exporting a PostgreSQL Hub as local files
+
+`sudo spoolwarden datastore export-legacy DIR` writes the data of a Hub on PostgreSQL into DIR, a new or empty folder
+that only root can read. It stops the Hub's services while it runs and starts them again. The database mode and the data
+are not changed.
+
+DIR then holds:
+
+- `etc/`, `state/`, `web/`, `inventory/` and `backups/`: the files in the formats of a Hub without PostgreSQL. Passwords,
+  keys and tokens are in them in clear.
+- `native/`: one versioned JSON file for each database table, without sealed values and password hashes.
+- `backup/`: a verified encrypted backup made before the files were written.
+- `export-report.json` and `export-report.sig`: the hash, mode and owner of every file, signed with this installation's
+  export key.
+
+A backup password must be set first. A folder that holds `UNFINISHED` is not a finished export: remove it and run the
+command again. `sudo spoolwarden datastore export-legacy --check DIR` checks a folder against its report with the public
+key in `/etc/spoolwarden-export-trust/`.
+
 ### How do I check database readiness?
 
 On the Hub, read the reason and suggested fix in Checks. On a remote station, use the authenticated
@@ -763,6 +782,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 
 | Command | What it does |
 |---|---|
+| `datastore export-legacy DIR [--check]` | Writes a PostgreSQL Hub's data out as local files into DIR, with a signed report; `--check` compares a written folder with its report. See [Exporting a PostgreSQL Hub as local files](#exporting-a-postgresql-hub-as-local-files) |
 | `enterprise status` | Shows module status, login policy, user/session counts and database summary |
 | `enterprise db status` | Shows local/remote mode, PostgreSQL major, schema version, pool, drill and spool status |
 | `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |

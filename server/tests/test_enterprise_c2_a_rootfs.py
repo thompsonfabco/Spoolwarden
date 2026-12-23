@@ -1960,6 +1960,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "readiness.py": NET,
     "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
                                                "by path only the root-only archive and its journal"),
+    "enterprise/store/reverse_export.py": "writes a new or empty folder that no other user can change (target), "
+                                          "each file created exclusively; reads the settings folder and the export",
     "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",
     "inventory/import_look.py": "the root-only snapshot, its private copy and the report beside it",
 }
