@@ -49,8 +49,8 @@ function entPermSegment(name, value, labelText, onChange) {
   return seg;
 }
 
-// A built-in role cannot be changed, so its level is read as text rather than offered as a control.
-const entPermText = (value) => h("span", { class: "ent__func-level", textContent: SW.t("ent_perm_" + (ENT_PERM_LEVELS.includes(value) ? value : "NA").toLowerCase()) });
+// A built-in role cannot be changed, so each function's level is read in words rather than offered as a control.
+const entPermText = (value) => h("span", { class: "ent__func-level", textContent: SW.t("ent_perm_" + (ENT_PERM_LEVELS.includes(value) ? value : "NA").toLowerCase() + "_title") });
 
 function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, builtin) {
   const fnKey = (secId, fn) => (fn.includes(".") ? fn : `${secId}.${fn}`);
@@ -61,7 +61,7 @@ function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, bu
   const masterVal = secLevels[sec.id] || (currentVals.every((v) => v === currentVals[0]) ? currentVals[0] : "NA");
   secLevels[sec.id] = ENT_PERM_LEVELS.includes(masterVal) ? masterVal : "NA";
   const funcSegs = {};
-  const masterSeg = builtin ? entPermText(secLevels[sec.id]) : entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
+  const masterSeg = builtin || sec.id === "production" ? null : entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
     secLevels[sec.id] = lvl;
     for (const fn of funcs) { funcLevels[fnKey(sec.id, fn)] = lvl; const fSeg = funcSegs[fn]; if (fSeg) for (const inp of fSeg.querySelectorAll("input[type=radio]")) inp.checked = inp.value === lvl; }
   });
@@ -74,7 +74,7 @@ function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, bu
     funcSegs[fn] = fSeg;
     return h("div", { class: "ent__func-row" }, h("span", { class: "ent__func-name", textContent: fn }), fSeg);
   });
-  return h("div", { class: "ent__section" }, h("div", { class: "ent__section-head" }, h("h4", { class: "ent__section-title", textContent: secLabel }), sec.id === "production" ? null : masterSeg), h("div", { class: "ent__funcs" }, ...funcEls));
+  return h("div", { class: "ent__section" }, h("div", { class: "ent__section-head" }, h("h4", { class: "ent__section-title", textContent: secLabel }), masterSeg), h("div", { class: "ent__funcs" }, ...funcEls));
 }
 
 function entRoleCard(role, sections, box) {

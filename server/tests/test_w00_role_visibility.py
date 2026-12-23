@@ -138,44 +138,56 @@ def _by_class(el, name):
     return [e for e in _walk(el) if e.get("props", {}).get("class") == name]
 
 
+def _level_words(role, functions):
+    """The wording a built-in card owes each function: the level the stored role gives it."""
+    levels = rbac.permission_levels(role["sections"], role["functions"])
+    words = {rbac.NA: "ent_perm_na_title", rbac.RO: "ent_perm_ro_title", rbac.RW: "ent_perm_rw_title"}
+    return {fn: words[levels[fn]] for fn in functions}
+
+
 def test_builtin_cards_are_plain_text_and_custom_cards_save(profile):
     schema = _rbac_schema()
-    listed = {"id": "device", "name": "Paired phone or PC", "builtin": True, "baseline": "0" * 64,   # a seeded row
-              "functions": {"printers.manage": "RW", "printers.slots": "RO"}}
+    devices = [{**role, "baseline": "0" * 64} for role in rbac.DEVICE_ROLES.values()]     # listed as seeded rows
     crew = {"id": "crew", "name": "Crew", "builtin": False, "baseline": "1" * 64}
-    page = _page({"roles": [listed, crew], "builtin_roles": schema["builtin_roles"], "sections": schema["sections"]})
+    page = _page({"roles": [*devices, crew], "builtin_roles": schema["builtin_roles"], "sections": schema["sections"]})
     expected = [fn for fns in schema["sections"].values() for fn in fns]
     assert "production.fleet.view" in expected
-    builtin_ids = {*schema["builtin_roles"], "device"}
+    stored = {role["name"]: role for role in (*schema["builtin_roles"].values(), *devices)}
+    assert len(stored) == 11
     assert {n.split("-")[1] for n in page["names"]} == {"crew"}     # no control at all on a built-in card
     assert _functions(page["names"], "crew") == set(expected)
     cards = {_by_class(card, "ent__role-name")[0]["props"]["textContent"]: card for card in page["cards"]}
-    assert len(cards) == len(builtin_ids) + 1
+    assert set(cards) == {*stored, "Crew"}
     for name, card in cards.items():
+        actions = _by_class(card, "ent__actions")[0]["kids"]
         if name == "Crew":
+            assert [button["cls"] for button in actions] == ["btn--primary", "danger"]     # Save, Delete
             assert not {"role", "aria-labelledby", "aria-describedby"} & set(card["props"])
             continue
+        assert actions == [None, None], name     # neither Save nor Delete
         title, hints = _by_class(card, "ent__role-name")[0], _by_class(card, "field__hint")
         assert card["props"]["role"] == "group"
         assert card["props"]["aria-labelledby"] == title["props"]["id"]
         assert [h["props"]["textContent"] for h in hints] == ["ent_role_builtin_hint"]     # once per card
         assert card["props"]["aria-describedby"] == hints[0]["props"]["id"]
+        for head in _by_class(card, "ent__section-head"):     # the section's name alone, no level
+            assert [kid["props"]["class"] for kid in head["kids"] if kid] == ["ent__section-title"], name
         rows = _by_class(card, "ent__func-row")
         assert [_by_class(row, "ent__func-name")[0]["props"]["textContent"] for row in rows] == expected
-        for row in rows:     # the level is a word beside its function
-            level, = _by_class(row, "ent__func-level")
-            assert level["props"]["textContent"] in {"ent_perm_na", "ent_perm_ro", "ent_perm_rw"}
-        masters = len([s for s in schema["sections"] if s != "production"])
-        assert len(_by_class(card, "ent__func-level")) == len(expected) + masters
-    levels = {_by_class(row, "ent__func-name")[0]["props"]["textContent"]:
-              _by_class(row, "ent__func-level")[0]["props"]["textContent"]
-              for row in _by_class(cards["Paired phone or PC"], "ent__func-row")}
-    assert (levels["printers.manage"], levels["printers.slots"], levels["printers.camera"]) == (
-        "ent_perm_rw", "ent_perm_ro", "ent_perm_na")
+        levels = {_by_class(row, "ent__func-name")[0]["props"]["textContent"]:
+                  _by_class(row, "ent__func-level")[0]["props"]["textContent"] for row in rows}
+        assert levels == _level_words(stored[name], expected), name
+        assert len(_by_class(card, "ent__func-level")) == len(expected)
     ids = [e["props"]["id"] for card in page["cards"] for e in _walk(card) if "id" in e.get("props", {})]
-    assert len(ids) == len(set(ids)) == 2 * len(builtin_ids)
+    assert len(ids) == len(set(ids)) == 2 * len(stored)
     assert [post["body"]["id"] for post in page["posts"]] == ["crew"]     # the only Save on the page
     assert page["posts"][0]["body"]["baseline"] == crew["baseline"]
+
+
+def test_the_level_words_have_their_style_rule():
+    css = (SERVER / "spoolwarden/setup_static/setup_enterprise.css").read_text(encoding="utf-8")
+    rule = ".ent__func-level { font-size: var(--fs-s); line-height: var(--lh-body); font-weight: var(--fw-label); }"
+    assert rule in css.splitlines()
 
 
 def test_the_page_fallback_sections_match_the_role_schema():
