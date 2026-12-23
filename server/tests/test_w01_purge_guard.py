@@ -358,6 +358,60 @@ def test_the_checked_list_holds_every_folder_the_script_removes(hub):
     assert words and not set(words) - set(listed), sorted(set(words) - set(listed))
 
 
+# ---------------------------------------------------------------- install.sh over a Hub on PostgreSQL (F106)
+
+INSTALLER = SCRIPT.with_name("install.sh")      # the script a plain uninstall is followed by
+
+
+def _driver_block() -> str:
+    text = INSTALLER.read_text(encoding="utf-8")
+    return text[text.index("# BEGIN database driver"):text.index("# END database driver")]
+
+
+@posix
+@pytest.mark.parametrize("mode,pip", [("HOME", 0), ("ENTERPRISE_PG", 0), ("ENTERPRISE_PG", 1)])
+def test_a_hub_on_postgresql_gets_its_driver_and_cluster_back_before_its_settings_are_read(hub, mode, pip):
+    venv = hub.path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text(                           # answers the mode, then stands in for pip
+        f'#!/bin/sh\ncase "$3" in *read_mode*) echo {mode} ;; *) echo driver >> "$STUBS/systemctl"; exit {pip} ;; esac\n',
+        encoding="utf-8")
+    (venv / "bin" / "python").chmod(0o755)
+    hub.cluster()
+    (hub.path / "pgetc" / "16" / "spoolwarden" / ".fk-installed").touch()
+    script = f'die() {{ echo "$*" >&2; exit 1; }}; AGAIN=again; VENV={venv}\n' + _driver_block() + "echo READS\n"
+    done = subprocess.run(["bash", "-euc", script], env=hub.env, capture_output=True, text=True, timeout=30)
+    log = hub.stubs / "systemctl"
+    said = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    assert (done.returncode, "READS" in done.stdout) == (pip, not pip), done.stderr
+    if mode == "HOME":
+        assert said == []
+    elif pip:
+        assert said == ["driver"] and "Run the install command again: again" in done.stderr
+    else:
+        assert said == ["driver", "enable --now postgresql@16-spoolwarden.service"]
+
+
+def test_the_driver_is_installed_before_anything_in_install_sh_reads_the_settings():
+    text = INSTALLER.read_text(encoding="utf-8")
+    after = text[text.index("\nend_program_files\n# BEGIN database driver"):]
+    for reads in ("datastore establish", "config.load_raw()", "config.save("):
+        assert reads in after.split("# END database driver", 1)[1], reads
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_what_installs_the_driver_is_the_release_s_own_pinned_command(monkeypatch, older):
+    from spoolwarden.apply import egress
+
+    code = _driver_block().split(" -I -c 'import subprocess, sys\n")[1].split("' \\\n", 1)[0]
+    ran = []
+    monkeypatch.setattr(egress, "enterprise_downgrades", lambda: [("cffi", "2", "1")] if older else [])
+    monkeypatch.setattr(subprocess, "run", lambda command: ran.append(command) or SimpleNamespace(returncode=0))
+    with pytest.raises(SystemExit) as end:
+        exec("import subprocess, sys\n" + code, {})
+    assert (end.value.code == 0, ran) == ((False, []) if older else (True, [egress.enterprise_pip_command()]))
+
+
 # ---------------------------------------------------------------- the check: modes and places
 
 def _main(record: Path, trust: Path, *more: str) -> int:

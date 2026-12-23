@@ -1247,6 +1247,25 @@ release_name=${WHEEL##*/}; release_name=${release_name#*-}
 printf '%s\n' "${release_name%%-*}" > "$OPT/installed-release"
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 end_program_files
+# BEGIN database driver
+# A Hub on PostgreSQL keeps its settings in the database. Its driver is installed and its cluster runs before anything
+# reads them: a plain uninstall leaves neither, and a rebuilt venv has no driver.
+DB_MODE=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as dm; print(dm.read_mode().mode)') || DB_MODE=""
+if [ "$DB_MODE" = ENTERPRISE_PG ]; then
+    "$VENV/bin/python" -I -c 'import subprocess, sys
+from spoolwarden.apply import egress
+down = egress.enterprise_downgrades()           # pins older than what the base install has: pip would downgrade
+if down:
+    sys.exit("pinned older than installed: " + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in down))
+sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)' \
+        || die "the PostgreSQL driver could not be installed, and this Hub's settings are in the database; the data is as it was. Run the install command again: $AGAIN"
+    for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do          # a remote database has no cluster here
+        [ -f "$d/.fk-installed" ] || continue
+        unit="postgresql@$(basename "$(dirname "$d")")-spoolwarden.service"
+        systemctl enable --now "$unit" || die "the database did not start ($unit; see journalctl -u $unit); the data is as it was. Run the install command again: $AGAIN"
+    done
+fi
+# END database driver
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
 install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
