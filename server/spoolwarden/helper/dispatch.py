@@ -42,6 +42,7 @@ _AUDIT_EVENTS: dict[str, str] = {name: spec.audit_event for name, spec in OP_REG
 LOCKED_OPS = (
     "module", "setting", "general", "general_group", "spoolman_url",
     "mode", "backup_keep", "apply", "job", "reader_usb", "port_change", "klipper_listener",
+    "print_drain_end",
 )
 # Operations with their own checks that do not take a setup code.
 NO_CODE_OPS = (

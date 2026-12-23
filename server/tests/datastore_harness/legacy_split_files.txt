@@ -215,6 +215,7 @@ test_print_management_control_gate.py
 test_print_management_dispatch.py
 test_print_management_drain_at090.py
 test_print_management_drain_outage.py
+test_print_management_end_drain.py
 test_print_management_endpoints.py
 test_print_management_enterprise_off_ru.py
 test_print_management_feature.py
