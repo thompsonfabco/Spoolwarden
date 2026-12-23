@@ -742,6 +742,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             snap_conn = owned_conn
 
     tmp_path = out_path.with_name(f".{out_path.name}.{secrets.token_hex(6)}.tmp")
+    unfinished = False  # the dump stands under its name and its manifest is not yet written
     try:
         if not datastore_mode.windows():
             _raise_before_snapshot(snap_conn, holder)
@@ -797,6 +798,8 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 what="the database dump",
             )
             if code != 0:
+                server.close()                                    # its thread owns the connection until then
+                stall.ask_once(snap_conn)                         # a lost connection shows only once it is used
                 lost = snap_conn.broken or snap_conn.closed       # pg_dump needs the snapshot until it takes it
                 why = "the connection that held the dump's snapshot was lost; " if lost else ""
                 raise StoreError(f"{why}pg_dump failed (exit {code}): {said}")
@@ -820,6 +823,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             raise StoreError(f"{unsaved}: {exc}") from exc
         if safe_fs.supported():
             safe_fs.rename(tmp_path, out_path)
+            unfinished = True
             try:
                 safe_fs.fsync_dir(out_path.parent)
             except OSError as exc:
@@ -827,6 +831,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
                 raise StoreError(f"{unsaved}: {exc}") from exc
         else:
             os.replace(tmp_path, out_path)
+            unfinished = True
 
         manifest = DumpManifest(
             sha256=sha256,
@@ -848,6 +853,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             key_fingerprint=_master_key_fingerprint(),
         )
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
+        unfinished = False
         if source is not None:
             datastore_epoch.record_epoch(source=source, backup=out_path)
         return manifest
@@ -860,6 +866,10 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             _unlink_path(tmp_path)
         except OSError:
             pass
+        if unfinished:      # a dump without its manifest is not kept, whatever stopped the manifest
+            for left in (out_path, manifest_sidecar_path(out_path)):
+                with contextlib.suppress(OSError):
+                    _unlink_path(left)
         raise
     finally:
         if owned_conn is not None:

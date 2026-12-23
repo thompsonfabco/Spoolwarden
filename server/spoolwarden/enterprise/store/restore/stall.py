@@ -6,6 +6,7 @@ seconds without any of these it is ended, or after ``UNASKED_LIMIT_S`` where the
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import socket
 import subprocess
@@ -20,6 +21,7 @@ from ..errors import StoreError
 
 LIMIT_S = 300.0  # longest a dump or restore step may make no progress before it is ended
 UNASKED_LIMIT_S = 1800.0  # the same for a load whose remote server cannot be asked whether it works
+ACTIVE_ONLY_LOG_S = 1800.0  # a remote load that only says "active" this long gets one log line
 _ASK_CONNECT_S = 10  # longest the second connection to a remote server may take to open
 _CANCEL_WAIT_S = 10.0  # longest a cancelled statement may take to answer before its connection is cut
 _DUMP_MARKS = (  # what the server says of the processes working for one pg_dump
@@ -31,6 +33,8 @@ _LOAD_STATE = (  # whether a load's session works (not waiting for a lock or for
     "p.bytes_processed FROM pg_catalog.pg_stat_activity a "
     "LEFT JOIN pg_catalog.pg_stat_progress_copy p ON p.pid = a.pid WHERE a.pid = %s"
 )
+
+log = logging.getLogger(__name__)  # this module's logger
 
 
 class Stalled(StoreError):
@@ -153,6 +157,8 @@ class LoadAsker:
     def __init__(self, conn: Any) -> None:
         self.worked = 0  # answers so far that found the session working or its COPY further on
         self.unasked = ""  # why the server cannot be asked; "" while it can
+        self.gone = False  # the server showed the session before and has none now
+        self.copied: object = None  # how far the COPY was at the last answer
         self._conn = conn  # the connection that loads
         self._asking: Any = None  # the second connection, once open
         self._stop = threading.Event()  # set by close
@@ -163,17 +169,21 @@ class LoadAsker:
         try:
             pid = self._conn.info.backend_pid
             self._asking = _ask_connection(self._conn)
-            done: object = None  # how far the COPY was at the last answer
+            seen = False  # the server has shown the session: no row then means it is gone
             while not self._stop.is_set():
                 with self._asking.cursor() as cur:
                     cur.execute(_LOAD_STATE, (pid,))
                     row = cur.fetchone()
+                if row is None and seen:      # never seen: behind a pooler the process id is not the server's
+                    self.gone = True
+                    return
                 if row is None or row[0] is None:
                     self.unasked = "it does not show the session to this role"
                     return
-                if row[0] or row[1:] != done:
+                seen = True
+                if row[0] or row[1:] != self.copied:
                     self.worked += 1
-                done = row[1:]
+                self.copied = row[1:]
                 self._stop.wait(_poll_s())
         except Exception as exc:  # noqa: BLE001 - the longer limit then applies, and its message says why
             self.unasked = type(exc).__name__
@@ -188,6 +198,20 @@ class LoadAsker:
         if self._thread.is_alive() and self._asking is not None:
             cut(self._asking)
             self._thread.join(_CANCEL_WAIT_S)
+
+
+def ask_once(conn: Any) -> None:
+    """One short question on ``conn``, so a connection that is lost shows as broken; cut when no answer comes."""
+    def ask() -> None:
+        with contextlib.suppress(Exception), conn.cursor() as cur:
+            cur.execute("SELECT 1")
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(_CANCEL_WAIT_S)
+    if thread.is_alive():
+        cut(conn)
+        thread.join(_CANCEL_WAIT_S)
 
 
 def end_sessions(conn: Any, app_name: str) -> None:
@@ -228,15 +252,30 @@ def _local(conn: Any) -> bool:
 @contextlib.contextmanager
 def watched_load(conn: Any, passed: Callable[[], int], what: str) -> Iterator[None]:
     """Cancel the statement on ``conn``, then cut the connection, once neither ``passed()`` nor the server process
-    behind it has moved for the set time (``UNASKED_LIMIT_S`` where a remote server cannot be asked)."""
+    behind it has moved for the set time (``UNASKED_LIMIT_S`` where a remote server cannot be asked). Where a remote
+    server has lost the session and ``conn`` has not heard of it, the connection is cut."""
     stop, fired = threading.Event(), threading.Event()
     pid = conn.info.backend_pid
     asker = None if _local(conn) else LoadAsker(conn)
     unasked: list[str] = []  # why the server could not be asked, when the load was ended on that limit
+    lost = threading.Event()  # the load was ended because the server no longer has its session
 
     def watch() -> None:
         clock = _Clock()
+        signs = _Clock()  # how long "active" alone has counted
+        said = False  # that has been logged
         while not stop.wait(_poll_s()):
+            if asker is not None and asker.gone:
+                if not stop.wait(_CANCEL_WAIT_S):     # unless the load's own connection hears of it by itself
+                    lost.set()
+                    fired.set()
+                    cut(conn)
+                return
+            if asker is not None and not asker.unasked:
+                if signs.stalled((passed(), asker.copied), ACTIVE_ONLY_LOG_S) and not said:
+                    said = True
+                    log.warning("%s: for %g seconds the only sign of work has been that the server calls its "
+                                "session active", what, ACTIVE_ONLY_LOG_S)
             why = "" if asker is None else asker.unasked
             work = _server_work(pid) if asker is None else asker.worked
             if clock.stalled((passed(), work), UNASKED_LIMIT_S if why else None):
@@ -253,6 +292,8 @@ def watched_load(conn: Any, passed: Callable[[], int], what: str) -> Iterator[No
     try:
         yield
     except BaseException as exc:
+        if lost.is_set():
+            raise Stalled(f"{what} was ended: the server no longer has its session") from exc
         if fired.is_set():
             raise _stalled_error(what, unasked[0]) from exc
         raise
