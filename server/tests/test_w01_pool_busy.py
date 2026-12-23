@@ -16,7 +16,7 @@ from moved_store_fixtures import moved_pg  # noqa: F401
 from spoolwarden import config, moved_store
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import pool
-from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.enterprise.store.errors import CommitUnknown, StoreUnavailable
 from spoolwarden.enterprise.store.repos import intake_state_c, production_uploads
 from spoolwarden.plugins.print_management import artifact_store, dispatch, dispatch_ports as ports
 from fakes.hub_settings import NATIVE
@@ -30,6 +30,7 @@ LARGE_MIB = 500    # size of each large file, near the 512 MiB limit
 CALL_LIMIT = 5.0   # most seconds another request may take while large files are finalized
 FROZEN_LIMIT = 25.0  # most seconds a request may take when the database server is frozen
 BACK_LIMIT = 15.0  # most seconds after the server goes on until requests succeed again
+COMMIT_SHORTENED = 6.0  # seconds the commit limit is shortened to where the server stays silent
 
 
 def _move_to_database(request):
@@ -305,9 +306,11 @@ def test_server_frozen_in_a_statement(uploads, frozen, sent):
     _no_old_connection_used_again(sent)
 
 
-def test_server_frozen_in_a_commit(uploads, frozen, sent, monkeypatch):
+def test_server_frozen_in_a_commit(uploads, frozen, sent, monkeypatch, caplog):
     import psycopg
 
+    monkeypatch.setattr(pool, "ANSWER_WITHIN", 2.0)    # the commit has its own, longer limit
+    monkeypatch.setattr(pool, "COMMIT_WITHIN", COMMIT_SHORTENED)
     call, db, alice, _bob, _viewer = uploads
     freeze, thaw, _stopped = frozen
     creating = set()  # connections that have the upload's insert uncommitted
@@ -331,14 +334,148 @@ def test_server_frozen_in_a_commit(uploads, frozen, sent, monkeypatch):
     data = b"; once\n"
     thread, result = _timed(lambda: call(alice, "POST", "uploads", json=declaration(data)))
     seconds, reply = _ended(thread, result, thaw)
-    assert seconds < FROZEN_LIMIT and reply.status_code == 503, (seconds, reply)
+    assert COMMIT_SHORTENED <= seconds < FROZEN_LIMIT, (seconds, reply)
+    _told_unconfirmed(reply)
+    assert "may have been stored" in caplog.text
     thaw()
+    assert len(froze) == 1
+    deadline = time.monotonic() + BACK_LIMIT    # the pool replaces the closed connection on its own thread
+    while store.get("service").write._connector.stats()["used"]:
+        assert time.monotonic() < deadline, "a connection stayed taken"
+        time.sleep(0.1)
     _full_service(call, alice)
     _no_old_connection_used_again(sent)
     time.sleep(1)    # the server has by now done with the commit that was waiting in its socket
     rows = db.execute("SELECT count(*) FROM production.upload_session WHERE digest=%s",
                       (hashlib.sha256(data).hexdigest(),)).fetchone()[0]
     assert rows <= 1
+
+
+def _told_unconfirmed(reply):
+    body = reply.json()
+    assert (reply.status_code, body["error"], body["code"]) == (500, "ent_db_unconfirmed", "ent_db_unconfirmed"), body
+    assert "may have been stored" in body["message"] and "retry-after" not in reply.headers, body
+
+
+@pytest.fixture
+def stalled_commits(pg_cluster, pg_db):
+    """`stall(seconds)`: commits wait, the server silent, for a standby that does not exist, until `seconds` are over."""
+    import psycopg
+
+    admin = psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True)
+    lock = threading.Lock()  # guards admin, which the timer's thread uses too
+    timers = []              # the release of each stall
+
+    def settings(*statements):
+        with lock:
+            for statement in statements:
+                admin.execute(statement)
+            admin.execute("SELECT pg_reload_conf()")
+
+    def release():
+        settings("ALTER SYSTEM RESET synchronous_standby_names", "ALTER SYSTEM RESET synchronous_commit")
+
+    def stall(seconds):
+        settings("ALTER SYSTEM SET synchronous_standby_names = 'nobody'", "ALTER SYSTEM SET synchronous_commit = 'on'")
+        time.sleep(0.5)    # until the reload has reached the server's processes
+        timers.append(threading.Timer(seconds, release))
+        timers[-1].start()
+
+    try:
+        yield stall
+    finally:
+        for timer in timers:
+            timer.cancel()
+            timer.join()
+        release()
+        admin.close()
+
+
+@pytest.mark.parametrize("seconds", [12, 45])
+def test_a_slow_commit_is_waited_for(uploads, stalled_commits, monkeypatch, seconds):
+    import psycopg
+
+    call, db, alice, _bob, _viewer = uploads
+    creating = set()  # connections that have the upload's insert uncommitted
+    stalled = []      # set once: only the first such commit is slow
+    execute, commit = psycopg.Cursor.execute, psycopg.Connection.commit
+
+    def noting(self, query, *args, **kwargs):
+        if "production_upload_create" in str(query):
+            creating.add(self.connection)
+        return execute(self, query, *args, **kwargs)
+
+    def stalling(self):
+        if self in creating and not stalled:
+            stalled.append(True)
+            stalled_commits(seconds)
+        return commit(self)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", noting)
+    monkeypatch.setattr(psycopg.Connection, "commit", stalling)
+    data = b"; slow disk\n"
+    start = time.monotonic()
+    reply = call(alice, "POST", "uploads", json=declaration(data))
+    assert reply.status_code == 201, reply.text
+    assert stalled and time.monotonic() - start >= seconds
+    rows = db.execute("SELECT count(*) FROM production.upload_session WHERE digest=%s",
+                      (hashlib.sha256(data).hexdigest(),)).fetchone()[0]
+    assert rows == 1
+
+
+@pytest.fixture
+def logged_blocks(pg_cluster, pg_db):
+    """Lets the service's write role log a message, so a transaction block of it has something for its commit to wait for."""
+    import psycopg
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as admin:    # this database only
+        admin.execute("GRANT EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text, boolean) TO PUBLIC")
+
+
+def test_a_slow_commit_of_a_transaction_block_is_waited_for(pg_store, logged_blocks, stalled_commits, monkeypatch):
+    monkeypatch.setattr(pool, "ANSWER_WITHIN", 1.0)
+    with store.get("service").write._connector.connection() as conn:
+        start = time.monotonic()
+        with conn.transaction():
+            conn.execute("SELECT pg_logical_emit_message(true, 'sw', 'x')")    # only a commit that logged waits
+            stalled_commits(3)
+        assert time.monotonic() - start >= 3 and not conn.closed
+
+
+def test_a_connection_lost_in_a_commit_is_told_as_unknown(pg_store, pg_cluster, pg_db, logged_blocks, stalled_commits):
+    import psycopg
+
+    def end(pid):
+        with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as admin:    # ends it
+            admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+
+    with pytest.raises(CommitUnknown):
+        with store.get("service").write._connector.connection() as conn:
+            ending = threading.Timer(1.5, end, (conn.info.backend_pid,))    # while the commit waits
+            with conn.transaction():
+                conn.execute("SELECT pg_logical_emit_message(true, 'sw', 'x')")
+                stalled_commits(30)
+                ending.start()
+    ending.join()
+
+
+def _trickle(pauses):
+    """A query whose rows, each larger than the server's send buffer, leave it one by one after `pauses` seconds."""
+    return ("SELECT repeat('x', 100000), pg_sleep(pause) FROM unnest(%s::float8[]) AS pause", (pauses,))
+
+
+def test_the_limit_counts_silence_not_the_whole_answer(pg_store, monkeypatch):
+    monkeypatch.setattr(pool, "ANSWER_WITHIN", 1.5)
+    write = store.get("service").write
+    start = time.monotonic()
+    with write.task("production_dispatch") as tx:
+        assert len(tx.cur.execute(*_trickle([0.5] * 7)).fetchall()) == 7
+    assert time.monotonic() - start >= 3.5
+    start = time.monotonic()
+    with pytest.raises(StoreUnavailable):
+        with write.task("production_dispatch") as tx:
+            tx.cur.execute(*_trickle([0.2, 0.2, 4.0, 0.2])).fetchall()
+    assert time.monotonic() - start < 3.5
 
 
 class _SlowPublish:

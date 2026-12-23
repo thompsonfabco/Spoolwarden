@@ -19,12 +19,14 @@ from . import conninfo
 from .datastore_identity import check_binding
 from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
 from .errors import (
+    CommitUnknown,
     RestorePendingError,
     RoleCheckError,
     SchemaIncompatibleError,
     StoreBusy,
     StoreUnavailable,
     translate_db_error,
+    unconfirmed_commits,
 )
 from .handles import ReadHandle, WriteHandle
 from .types import ProcessName
@@ -35,9 +37,11 @@ MIN_SERVER_VERSION_NUM = 160000
 DEFAULT_SCHEMA_REQUIRES = 4
 OPEN_TIMEOUT = 5.0  # seconds: what the first connections of a store's pools may take together, as connect_timeout
 LONG_OPEN_PAUSE = 60.0  # seconds after an opening that used up OPEN_TIMEOUT in which a pool's first connection has PoolSpec.timeout
-# How long a pooled connection waits for the server's next answer before it is given up. A frozen server keeps its sockets
-# open and its kernel answers TCP keepalives, so only a limit on this side ends the wait.
+# How long the server may be silent on a pooled connection before it is given up: every byte that moves starts the limit
+# anew. A frozen server keeps its sockets open and its kernel answers TCP keepalives, so only a limit on this side ends
+# the wait.
 ANSWER_WITHIN = 10.0    # seconds for a request's statements: twice the longest statement limit of the pooled roles
+COMMIT_WITHIN = 60.0    # seconds for a commit: a slow disk may stall it, and one that is cut may still be stored
 CHECK_WITHIN = 5.0      # seconds for the checks of a new or a checked-out connection
 RECONNECT_WITHIN = 5.0  # seconds a pool goes on retrying one connection; after that a later request starts over
 
@@ -85,43 +89,78 @@ class _NoAnswer(Exception):
     """The server did not answer within the connection's limit."""
 
 
-def _until(gen: Any, deadline: float) -> Any:
-    """A psycopg wait generator that gives up at `deadline`. psycopg resumes it at least every tenth of a second, also
-    when the socket says nothing."""
+def _until(gen: Any, conn: Any) -> Any:
+    """A psycopg wait generator that gives up after `conn.sw_answer_within` seconds in which the socket neither took
+    nor gave anything. psycopg resumes it at least every tenth of a second, also when the socket says nothing."""
     try:
         wanted = next(gen)
+        heard = time.monotonic()    # when the socket last took or gave something
         while True:
             ready = yield wanted
             wanted = gen.send(ready)    # first take what has arrived
-            if time.monotonic() >= deadline:
+            if ready:
+                heard = time.monotonic()
+            elif time.monotonic() - heard >= conn.sw_answer_within:
                 raise _NoAnswer()
     except StopIteration as done:
         return done.value
 
 
+def _commit_unanswered() -> CommitUnknown:
+    """Note a commit without an answer, for the log and for the request that asked for it."""
+    log.warning("no answer to a commit: the change may have been stored; it is not run again")
+    noted = unconfirmed_commits.get()
+    if noted is not None:
+        noted.append(True)
+    return CommitUnknown()
+
+
 def _limit_waits(conn: Any) -> None:
-    """Make every exchange with the server on `conn` end within `conn.sw_answer_within` seconds. A connection that does
-    not is closed, so no pool hands it out again, and the caller gets psycopg's OperationalError."""
+    """Give up `conn` when the server is silent for `conn.sw_answer_within` seconds, COMMIT_WITHIN at least in a commit.
+    It is then closed, so no pool hands it out again, and the caller gets psycopg's OperationalError. A commit without
+    an answer, for this reason or a lost connection, is a CommitUnknown."""
     wait = getattr(conn, "wait", None)
     if wait is None:
         return
+    send = getattr(conn, "_exec_command", None)    # psycopg sends every COMMIT through it, also a transaction block's
+
+    def committing(command: Any, *args: Any, **kwargs: Any) -> Any:
+        if command != b"COMMIT" or conn.closed:    # a closed connection sends nothing
+            return (yield from send(command, *args, **kwargs))
+        before = conn.sw_answer_within
+        conn.sw_answer_within = max(before, COMMIT_WITHIN)
+        conn.sw_committing = True
+        try:
+            return (yield from send(command, *args, **kwargs))
+        finally:
+            conn.sw_answer_within = before
 
     def limited(gen: Any, *args: Any, **kwargs: Any) -> Any:
-        seconds = conn.sw_answer_within
+        psycopg, _psycopg_pool = _import_psycopg()
+        conn.sw_committing = False
         try:
-            return wait(_until(gen, time.monotonic() + seconds), *args, **kwargs)
+            return wait(_until(gen, conn), *args, **kwargs)
         except _NoAnswer:
+            seconds = conn.sw_answer_within
             conn.close()
-            psycopg, _psycopg_pool = _import_psycopg()
+            if conn.sw_committing:
+                raise _commit_unanswered() from None
             raise psycopg.OperationalError(f"no answer from the database within {seconds:g} seconds") from None
+        except psycopg.OperationalError as exc:
+            if conn.sw_committing and exc.sqlstate is None:    # with a SQLSTATE the server did answer
+                raise _commit_unanswered() from exc
+            raise
 
-    conn.sw_answer_within = CHECK_WITHIN  # seconds the next exchange may take
+    conn.sw_answer_within = CHECK_WITHIN  # seconds the server may be silent in the next exchange
+    conn.sw_committing = False            # whether the exchange under way is a commit
     conn.wait = limited
+    if send is not None:
+        conn._exec_command = committing
 
 
 def allow_slow_statement(cur: Any, seconds: float) -> None:
-    """Until `cur`'s connection goes back to its pool: a statement that may run for `seconds`, and the commit after it,
-    are waited for that much longer."""
+    """Until `cur`'s connection goes back to its pool: a statement that may run for `seconds`, silent all that time, is
+    waited for that much longer."""
     conn = getattr(cur, "connection", None)    # a stand-in cursor has none, and so no limit to raise
     if conn is not None:
         conn.sw_answer_within = seconds + ANSWER_WITHIN
