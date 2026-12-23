@@ -4,7 +4,8 @@ on the way, by a POSIX ACL entry of its own (acl.py), and do nothing else there.
 name. Search also opens what every account may read by its name, so each such file in those two folders gets an entry
 that gives this account nothing; a file with a second hard link is the exception: it is left as it is and logged
 (nofollow.open_node), so a world-readable one stays readable to the account. No entry widens a mode: where an owner's
-chmod shuts the folders to the group, they stay shut to this account, and acl.py says so. It has the search only while the database holds the data or is being moved to (D657):
+chmod shuts the folders to the group, they stay shut to this account, and acl.py says so. The one file it reads there is
+the copy of a remote database server's CA (SERVER_CA). It has the search only while the database holds the data or is being moved to (D657):
 the writer of the mode record calls `follow` at every change, so the search is there before the service first looks."""
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from . import acl, datastore_mode
 
 USER = "spoolwarden-inventory"  # the account of the inventory service and of its printer listener
 SUBFOLDER = "enterprise"        # the folder below the settings folder that holds the restore marker
+SERVER_CA = "db-ca.pem"         # in it: the remote server's CA, which the account reads to connect (D676)
 DATABASE_MODES = (datastore_mode.MIGRATING, datastore_mode.ENTERPRISE_PG)    # the modes the account has its search in
 NO_ACL = (                      # what apply prints where the account cannot be given its search
     "The file system of {etc} keeps no access lists, so the inventory service cannot see whether a restore is "
@@ -60,7 +62,7 @@ def grant(etc: Path) -> None:
     try:
         for folder in (etc, etc / SUBFOLDER):
             for path, mode in _entries(folder):
-                if mode & stat.S_IRWXO:     # what every account may read or enter
+                if mode & stat.S_IRWXO and path != etc / SUBFOLDER / SERVER_CA:    # what every account may read or enter
                     acl.grant(path, {uid: 0})
             acl.grant(folder, {uid: acl.X})
     except OSError as e:

@@ -44,6 +44,7 @@ EXCLUDE = {
         "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
         "enterprise/audit-spool", ROOT_MFA, "test-fault",
+        "enterprise/db-ca.pem",     # made again by apply from the CA file the owner named
     ),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", "production/quarantine", UPLOAD, "enterprise/audit-spool",
                              "inventory-upload", "inventory-file.db", "inventory-import-request.xml",

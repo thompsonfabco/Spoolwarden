@@ -48,6 +48,7 @@ class HealthCheckRule:
 
 ROLES_MISSING_KEY = "hub.enterprise-db-roles"     # the Checks key of the "roles missing" note
 LOCKS_LOW_KEY = "hub.enterprise-db-locks"        # the Checks key of the "too few locks" note
+SERVER_CA_KEY = "hub.enterprise-db-ca"           # the Checks key of the "CA file differs" note
 
 
 def _row(state: str, text: str, fix: str, key: str = CHECK_KEY) -> dict[str, Any]:
@@ -80,6 +81,29 @@ def _build_break_glass(_snap: dict[str, Any]) -> dict[str, Any]:
             "ent_db_check_break_glass_fix",
             "Remove the ignored file: sudo {command} enterprise break-glass clear",
         ),
+    )
+
+
+def _build_server_ca(_snap: dict[str, Any]) -> dict[str, Any]:
+    return _row(
+        "fail",
+        catalogue_text(
+            "ent_db_check_server_ca",
+            "The copy of the database server's CA certificate is missing or damaged, so the server is not trusted",
+        ),
+        catalogue_text("ent_db_check_server_ca_fix", "Make the copy again: sudo {command} features apply"),
+    )
+
+
+def _build_server_ca_differs(_snap: dict[str, Any]) -> dict[str, Any]:
+    return _row(  # its own row beside the database row
+        "warn",
+        catalogue_text(
+            "ent_db_check_server_ca_differs",
+            "The database server's CA file differs from the copy the Hub connects with",
+        ),
+        catalogue_text("ent_db_check_server_ca_differs_fix", "Take the file over: sudo {command} features apply"),
+        SERVER_CA_KEY,
     )
 
 
@@ -270,6 +294,8 @@ def _build_major_old(snap: dict[str, Any]) -> dict[str, Any]:
 HEALTH_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("restore_incomplete", lambda s: bool(s["restore_incomplete"]), _build_restore_incomplete),
     HealthCheckRule("break_glass", lambda s: bool(s["break_glass"]), _build_break_glass),
+    HealthCheckRule("server_ca", lambda s: bool(s.get("ca_problem")) and not s["connected"] and not s.get("store_refusal"),
+                    _build_server_ca),
     HealthCheckRule("role_failed", lambda s: bool(s["role_failed"]), _build_role_failed),
     HealthCheckRule("schema_old", lambda s: s["schema_old"] is not None, _build_schema_old),
     HealthCheckRule("schema_new", lambda s: s["schema_new"] is not None, _build_schema_new),
@@ -328,6 +354,7 @@ def _build_locks_low(snap: dict[str, Any]) -> dict[str, Any]:
 NOTE_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("roles_missing", lambda s: bool(s.get("roles_missing")), _build_roles_missing),
     HealthCheckRule("locks_low", _locks_low, _build_locks_low),
+    HealthCheckRule("server_ca_differs", lambda s: bool(s.get("ca_differs")), _build_server_ca_differs),
 )
 
 

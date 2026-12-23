@@ -54,10 +54,25 @@ def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> No
     output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
 
 
+def _follow_server_ca() -> None:
+    """An update of a Hub with a remote database has no copy of the server's CA yet: make it before the record's
+    read connects. A failure is said here; apply refuses on it."""
+    if os.name == "nt":     # the Windows Hub has no database server settings
+        return
+    try:
+        from ..enterprise.store import cluster, server_ca
+        cfg = cluster.read_database_config()
+        if cfg is not None and cfg.get("mode") == "remote":
+            server_ca.sync(str(cfg.get("sslrootcert") or ""))
+    except (RuntimeError, OSError, ImportError) as e:
+        _err_line(f"warning: {e}")
+
+
 def establish_first(what: str) -> int:
     """The shared root record function, run first by a root entry (install.sh, `update-migrate run`, the
     restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
     try:
+        _follow_server_ca()
         out = datastore_mode.establish()
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e, f"{what} was refused: ")
