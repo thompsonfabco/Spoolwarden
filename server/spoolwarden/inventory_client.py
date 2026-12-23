@@ -19,6 +19,7 @@ SAID_CHARS = 512        # the longest sentence of the service that may reach a c
 CHANGE_REFUSED = (400, 405, 409, 422, 503)      # statuses with which the service refuses a change (503: maintenance)
 
 MAINTENANCE_CODE = "inventory_maintenance"     # `code` of the built-in service's 503 that is raised before the request is looked at
+UNCONFIRMED_CODE = "ent_db_unconfirmed"       # `code` of a 500 whose change may have been stored (api/commit_unknown.py)
 
 EXTRA_FIELDS: list[tuple[str, str, str]] = [      # (entity, key, type) of the extra fields the Hub keeps on its records
     ("spool", "nfc_id", "text"),
@@ -99,6 +100,10 @@ def log_refusal(error: "InventoryError", size: int) -> None:
     log.log(logging.DEBUG if ordinary else logging.WARNING, "%s (%d bytes)", error, size)
 
 
+# said when an undo's credit was sent and its result is not known: nothing is credited again
+UNRECONCILED_CREDIT = "The previous credit needs reconciliation. No additional credit was sent."
+
+
 class InventoryError(Exception):
     def __init__(self, message: str, status: int | None = None, body: dict | None = None, *, unsure: bool = False):
         super().__init__(message)
@@ -115,7 +120,8 @@ class InventoryError(Exception):
         printable line of a fair length, else "". No password, token or user of an address in it is kept. A 503 with a `code`
         other than the maintenance one speaks of the database mode, which has its own path."""
         body = self.body if isinstance(self.body, dict) else {}
-        if not self.change or self.status not in CHANGE_REFUSED or (
+        unconfirmed = self.status == 500 and body.get("code") == UNCONFIRMED_CODE
+        if not self.change or (not unconfirmed and self.status not in CHANGE_REFUSED) or (
                 self.status == 503 and body.get("code", MAINTENANCE_CODE) != MAINTENANCE_CODE):
             return ""
         text, detail = body.get("message"), body.get("detail")
@@ -158,6 +164,7 @@ class InventoryClient:
             detail = sent.decode(errors="replace")[:4000]   # room for a whole database mode refusal, or the longest sentence
             refused = InventoryError(refusal_text(method, path, e.code), status=e.code, body=_object(detail))
             refused.change = method != "GET"
+            refused.unsure = refused.change and refused.body.get("code") == UNCONFIRMED_CODE
             log_refusal(refused, len(sent))
             raise refused from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:

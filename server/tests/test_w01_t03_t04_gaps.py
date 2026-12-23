@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+import sw_pg
 import uvicorn
 from psycopg import sql
 from starlette.testclient import TestClient
@@ -24,6 +25,7 @@ from moved_store_fixtures import moved_pg  # noqa: F401
 from spoolwarden import config, datastore_mode as dm, event_sink, events, inventory_api_clients, inventory_backends
 from spoolwarden import readiness
 from spoolwarden import native_inventory_service as nis
+from spoolwarden.bridge import last_print
 from spoolwarden.enterprise import policy, siem
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
@@ -39,6 +41,8 @@ from spoolwarden.inventory.sqlite_repository import SqliteObservations
 from test_enterprise_pg_drill import _seed_basic_state
 from test_w01_t03_5 import Away
 from test_w01_t03_9 import _bambu, _report, _sql, source  # noqa: F401
+
+mode_record = pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record")  # its other modes: Linux
 
 # every inventory operation the service's dispatch decides on (test_at03_6_* checks the list against the service)
 OPERATIONS = [
@@ -64,7 +68,7 @@ LISTENER_OPERATIONS = [
 METHODS = ("GET", "POST", "PATCH", "PUT", "DELETE")     # what the services' catch-all routes take
 # the functions of the service that choose a route from the path of a request: of the 7913 app, then of the listener
 DISPATCHERS = ("dispatch", "route", "usage_route", "meta_operation", "observation")
-LISTENER_DISPATCHERS = ("client_route", "client_dispatch", "client_meta")     # the listener's own route choosers
+LISTENER_DISPATCHERS = ("endpoint", "client_endpoint", "client_route", "client_dispatch", "client_meta")     # the listener's
 # what a printer address may ask of the listener, the printer-edits switch on: every other request is refused
 PRINTER_OPERATIONS = {
     ("GET", "health"), ("GET", "info"), ("GET", "spool"), ("GET", "filament"), ("GET", "vendor"),
@@ -100,13 +104,15 @@ def _route_words(dispatchers):
     """What these functions compare a request's path with: (whole paths, single words, the functions found)."""
     paths, words, seen = set(), set(), set()     # "usage/marker" from `operation == [...]`; "tare" from another one
     for function in ast.walk(ast.parse(inspect.getsource(nis))):
-        if not (isinstance(function, ast.FunctionDef) and function.name in dispatchers):
+        if not (isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name in dispatchers):
             continue
         seen.add(function.name)
         for node in ast.walk(function):
             if isinstance(node, ast.Dict) and function.name == "observation":       # kind -> handler
                 words.update(key.value for key in node.keys)
             if not isinstance(node, ast.Compare):
+                continue
+            if ast.unparse(node.left).startswith("client_route("):    # compares its answer, not the request's path
                 continue
             names = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
             if not {"operation", "kind", "first"} & names:
@@ -166,10 +172,10 @@ def _refused(answer):
     return answer.status_code in (403, 404, 405) or (answer.status_code == 422 and BAD_ID in answer.text)
 
 
-def _stopped_at_the_gate(method, answer):
+def _stopped_at_the_gate(method, path, answer):
     """Whether a printer address was turned away before any route saw its request: a read is answered as an unknown
     path (403 for the tag route), a write is not allowed from there. A 405 means the request went past the gate."""
-    if method == "GET":
+    if method == "GET" and not path.startswith("nfc/"):    # the tag route's 404 is an unknown tag: it was looked up
         return _refused(answer) and answer.status_code != 405
     return answer.status_code == 403
 
@@ -252,7 +258,7 @@ def test_at03_6_the_listener_answers_no_request_outside_its_lists(moved_pg, tmp_
         for bare, path in asked.items():
             for method in METHODS:
                 body = None if method in ("GET", "DELETE") else {}
-                if not _stopped_at_the_gate(method, printer.request(method, inventory_api + path, json=body)):
+                if not _stopped_at_the_gate(method, bare, printer.request(method, inventory_api + path, json=body)):
                     served.add((method, bare))
     finally:
         provider.close()
@@ -262,7 +268,8 @@ def test_at03_6_the_listener_answers_no_request_outside_its_lists(moved_pg, tmp_
 
 
 @pytest.mark.parametrize("mode,reason", [
-    (None, "inventory_unavailable"), (dm.MIGRATING, "migrating"), (dm.RECOVERY_REQUIRED, "stale_dataset"),
+    (None, "inventory_unavailable"), pytest.param(dm.MIGRATING, "migrating", marks=mode_record),
+    pytest.param(dm.RECOVERY_REQUIRED, "stale_dataset", marks=mode_record),
 ], ids=["database-away", "migrating", "recovery-required"])
 def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path, monkeypatch, inventory_api,
                                                               mode, reason):
@@ -388,6 +395,10 @@ def _every_store(found):
     _sql(found.state / "inventory-observations.sqlite3", "DELETE FROM tare_v1 WHERE spool=2")
     (found.state / "inventory-import-report.xml").write_bytes(_report(1).to_xml())
     _bambu(found)
+    log = next((found.state / "printers").glob("*/usage"))      # the Bambu printer's
+    (log / last_print.FILE).write_text(json.dumps({
+        "job": "PLA cube", "plate": "1", **dict.fromkeys(last_print.IDS, "4711"), "settled": True, "print_id": "9" * 32,
+        "earlier": [], "unsure": False, "idle": False}), encoding="utf-8")
     (found.state / "printers" / "voron").mkdir(parents=True)
     ended = dt.datetime(2026, 4, 2, 12, tzinfo=dt.timezone.utc).timestamp()     # the end of the Klipper print
     klipper_usage._write("voron", [{
@@ -469,7 +480,7 @@ def test_at03_10_one_changed_row_in_each_inventory_table_is_found(pg_db, pg_clus
                     missed.append((row.table, row.key, "no column could be changed"))
     tables = {name for adapter in import_rows.ADAPTERS for name in adapter.tables}      # the inventory tables
     assert missed == []
-    assert len(tables) == 10 and found == tables
+    assert len(tables) == 11 and found == tables
 
 
 # ---------------------------------------------------------------- AT04-4
@@ -484,6 +495,7 @@ def _append_event(stores):
             data={"method": "local", "surface": "hub", "ip": "192.0.2.10"})
 
 
+@mode_record
 def test_at04_4_no_high_water_file_is_written_in_enterprise_pg(moved_pg):
     events_repo.reset_high_note_throttle()
     _append_event(moved_pg)
@@ -542,6 +554,7 @@ def test_at04_4_the_siem_cursor_goes_on_after_a_restart(moved_pg, monkeypatch):
 # ---------------------------------------------------------------- AT04-9
 
 
+@mode_record
 def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_path, monkeypatch):
     base = Path(tempfile.mkdtemp(prefix="fkdrill-"))      # the drill's throwaway target
     monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
@@ -579,5 +592,25 @@ def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_pa
         miscounted = drill.run_drill(dump_path=dump)
         assert not miscounted.ok and "identity.app_user" in miscounted.reason, miscounted.reason
         assert epoch() == passed and list(base.iterdir()) == []
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_at04_9_the_drill_refuses_a_damaged_archive_on_an_unconverted_hub(pg_db, pg_role_conn, tmp_path, monkeypatch):
+    # the part of AT04-9 that a Windows Hub has: its drill restores an archive of its own database
+    short = tempfile.mkdtemp(prefix="fkdrill-") if not dm.windows() else sw_pg.pg_data_root("drill", tmp_path)
+    base = Path(short)      # initdb cannot enter pytest's folders on Windows; a socket path has to be short on Linux
+    monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
+    try:
+        _seed_basic_state(pg_role_conn("sw_owner"))
+        dump = tmp_path / "kept.dump"
+        with pg_role_conn("sw_backup") as conn:
+            restore.dump_to_file(dump, conn=conn)
+        assert drill.run_drill(dump_path=dump).ok       # unaltered, the archive passes
+        whole = dump.read_bytes()
+        dump.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))       # one damaged byte
+        damaged = drill.run_drill(dump_path=dump)
+        assert not damaged.ok and "does not match its manifest" in damaged.reason, damaged.reason
+        assert damaged.failures_in_a_row == 1 and list(base.iterdir()) == []
     finally:
         shutil.rmtree(base, ignore_errors=True)

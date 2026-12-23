@@ -122,7 +122,7 @@ from defusedxml import ElementTree as SafeET
 from .. import config, datastore_mode, demo, event_sink, newnames
 from ..pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 from ..profiles import statexml
-from ..inventory_client import InventoryError
+from ..inventory_client import UNRECONCILED_CREDIT, InventoryError
 from . import ams, ftps, hardware, last_print, layout, mapping, registry, settlement, status, tlspin, usage_ledger
 
 try:
@@ -1350,6 +1350,8 @@ def _ledger_undo(entry_id: str) -> dict:
         raise TooOld(f"usage entry {entry_id} is older than {UNDO_DAYS} days")
     if row.get("state") != "confirmed" or not _written(rec):
         raise NothingToUndo(f"usage entry {entry_id} wrote nothing to the inventory")
+    if row.get("credit_state") == "pending":      # a credit from before the conversion, result unknown
+        raise SpoolChanged(UNRECONCILED_CREDIT)
     try:
         usage_ledger.give_back(row["printer_id"], rec)
     except InventoryError as exc:
@@ -1373,7 +1375,7 @@ def _pinned_credit(serial, rec, at, sm):
     datastore_mode.guard_store("I27", intent)
     prior = operational_state.read(intent, None)
     if prior and (prior.get("identity") != evidence or prior.get("state") == "pending"):
-        raise SpoolChanged("The previous credit needs reconciliation. No additional credit was sent.")
+        raise SpoolChanged(UNRECONCILED_CREDIT)
     if not prior or prior.get("state") != "confirmed":
         _same_spool(sm, rec, at, pinned=True)
         _guard_record(serial, rec)

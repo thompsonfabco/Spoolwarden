@@ -56,7 +56,7 @@ def _record(database_name: str) -> dm.Record:
         raise _refuse("a database restore is unfinished", reason=record.reason, action=dm.action_text(record.reason))
     if record.reason == "migration_interrupted":
         raise _refuse("a conversion stopped", reason="migration_interrupted",
-                      action=dm.ACTIONS["migration_interrupted"])
+                      action=state.action)
     if not (record.cutover_id and record.system_identifier and record.database_name):
         raise _refuse("the record holds no database binding to check against", reason="recovery_required",
                       action="this record cannot be re-bound; restore the Hub from a backup")

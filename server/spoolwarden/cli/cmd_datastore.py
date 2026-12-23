@@ -14,6 +14,8 @@ from .. import datastore_mode, demo, output
 from .common import _err_line
 from .registry import ArgSpec, CommandSpec
 
+NAMED = 3  # how many save records of one reason the question names
+
 
 def _require_root() -> bool:
     from . import context
@@ -43,6 +45,7 @@ def _handle_check_start(args, **_kw) -> int:
         return 0
     if not _require_root():
         return 0
+    _follow_server_ca()    # a boot between an update's program install and its record step
     _status, line = datastore_mode.check_start()
     print(f"datastore check-start: {line}", flush=True)
     return 0
@@ -54,10 +57,25 @@ def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> No
     output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
 
 
+def _follow_server_ca() -> None:
+    """Make the copy of a remote server's CA before anything here connects: an update has none yet, and a changed CA
+    must be taken over where apply cannot run first (rebind). A failure is said here; apply refuses on it."""
+    if os.name == "nt":     # the Windows Hub has no database server settings
+        return
+    try:
+        from ..enterprise.store import cluster, server_ca
+        cfg = cluster.read_database_config()
+        if cfg is not None and cfg.get("mode") == "remote":
+            server_ca.sync(str(cfg.get("sslrootcert") or ""))
+    except (RuntimeError, OSError, ImportError) as e:
+        _err_line(f"warning: {e}")
+
+
 def establish_first(what: str) -> int:
     """The shared root record function, run first by a root entry (install.sh, `update-migrate run`, the
     restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
     try:
+        _follow_server_ca()
         out = datastore_mode.establish()
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e, f"{what} was refused: ")
@@ -103,6 +121,7 @@ def _handle_rebind(args, **_kw) -> int:
     from ..enterprise.store import datastore_rebind
     from . import context
 
+    _follow_server_ca()    # features apply is refused while the record needs this rebind
     try:
         seen = datastore_rebind.inspect(args.database or "")
         print(f"Server: {seen.server}, port {seen.port}")
@@ -209,7 +228,7 @@ def _handle_discard_damaged(args, **_kw) -> int:
     for plan in plans:
         print(f"{plan.shown_path}:")
         for line in (*(r.line for r in plan.records), *plan.blocked):
-            print(f"  {line}")
+            print(f"  {dd._safe(line)}")
         if plan.blocked or plan.fix:
             print(f"  Not changed: {plan.advice}.")
     todo = [p for p in plans if p.records and not p.blocked]
@@ -229,7 +248,7 @@ def _handle_discard_damaged(args, **_kw) -> int:
             _refusal_error(e)
             return 1
         except Exception as e:  # noqa: BLE001 - this file is as the text says; go on with the next
-            _err_line(dd._clean(f"{plan.path}: {e}"))
+            _err_line(dd._clean(f"{plan.path}: {e}".replace(str(plan.path), plan.shown_path)))
             status = 1
             continue
         print(f"Removed {len(plan.records)} damaged records from {plan.shown_path}. The whole file as it was is kept in "
@@ -276,6 +295,24 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
     return 1
 
 
+def _left_out(lines) -> list[str]:
+    """The question's list of what is left out: many saves left out for one reason are one line."""
+    saves: dict[str, list[str]] = {}    # reason -> the names of the save files
+    shown = []
+    for line in lines:
+        place, _, reason = line.partition(": ")
+        if place.startswith("I30 "):
+            saves.setdefault(reason, []).append(place[4:])
+        else:
+            shown.append(line)
+    for reason, names in saves.items():
+        if len(names) <= NAMED:
+            shown += [f"I30 {name}: {reason}" for name in names]
+        else:
+            shown.append(f"I30 {len(names)} save records, such as {', '.join(names[:NAMED])}: {reason}")
+    return shown
+
+
 def _handle_migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from ..enterprise.store import activation_archive, conversion_recovery
@@ -309,7 +346,7 @@ def _handle_migrate(args, **_kw) -> int:
 
         def confirm(lines) -> bool:
             print(f"These {len(lines)} records will be left out, and you were not asked about them yet:")
-            for line in lines:
+            for line in _left_out(lines):
                 print(f"  {line}")
             return context._confirm("Go on without them?", "Converting", yes=args.yes) is None
 
@@ -317,7 +354,7 @@ def _handle_migrate(args, **_kw) -> int:
             print("These units stop until the conversion ends: " + ", ".join(report.writers))
             if report.listed:
                 print(f"These {len(report.listed)} records will be left out:")
-                for line in report.listed:
+                for line in _left_out(report.listed):
                     print(f"  {line}")
             for line in report.notes:
                 print(f"Note: {line}")
@@ -337,6 +374,9 @@ def _handle_migrate(args, **_kw) -> int:
             raise
         for r in done.refused:
             print(f"Left out: {r.code} {r.place}: {r.reason}")
+        if done.pruned:
+            print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
+                  f"{max(done.pruned)}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)

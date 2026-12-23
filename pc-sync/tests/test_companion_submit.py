@@ -447,6 +447,9 @@ def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkey
     dirs = submit_store.SubmitDirs.from_base(tmp_path / "appdata")
 
     class Refusing:
+        def account_key(self):
+            return "a"
+
         def upload_file(self, *_args, **_kwargs):
             raise client.ApiError(422, "inspection_too_large", words)
 
@@ -480,7 +483,7 @@ def test_the_offline_queue_keeps_and_shows_the_hubs_words(tmp_path: Path, monkey
 
 
 _DIRTY = "too\r\nlarge\tfor\x1b[2J this\x00 Hub\x07 \ud800 \u2192 split it\u2028FAKE-ID  submitted  part.gcode"  # a refusal text as a faulty Hub could send it
-_CLEAN = "too large for [2J this Hub \u2192 split it FAKE-ID submitted part.gcode"  # \ud800 and controls are gone
+_CLEAN = "too large for[2J this Hub  \u2192 split it FAKE-ID  submitted  part.gcode"  # \ud800 and controls are gone
 
 
 def _queued(tmp_path: Path, monkeypatch, sender, name: str = "part.gcode"):
@@ -498,7 +501,7 @@ def _raising(exc):
     def upload_file(*_args, **_kwargs):
         raise exc
 
-    return SimpleNamespace(upload_file=upload_file)
+    return SimpleNamespace(upload_file=upload_file, account_key=lambda: "a")
 
 
 def _narrow_output(monkeypatch) -> io.BytesIO:
@@ -533,7 +536,7 @@ def test_an_older_journal_with_such_a_text_lists_every_job(tmp_path: Path, monke
 
 
 @pytest.mark.parametrize("words, kept", [
-    ("Held \n for review", "submission_reconciliation_required: Held for review"),
+    ("Held \n for review", "submission_reconciliation_required: Held   for review"),
     ("", "submission_reconciliation_required"),
 ])
 def test_a_held_jobs_words_and_number_are_kept(tmp_path: Path, monkeypatch, words: str, kept: str) -> None:
@@ -552,7 +555,7 @@ def test_a_refusal_without_words_keeps_only_its_code(tmp_path: Path, monkeypatch
 
 def test_the_other_texts_from_the_hub_are_cleaned_too(tmp_path: Path, monkeypatch, capsys) -> None:
     sender = SimpleNamespace(
-        upload_file=lambda *_a, **_kw: {"artifact_id": "a\n1"},
+        upload_file=lambda *_a, **_kw: {"artifact_id": "a\n1"}, account_key=lambda: "a",
         submit_job=lambda **_kw: {"job_id": "j\x1b\ud800 1", "outcome": "o\nk"},
         create_admission_context=lambda *_a, **_kw: {"admission_context_id": "c\n", "admission_epoch": "e"},
         get_submission_reconciliation=lambda **_kw: {"state": ["held\n\ud800", {"n\t": 2}]})

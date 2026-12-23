@@ -41,6 +41,7 @@ LEFT_FILE = re.compile(FILE.pattern + r"\.\w+\.tmp")  # what a stop in the middl
 SUM = re.compile(rb"<!-- sha256 ([0-9a-f]{64}) -->\n\Z")  # a record's last line: the checksum of the rest
 IMPORTED = "import"  # producer of a finished save's intent taken over from a record; its save id is the record's key
 FINISHED = "finished.txt"  # the keys of the finished saves whose records are gone, one in a line, only added to
+REMOVED_RECORD = "removed"  # how a conversion carries a save whose record was removed after KEEP_S
 KEEP_S = 30 * 86400  # a finished record is kept this long; an unfinished one until it is finished
 WRITE_S = 600  # a file that a write left behind is at least this old: a younger one may be in use
 SHOWN = 12  # so much of a key names a save in Checks and in the log

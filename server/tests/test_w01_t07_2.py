@@ -2,17 +2,22 @@
 component that never answers). Made-up folders and units; the database is a stand-in and activation writes the record."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
@@ -415,6 +420,382 @@ def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
             f'<archive retain_until="{until or ""}" finished="{finished}"/>')
     assert [p.name for p in archive.expire(tmp_path, today)] == ["old"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["half", "new", "odd"]
+
+
+# ---- the archive behind a link (D634) ----
+
+def _close(folder):
+    """`folder` and every folder above it closed to others, where this user's: a umask of 002 leaves them open."""
+    for each in (folder, *folder.parents):
+        info = each.stat()
+        if info.st_uid == os.geteuid() and info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            each.chmod(stat.S_IMODE(info.st_mode) & ~0o022)
+
+
+def _linked(tmp_path, which):
+    """An archive whose own folder, or whose parent folder, is a link: (the archive's path, the folder behind it)."""
+    _close(tmp_path)
+    disk, place = tmp_path / "disk", tmp_path / "var"
+    for folder in (disk, place):
+        folder.mkdir()
+        folder.chmod(0o755)
+    if which == "folder":
+        link, held = place / "archive", disk
+    else:
+        link, held = place / "lib", disk / "archive"
+    link.symlink_to(disk, target_is_directory=True)
+    return (link if which == "folder" else link / "archive"), held
+
+
+def _a_run(tmp_path):
+    return SimpleNamespace(cutover_id="c1", run_id="r1", active=("a.service",),
+                           source=SimpleNamespace(state=tmp_path / "snapshot" / "state"))
+
+
+def _belongs_to_another(monkeypatch, link):
+    """The link is another user's: given away where this process may, else said so by the look at it."""
+    if os.geteuid() == 0:
+        with contextlib.suppress(OSError):     # a user namespace with one user has no other to give it to
+            os.lchown(link, 1000, 1000)
+            return
+    real = os.lstat
+
+    def seen(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        if os.fspath(path) != os.fspath(link):
+            return info
+        fields = list(info)
+        fields[stat.ST_UID] = os.geteuid() + 1000
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "lstat", seen)
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_an_archive_behind_roots_link_works_at_the_first_try(tmp_path, which):
+    place, held = _linked(tmp_path, which)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    archive.check_archivable(None, (), snapshot, place)
+    archive.record_run(_a_run(tmp_path), place)
+    assert (held / "c1" / archive.JOURNAL).is_file()
+    (held / "c1" / archive.JOURNAL).write_text('<archive retain_until="2000-01-01" finished="yes"/>')
+    assert [p.name for p in archive.expire(place)] == ["c1"] and list(held.iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_an_archive_behind_roots_link_takes_the_sealed_stores_at_the_first_try(hub, activated, tmp_path, which):
+    for folder in ("disk", "var"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder).chmod(0o755)
+    _close(tmp_path)
+    link = tmp_path / "var" / ("archive" if which == "folder" else "lib")
+    link.symlink_to(tmp_path / "disk", target_is_directory=True)
+    place = link if which == "folder" else link / "archive"
+    archive.finish(hub, run_units=activated.run, is_active=activated.active, failing=lambda: [], archive=place)
+    assert list(place.glob(f"*/{archive.JOURNAL}"))
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+@pytest.mark.parametrize("fault", ["a link of another user", "a folder open to others"])
+def test_an_archive_behind_a_link_others_can_change_is_refused_each_time(tmp_path, monkeypatch, which, fault):
+    place, held = _linked(tmp_path, which)
+    link = place if which == "folder" else place.parent
+    if fault == "a link of another user":
+        _belongs_to_another(monkeypatch, link)
+    else:
+        link.parent.chmod(0o777)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    steps = (lambda: archive.check_archivable(None, (), snapshot, place),
+             lambda: archive.record_run(_a_run(tmp_path), place), lambda: archive.expire(place),
+             lambda: archive.move_sources(None, _a_run(tmp_path), place))
+    for step in steps * 2:
+        with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive") as refused:
+            step()
+        assert refused.value.code == "link"
+    assert list((tmp_path / "disk").iterdir()) == []      # nothing was made behind the link
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_a_link_changed_after_the_check_is_looked_at_again(tmp_path, monkeypatch, which):
+    place, held = _linked(tmp_path, which)
+    link = place if which == "folder" else place.parent
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    archive.check_archivable(None, (), snapshot, place)
+    other = tmp_path / "other"
+    other.mkdir()
+    link.unlink()
+    link.symlink_to(other, target_is_directory=True)
+    _belongs_to_another(monkeypatch, link)
+    with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+        archive.record_run(_a_run(tmp_path), place)
+    assert list(other.iterdir()) == []
+
+
+def _spoil(monkeypatch, folder, fault):
+    """`folder` becomes another user's, or open to others."""
+    if fault == "another user's":
+        _belongs_to_another(monkeypatch, folder)
+    else:
+        folder.chmod(0o777)
+
+
+def _held_folder(tmp_path, which):
+    """A linked archive whose own folder exists: (the archive's path, the folder behind it)."""
+    place, held = _linked(tmp_path, which)
+    held.mkdir(mode=0o755, exist_ok=True)
+    held.chmod(0o755)
+    return place, held
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+@pytest.mark.parametrize("fault", ["another user's", "open to others"])
+def test_a_linked_archive_others_can_change_is_refused_before_the_commit(tmp_path, monkeypatch, which, fault):
+    place, held = _held_folder(tmp_path, which)
+    _spoil(monkeypatch, held, fault)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    for step in (lambda: archive.check_archivable(None, (), snapshot, place),
+                 lambda: archive.record_run(_a_run(tmp_path), place)) * 2:
+        with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+            step()
+    assert list(held.iterdir()) == []      # nothing was made behind the link
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+@pytest.mark.parametrize("fault", ["another user's", "open to others"])
+def test_a_linked_archive_spoiled_after_the_commit_stops_no_unit(hub, activated, tmp_path, monkeypatch, which, fault):
+    place, held = _held_folder(tmp_path, which)
+    archive.record_run(freezer.load_run(), place)
+    _spoil(monkeypatch, held, fault)
+    for _ in range(2):
+        with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+            archive.finish(hub, run_units=activated.run, is_active=activated.active, failing=lambda: [], archive=place)
+    assert activated.calls == []
+
+
+@posix_only
+def test_a_folder_above_the_links_target_that_others_can_change_is_refused(tmp_path):
+    _close(tmp_path)
+    outer, place = tmp_path / "outer", tmp_path / "archive"
+    for folder in (outer, outer / "held"):
+        folder.mkdir()
+        folder.chmod(0o755)
+    outer.chmod(0o777)      # the target itself stays closed
+    place.symlink_to(outer / "held", target_is_directory=True)
+    with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+        archive.record_run(_a_run(tmp_path), place)
+    assert list((outer / "held").iterdir()) == []
+
+
+def _give_away(monkeypatch, others: set, path):
+    """`path` is another user's: given away where this process may, else said so by every look at it."""
+    if os.geteuid() == 0:
+        with contextlib.suppress(OSError):     # a user namespace with one user has no other to give it to
+            os.lchown(path, 1000, 1000)
+            return
+    if not others:
+        real = os.lstat
+
+        def seen(name, *args, **kwargs):
+            info = real(name, *args, **kwargs)
+            if os.fspath(name) not in others:
+                return info
+            fields = list(info)
+            fields[stat.ST_UID] = os.geteuid() + 1000
+            return os.stat_result(fields)
+
+        monkeypatch.setattr(os, "lstat", seen)
+    others.add(os.fspath(path))
+
+
+def _do_as_told(message: str, others: set) -> None:
+    """Only what the refusal says to run, without root: a command it does not know fails the test."""
+    [told] = re.findall("Run `([^`]*)`, then try again", message)
+    for command in told.split(" && "):
+        words = shlex.split(command)
+        assert words[0] == "sudo", command
+        match words[1:]:
+            case ["chown", *flags, "root", path] if flags in ([], ["-h"]):
+                if path in others:
+                    others.remove(path)
+                elif os.lstat(path).st_uid != os.geteuid():     # the tester's own counts as root's here
+                    os.lchown(path, 0, 0)
+            case ["chmod", "go-w", path]:
+                os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) & ~0o022)
+            case ["rm", path]:
+                os.unlink(path)
+            case ["mv", "--backup=numbered", "-T", path, aside]:
+                assert not os.path.lexists(aside)
+                os.rename(path, aside)
+            case ["install", "-d", "-m", "700", path]:
+                mask = os.umask(0o022)      # the folders above are 0755, as install makes them
+                try:
+                    os.makedirs(path, exist_ok=True)
+                finally:
+                    os.umask(mask)
+                os.chmod(path, 0o700)
+            case _:
+                pytest.fail(f"an unknown command: {command}")
+
+
+def _folder(*folders):
+    for folder in folders:
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o755)
+
+
+def _bad(tmp_path, state, monkeypatch, others):
+    """One thing wrong on the way to the archive: (the archive's path, what the refusal has to name, its mode)."""
+    _close(tmp_path)
+    disk, var = tmp_path / "disk", tmp_path / "var"
+    _folder(disk, var)
+    place = var / "archive"
+    if state.startswith("plain "):      # no link on the way
+        place.write_text("kept")
+        place.chmod(0o600)
+        return (place if state == "plain file" else place / "below"), place, 0o600
+    if state in ("to a file", "parent to a file"):
+        file = tmp_path / "file"
+        file.write_text("kept")
+        file.chmod(0o600)
+        place.symlink_to(file)
+        return (place if state == "to a file" else place / "archive"), file, 0o600
+    if state == "last is a file":
+        (disk / "archive").write_text("kept")
+        (disk / "archive").chmod(0o600)
+        (var / "lib").symlink_to(disk)
+        return var / "lib" / "archive", disk / "archive", 0o600
+    if state in ("to nothing", "parent to nothing"):
+        place.symlink_to(tmp_path / "gone" / "disk")
+        return (place if state == "to nothing" else place / "archive"), place, 0o777
+    if state == "circle":
+        place.symlink_to(var / "other")
+        (var / "other").symlink_to(place)
+        return place, place, 0o777
+    if state in ("sticky entry", "above the target"):
+        outer, held = tmp_path / "outer", tmp_path / "outer" / "mid" / "held"
+        _folder(outer, outer / "mid", held)
+        place.symlink_to(held)
+        if state == "above the target":
+            outer.chmod(0o777)
+            return place, outer, 0o777
+        outer.chmod(0o1777)
+        _give_away(monkeypatch, others, outer / "mid")
+        return place, outer / "mid", 0o755
+    place.symlink_to(disk)
+    named = {"link": place, "above the link": var, "last": disk}[state.partition(":")[0]]
+    fault = state.partition(":")[2]
+    if fault == "another's":
+        _give_away(monkeypatch, others, named)
+    else:
+        named.chmod(int(fault, 8))
+    return place, named, 0o777 if named == place else int(fault, 8) if fault != "another's" else 0o755
+
+
+# the one thing wrong on the way, one case each
+BAD = ("link:another's", "above the link:another's", "above the link:777", "last:another's", "last:775",
+       "last:1777", "above the target", "sticky entry", "circle", "to nothing", "parent to nothing", "to a file",
+       "parent to a file", "last is a file", "plain file", "plain file on the way")
+
+
+@posix_only
+@pytest.mark.parametrize("state", BAD)
+def test_doing_only_what_the_refusal_says_lets_the_archive_through(tmp_path, monkeypatch, state):
+    others: set = set()
+    place, named, mode = _bad(tmp_path, state, monkeypatch, others)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    steps = (lambda: archive.check_archivable(None, (), snapshot, place),
+             lambda: archive.record_run(_a_run(tmp_path), place), lambda: archive.expire(place),
+             lambda: archive.move_sources(None, _a_run(tmp_path), place))
+    for step in steps:
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            step()
+        assert f"{named} (owner uid " in refused.value.message and f"mode {mode:04o})" in refused.value.message
+    _do_as_told(refused.value.message, others)
+    archive.check_archivable(None, (), snapshot, place)
+    archive.record_run(_a_run(tmp_path), place)
+    assert archive.expire(place) == [] and (place / "c1" / archive.JOURNAL).is_file()
+
+
+NO_FOLDER = ("the target is a file", "the last folder is a file", "the target is not there", "a file, no link")     # how the archive's folder stops being one
+
+
+def _no_folder(place: Path, held: Path, state: str) -> None:
+    """The archive's folder, or what its link names, stops being a folder."""
+    if held.exists():
+        shutil.rmtree(held)
+    if state == "the target is not there":
+        return
+    held.write_text("kept")
+
+
+@posix_only
+@pytest.mark.parametrize("moment", ["before the question", "before the commit", "after the commit"])
+@pytest.mark.parametrize("state", NO_FOLDER)
+def test_no_folder_is_refused_in_words_at_each_moment(hub, activated, tmp_path, state, moment):
+    _close(tmp_path)
+    disk, var = tmp_path / "disk", tmp_path / "var"
+    _folder(disk, var)
+    place = var / "archive"
+    held = disk / "archive" if state == "the last folder is a file" else disk
+    if state == "a file, no link":
+        held = place
+    elif state == "the last folder is a file":
+        (var / "lib").symlink_to(disk)
+        place = var / "lib" / "archive"
+    else:
+        place.symlink_to(disk)
+    run, snapshot = freezer.load_run(), tmp_path / "no-snapshot"
+    steps = {"before the question": lambda: archive.check_archivable(None, (), snapshot, place),
+             "before the commit": lambda: archive.record_run(run, place),
+             "after the commit": lambda: archive.finish(hub, run_units=activated.run, is_active=activated.active,
+                                                        failing=lambda: [], archive=place)}
+    if moment != "before the question":
+        archive.check_archivable(None, (), snapshot, place)
+    if moment == "after the commit":
+        archive.record_run(run, place)
+    _no_folder(place, held, state)
+    with pytest.raises(freezer.FreezeRefused) as refused:
+        steps[moment]()
+    assert ("not there" if state == "the target is not there" else "not a folder") in refused.value.message
+    assert activated.calls == []
+    _do_as_told(refused.value.message, set())
+    steps[moment]()
+
+
+@posix_only
+@pytest.mark.parametrize("fault", ["another's", "open to others"])
+def test_a_runs_own_folder_others_can_change_stops_no_unit(hub, activated, tmp_path, monkeypatch, fault):
+    place, held = _held_folder(tmp_path, "folder")
+    run, others = freezer.load_run(), set()
+    archive.record_run(run, place)
+    own = place / run.cutover_id        # the path as asked for; the look is at the folder behind the link
+    behind = held / run.cutover_id
+    if fault == "another's":
+        _give_away(monkeypatch, others, behind)
+    else:
+        behind.chmod(0o777)
+    finish = lambda: archive.finish(hub, run_units=activated.run, is_active=activated.active,  # noqa: E731
+                                    failing=lambda: [], archive=place)
+    written = (behind / archive.JOURNAL).read_bytes()
+    other = replace(run, active=("other.service",))      # would show in the journal if it were written
+    for step in (lambda: archive.record_run(other, place), lambda: archive.move_sources(hub, other, place), finish):
+        with pytest.raises(freezer.FreezeRefused) as refused:
+            step()
+        assert f"{behind} (owner uid " in refused.value.message
+    assert activated.calls == [] and own.is_dir() and (behind / archive.JOURNAL).read_bytes() == written
+    _do_as_told(refused.value.message, others)
+    finish()
 
 
 def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():

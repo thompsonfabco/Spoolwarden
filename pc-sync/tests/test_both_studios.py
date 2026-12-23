@@ -53,6 +53,10 @@ def _zip(stamp=STAMP, live_hash=None, presets=None):
 
 @pytest.fixture
 def two(tmp_path):
+    return _two(tmp_path)
+
+
+def _two(tmp_path):
     """Stable (the primary: newest conf) and Beta (a secondary), both with an older A."""
     appdata = tmp_path / "appdata"
     stable = studio_fixture.make(appdata, variant="BambuStudio", user_id=UID, base={A: (_p(A), INFO)})

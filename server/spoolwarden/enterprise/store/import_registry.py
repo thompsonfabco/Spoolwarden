@@ -5,6 +5,7 @@ Only the census and its reconciliation live here; the adapters are in `inventory
 `import_adapters/`, which read their sources and nothing else."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -42,6 +43,24 @@ ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
     *devices.ADAPTERS, *intake.ADAPTERS)
 
 
+# Files of the source folders that no adapter reads, each with why it is not imported: (folder of core.Source, pattern
+# of the path below it, reason). A file of a store is read by an adapter or named here (test_w01_t06_8_usage).
+_FOLDERS = ("etc", "state", "web", "inventory")       # the folders of core.Source that are walked
+LEFT_OUT: tuple[tuple[str, str, str], ...] = (        # (folder of core.Source, path pattern, reason)
+    *((name, r"(.*/)?[^/]*[.-]lock", "a lock file holds no record") for name in _FOLDERS),
+    ("etc", r"config\.(json|xml)", "the Hub's settings stay a file, which the converted Hub reads"),
+    ("etc", r"enterprise/database\.xml", "the wiring to the database, which is read before the database is"),
+    ("etc", r"(cert|key)\.pem", "the Hub's certificate and its key stay files"),
+    ("state", r"events/db-high\.xml",
+     "O04a: the database's highest event id, written from the database for the day it cannot be reached"),
+)
+
+
+def left_out(folder: str, path: str) -> str | None:
+    """Why the file `path` below `folder` is not imported; None when LEFT_OUT does not name it."""
+    return next((why for name, pattern, why in LEFT_OUT if name == folder and re.fullmatch(pattern, path)), None)
+
+
 # Rows a first install writes itself before the apply that may activate Enterprise (plan DB-01-T07 5.2): the census
 # (conversion_preflight.read_sources) does not count them as user data. Matched row by row, never by table, since the
 # same tables hold the user's own rows; they are still imported. (store, the row, where it is written)
@@ -59,6 +78,11 @@ SEEDED: tuple[tuple[str, str, str], ...] = (
      "with Enterprise on (a first install) it waits in root's audit spool, which the census does not read"),
     ("O04b", "the chain starts written with that event: each starts at its id",
      "event_sink.StoreSink.write -> record_chain_start, before the first security event"),
+    ("I08", "the storage list made from the default settings, unchanged, with no set-aside copy",
+     "the Hub's start -> storage.migrate_at_start"),
+    ("C12", "the Hub's pairing id: random, 32 hex digits", "the first call that reads it -> pairing.hub_id"),
+    ("C05", "the build state of a build that found no system presets yet, and nothing else",
+     "apply `first_build` (and any later build before a PC sync) -> builds.run_build"),
 )
 WEB_EVENT = "device.paired"     # the event kind the web unit's claim writes (pairing.authorize)
 
@@ -108,6 +132,14 @@ class Seeded:
         if row.table == "audit.chain_start":
             self._starts.append(v)
             return True                         # held: settle() decides
+        if row.table == "ops.storage_layout":
+            return v == {"singleton": True, "document": {"xml": _default_storage()}}
+        if row.table == "devices.hub":
+            hub = v.get("hub_id")
+            return (set(v) == {"singleton", "hub_id"} and v["singleton"] is True and isinstance(hub, str)
+                    and devices.HEX32.fullmatch(hub) is not None)
+        if row.table == "profiles.document":
+            return v.get("name") == "build_state" and _waiting_build(v.get("body"))
         return False
 
     def settle(self) -> bool:
@@ -153,6 +185,23 @@ def _kit_fields() -> list[dict]:
     return [{"entity": entity, "key": key, "name": key, "order": 0, "unit": None, "field_type": kind,
              "default_value": None, "choices": None, "multi_choice": None}
             for entity, key, kind in inventory_meta.KIT_FIELDS]
+
+
+def _default_storage() -> str:
+    """storage.xml as the Hub's first start writes it from the default settings."""
+    from ... import config, storage
+    return storage.to_xml(storage.migrate(config.DEFAULTS))
+
+
+def _waiting_build(body) -> bool:
+    """Whether `body` is a build-state.json that only says a build found no system presets; the times are free."""
+    from ...profiles import builds
+    if not isinstance(body, dict) or set(body) != {"last_attempt", "handled"}:
+        return False
+    last, handled = body["last_attempt"], body["handled"]
+    return (isinstance(last, dict) and set(last) == {"at", "ok", "error"} and type(last["at"]) is float
+            and last["ok"] is False and last["error"] == builds.NO_SYSTEM
+            and isinstance(handled, dict) and set(handled) == {"started"} and type(handled["started"]) is float)
 
 
 class RegistryError(Exception):

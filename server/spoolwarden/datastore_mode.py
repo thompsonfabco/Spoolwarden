@@ -92,6 +92,14 @@ HOME_PG_ACTION = ("`sudo spoolwarden datastore verify` shows the facts; `sudo sp
                   "works the mode out again from the settings")   # a PostgreSQL store under a HOME record
 BUSY_ACTION = ("another Spoolwarden update, apply or migration holds the transition lock; wait until it ends, "
                "then run this again")   # TransitionBusy's action: restarting the check unit does not help there
+WAY_OUT_ACTIONS = {                        # conversion_recovery.way_out -> the advice of a migration_interrupted record
+    "resume": "the database is activated: finish with `sudo spoolwarden datastore migrate --resume`; "
+              "`datastore revalidate` refuses this record",
+    "abandon": "the sources no longer match the conversion's copy: end it with `sudo spoolwarden datastore migrate "
+               "--abandon`; `datastore revalidate` refuses this record",
+    "database": "make the database answer, then finish the migration with `sudo spoolwarden datastore migrate "
+                "--resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record",
+}
 RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason -> the action for the whole installation
     "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; `datastore revalidate` refuses while one "
                      "exists",
@@ -105,6 +113,7 @@ RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason
 # ---- the record ----
 AUTHORITY_DIR = Path("/etc/spoolwarden-authority")    # root-owned 0755, outside every restore root; no override
 RECORD_NAME = "datastore-mode.xml"         # the record's file name in AUTHORITY_DIR
+_WAY_OUT_NAME = "datastore-way-out"        # beside the record: which command ends an interrupted conversion
 TRANSITION_LOCK_NAME = "transition.lock"   # the mode-transition lock's file name (root-only, 0600)
 _RESTORE_FILES_NAME = "restore-files"    # restore/files.FOLDER: what a restore staged, beside the record
 _RESTORE_JOURNAL_NAME = "restore-journal.xml"   # restore/journal.NAME: beside the record while a database restore is open
@@ -357,6 +366,8 @@ def _read_record(p: Path, *, cache: bool) -> ModeState:
         if hit is not None and hit[0] == data:
             return hit[1]
         state = _state_of(parse(data))
+        if _interrupted(state.record):
+            state = replace(state, record_action=_way_out_action(p, state.record) or state.record_action)
     except FileNotFoundError:
         _cache.pop(key, None)
         return ModeState(RECOVERY_REQUIRED, "record_missing", key)
@@ -366,6 +377,37 @@ def _read_record(p: Path, *, cache: bool) -> ModeState:
     if cache:
         _cache[key] = (data, state)
     return state
+
+
+def _way_out_action(p: Path, rec: Record) -> str:
+    """The advice the boot check noted beside this very record (by generation); "" when there is none."""
+    try:
+        generation, way = _record_bytes(p.with_name(_WAY_OUT_NAME)).decode("ascii").split()
+    except (OSError, ValueError, RecordDamaged):
+        return ""
+    return WAY_OUT_ACTIONS.get(way, "") if generation == str(rec.generation) else ""
+
+
+def _note_way_out(p: Path, generation: int, probe: Callable[[Path], tuple[str, str]] | None) -> None:
+    """Write which command can end the interrupted conversion, before the record that sends the reader to it. Without
+    it the record's own advice names both commands. The caller holds the record lock."""
+    tmp = p.with_name(f".{_WAY_OUT_NAME}.tmp")      # one writer at a time: the record lock
+    try:
+        from .enterprise.store import conversion_recovery
+        way = conversion_recovery.way_out(probe)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)      # a dead writer left it
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), RECORD_MODE)
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            os.fchmod(handle.fileno(), RECORD_MODE)
+            handle.write(f"{generation} {way or 'unknown'}\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, p.with_name(_WAY_OUT_NAME))
+    except Exception as e:  # noqa: BLE001 - only the advice depends on it
+        log.warning("the advice for the interrupted conversion was not noted: %s: %s", type(e).__name__, e)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
 
 
 def _record_bytes(p: Path) -> bytes:
@@ -808,12 +850,26 @@ def write_record(rec: Record, path: Path | None = None) -> None:
             os.unlink(tmp)
         raise RecordWriteError(e.errno or errno.EIO, f"the record was not written: {p}: {e.strerror or e}",
                                str(p)) from e
+    if p == record_path():
+        _follow_mode(rec.mode)
     try:
         safe_fs.fsync_dir(p.parent)
     except OSError as e:
         raise RecordWriteError(e.errno or errno.EIO, f"the record's folder was not synced, so the record may not "
                                f"survive a power loss: {p.parent}: {e.strerror or e}", str(p.parent)) from e
     _cache.pop(str(p), None)
+
+
+def _follow_mode(mode: str) -> None:
+    """The inventory account's search in the settings folder follows every change of this installation's mode, so it is
+    there before the service first looks for the restore marker (inventory_access, D657). A failure is said and never
+    undoes the record: the service stays closed until apply."""
+    from . import config, inventory_access
+    try:
+        inventory_access.follow(config.paths().etc, mode)
+    except (OSError, ValueError) as e:
+        print(f"warning: the inventory service's access to the settings folder was not set ({e}); "
+              "`sudo spoolwarden modules apply` sets it.")
 
 
 def _now() -> str:
@@ -1221,7 +1277,7 @@ def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, s
         raise DatastoreRefused(RESTORE_INTERRUPTED, "a database restore is unfinished", mode=before.mode)
     if before.record is not None and before.record.reason == "migration_interrupted":
         raise DatastoreRefused("migration_interrupted", "a migration stopped past the point of no return; this record "
-                               "is left for the migration's recovery", mode=before.mode)
+                               "is left for the migration's recovery", mode=before.mode, action=before.action)
     if before.record is not None and before.record.reason == "stale_dataset":
         raise DatastoreRefused("stale_dataset", "only a confirmed re-bind leaves this record", mode=before.mode,
                                action=RECORD_ACTIONS["stale_dataset"])
@@ -1303,6 +1359,8 @@ def clear_leftover(*, path: Path | None = None) -> Record | None:
         from . import safe_fs
         safe_fs.fsync_dir(p.parent)
         _cache.pop(str(p), None)
+        if p == record_path():
+            _follow_mode(HOME)          # no record: the database holds nothing here
         return rec
 
 
@@ -1542,7 +1600,10 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                         return 0, "MIGRATING: no run file and the database does not answer; the record is left as it is"
                     back = RECOVERY_REQUIRED if frozen else rec.earlier_mode
                     why = "migration_interrupted" if back == RECOVERY_REQUIRED else ""    # revalidate refuses it
-                    write_record(transition(rec, back, reason=why), p)
+                    new = transition(rec, back, reason=why)
+                    if why:
+                        _note_way_out(p, new.generation, probe)
+                    write_record(new, p)
                     return 0, f"MIGRATING with no migration running: mode {back} restored"
             finally:
                 lock.release()
