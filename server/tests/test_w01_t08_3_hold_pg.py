@@ -286,3 +286,22 @@ def test_a_new_machine_abandon_puts_back_exactly_the_record_from_before(machine,
     with contextlib.closing(machine.raw("postgres", True)) as admin:
         assert swap.database_names(admin) & set(machine.names) == {machine.names[0]}
     assert restore_journal.load() is None
+
+
+def test_the_first_record_of_a_new_machine_is_written_held(hub):
+    """The real bind, on a database that has its cutover row, under the record a new machine has."""
+    record = dm.read_mode().record
+    with dm.record_lock():
+        dm.write_record(dm.Record(mode=dm.LEGACY_SPLIT, generation=record.generation))
+    live = hub.epg.dbname
+    journal = restore_journal.Journal("a" * 64, record.cutover_id, dm.LEGACY_SPLIT, "", record.generation, live,
+                                      f"{live}_restore", f"{live}_before_restore")
+    restore_journal.hold(journal)
+    for _again in range(2):    # a resume repeats it
+        files._bind_new(hub.raw, journal)
+        now = dm.read_mode()
+        assert (now.mode, now.reason, now.record.earlier_mode) == (dm.RECOVERY_REQUIRED, _REASON, dm.LEGACY_SPLIT)
+        assert (now.record.database_name, now.record.cutover_id) == (live, record.cutover_id.replace("-", ""))
+        assert now.record.epoch > 0 and now.record.generation == record.generation
+    restore_journal.release(dm.ENTERPRISE_PG)
+    assert dm.read_mode().ok and dm.read_mode().mode == dm.ENTERPRISE_PG
