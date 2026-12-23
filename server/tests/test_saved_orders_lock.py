@@ -115,3 +115,26 @@ def test_two_processes_importing_at_once_keep_both_orders(state_env):
                 proc.kill()
                 proc.wait()
     assert _stored_ids() == _expected_ids()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no fcntl on Windows: the lock covers threads only")
+def test_eight_processes_importing_at_once_keep_every_order(state_env):
+    tags = [f"P{n}" for n in range(8)]  # one order each
+    env = dict(os.environ)  # carries the Hub folders to the children
+    env["PYTHONPATH"] = str(SERVER_DIR) + os.pathsep + env.get("PYTHONPATH", "")
+    # "nobody" never reads, so each child holds what it read for the whole pause before it saves
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(state_env), tag, "nobody", "0.5"], env=env)
+             for tag in tags]
+    try:
+        end = time.monotonic() + 60
+        while not all((state_env / f"ready-{tag}").exists() for tag in tags):
+            assert time.monotonic() < end and all(p.poll() is None for p in procs), "a child did not start"
+            time.sleep(0.02)
+        (state_env / "go").touch()
+        assert [p.wait(timeout=60) for p in procs] == [0] * len(tags)
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    assert _stored_ids() == {orders_import.parse_orders(_raw(tag), fmt="json")[0]["id"] for tag in tags}
