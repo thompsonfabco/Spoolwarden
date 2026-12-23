@@ -829,10 +829,10 @@ def test_a_refused_login_with_no_connection_is_no_outage(hub):
 @contextlib.contextmanager
 def _held(pool_name):
     """Every connection of one of the service's pools held by other threads."""
-    stop, taken, plain = threading.Event(), [], getattr(store.get("service"), pool_name).plain
+    stop, taken, connector = threading.Event(), [], getattr(store.get("service"), f"_{pool_name}_connector")
 
     def keep():
-        with contextlib.suppress(Exception), plain():
+        with contextlib.suppress(Exception), connector.connection():
             taken.append(1)
             stop.wait(120)
     threads = [threading.Thread(target=keep, daemon=True) for _ in range(40)]
@@ -854,8 +854,8 @@ def test_a_living_database_that_refuses_logins_is_never_away(hub, case):
     loop.tick()
     loop.tick()
     for pool_name in ("read", "write"):     # each pool has a connection open
-        with getattr(store.get("service"), pool_name).plain() as conn:
-            conn.execute("SELECT 1")
+        with getattr(store.get("service"), f"_{pool_name}_connector").connection():
+            pass
     before = hub.events()
     stop = threading.Event()
 

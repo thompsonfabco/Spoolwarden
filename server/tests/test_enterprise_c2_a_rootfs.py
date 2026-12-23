@@ -1902,6 +1902,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "shopping_list.py": "service-owned shopping state under the selected inventory authority",
     "update_preflight.py": READ + " (existing telemetry index and selected inventory state before update)",
     "usage_cost.py": "service-owned cost settings folder for the selected reporting currency",
+    "watch.py": READ + " (this boot's id from /proc; the outage note is written through backup_io and safe_fs)",
     "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
     "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
