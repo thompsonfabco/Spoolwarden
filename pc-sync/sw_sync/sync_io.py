@@ -419,6 +419,7 @@ def migrate_primary_records(
         installer.save_record(dirs, {key: {t: v for t, v in trees.items() if t != "base"} for key, trees in record.items()},
                               snapshot=True)
     (st.get("owed_secondaries") or {}).pop(new_folder_rec["key"], None)  # its first sync: nothing is replaced
+    (st.get("owed_secondaries_build") or {}).pop(new_folder_rec["key"], None)
     for key in ("installed", "stale", "live_owed", "requested", "differing"):
         st.pop(key, None)
     st["fresh_owed"] = True

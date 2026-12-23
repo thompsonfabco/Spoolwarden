@@ -310,6 +310,24 @@ NOT_CREDENTIALS = {
                                                              "counter hint (P9), never accepted as a sign-in",
     "enterprise/mfa.py:issue_enrol_code": "enrol_code",
     "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
+    "enterprise/store/admin_ops.py:_update_database_xml_major": "a temporary file name",
+    "enterprise/store/admin_ops.py:_write_export_file": "a temporary file name",
+    "enterprise/store/admin_ops.py:make_context_key_pads": "the database context key, for no user",
+    "enterprise/store/audit_spool.py:_write_file_atomic": "a temporary file name",
+    "enterprise/store/break_glass.py:_write_atomic_xml": "a temporary file name",
+    "enterprise/store/cluster.py:_write_managed_pg_file": "a temporary file name",
+    "enterprise/store/cluster.py:_write_pg_file_at": "a temporary file name",
+    "enterprise/store/cluster.py:write_local_database_xml": "a temporary file name",
+    "enterprise/store/drill.py:_bootstrap_throwaway_cluster": "a drill run's id",
+    "enterprise/store/drill.py:_drill": "a drill folder's name",
+    "enterprise/store/inventory_repo/window.py:acquire": "the maintenance window holder, no sign-in",
+    "enterprise/store/migrate.py:_generate_ctx_key_pads": "the database context key, for no user",
+    "enterprise/store/render/manifests.py:_seed_test_context_key": "a throwaway database's context key",
+    "enterprise/store/repos/credentials.py:ensure_webauthn_handle": "a WebAuthn user handle (an id, no sign-in)",
+    "enterprise/store/restore/models.py:_atomic_write_bytes": "a temporary file name",
+    "enterprise/store/restore/never_wider.py:_write_fresh_ctx_key": "the database context key, for no user",
+    "enterprise/store/restore/pg_dump_restore.py:dump_to_file": "a temporary file name",
+    "enterprise/store/restore/steps.py:run": "a restore run's id",
     "event_sink.py:new_batch": "a batch id",
     "event_sink.py:begin": "a batch id",
     "events/schema.py:_tmp_name": "a temporary file name",
@@ -397,6 +415,37 @@ _SITE_KINDS = {"session": ("session", "seal"), "device_token": ("device_token", 
                "mcp_access": ("mcp_access", "mcp_refresh")}
 
 
+# the private names of secrets_store that code outside it uses, by file: none of these uses reads the key
+_PRIVATE_KEY_USES = {
+    "apply/executor.py:_master_key_path": "the key file's path in a message",
+    "cli/enterprise_ops.py:_master_key_path": "the key file's path in a message",
+    "enterprise/store/restore/command.py:_master_key_path": "whether a key file is there, before an install",
+    "enterprise/store/restore/command.py:_new_master_key_path": "whether a rotation's new key file is there",
+    "web/push.py:_loaded_web_key": "whether this process was given the web key; the key is not kept",
+}
+
+
+def _private_key_uses() -> set[str]:
+    """File and name for each private name of secrets_store that a file of the package imports or reaches through
+    the module."""
+    out: set[str] = set()      # "file:name"
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG).as_posix()
+        if rel == "enterprise/secrets_store.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {"secrets_store"} | {       # what the module is called in this file
+            node.asname for node in ast.walk(tree)
+            if isinstance(node, ast.alias) and node.asname and node.name.split(".")[-1] == "secrets_store"}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and node.attr.startswith("_")
+                    and ast.unparse(node.value).split(".")[-1] in names):
+                out.add(f"{rel}:{node.attr}")
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "secrets_store":
+                out.update(f"{rel}:{alias.name}" for alias in node.names if alias.name.startswith("_"))
+    return out
+
+
 def _mint_sites() -> dict[str, int]:
     """File and function or module-level assignment name for each secrets token mint."""
     out: dict[str, int] = {}
@@ -423,9 +472,8 @@ def _mint_sites() -> dict[str, int]:
     return out
 
 
-_PG_AUTH_MINT_PREFIXES = (
+_PG_AUTH_MINT_PREFIXES = (     # where a mint is a sign-in secret by its place; the store is classified by name
     "enterprise/auth/",
-    "enterprise/store/",
     "enterprise/sessions.py:",
     "enterprise/root_mfa.py:",
     "enterprise/mfa.py:",
@@ -460,6 +508,7 @@ def test_p7_every_minted_secret_is_classified_and_every_kind_decided_for_every_c
         )
     )
     assert kek_callers == [], f"the master key is loaded outside secrets_store: {kek_callers}"
+    assert _private_key_uses() == set(_PRIVATE_KEY_USES), "a private name of secrets_store is used outside it"
     for kind, rows in KINDS.items():
         for change in CHANGES:
             got = rows.get(change, rows.get("*", ""))
