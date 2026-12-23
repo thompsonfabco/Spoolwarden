@@ -33,6 +33,8 @@ _CATALOG = (    # each query gives, in a fixed order, everything of one kind tha
     "JOIN pg_namespace n ON n.oid = p.pronamespace WHERE " + _USER_SCHEMAS + " ORDER BY 1, 2, 3",
     "SELECT pg_get_userbyid(defaclrole), defaclnamespace::regnamespace::text, defaclobjtype, defaclacl::text "
     "FROM pg_default_acl ORDER BY 1, 2, 3",
+    "SELECT rolname FROM pg_roles ORDER BY 1",      # a role made later gets its grants only from a render
+    "SELECT pg_get_userbyid(roleid), pg_get_userbyid(member) FROM pg_auth_members ORDER BY 1, 2",
 )
 
 
