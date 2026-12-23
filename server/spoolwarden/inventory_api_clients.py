@@ -22,7 +22,7 @@ from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
 
-from . import moved_store, datastore_mode
+from . import moved_store, datastore_mode, inventory_access
 
 FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settings folder
 ROLES = ("read", "read-write")             # what a client may do; the first is the default for a new entry (N3)
@@ -288,6 +288,7 @@ def save(clients: ClientList, file: Path | None = None) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
+        inventory_access.shield(Path(tmp))    # the inventory account may search this folder (D642)
         os.replace(tmp, file)
     except BaseException:
         try:

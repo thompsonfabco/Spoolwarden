@@ -697,8 +697,7 @@ def test_f065_r2_every_announce_site_uses_the_one_classification():
                 continue
             calls = {getattr(c.func, "attr", None) or getattr(c.func, "id", None)
                      for c in ast.walk(fn) if isinstance(c, ast.Call)
-                     # the restore leftovers' notice() is a line of text, not an announcement
-                     and getattr(getattr(c.func, "value", None), "id", None) != "leftovers"}
+                     and (c.args or c.keywords)}   # an announcement names what changed; a bare notice() only reads
             if calls & {"notice", "notice_delivery_change"} and fn.name not in own:
                 names = {getattr(n, "attr", None) or getattr(n, "id", None) for n in ast.walk(fn)}
                 sites[f"{path.name}:{fn.name}"] = bool(names & {"delivery_changes", "notice_delivery_change"})

@@ -667,6 +667,24 @@ def _fs_methods() -> set[str]:
                         "chown", "link", "truncate", "unpack_archive", "copytree", "rmtree", "mkdtemp", "mkstemp"}
 
 
+def _bound_names(tree: ast.AST) -> list[str]:
+    """Each name `tree` binds, once for each binding: assignments, definitions, parameters, captures and imports."""
+    names: list[str] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            names.append(n.id)
+        elif isinstance(n, ast.arg):
+            names.append(n.arg)
+        elif isinstance(n, ast.alias):
+            names.append(n.asname or n.name.split(".")[0])
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs,
+                            ast.MatchStar)) and n.name:
+            names.append(n.name)
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            names.append(n.rest)
+    return names
+
+
 def _violations(source: str) -> list[str]:
     import inspect
     tree = ast.parse(source)
@@ -682,6 +700,12 @@ def _violations(source: str) -> list[str]:
                             if a.name not in ("NAME", "DAILY", "HOST_FILES_GLOB", "JOB_UPLOAD")}
             else:
                 aliases |= {a.asname or a.name for a in node.names}
+    bound = _bound_names(tree)      # every name the file gives a meaning, once for each time
+    own_logging = bound.count("logging") != sum(a.name == "logging" and not a.asname       # not the logging module
+                                                for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names)
+    loggers = set() if own_logging else {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)  # module loggers
+               and ast.unparse(n.value.func) == "logging.getLogger"
+               for t in n.targets if isinstance(t, ast.Name) and bound.count(t.id) == 1}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
             m = node.value.id
@@ -738,7 +762,8 @@ def _violations(source: str) -> list[str]:
             base = root.id if isinstance(root, ast.Name) else ""
             if base in RESTRICTED and isinstance(node.value, ast.Name) and node.attr not in RESTRICTED[base]:
                 bad.append(f"{line}: {base}.{node.attr}")
-            if node.attr in fs and base not in WRAPPERS:
+            logs = node.attr == "info" and isinstance(node.value, ast.Name) and base in loggers  # not 3.14's Path.info
+            if node.attr in fs and base not in WRAPPERS and not logs:
                 bad.append(f"{line}: .{node.attr} on {ast.unparse(node.value)}")
             if node.attr in ("__dict__", "__builtins__", "__globals__", "__import__"):
                 bad.append(f"{line}: .{node.attr}")
@@ -750,6 +775,25 @@ def _violations(source: str) -> list[str]:
 
 BACKUP_DIR = ROOT / "server" / "spoolwarden" / "backup"
 BACKUP_SRC = BACKUP_DIR / "archive.py"
+
+
+@pytest.mark.parametrize("other", [
+    "",
+    "log = Path('x')",
+    "def f(log):\n    pass",
+    "f = lambda log: 1",
+    "match 1:\n    case log:\n        pass",
+    "match {}:\n    case {**log}:\n        pass",
+    "from pathlib import Path as log",
+    "class logging:\n    pass",
+    "def f(logging):\n    pass",
+], ids=["a logger", "assigned", "parameter", "lambda", "capture", "rest", "alias", "own logging", "logging shadowed"])
+def test_p1_a_loggers_info_is_allowed_only_on_a_name_with_no_other_meaning(monkeypatch, other):
+    methods = _fs_methods() | {"info"}      # Path.info is new in 3.14: judged the same way on every interpreter
+    monkeypatch.setitem(globals(), "_fs_methods", lambda: methods)
+    source = f"import logging\nlog = logging.getLogger('x')\n{other}\nlog.info('a')\n"
+    reported = [line for line in _violations(source) if ".info on" in line]
+    assert bool(reported) == bool(other), reported
 
 
 def test_p1_backup_py_reaches_files_only_through_its_wrappers():

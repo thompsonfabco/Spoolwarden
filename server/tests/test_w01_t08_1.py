@@ -324,10 +324,22 @@ OTHER = {                                    # the other files of the sample Hub
 }
 SEALED = [(STATE, "moved.json"), (STATE, "moved-folder/rows.xml")]  # stores whose content is in the database
 SEALS = [(STATE, "moved.json" + dm.SEAL_SUFFIX), (STATE, "moved-folder" + dm.SEAL_SUFFIX)]  # their seals, kept
+WINDOWS_HOST = dm.windows()                  # this machine's own answer, read before `hub` stands in a Linux Hub
+
+
+def whole_on_windows(tmp_path, monkeypatch, files):
+    """On Windows the narrowed walk cannot run, and a Windows Hub is never narrowed: whatever record it reads, each of
+    `files` is in the backup and none is listed as left out."""
+    monkeypatch.setattr(dm, "windows", lambda: True)
+    root, names = made_backup(tmp_path, monkeypatch, files)
+    assert {f"files/{name}/{rel}" for name, rel in files} <= names
+    assert all(root.find(tag) is None for tag in ("bootstrap-files", "kept-files", "left-out"))
 
 
 def test_a_converted_hub_backs_up_every_file_that_is_not_in_the_database(hub, tmp_path, monkeypatch):
     files = [*BOOTSTRAP, *OTHER, *SEALED, *SEALS, (ETC, "reader-setup.xml")]
+    if WINDOWS_HOST:
+        return whole_on_windows(tmp_path, monkeypatch, files[:-1])   # reader-setup.xml is excluded on every Hub
     root, names = made_backup(tmp_path, monkeypatch, files)
     for element, expected in (("bootstrap-files", set(BOOTSTRAP)), ("kept-files", set(OTHER) | set(SEALS))):
         held = {(f.get("root"), f.get("path")): f for f in root.findall(f"{element}/file")}
@@ -364,6 +376,8 @@ def test_the_real_seal_places_leave_out_no_file_class_and_name_what_they_hold(hu
     seals = [(roots[top], place.replace("*", "x") + dm.SEAL_SUFFIX)
              for top, places in conversion_seals.PLACES.items() if top in roots for place in places]
     held = [pair for pair in IN_FILES.values() if pair != (ETC, "config.xml")]    # the settings stay readable
+    if WINDOWS_HOST:
+        return whole_on_windows(tmp_path, monkeypatch, [*held, CACHE, *LATE, *seals])
     manifest_root, names = made_backup(tmp_path, monkeypatch, [*held, CACHE, *LATE, *seals])
     assert {f"files/{name}/{rel}" for name, rel in held} <= names
     left = {(f.get("root"), f.get("path")): f.get("reason") for f in manifest_root.findall("left-out/file")}

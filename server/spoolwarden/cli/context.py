@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, datastore_mode, demo, envnames, hostlayout, inventory_api_clients, modules, moved_store, output, pairing, secret_input, steps
+from .. import acl, apply, config, datastore_mode, demo, envnames, hostlayout, inventory_api_clients, modules, moved_store, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -501,6 +501,7 @@ def _plan_after_migration() -> tuple[dict, list]:
     return cfg, apply.plan(cfg)
 
 
+@acl.persons_apply()
 def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
     if not _require_root():
