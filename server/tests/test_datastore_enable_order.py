@@ -17,6 +17,8 @@ pytestmark = [pytest.mark.datastore_record, pytest.mark.skipif(os.name != "posix
 @pytest.mark.parametrize("is_remote", [False, True])
 @pytest.mark.parametrize("healthy", [False, True])
 def test_enable_checks_helper_after_recompute_before_publishing_dropins(tmp_path, monkeypatch, is_remote, healthy):
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
     etc = tmp_path / "etc"
     xml = etc / "enterprise" / "database.xml"
     xml.parent.mkdir(parents=True)

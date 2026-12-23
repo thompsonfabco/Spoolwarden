@@ -25,6 +25,8 @@ def parent(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_first_enable_and_upgrade_prepare_parent_before_database(parent, monkeypatch, tmp_path, remote):
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
     ex = SimpleNamespace(root=tmp_path, dry=False, _run=None, pg_prep={})
     was_off = iter((True, False))
     monkeypatch.setattr(executor, "_enterprise_db_was_off", lambda ex: next(was_off))
@@ -97,6 +99,8 @@ def test_service_never_provisions_its_parent(parent, monkeypatch, mode):
 
 
 def test_outage_with_missing_service_parent_reaches_checks_and_api(parent, monkeypatch):
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "problem", lambda: None)    # the outage is the server's, the CA copy is there
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient

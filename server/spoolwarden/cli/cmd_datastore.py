@@ -43,6 +43,7 @@ def _handle_check_start(args, **_kw) -> int:
         return 0
     if not _require_root():
         return 0
+    _follow_server_ca()    # a boot between an update's program install and its record step
     _status, line = datastore_mode.check_start()
     print(f"datastore check-start: {line}", flush=True)
     return 0
@@ -54,10 +55,25 @@ def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> No
     output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
 
 
+def _follow_server_ca() -> None:
+    """Make the copy of a remote server's CA before anything here connects: an update has none yet, and a changed CA
+    must be taken over where apply cannot run first (rebind). A failure is said here; apply refuses on it."""
+    if os.name == "nt":     # the Windows Hub has no database server settings
+        return
+    try:
+        from ..enterprise.store import cluster, server_ca
+        cfg = cluster.read_database_config()
+        if cfg is not None and cfg.get("mode") == "remote":
+            server_ca.sync(str(cfg.get("sslrootcert") or ""))
+    except (RuntimeError, OSError, ImportError) as e:
+        _err_line(f"warning: {e}")
+
+
 def establish_first(what: str) -> int:
     """The shared root record function, run first by a root entry (install.sh, `update-migrate run`, the
     restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
     try:
+        _follow_server_ca()
         out = datastore_mode.establish()
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e, f"{what} was refused: ")
@@ -103,6 +119,7 @@ def _handle_rebind(args, **_kw) -> int:
     from ..enterprise.store import datastore_rebind
     from . import context
 
+    _follow_server_ca()    # features apply is refused while the record needs this rebind
     try:
         seen = datastore_rebind.inspect(args.database or "")
         print(f"Server: {seen.server}, port {seen.port}")
