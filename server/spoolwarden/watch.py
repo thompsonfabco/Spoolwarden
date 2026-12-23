@@ -716,6 +716,8 @@ def check_rows(sink, rows) -> set[str]:
                 left.add(key)
             else:
                 sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
+    if missed and not left:                 # a read failed and no row says which: the wait is still logged
+        left.add("part of the Checks")
     return left
 
 

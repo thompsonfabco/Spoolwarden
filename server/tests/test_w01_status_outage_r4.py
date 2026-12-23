@@ -233,6 +233,25 @@ def test_the_wait_is_logged_once_at_each_end(monkeypatch, caplog):
     assert len(said) == 2 and said[0].startswith("alerts wait: a.one ") and said[1].endswith("a.one"), said
 
 
+def test_a_read_that_no_row_shows_still_says_that_alerts_wait():
+    with database_ask.once():
+        database_ask.step()
+        database_ask.missed(StoreUnavailable(reason="55P03"))
+        assert watch.check_rows(_Raised(), []) == {"part of the Checks"}
+
+
+def test_a_device_warning_that_was_not_read_is_a_row(monkeypatch):
+    def unread(**_kwargs):
+        database_ask.missed(StoreUnavailable(reason="55P03"))
+    monkeypatch.setattr(status, "device_warning", unread)
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    with database_ask.once():
+        found = list(status.rows({"modules": {"server": True}}, live_key=False))
+    (row,) = [r for r in found if r.key == "devices.out-of-date"]
+    assert isinstance(row, status.UnreadRow) and row.state == status.INFO
+    assert any(r.key == "hub.alerts-waiting" for r in found)
+
+
 @pytest.mark.parametrize("reason, word", [("restore_incomplete", "restore"), ("pool_exhausted", "busy"),
                                           ("schema_incompatible", "schema")])
 def test_a_count_not_given_says_why(monkeypatch, reason, word):

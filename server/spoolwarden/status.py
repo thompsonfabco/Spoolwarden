@@ -742,6 +742,9 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             before = database_ask.misses()
             if warning := device_warning(paired=device_names, readers=device_names):
                 yield _unread(warning) if database_ask.misses() != before else warning
+            elif database_ask.misses() != before:      # no warning, but not because every device is up to date
+                yield UnreadRow(INFO, "Whether a device needs an update could not be read.", group="Devices",
+                                key="devices.out-of-date")
         except datastore_mode.DatastoreRefused as exc:
             yield _refusal_row(exc, "devices.out-of-date", "Devices")
         try:
