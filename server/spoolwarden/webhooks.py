@@ -10,10 +10,12 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 
-from . import config, demo, locks, pairing, safe_fs, webhook_transport
+from . import config, demo, hostlayout, locks, pairing, safe_fs, webhook_transport
 
 KINDS = ("hub.started", "hub.updated", "backup.finished", "backup.failed")  # Public operational event types permitted for delivery.
 MAX_TRIES = 4  # Stop automatic delivery after this many network attempts.
@@ -133,10 +135,56 @@ def view():
                 "SELECT id, rule, kind, attempts, state FROM deliveries ORDER BY rowid DESC LIMIT 100")]}
 
 
+# What a root process has run in its place (-I -c), the standard library only: the insert of `enqueue`. argv: the
+# database; standard input: the event's id, at, kind and signature facts.
+_ENQUEUE = """
+import hashlib, json, sqlite3, sys, time
+from contextlib import closing
+ident, at, kind, fp = json.load(sys.stdin)
+with closing(sqlite3.connect(sys.argv[1], timeout=6)) as db, db:
+    db.execute("BEGIN IMMEDIATE")
+    for rule, version, kinds in db.execute("SELECT id, version, kinds FROM rules WHERE enabled=1").fetchall():
+        if kind not in json.loads(kinds):
+            continue
+        text = json.dumps([rule, version, ident, at], sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        db.execute("INSERT OR IGNORE INTO deliveries VALUES (?,?,?,?,?,?,?,'ready',0,?)",
+                   (hashlib.sha256(text.encode()).hexdigest(), rule, version, ident, kind, at, fp, time.time()))
+"""
+_ENQUEUE_TIMEOUT_S = 30  # the child is killed after this
+
+
+def _as_owner(uid, gid):
+    """The `subprocess` arguments that run a child with the rights of the file owner `uid`/`gid` and no others; of the
+    Hub's service account when the owner is root. Empty when this process is not root: the child is itself."""
+    if not safe_fs.supported() or not safe_fs.really_root():
+        return {}
+    if uid == 0:
+        import pwd  # not on Windows
+
+        account = pwd.getpwnam(hostlayout.HUB_USER)  # KeyError without it: the event is not queued
+        uid, gid = account.pw_uid, account.pw_gid
+    if uid == 0 or gid == 0:
+        raise PermissionError(f"uid {uid} has root's rights or group")
+    return {"user": uid, "group": gid, "extra_groups": [],
+            "env": {"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}}
+
+
+def _enqueue_as_owner(event, fp):
+    path = _path()
+    owner = path.stat(follow_symlinks=False)
+    subprocess.run([sys.executable, "-I", "-c", _ENQUEUE, str(path)],
+                   input=json.dumps([event["id"], event["at"], event["kind"], fp]), text=True, capture_output=True,
+                   cwd="/", start_new_session=True, timeout=_ENQUEUE_TIMEOUT_S, check=True,
+                   **_as_owner(owner.st_uid, owner.st_gid))
+
+
 def enqueue(event):
     if demo.is_on() or not _public_event(event) or not _path().is_file():
         return
     fp = _signature_facts(event)
+    if safe_fs.really_root():
+        _enqueue_as_owner(event, fp)
+        return
     with closing(_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         for rule in db.execute("SELECT id, version, kinds FROM rules WHERE enabled=1"):
