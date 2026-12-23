@@ -7,21 +7,29 @@ import contextlib
 import json
 import os
 import re
+import shutil
+import signal
 import stat
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 from starlette.applications import Starlette
+from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 from test_console_core import app, helper  # noqa: F401 - the setup page's fixtures
+from test_datastore_ready import bound_database  # noqa: F401 - a real database of its own
 from test_setup_page import client, env  # noqa: F401
 from test_w01_t06_3 import Units, hub, posix_only  # noqa: F401 - hub is a fixture
 from test_w01_t06_6 import _dump, database  # noqa: F401 - database is a fixture
 from test_w01_t06_7 import sources  # noqa: F401 - sources is a fixture
 from test_w01_t07_2 import _finish, _Row, activated  # noqa: F401 - activated is a fixture
 
-from spoolwarden import datastore_mode as dm, datastore_status as ds, hostlayout, hub_view, pairing, readiness, status
+from spoolwarden import config, datastore_mode as dm, datastore_status as ds, hostlayout, hub_view, pairing, readiness, status
 from spoolwarden.api import middleware, router, routes_core
 from spoolwarden.cli import cmd_datastore
 from spoolwarden.enterprise import rbac
@@ -30,11 +38,13 @@ from spoolwarden.enterprise.store import conversion_import, conversion_preflight
 from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.web.intake.routes import IntakeRoutesMixin
+from spoolwarden.web.slots import SlotError
 
 ROOT = Path(__file__).resolve().parents[2]                                      # the repository
 DOC = (ROOT / "docs" / "architecture" / "datastore-mode.md").read_text(encoding="utf-8")    # the format's contract
-REASONS = {**dm.REASONS, **readiness.READY_REASONS}                             # every reason code there is
-IDS = sorted({*REASONS, *(f"migration_interrupted.{way}" for way in dm.WAY_OUT_ACTIONS),
+REAL_VALIDATE = conversion_validate.validate_frozen      # taken before the database fixture replaces it
+REASONS = {**dm.REASONS, **readiness.READY_REASONS, **ds.REASONS}               # every reason code there is
+IDS = sorted({*REASONS, *ds.ACTIONS, *(f"migration_interrupted.{way}" for way in dm.WAY_OUT_ACTIONS),
               "record.sealed_source", "record.stale_dataset"})                  # every action id there is
 
 
@@ -71,13 +81,13 @@ def test_the_english_texts_are_the_code_s_own():
     cat = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
 
     def text(key):
-        return (cat[key].replace("{command}", cat["command_name"]).replace("{product}", cat["app_name"])
-                .replace("{unit}", hostlayout.INVENTORY_UNIT))
+        return (cat[key].replace("{command}", cat["command_name"])
+                .replace("{unit}", hostlayout.INVENTORY_UNIT))     # sent as the answer's `unit`
 
     for code, sentence in REASONS.items():
         assert text(f"datastore_status_reason_{code}") == sentence
-    for code, action in {**dm.ACTIONS, **readiness.READY_ACTIONS}.items():
-        assert text(f"datastore_status_action_{code}") == action
+    for code, action in {**dm.ACTIONS, **readiness.READY_ACTIONS, **ds.ACTIONS}.items():
+        assert text(f"datastore_status_action_{code.replace('.', '_')}") == action
     for way, action in dm.WAY_OUT_ACTIONS.items():
         assert text(f"datastore_status_action_migration_interrupted_{way}") == action
     for code in ("sealed_source", "stale_dataset"):
@@ -91,6 +101,8 @@ def test_the_contract_s_actions_are_the_code_s_own():
             continue
         rows = re.findall(rf"(?m)^\| `{code}` \| [^|]+ \| ([^|]+?) \|$", DOC)
         assert rows and rows[0].startswith(action), code
+    for code, action in ds.ACTIONS.items():
+        assert f"| `{code}` | {ds.REASONS[code.split('.')[0]]} | {action} |" in DOC, code
     for field in ds._KEYS | set(ds.PHASES) - {""}:
         assert f"`{field}`" in DOC, field
 
@@ -153,11 +165,14 @@ def test_each_reason_of_the_readiness_check(rec, code, parts):
     assert (data["reason"], data["message"], data["action"], data["action_id"]) == (
         code, readiness.READY_REASONS[code], readiness.READY_ACTIONS[code], code)
     assert data["components"] == dict(zip(ds.COMPONENTS, parts))
+    unit = hostlayout.INVENTORY_UNIT if code == "inventory_unavailable" else None      # fills `{unit}`
+    assert data.get("unit") == unit == ds.withheld(lambda: {"ready": False, "reason": code}).get("unit")
     assert f"not ready: {code}: " in "\n".join(ds.detail_lines(data))
 
 
-def test_a_ready_hub_and_the_modes_that_are_not_asked(rec):
+def test_a_ready_hub_and_the_modes_that_are_not_asked(rec, monkeypatch):
     rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    monkeypatch.setattr(config, "load_files_raw", lambda: {"inventory_backend": "native"})
     assert set(ds.view(ready=lambda: {"ready": True})["components"].values()) == {"ok"}
     rec(dm.LEGACY_SPLIT, 2)
     data = ds.view(ready=lambda: pytest.fail("only ENTERPRISE_PG has parts to ask about"))
@@ -169,7 +184,7 @@ def test_the_cli_reads_the_hub_s_answer(monkeypatch):
 
     for said, answer in (("", {"ready": True}), ("u answered 503 schema_mismatch", {
             "ready": False, "reason": "schema_mismatch"}), ("u does not answer", None)):
-        monkeypatch.setattr(executor, "https_local_refusal", lambda url, said=said: said)
+        monkeypatch.setattr(executor, "https_local_refusal", lambda url, said=said, **kw: said)
         assert ds.ask_hub() == answer
 
 
@@ -177,7 +192,7 @@ def test_the_cli_reads_the_hub_s_answer(monkeypatch):
 
 def _file(**changes) -> dict:
     data = {"format": 1, "run": "a" * 32, "phase": "import", "done": 1, "total": 3, "observed": "2026-12-23T10:00:00Z",
-            "mode": dm.LEGACY_SPLIT, "generation": 1, "reason": "", "action": "", "backup_at": None,
+            "mode": dm.LEGACY_SPLIT, "generation": 1, "cutover": "", "reason": "", "action": "", "backup_at": None,
             "components": dict.fromkeys(ds.COMPONENTS, "unchecked")}
     return {**data, **changes}
 
@@ -187,7 +202,8 @@ def test_a_checkpoint_is_for_all_to_read_and_keeps_what_the_next_does_not_give(r
     rec(dm.LEGACY_SPLIT)
     ds.publish("", backup_at=1000.5)
     assert ds.view()["progress"] == "none"
-    ds.publish("import", run="a" * 32, done=1, total=3)
+    with ds.running():
+        ds.publish("import", run="a" * 32, done=1, total=3)
     ds.publish("import", run="a" * 32)
     assert stat.S_IMODE(ds.path().stat().st_mode) == 0o644 and ds.path().stat().st_size <= ds.MAX_BYTES
     assert [p.name for p in ds.path().parent.iterdir() if p.name.endswith(".tmp")] == []
@@ -204,6 +220,7 @@ def test_a_checkpoint_is_for_all_to_read_and_keeps_what_the_next_does_not_give(r
     json.dumps(_file(phase="almost")), json.dumps(_file(mode="OTHER")), json.dumps(_file(run="../x")),
     json.dumps(_file(done=-1)), json.dumps(_file(observed="now")), json.dumps(_file(components={})),
     json.dumps(_file(generation=2)), json.dumps(_file()) + " " * ds.MAX_BYTES,
+    json.dumps(_file(done=4)), json.dumps(_file(cutover="b" * 16)), json.dumps(_file(cutover="X")),
 ])
 def test_a_damaged_older_or_newer_file_is_unavailable(rec, raw):
     rec(dm.LEGACY_SPLIT)
@@ -309,7 +326,7 @@ def test_a_conversion_stopped_at_a_phase_then_resumed(hub, database, checked, tm
             _start(hub, tmp_path, units, activate=activate if stop == "activate" else None)
     data = ds.view()
     assert (data["progress"], data["phase"], data["mode"]) == ("available", stop, dm.MIGRATING)
-    assert data["run"] == freezer.load_run().run_id and data["action_id"] == "migrating"
+    assert data["run"] == freezer.load_run().run_id and data["action_id"] == "conversion_stopped"
     seen.clear()
     recovery.resume(run=units.run, is_active=units.active, proc_root=tmp_path / "none")
     assert _phases(seen)[-2:] == ["check", "seal"] and ds.view()["phase"] == "seal"
@@ -332,7 +349,7 @@ def test_the_preflight_hands_on_the_time_of_the_verified_backup(monkeypatch):
 @posix_only
 def test_a_freeze_that_fails_leaves_no_run_to_report(hub, database, tmp_path, seen):
     def dump(path, *, holder):
-        assert ds.load()[1]["phase"] == "freeze"
+        assert ds.load()[1]["phase"] == "snapshot"     # the copying, not the stopping of writes
         _killed()
 
     units = Units(hostlayout.HUB_UNIT)
@@ -340,7 +357,7 @@ def test_a_freeze_that_fails_leaves_no_run_to_report(hub, database, tmp_path, se
                                                          run=units.run, is_active=units.active,
                                                          proc_root=tmp_path / "none"):
         pass
-    assert _phases(seen) == ["freeze", ""] and ds.view()["progress"] == "none"
+    assert _phases(seen) == ["freeze", "snapshot", ""] and ds.view()["progress"] == "none"
 
 
 @posix_only
@@ -377,6 +394,8 @@ def test_an_abandoned_conversion_says_so_and_a_refused_abandon_changes_nothing(h
     assert _phases(seen) == ["abandoning", "abandoned"]
     data = ds.view()
     assert (data["phase"], data["mode"], data["progress"]) == ("abandoned", dm.LEGACY_SPLIT, "available")
+    row, = status.datastore_rows()
+    assert "conversion" not in row.text and row.state == status.OK     # an abandoned run has no news to keep showing
 
 
 @posix_only
@@ -394,12 +413,15 @@ def test_the_old_files_are_put_away_and_then_it_is_finished(hub, sources, activa
 @posix_only
 def test_show_and_status_read_it(rec, monkeypatch, capsys):
     rec(dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT)
-    ds.publish("import", run="a" * 32, done=2, total=5, backup_at=0)
-    assert cmd_datastore._handle_show(argparse.Namespace()) == 1
-    out = capsys.readouterr().out
-    assert "reason: migrating: " in out and "conversion: import, 2 of 5, seen " in out and "last backup: " in out
-    row, = status.datastore_rows()
-    assert "conversion: import, 2 of 5" in row.text
+    with ds.running():
+        ds.publish("import", run="a" * 32, done=2, total=5, backup_at=0)
+        assert cmd_datastore._handle_show(argparse.Namespace()) == 1
+        out = capsys.readouterr().out
+        assert "reason: migrating: " in out and "conversion: import, 2 of 5, seen " in out and "last backup: " in out
+        row, = status.datastore_rows()
+    assert "conversion: import, 2 of 5" in row.text and "stopped" not in row.text
+    dead, = status.datastore_rows()
+    assert ds.REASONS[ds.STOPPED] in dead.text and dead.fix == ds.ACTIONS[ds.STOPPED] and dead.state == status.FAIL
     ds.publish("finished", run="a" * 32)
     row, = status.datastore_rows()
     assert "conversion" not in row.text
@@ -414,6 +436,12 @@ def api(rec, monkeypatch) -> TestClient:
 
 
 PAIRED = {"Authorization": "Bearer paired"}     # a paired phone's header
+PUBLIC = {"format", "available", "mode", "reason", "action", "action_id"}      # exactly what anyone may be told
+
+
+def _public(mode, reason=""):
+    return {"format": 1, "available": False, "mode": mode, "reason": reason, "action": dm.ACTIONS.get(reason, ""),
+            "action_id": reason}
 
 
 @posix_only
@@ -423,13 +451,13 @@ def test_the_hub_s_route_answers_a_paired_device_only(api, rec):
     assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
     assert reply.json()["mode"] == dm.LEGACY_SPLIT and reply.json()["backup_age_s"] > 1000
     rec(dm.MIGRATING, 2, earlier_mode=dm.LEGACY_SPLIT)
-    reply = api.get("/api/datastore-status", headers=PAIRED)     # the policy store refuses here: the mode, no more
-    assert (reply.status_code, reply.json()) == (200, {"format": 1, "mode": dm.MIGRATING, "available": False})
+    reply = api.get("/api/datastore-status", headers=PAIRED)     # no sign-in here: what /api/ready tells anyone
+    assert (reply.status_code, reply.json()) == (200, _public(dm.MIGRATING, "migrating"))
 
 
 @posix_only
 def test_without_the_right_only_the_mode(api, rec, monkeypatch):
-    short = {"format": 1, "mode": dm.LEGACY_SPLIT, "available": False}
+    short = _public(dm.LEGACY_SPLIT)
     monkeypatch.setattr(middleware, "_device_caller",
                         lambda *a: ({"role": "test", "kind": "test"},
                                     SimpleNamespace(restrictions=("must_change_password",))))
@@ -444,7 +472,7 @@ def test_without_the_right_only_the_mode(api, rec, monkeypatch):
     rec(dm.MIGRATING, 2, earlier_mode=dm.LEGACY_SPLIT)
     monkeypatch.setattr(middleware, "_device_caller", offline)
     reply = api.get("/api/datastore-status", headers=PAIRED)
-    assert (reply.status_code, reply.json()) == (200, {**short, "mode": dm.MIGRATING})
+    assert (reply.status_code, reply.json()) == (200, _public(dm.MIGRATING, "migrating"))
 
 
 def test_the_rights_are_those_of_the_checks():
@@ -454,12 +482,49 @@ def test_the_rights_are_those_of_the_checks():
     assert route in middleware.WEB_ROUTES and route in middleware.VIEWER_ROUTES
 
 
-def test_the_web_app_s_twin_asks_the_hub():
-    async def hub_get(path):
-        return path
+class _Twin:
+    """The web unit's route with a Hub of the test's own."""
 
-    twin = IntakeRoutesMixin.datastore_status_twin
-    assert asyncio.run(twin(SimpleNamespace(_hub_get=hub_get), None)) == "/api/datastore-status"
+    datastore_status_twin = IntakeRoutesMixin.datastore_status_twin      # the route under test
+    _kit_refusal = staticmethod(IntakeRoutesMixin._kit_refusal)          # the web unit's own refusal of a Hub error
+
+    def __init__(self, said, home=True):
+        self.said, self.home, self.signed_in, self.asked = said, home, 0, []
+        self.kit = SimpleNamespace(get=self.get)
+
+    def get(self, path, *, timeout):
+        self.asked.append((path, timeout))
+        if isinstance(self.said, Exception):
+            raise self.said
+        return self.said
+
+    def _lan(self, request):
+        return self.home
+
+    def api(self, fn):
+        async def route(request):
+            self.signed_in += 1
+            return JSONResponse(await fn(request))
+        return route
+
+    def ask(self):
+        reply = asyncio.run(self.datastore_status_twin(None))
+        return reply.status_code, json.loads(reply.body)
+
+
+def test_the_web_app_s_twin(rec):
+    rec(dm.LEGACY_SPLIT)
+    full = {"format": 1, "available": True, "mode": dm.LEGACY_SPLIT}
+    twin = _Twin(full)
+    assert twin.ask() == (200, full) and twin.signed_in == 1        # the rights of this page's user decide
+    assert twin.asked == [("/api/datastore-status", ds.ASK_SECONDS)]
+    twin = _Twin(_public(dm.LEGACY_SPLIT))
+    assert twin.ask() == (200, _public(dm.LEGACY_SPLIT)) and twin.signed_in == 0     # no sign-in is asked for it
+    twin = _Twin(SlotError("away", code="unreachable"))
+    assert twin.ask() == (200, {**_public(dm.LEGACY_SPLIT), "reason": ds.UNANSWERED,
+                                "action": ds.ACTIONS[ds.UNANSWERED], "action_id": ds.UNANSWERED})
+    assert _Twin(SlotError("unpaired", code="unpaired", http=401)).ask()[0] == 502
+    assert _Twin(full, home=False).ask()[0] == 403
     source = (ROOT / "server" / "spoolwarden" / "web" / "intake" / "routes.py").read_text(encoding="utf-8")
     assert '("/intake/api/datastore-status", self.datastore_status_twin, ["GET"])' in source
 
@@ -484,4 +549,392 @@ def test_the_setup_console_s_route(app, rec, monkeypatch):
         return result
 
     monkeypatch.setattr(SetupPage, "_authorize_request", restricted)
-    assert c.get("/setup/api/datastore-status").json() == {"format": 1, "mode": dm.LEGACY_SPLIT, "available": False}
+    assert c.get("/setup/api/datastore-status").json() == _public(dm.LEGACY_SPLIT)
+
+
+# ---- the second review: the check of the import, what is kept, what is stale ----
+
+@posix_only
+@pytest.mark.parametrize("finding", [False, True])
+def test_the_real_check_of_the_import_keeps_the_status_readable(hub, database, checked, tmp_path, monkeypatch, caplog,
+                                                                finding):
+    during = []
+
+    def validate(*_a, **_kw):
+        during.append(ds.view())
+        found = [conversion_validate.Finding("collision", "t", "k", "s")] if finding else []
+        return conversion_validate.Report(1, found, [])
+
+    monkeypatch.setattr(conversion_validate, "validate_frozen", REAL_VALIDATE)
+    monkeypatch.setattr(conversion_validate, "validate", validate)
+    monkeypatch.setattr(conversion_validate, "describe", lambda report: "report")
+    units = Units(hostlayout.HUB_UNIT)
+    with (pytest.raises(freezer.FreezeRefused) if finding else contextlib.nullcontext()):
+        _start(hub, tmp_path, units)
+    assert (during[0]["progress"], during[0]["phase"], during[0]["reason"]) == ("available", "check", "migrating")
+    data = ds.view()
+    assert (data["progress"], data["phase"]) == ("available", "check" if finding else "seal")
+    assert data["reason"] == ds.STOPPED and data["backup_age_s"] is not None
+    assert "not published" not in caplog.text       # every name the conversion uses is one a reader takes
+
+
+@posix_only
+def test_what_no_reader_would_take_is_not_written(rec, caplog):
+    rec(dm.LEGACY_SPLIT)
+    ds.publish("", backup_at=1000)
+    before = ds.path().read_bytes()
+    ds.publish("validate", run="a" * 32)
+    ds.publish("import", run="a" * 32, done=4, total=3)
+    assert ds.path().read_bytes() == before and ds.view()["backup_age_s"] > 1000 and "not published" in caplog.text
+
+
+@posix_only
+def test_an_older_file_or_another_installation_s_is_not_taken_over(rec):
+    rec(dm.LEGACY_SPLIT)
+    for stale in (_file(generation=3), _file(generation=0), _file(generation=1, cutover="c" * 16)):
+        ds.path().write_text(json.dumps(stale))
+        rec(dm.MIGRATING, 2, earlier_mode=dm.LEGACY_SPLIT)
+        assert ds.view()["progress"] == "unavailable", stale
+        rec(dm.LEGACY_SPLIT, 1)
+    rec(dm.ENTERPRISE_PG, 4, cutover_id="a" * 32)
+    ds.path().write_text(json.dumps(_file(phase="finished", generation=4, mode=dm.ENTERPRISE_PG, cutover="c" * 16)))
+    assert ds.view()["progress"] == "unavailable"        # the same number, another cutover
+    ds.path().write_text(json.dumps(_file(phase="import", generation=4)))
+    assert ds.view()["progress"] == "unavailable"        # the same number, from before there was a cutover
+
+
+@posix_only
+def test_a_second_migrate_that_is_refused_writes_nothing(hub, database, checked, tmp_path, monkeypatch):
+    monkeypatch.setattr(conversion_seals, "seal", _killed)
+    units = Units(hostlayout.HUB_UNIT)
+    with pytest.raises(RuntimeError):
+        _start(hub, tmp_path, units)
+    before = ds.path().read_bytes()
+    with pytest.raises(freezer.FreezeRefused):
+        _start(hub, tmp_path, units)
+    assert ds.path().read_bytes() == before
+
+
+@posix_only
+def test_a_reader_tries_a_second_time(rec, monkeypatch):
+    rec(dm.LEGACY_SPLIT)
+    ds.publish("freeze")
+    real, said = ds._load, []
+    monkeypatch.setattr(ds, "_load", lambda record: said.append(1) or (("unavailable", None) if len(said) == 1
+                                                                     else real(record)))
+    assert ds.load()[0] == "ok" and len(said) == 2
+
+
+@posix_only
+def test_the_checkpoint_has_an_age_and_it_is_never_below_nought(rec):
+    rec(dm.LEGACY_SPLIT)
+    for observed, low in (("2099-01-01T00:00:00Z", True), ("2000-01-01T00:00:00Z", False)):
+        ds.path().write_text(json.dumps(_file(observed=observed)))
+        age = ds.view()["observed_age_s"]
+        assert age == 0 if low else age > 10 ** 8
+
+
+def test_an_external_inventory_is_not_called_ok(rec, monkeypatch):
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    monkeypatch.setattr(config, "load_files_raw", lambda: {"inventory_backend": "external"})
+    parts = ds.view(ready=lambda: {"ready": True})["components"]
+    assert parts == {"inventory": "unchecked", "listener": "ok", "schema": "ok", "privileges": "ok"}
+
+
+def test_an_unready_hub_is_not_asked_for_its_last_backup(rec):
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    ds.view(ready=lambda: {"ready": False, "reason": "database_unreachable"},
+            last_backup=lambda: pytest.fail("a database that does not answer is asked again"))
+
+
+@pytest.mark.parametrize("said, reason", [
+    ("u answered 503 stale_dataset", "stale_dataset"), ("u answered 503 cutover_unreadable", "cutover_unreadable"),
+    ("u does not answer (URLError)", ds.UNANSWERED), ("u answered 500", ds.UNANSWERED),
+])
+def test_no_answer_is_never_shown_as_healthy(rec, monkeypatch, capsys, said, reason):
+    from spoolwarden.apply import executor
+
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    monkeypatch.setattr(executor, "https_local_refusal", lambda url, **kw: said)
+    data = ds.view(ready=ds.ask_hub)
+    assert (data["reason"], data["action_id"]) == (reason, reason) and data["message"] and data["action"]
+    assert cmd_datastore._handle_show(argparse.Namespace()) == 1
+    assert f"not ready: {reason}: " in capsys.readouterr().out
+    assert set(ds.withheld(ds.ask_hub)) == PUBLIC and ds.withheld(ds.ask_hub)["reason"] == reason
+
+
+# ---- a run that ended without finishing or abandoning ----
+
+def _kill_at(point, work) -> bool:
+    """Run `work` in a child that dies, as on a power cut, at this point: point 2n before the n-th write of the status,
+    2n+1 after it. True when it died there."""
+    pid = os.fork()
+    if pid == 0:
+        count = [0]
+
+        def dying(real):
+            def call(*a, **kw):
+                if count[0] == point:
+                    os._exit(7)
+                real(*a, **kw)
+                if count[0] + 1 == point:
+                    os._exit(7)
+                count[0] += 2
+            return call
+
+        ds.publish, ds.follow = dying(ds.publish), dying(ds.follow)    # the child's own copy
+        try:
+            work()
+        finally:
+            os._exit(0)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    dm.forget_cache()
+    return code == 7
+
+
+def _assert_true_or_names_the_word(where):
+    data, state = ds.view(), dm.read_mode()
+    unfinished = freezer.run_file().exists()
+    if state.mode == dm.RECOVERY_REQUIRED:
+        assert data["action_id"].startswith("migration_interrupted"), (where, data)
+    elif unfinished:
+        words = {dm.LEGACY_SPLIT: "conversion_stopped.abandon", dm.ENTERPRISE_PG: "conversion_stopped.resume"}
+        assert data["reason"] == ds.STOPPED, (where, data)
+        assert data["action_id"] in (words.get(state.mode, "conversion_stopped"), "conversion_stopped.abandon"), (
+            where, data)
+    else:       # no run is left: nothing may still be shown as going on
+        assert data["reason"] in ("", ds.STOPPED), (where, data)
+        if data.get("phase") not in (None, "finished", "abandoned"):
+            assert data["reason"] == ds.STOPPED, (where, data)
+
+
+@posix_only
+def test_every_stop_of_a_conversion_is_true_or_names_the_word(hub, database, checked, tmp_path, monkeypatch):
+    units = Units(hostlayout.HUB_UNIT)
+    first = dm.record_path().read_bytes()
+    point = 0
+    while True:
+        died = _kill_at(point, lambda: _start(hub, tmp_path, units))
+        _assert_true_or_names_the_word(f"at once, point {point}")
+        if dm.read_mode().mode == dm.MIGRATING:        # the boot check's own case; a file mode it only confirms
+            assert dm.check_start(probe=database.probe)[0] == 0
+        dm.forget_cache()
+        _assert_true_or_names_the_word(f"after the boot check, point {point}")
+        if freezer.run_file().exists():
+            if dm.read_mode().mode != dm.RECOVERY_REQUIRED:
+                recovery.abandon(run=units.run, is_active=units.active)     # the word it named
+                data = ds.view()
+                assert (data["reason"], data.get("phase")) == ("", "abandoned"), (point, data)
+        if not died:
+            break
+        freezer.run_file().unlink(missing_ok=True)
+        dm.record_path().write_bytes(first)         # the next point starts from the same installation
+        dm.record_path().with_name(ds.FILE_NAME).unlink(missing_ok=True)
+        dm.forget_cache()
+        point += 1
+    assert point > 10
+
+
+@posix_only
+def test_every_stop_of_an_abandon_is_true_or_names_the_word(hub, database, checked, tmp_path, monkeypatch):
+    units = Units(hostlayout.HUB_UNIT)
+    with monkeypatch.context() as patch:
+        patch.setattr(conversion_seals, "seal", _killed)
+        with pytest.raises(RuntimeError):
+            _start(hub, tmp_path, units)
+    kept = {p: p.read_bytes() for p in dm.record_path().parent.iterdir() if p.is_file()}
+    snapshot = tmp_path / "kept-work"
+    shutil.copytree(tmp_path / "work", snapshot)
+    point = 0
+    while True:
+        died = _kill_at(point, lambda: recovery.abandon(run=units.run, is_active=units.active))
+        _assert_true_or_names_the_word(f"abandon, point {point}")
+        if not freezer.run_file().exists():     # the end is written before the run file goes
+            assert ds.view()["phase"] == "abandoned", (point, ds.view())
+        if freezer.run_file().exists():
+            recovery.abandon(run=units.run, is_active=units.active)
+        data = ds.view()
+        if data["reason"] == ds.STOPPED:        # the run file is gone: the word answers "none" and writes the end
+            with pytest.raises(freezer.FreezeRefused):
+                recovery.abandon(run=units.run, is_active=units.active)
+        assert (ds.view()["reason"], ds.view().get("phase")) == ("", "abandoned"), (point, ds.view())
+        if not died:
+            break
+        for path, raw in kept.items():
+            path.write_bytes(raw)
+        shutil.copytree(snapshot, tmp_path / "work", dirs_exist_ok=True)
+        dm.forget_cache()
+        point += 1
+    assert point > 3
+
+
+@posix_only
+def test_an_end_that_could_not_be_written_is_written_by_the_next_answer(hub, sources, activated, tmp_path,
+                                                                        monkeypatch):
+    real = ds.publish
+
+    def full(phase, **kwargs):
+        if phase != "finished":
+            real(phase, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ds, "publish", full)
+        _finish(hub, activated, tmp_path)
+    data = ds.view()
+    assert (data["phase"], data["action_id"]) == ("archive", "conversion_stopped.resume")
+    assert "complete" in _finish(hub, activated, tmp_path)[0]
+    assert (ds.view()["phase"], ds.view()["reason"]) == ("finished", "")
+
+
+@posix_only
+def test_an_abandon_whose_end_could_not_be_written_is_settled_by_the_next(hub, database, checked, tmp_path,
+                                                                          monkeypatch):
+    units = Units(hostlayout.HUB_UNIT)
+    with monkeypatch.context() as patch:
+        patch.setattr(conversion_seals, "seal", _killed)
+        with pytest.raises(RuntimeError):
+            _start(hub, tmp_path, units)
+    real = ds.publish
+
+    def full(phase, **kwargs):
+        if phase != "abandoned":
+            real(phase, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ds, "publish", full)
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert (ds.view()["phase"], ds.view()["action_id"]) == ("abandoning", "conversion_stopped.abandon")
+    with pytest.raises(freezer.FreezeRefused):
+        recovery.abandon(run=units.run, is_active=units.active)
+    assert (ds.view()["phase"], ds.view()["reason"]) == ("abandoned", "")
+
+
+@posix_only
+def test_a_stopped_activated_run_wants_resume_and_a_running_one_is_left_alone(hub, sources, activated, tmp_path):
+    assert ds.view()["action_id"] == "conversion_stopped.resume"
+    assert ds.view(ready=lambda: None)["action_id"] == "conversion_stopped.resume"      # its units are stopped
+    seen_while_running = []
+    _finish(hub, activated, tmp_path, failing=lambda: seen_while_running.append(ds.view()["reason"]) or [])
+    assert seen_while_running == [""] and ds.view()["phase"] == "finished"
+
+
+# ---- the sign-in that cannot be read ----
+
+@posix_only
+def test_no_worker_queues_for_a_sign_in_that_fails(rec, monkeypatch):
+    rec(dm.LEGACY_SPLIT)
+    lock = threading.Lock()
+
+    def slow(token, client=None):
+        with lock:          # as the pairing lock: one after another
+            time.sleep(1.5)
+        raise StoreUnavailable("away")
+
+    monkeypatch.setattr(pairing, "authorize", slow)
+    with TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES))) as c, ThreadPoolExecutor(8) as pool:
+        def ask(_n):
+            start = time.monotonic()
+            reply = c.get("/api/datastore-status", headers=PAIRED)
+            return reply.status_code, reply.json(), time.monotonic() - start
+
+        answers = list(pool.map(ask, range(8)))
+    assert {code for code, _b, _t in answers} == {200} and all(set(b) == PUBLIC for _c, b, _t in answers)
+    assert max(took for _c, _b, took in answers) < 3.0
+
+
+@contextlib.contextmanager
+def _away(how, cluster, name):
+    """Take the database away: stopped, frozen (the port accepts, nothing answers) or refusing the Hub's login."""
+    if how == "stopped":
+        cluster.stop(mode="fast")
+        try:
+            yield
+        finally:
+            cluster.start()
+    elif how == "refusing":
+        with psycopg.connect(cluster.conninfo("postgres"), autocommit=True) as admin:
+            admin.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false')
+            admin.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s", (name,))
+        try:
+            yield
+        finally:
+            with psycopg.connect(cluster.conninfo("postgres"), autocommit=True) as admin:
+                admin.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS true')
+    else:
+        with psycopg.connect(cluster.conninfo("postgres"), autocommit=True) as admin:
+            data = Path(admin.execute("SHOW data_directory").fetchone()[0])
+        master = int((data / "postmaster.pid").read_text().split()[0])
+        stopped = [master]
+        os.kill(master, signal.SIGSTOP)
+        for entry in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError, ValueError):
+                if int(entry.read_text().rsplit(")", 1)[1].split()[1]) == master:
+                    os.kill(int(entry.parent.name), signal.SIGSTOP)
+                    stopped.append(int(entry.parent.name))
+        try:
+            yield
+        finally:
+            for pid in reversed(stopped):
+                os.kill(pid, signal.SIGCONT)
+
+
+@posix_only
+@pytest.mark.datastore_record      # it has a record of its own
+@pytest.mark.parametrize("how", ["healthy", "stopped", "frozen", "refusing"])
+def test_the_three_routes_with_a_real_database_and_pairing(bound_database, pg_cluster, app, monkeypatch, how):  # noqa: F811
+    from spoolwarden import api as hub_api
+
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", os.urandom(32).hex())
+    pairing.make_cert("localhost", [], config.paths().etc)
+    monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)     # no inventory service runs here
+    c = TestClient(hub_api.create_app(sm=object()), raise_server_exceptions=False)
+    phone = pairing.redeem_code(pairing.issue("phone").code)
+    web = pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)
+
+    def hub(token):
+        return c.get("/api/datastore-status", headers={"Authorization": f"Bearer {token}"} if token else {})
+
+    def get(path, *, timeout):
+        start = time.monotonic()
+        reply = hub(web)
+        assert time.monotonic() - start < timeout
+        return reply.json()
+
+    twin = _Twin(None)
+    twin.kit = SimpleNamespace(get=get)
+    monkeypatch.setattr(ds, "ask_hub", lambda: {k: v for k, v in readiness.probe().items() if k != "mode"})
+    console = client(app)
+
+    def setup():
+        return console.get("/setup/api/datastore-status")
+
+    routes = {"hub": lambda: (hub(phone).status_code, hub(phone).json()), "web": twin.ask,
+              "setup": lambda: (setup().status_code, setup().json())}
+    assert hub(phone).json()["available"] is True
+    with contextlib.nullcontext() if how == "healthy" else _away(how, pg_cluster, bound_database.database_name):
+        for name, ask in routes.items():
+            readiness._cache = None
+            start = time.monotonic()
+            code, body = ask()
+            took = time.monotonic() - start
+            assert code == 200 and took < (6.0 if how == "healthy" or name == "hub" else 3.0), (name, code, took, body)
+            if how == "healthy":     # the console has no sign-in here, so it gets the public answer
+                assert body["available"] is (name != "setup") and body["reason"] == "", (name, body)
+            else:
+                assert set(body) == PUBLIC and body["reason"] and body["action"], (name, body)
+                assert body["reason"] == readiness.probe()["reason"], (name, body)
+        readiness._cache = None
+        start = time.monotonic()
+        assert hub(None).status_code == 401 and time.monotonic() - start < 3.0
+
+
+@posix_only
+def test_a_fresh_activation_s_run_is_not_called_stopped_while_its_apply_goes_on(rec, tmp_path):
+    from spoolwarden.apply import executor
+
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    dm.record_path().with_name(ds._RUN_FILE).write_text("<migration-run/>")     # left to Phase 2 to end
+    ex = SimpleNamespace(root=Path("/"))
+    with executor._activating(ex, [executor.Action("datastore_activate_fresh")], lock=object()):
+        assert ds.view()["reason"] == ""
+    assert ds.view()["action_id"] == "conversion_stopped.resume"

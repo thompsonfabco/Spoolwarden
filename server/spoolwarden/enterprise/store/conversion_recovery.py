@@ -211,9 +211,9 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
     if not accept(report):
         raise freezer.FreezeRefused("declined", "nothing was changed")
-    if report.backup_at is not None:    # read here, by root: the Hub's account reads the time from the status
-        datastore_status.publish("", backup_at=report.backup_at, record=conversion.get("record"))
-    with _connections() as (owner, helper), freezer.conversion(live, **conversion) as run:
+    # the backup's time is read here, by root: the Hub's account reads it from the status
+    with _connections() as (owner, helper), \
+            freezer.conversion(live, backup_at=report.backup_at, **conversion) as run:
         run.accepted = tuple(_line_digest(line) for line in report.listed)
         run.set_phase(run.phase)
         done = conversion_import.import_frozen(owner, helper, run)
@@ -234,7 +234,7 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
     """Go on with the unfinished run. Without a complete snapshot it is taken again; with one, the sources must be as
     they were. `freezing` goes to `conversion_freeze.freeze`."""
     live = live or core.Source.installed()
-    with dm.transition_lock() as lock:
+    with dm.transition_lock() as lock, datastore_status.running():
         if activate is not None and _cutover(probe) == dm.DB_ROW:     # activated: only the record is left to write
             from . import activation
 
@@ -260,6 +260,7 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                 if not run.hashes_complete:
                     shutil.rmtree(folder, ignore_errors=True)       # a part of an earlier attempt
                     folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    run.set_phase("snapshot")                       # the copying starts
                     freezer.snapshot(frozen, live, folder, dump=dump)
                     run.hashes_complete = True
                     run.set_phase("snapshot")
@@ -614,7 +615,9 @@ def abandon(live: core.Source | None = None, *, probe=None,
     what the owner should be told. Refused, with nothing changed, when the database cannot be checked."""
     live = live or core.Source.installed()
     told: list[str] = []
-    with dm.transition_lock() as lock:
+    with dm.transition_lock() as lock, datastore_status.running():
+        if freezer.load_run() is None:
+            datastore_status.settle()
         conversion = _unfinished_run()
         folder = conversion.source.state.parent
         state = dm.read_mode()
@@ -694,10 +697,11 @@ def abandon(live: core.Source | None = None, *, probe=None,
             told.append("Kept, and they may hold secrets (passwords, keys, tokens): " + ", ".join(map(str, kept))
                         + ". When you no longer need them: sudo rm -rf -- " + " ".join(map(str, kept)))
         failed = freezer.Frozen(lock, conversion.active, run=run, is_active=is_active).start()
+        # before the run file goes: afterwards nothing would be left to write it
+        datastore_status.publish("abandoned", run=conversion.run_id, record=getattr(conversion, "record", None))
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
         _flush([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
         if failed:
             told.append(f"These units did not start, start them by hand: {', '.join(failed)}.")
-        datastore_status.publish("abandoned", run=conversion.run_id, record=getattr(conversion, "record", None))
     told.append("The conversion was abandoned.")
     return told

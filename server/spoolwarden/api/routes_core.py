@@ -69,7 +69,7 @@ async def datastore_status_get(request: Request):
 
     def view():
         if principal is not None and principal.restrictions:
-            return datastore_status.withheld()
+            return datastore_status.withheld(readiness.probe)
         return datastore_status.view(ready=readiness.probe, last_backup=hub_view.last_backup)
 
     return JSONResponse(await run_in_threadpool(view), headers={"Cache-Control": "no-store"})

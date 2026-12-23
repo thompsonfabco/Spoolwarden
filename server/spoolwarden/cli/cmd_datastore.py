@@ -27,7 +27,7 @@ def _handle_show(args, **_kw) -> int:
     state = datastore_mode.read_mode()
     status = datastore_status.view(ready=datastore_status.ask_hub)
     print("\n".join(datastore_mode.show_lines(state) + datastore_status.detail_lines(status)))
-    return 0 if state.ok else 1
+    return 0 if state.ok and not status["reason"] else 1
 
 
 def _handle_verify(args, **_kw) -> int:

@@ -1,6 +1,7 @@
 """Route table definitions and page, asset, twin, library, and preset handlers."""
 from __future__ import annotations
 
+import functools
 import html
 import re
 from urllib.parse import quote, urlencode
@@ -10,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import __version__, config, datastore_mode, event_sink, shared_files
+from ... import __version__, config, datastore_mode, datastore_status, event_sink, shared_files
 from .. import pages
 from ..slots import SlotError, _datastore_error
 from .state import (
@@ -419,7 +420,24 @@ class IntakeRoutesMixin:
             return self._kit_refusal(e)
 
     async def datastore_status_twin(self, request: Request):
-        return await self._hub_get("/api/datastore-status")
+        """The Hub's status. An answer for the caller's rights goes through this page's own sign-in; the public one,
+        and "the Hub did not answer", reach any home caller, because no sign-in may be readable then (D741)."""
+        if not self._lan(request):
+            return JSONResponse({"error": "home network only"}, 403)
+        try:
+            said = await anyio.to_thread.run_sync(
+                functools.partial(self.kit.get, "/api/datastore-status", timeout=datastore_status.ASK_SECONDS))
+        except SlotError as e:
+            if e.code != "unreachable":
+                return self._kit_refusal(e)
+            said = await anyio.to_thread.run_sync(datastore_status.unanswered)
+        if not said.get("available"):
+            return JSONResponse(said, headers={"Cache-Control": "no-store"})
+
+        async def full(_request):
+            return said
+
+        return await self.api(full)(request)
 
     async def health_twin(self, request: Request):
         days = request.query_params.get("days", "7")

@@ -7,7 +7,9 @@ store that has moved, or the root-only run file or journal. A file that is damag
 unavailable, and "finished" is only ever what the conversion itself wrote."""
 from __future__ import annotations
 
+import calendar
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -18,12 +20,13 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from . import datastore_mode as dm
+from . import datastore_mode as dm, hostlayout
 
 log = logging.getLogger(__name__)            # a status that could not be written or read
 FORMAT = 1                                  # the format this code writes, and the only one it reads
 FILE_NAME = "datastore-status.json"         # beside the mode record
 MAX_BYTES = 4096                            # a larger file is not a status
+ASK_SECONDS = 2.5                           # a Hub that answers takes at most its database's 2 s and the way
 PHASES = ("", "freeze", "snapshot", "import", "check", "seal", "activate", "archive", "finished",
           "abandoning", "abandoned")        # "" holds only the last backup's time: no run has published yet
 COMPONENTS = ("inventory", "listener", "schema", "privileges")    # what stands behind /api/ready
@@ -35,11 +38,30 @@ _PASSED = {                                 # readiness reason -> the components
     "listener_pending": (("schema", "privileges"), "listener"),
     "inventory_unavailable": (("schema", "privileges", "listener"), "inventory"),
 }
-_KEYS = frozenset({"format", "run", "phase", "done", "total", "observed", "mode", "generation", "reason", "action",
-                   "backup_at", "components"})    # exactly what the file holds
+_KEYS = frozenset({"format", "run", "phase", "done", "total", "observed", "mode", "generation", "cutover", "reason",
+                   "action", "backup_at", "components"})    # exactly what the file holds
 _RUN = re.compile(r"[0-9a-f-]{0,36}")       # a run id
 _CODE = re.compile(r"[a-z_.]{0,64}")        # a reason code or an action id
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")    # when a checkpoint was written
+_CUTOVER = re.compile(r"[0-9a-f]{0,16}")    # the digest of a record's cutover id
+UNANSWERED = "hub_unanswered"               # a reason of the status alone: the Hub was asked and did not say
+STOPPED = "conversion_stopped"              # a reason of the status alone: a run ended without finishing or abandoning
+REASONS = {             # the reasons only this status gives -> one plain sentence
+    UNANSWERED: "The Hub did not answer.",
+    STOPPED: "The move to PostgreSQL stopped before it ended.",
+}
+ACTIONS = {             # their action ids -> the one action that helps
+    UNANSWERED: "run `sudo spoolwarden status` on the Hub, start the Hub if it is stopped, then look again",
+    STOPPED: "go on with `sudo spoolwarden datastore migrate --resume`, or end it with `--abandon`",
+    f"{STOPPED}.resume": "go on with `sudo spoolwarden datastore migrate --resume`",
+    f"{STOPPED}.abandon": "end it with `sudo spoolwarden datastore migrate --abandon`, then start a new one",
+}
+_RUN_FILE = "migration-run.xml"             # conversion_freeze.RUN_FILE: it is there while a run is unfinished
+_ENDED = ("", "finished", "abandoned")      # the phases after which nothing of a run is left to do
+_STOPPABLE = ("", "migrating", UNANSWERED, "listener_pending", "inventory_unavailable")    # reasons a dead run replaces
+_BLOCKING = (UNANSWERED, "database_unreachable", "database_binding_mismatch", "cutover_unreadable",
+             "stale_dataset")               # readiness reasons with which no sign-in can be read
+_holding: set[str] = set()                  # the folders whose run lock this process holds
 
 
 def path(record: Path | None = None) -> Path:
@@ -65,6 +87,12 @@ def _mode(record: Path | None) -> dm.ModeState:
 
 # ---- the file ----
 
+def _digest(record: dm.Record | None) -> str:
+    """A short name for the record's cutover, "" without one: a file of another installation is told apart by it."""
+    ident = record.cutover_id if record else ""
+    return hashlib.sha256(ident.encode()).hexdigest()[:16] if ident else ""
+
+
 def _count(value: object) -> bool:
     return value is None or (type(value) is int and 0 <= value < 10 ** 12)
 
@@ -76,7 +104,9 @@ def _valid(data: object) -> bool:
     return (isinstance(data["run"], str) and bool(_RUN.fullmatch(data["run"]))
             and data["phase"] in PHASES and data["mode"] in dm.MODES
             and all(_count(data[key]) for key in ("done", "total", "backup_at"))
+            and (data["done"] is None or data["total"] is None or data["done"] <= data["total"])
             and type(data["generation"]) is int and data["generation"] >= 0
+            and isinstance(data["cutover"], str) and bool(_CUTOVER.fullmatch(data["cutover"]))
             and all(isinstance(data[key], str) and _CODE.fullmatch(data[key]) for key in ("reason", "action"))
             and isinstance(data["observed"], str) and bool(_TIME.fullmatch(data["observed"]))
             and isinstance(parts, dict) and set(parts) == set(COMPONENTS)
@@ -84,7 +114,13 @@ def _valid(data: object) -> bool:
 
 
 def load(record: Path | None = None) -> tuple[str, dict | None]:
-    """("none", None) without a file, ("unavailable", None) for one that cannot be trusted, else ("ok", its content)."""
+    """("none", None) without a file, ("unavailable", None) for one that cannot be trusted, else ("ok", its content).
+    A file that reads as unavailable is read once more: a writer may have replaced it meanwhile."""
+    first = _load(record)
+    return _load(record) if first[0] == "unavailable" else first
+
+
+def _load(record: Path | None) -> tuple[str, dict | None]:
     try:
         raw = dm._record_bytes(path(record))
         if len(raw) > MAX_BYTES:
@@ -136,13 +172,77 @@ def publish(phase: str, *, run: str = "", done: int | None = None, total: int | 
                 backup_at = last["backup_at"]
             if done is None and total is None and (last["run"], last["phase"]) == (run, phase):
                 done, total = last["done"], last["total"]
-        _write(path(record), {
+        data = {
             "format": FORMAT, "run": run, "phase": phase, "done": done, "total": total, "observed": dm._now(),
-            "mode": state.mode, "generation": state.record.generation if state.record else 0, "reason": state.reason,
-            "action": action_id(state), "backup_at": None if backup_at is None else int(backup_at),
-            "components": dict.fromkeys(COMPONENTS, "unchecked")})
+            "mode": state.mode, "generation": state.record.generation if state.record else 0,
+            "cutover": _digest(state.record), "reason": state.reason, "action": action_id(state),
+            "backup_at": None if backup_at is None else int(backup_at),
+            "components": dict.fromkeys(COMPONENTS, "unchecked")}
+        if not _valid(data):        # no reader would take it, and the last good one would be lost
+            log.warning("the conversion's status was not published: the phase %r cannot be read back", phase)
+            return
+        _write(path(record), data)
     except Exception as e:  # noqa: BLE001 - a status is never a reason to stop a conversion
         log.warning("the conversion's status was not published: %s: %s", type(e).__name__, e)
+
+
+def settle(record: Path | None = None) -> None:
+    """For an answer that says no run is left: write the end that a kill or a full disk kept from the file."""
+    _status, last = load(record)
+    if last is None or last["phase"] in _ENDED:
+        return
+    mode = _mode(record).mode
+    end = "abandoned" if last["phase"] == "abandoning" else "finished" if mode == dm.ENTERPRISE_PG else ""
+    publish(end, run=last["run"] if end else "", record=record)
+
+
+@contextlib.contextmanager
+def running(record: Path | None = None):
+    """Held by the process that is carrying a run on: a lock on the record's folder, which the kernel drops with the
+    process. It never stops the conversion: without it readers only see a stopped run."""
+    folder, fd = str(path(record).parent), -1
+    if os.name != "posix" or folder in _holding:
+        yield
+        return
+    import fcntl
+
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        for _ in range(20):         # a reader holds its shared lock for an instant
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _holding.add(folder)
+                break
+            except BlockingIOError:
+                time.sleep(0.05)
+    except OSError as e:
+        log.warning("the run could not be marked as running: %s", type(e).__name__)
+    try:
+        yield
+    finally:
+        _holding.discard(folder)
+        if fd >= 0:
+            os.close(fd)
+
+
+def _alive(record: Path | None = None) -> bool:
+    if os.name != "posix":
+        return False
+    import fcntl
+
+    try:
+        fd = os.open(path(record).parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def follow(record: Path) -> None:
@@ -153,9 +253,12 @@ def follow(record: Path) -> None:
         if last is None:
             return
         state = dm.read_mode(record)
-        if state.record is None:
+        # only the file of the record just before this one: an older one, or another installation's, stays unavailable
+        if state.record is None or last["generation"] != state.record.generation - 1 \
+                or last["cutover"] not in ("", _digest(state.record)):
             return
         _write(path(record), {**last, "mode": state.mode, "generation": state.record.generation,
+                              "cutover": _digest(state.record),
                               "reason": state.reason, "action": action_id(state)})
     except Exception as e:  # noqa: BLE001 - nor to fail a record write
         log.warning("the conversion's status did not follow the record: %s: %s", type(e).__name__, e)
@@ -175,7 +278,12 @@ def components(mode: str, ready: dict | None) -> dict[str, str]:
     if mode != dm.ENTERPRISE_PG or ready is None:
         return out
     if ready.get("ready"):
-        return dict.fromkeys(COMPONENTS, "ok")
+        from . import config
+
+        out = dict.fromkeys(COMPONENTS, "ok")
+        if config.load_files_raw().get("inventory_backend") != "native":
+            out["inventory"] = "unchecked"      # the check never asks an external inventory
+        return out
     passed, failed = _PASSED.get(ready.get("reason", ""), ((), ""))
     out.update(dict.fromkeys(passed, "ok"))
     if failed:
@@ -191,18 +299,75 @@ def ask_hub() -> dict | None:
 
     try:
         port = config.load_files_raw().get("port") or config.DEFAULTS["port"]
-        why = executor.https_local_refusal(f"https://127.0.0.1:{int(port)}/api/ready")
+        why = executor.https_local_refusal(f"https://127.0.0.1:{int(port)}/api/ready", timeout=ASK_SECONDS)
     except (OSError, ValueError, TypeError):
         return None
     if not why:
         return {"ready": True}
     reason = why.rsplit(" ", 1)[-1]
-    return {"ready": False, "reason": reason} if reason in readiness.READY_REASONS else None
+    known = reason in readiness.READY_ACTIONS or reason in dm.ACTIONS
+    return {"ready": False, "reason": reason} if known else None
 
 
-def withheld() -> dict:
-    """What a caller without the right to see the Checks gets."""
-    return {"format": FORMAT, "mode": dm.read_mode().mode, "available": False}
+def _live(state: dm.ModeState, ready: Callable[[], dict | None] | None) -> tuple[str, str, str, dict | None]:
+    """(reason, action, action id, the readiness answer): the record's, and in ENTERPRISE_PG the Hub's over it."""
+    from . import readiness
+
+    reason, action, ident, answer = state.reason, state.action, action_id(state), None
+    if ready is not None and state.ok and state.mode == dm.ENTERPRISE_PG:
+        answer = ready()
+        if answer is None:
+            answer = {"ready": False, "reason": UNANSWERED}
+        code = answer.get("reason", "")
+        if not answer.get("ready"):
+            told = {**dm.ACTIONS, **readiness.READY_ACTIONS, **ACTIONS}
+            if code in told:
+                reason, action, ident = code, told[code], code
+    return reason, action, ident, answer
+
+
+def _unit(reason: str) -> dict[str, str]:
+    """The field that fills `{unit}` in the text of an action that names one."""
+    return {"unit": hostlayout.INVENTORY_UNIT} if reason == "inventory_unavailable" else {}
+
+
+def withheld(ready: Callable[[], dict | None] | None = None) -> dict:
+    """What a caller gets whose rights to the Checks are not there or cannot be read: what /api/ready tells anyone,
+    and nothing more."""
+    state = dm.read_mode()
+    reason, action, ident, _answer = _live(state, ready)
+    return {"format": FORMAT, "available": False, "mode": state.mode, "reason": reason, "action": action,
+            "action_id": ident, **_unit(reason)}
+
+
+def blocked(ready: Callable[[], dict | None]) -> dict | None:
+    """The public answer when no sign-in can be read now, so that no caller waits for one; None when one can."""
+    out = withheld(ready)
+    return out if not dm.read_mode().ok or out["reason"] in _BLOCKING else None
+
+
+def unanswered() -> dict:
+    """The public answer of a web unit whose Hub did not answer."""
+    return {"format": FORMAT, "available": False, "mode": dm.read_mode().mode, "reason": UNANSWERED,
+            "action": ACTIONS[UNANSWERED], "action_id": UNANSWERED}
+
+
+def _stopped(state: dm.ModeState, reason: str, last: dict | None, record: Path | None) -> str:
+    """The action id of a run that ended without finishing or abandoning; "" when there is none."""
+    if reason not in _STOPPABLE or state.mode == dm.RECOVERY_REQUIRED:
+        return ""
+    phase = last["phase"] if last else ""
+    if phase in _ENDED and not os.path.lexists(path(record).with_name(_RUN_FILE)):
+        return ""
+    if _alive(record):
+        return ""
+    if phase in ("abandoning", "abandoned") or state.mode in dm.FILE_MODES:
+        return f"{STOPPED}.abandon"
+    return f"{STOPPED}.resume" if state.mode == dm.ENTERPRISE_PG else STOPPED
+
+
+def _age(observed: str) -> int:
+    return max(0, int(time.time()) - calendar.timegm(time.strptime(observed, "%Y-%m-%dT%H:%M:%SZ")))
 
 
 def view(*, ready: Callable[[], dict | None] | None = None, last_backup: Callable[[], str | None] | None = None,
@@ -212,34 +377,33 @@ def view(*, ready: Callable[[], dict | None] | None = None, last_backup: Callabl
     from . import readiness
 
     state = _mode(record)
-    mode, reason = state.mode, state.reason
+    mode = state.mode
     generation = state.record.generation if state.record else 0
     status, last = load(record)
-    answer = None       # what /api/ready says, when it was asked
-    if ready is not None and state.ok and mode == dm.ENTERPRISE_PG:
-        answer = ready()
-    action, ident = state.action, action_id(state)
-    if answer is not None and not answer.get("ready") and answer.get("reason") in readiness.READY_ACTIONS:
-        reason = ident = answer["reason"]
-        action = readiness.READY_ACTIONS[reason]
+    reason, action, ident, answer = _live(state, ready)
+    mine = last is not None and (last["generation"], last["cutover"]) == (generation, _digest(state.record))
     progress, run = "none", {}
-    if status == "unavailable" or (last is not None and last["generation"] != generation):
+    if status == "unavailable" or (last is not None and not mine):
         progress = "unavailable"
     elif last is not None and last["phase"] and not (mode in dm.FILE_MODES and last["phase"] == "finished"):
         progress = "available"
         run = {key: last[key] for key in ("run", "phase", "done", "total", "observed")}
+        run["observed_age_s"] = _age(last["observed"])
+    stopped = _stopped(state, reason, last if mine else None, record)
+    if stopped:
+        reason, action, ident = STOPPED, ACTIONS[stopped], stopped
     backup_at = last["backup_at"] if last is not None else None
-    if last_backup is not None and state.ok:
+    if last_backup is not None and state.ok and (answer is None or answer.get("ready")):    # not of an unready Hub
         try:
             live = last_backup()        # ISO 8601 with its offset
             backup_at = int(datetime.fromisoformat(live).timestamp()) if live else backup_at
         except Exception as e:  # noqa: BLE001 - an event store away: the conversion's time still stands
             log.warning("the last backup's time could not be read: %s", type(e).__name__)
     return {"format": FORMAT, "available": True, "mode": mode, "generation": generation, "reason": reason,
-            "message": dm.REASONS.get(reason) or readiness.READY_REASONS.get(reason, ""), "action": action,
+            "message": {**dm.REASONS, **readiness.READY_REASONS, **REASONS}.get(reason, ""), "action": action,
             "action_id": ident, "progress": progress, **run,
             "backup_age_s": None if backup_at is None else max(0, int(time.time()) - backup_at),
-            "components": components(mode, answer)}
+            "components": components(mode, answer), **_unit(reason)}
 
 
 def detail_lines(data: dict) -> list[str]:
@@ -253,7 +417,8 @@ def detail_lines(data: dict) -> list[str]:
     if data["backup_age_s"] is not None:
         out.append(f"last backup: {data['backup_age_s'] // 3600} hours ago")
     from . import readiness
-    if data["reason"] in readiness.READY_REASONS:       # the record is healthy, the Hub is not
+    asked = data["mode"] == dm.ENTERPRISE_PG and data["reason"] in readiness.READY_ACTIONS
+    if asked or data["reason"] in readiness.READY_REASONS or data["reason"] in REASONS:    # over the record's own
         out += [f"not ready: {data['reason']}: {data['message']}", f"fix: {data['action']}"]
     if set(data["components"].values()) != {"unchecked"}:
         out.append("readiness: " + ", ".join(f"{name} {state}" for name, state in data["components"].items()))

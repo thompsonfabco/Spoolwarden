@@ -8633,6 +8633,12 @@
     <string name="datastore_status_action_listener_pending">wait a few seconds for the printer listener to restart with the new settings; if it stays pending, run `sudo spoolwarden modules apply`</string>
     <!-- 1=unit -->
     <string name="datastore_status_action_inventory_unavailable">check `systemctl status %1$s` and run `sudo spoolwarden datastore verify`</string>
+    <string name="datastore_status_reason_hub_unanswered">The Hub did not answer.</string>
+    <string name="datastore_status_reason_conversion_stopped">The move to PostgreSQL stopped before it ended.</string>
+    <string name="datastore_status_action_hub_unanswered">run `sudo spoolwarden status` on the Hub, start the Hub if it is stopped, then look again</string>
+    <string name="datastore_status_action_conversion_stopped">go on with `sudo spoolwarden datastore migrate --resume`, or end it with `--abandon`</string>
+    <string name="datastore_status_action_conversion_stopped_resume">go on with `sudo spoolwarden datastore migrate --resume`</string>
+    <string name="datastore_status_action_conversion_stopped_abandon">end it with `sudo spoolwarden datastore migrate --abandon`, then start a new one</string>
     <string name="datastore_status_action_migration_interrupted_resume">the database is activated: finish with `sudo spoolwarden datastore migrate --resume`; `datastore revalidate` refuses this record</string>
     <string name="datastore_status_action_migration_interrupted_abandon">the sources no longer match the conversion\'s copy: end it with `sudo spoolwarden datastore migrate --abandon`; `datastore revalidate` refuses this record</string>
     <string name="datastore_status_action_migration_interrupted_database">make the database answer, then finish the migration with `sudo spoolwarden datastore migrate --resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record</string>

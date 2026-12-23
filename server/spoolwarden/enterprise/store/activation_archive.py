@@ -596,6 +596,7 @@ def _move_activated(live: core.Source, run_units, is_active, archive: Path | Non
         # no journal: it has aged out, or this Hub never converted; then only a snapshot could be left to see to
         left = Path(snapshot).is_dir() if snapshot else any(p.is_dir() for p in work.glob("*"))
         if not left and (journal.get("finished") == "yes" or snapshot is None):
+            datastore_status.settle()
             return None, ["The conversion is complete: nothing is left to move or start."]
         run = _from_journal(folder, cutover)
     if state.mode != dm.ENTERPRISE_PG or cutover != run.cutover_id.replace("-", ""):
@@ -636,6 +637,11 @@ def finish(live: core.Source | None = None, *, run_units: Callable[[list[str]], 
     left. Call it with none of the
     conversion's locks held: the units' own start checks take them. FreezeRefused("ready") when the Hub is late in
     answering: the run file stays, so `--resume` tries again."""
+    with datastore_status.running():        # to the end of the wait for the Hub, outside the transition lock
+        return _finished(live, run_units, is_active, failing, archive, ready_seconds, clock, sleep, listener, work)
+
+
+def _finished(live, run_units, is_active, failing, archive, ready_seconds, clock, sleep, listener, work) -> list[str]:
     live = live or core.Source.installed()
     with dm.transition_lock():
         run, found = _move_activated(live, run_units, is_active, archive, work)

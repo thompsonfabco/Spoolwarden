@@ -13,6 +13,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
+import anyio
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -1315,14 +1316,10 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
     except Exception as exc:
         # A paired device can hit the policy store before health_get. Keep the recovery action
         # if the missing mode record forced that lookup on a Hub with no Enterprise database.
-        if path in ("/api/health", "/api/datastore-status") and request.method in ("GET", "HEAD"):
+        if path == "/api/health" and request.method in ("GET", "HEAD"):
             from ..enterprise.store.errors import StoreUnavailable
             if isinstance(exc, (StoreUnavailable, datastore_mode.DatastoreRefused)):
                 mode = await run_in_threadpool(datastore_mode.health_fields)
-                if path == "/api/datastore-status":      # no rights can be read: the mode and no more
-                    from .. import datastore_status
-                    return JSONResponse(await run_in_threadpool(datastore_status.withheld),
-                                        headers={"Cache-Control": "no-store"})
                 if mode["state"] != "ok":
                     code = datastore_mode.REFUSAL_CODE
                     response = _err(503, code, mode["message"], code=code, mode=mode["mode"], reason=mode["reason"],
@@ -1508,13 +1505,52 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *
         return await fn(request)
 
 
+STATUS_PATH = "/api/datastore-status"  # the one route that answers when no sign-in can be read
+_RIGHTS_WAIT = 2.0  # seconds one status request waits for another's sign-in lookup: the database's own limit
+_rights_busy = False  # a status request is looking the caller's sign-in up: one at a time (set on the event loop)
+_rights_failed = 0.0  # monotonic time of the last status lookup that could not read the rights
+
+
+async def _status_answer(request: Request, sign_in):
+    """The status with the caller's rights, or what /api/ready tells anyone when they cannot be read (D741). No worker
+    waits for the database longer than the readiness check does."""
+    global _rights_busy, _rights_failed
+    from .. import datastore_status, readiness
+    from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+
+    async def public(body=None):
+        body = body or await run_in_threadpool(datastore_status.withheld, readiness.probe)
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    body = await run_in_threadpool(datastore_status.blocked, readiness.probe)
+    if body:
+        return await public(body)
+    asked = time.monotonic()
+    while _rights_busy:
+        if time.monotonic() - asked >= _RIGHTS_WAIT:
+            return await public()
+        await anyio.sleep(0.01)
+    _rights_busy = True
+    try:
+        if _rights_failed >= asked:  # it failed while this request waited for it
+            return await public()
+        response = await sign_in(request)
+        if response.status_code != 503:
+            return response
+    except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError, datastore_mode.DatastoreRefused):
+        pass
+    finally:
+        _rights_busy = False
+    _rights_failed = time.monotonic()
+    return await public()
+
+
 def _authed(handler):
     async def fn(request: Request):
         await run_in_threadpool(datastore_mode.refuse_damaged_modules)
         return await handler(request)
 
-    @functools.wraps(handler)
-    async def wrapper(request: Request):
+    async def sign_in(request: Request):
         providers = get_providers()
         path = request.scope["path"]
         sync_route = path in _PC_SYNC_PATHS
@@ -1561,6 +1597,13 @@ def _authed(handler):
         if sync_route:      # RTA-X0215: a PC Sync route, words for the PC (the same 401 and body keys)
             return _err(401, "unauthorized", _PC_UNPAIRED)
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
+
+    @functools.wraps(handler)
+    async def wrapper(request: Request):
+        if (request.scope["path"] == STATUS_PATH and request.method in ("GET", "HEAD")
+                and request.headers.get("authorization", "").lower().startswith("bearer ")):
+            return await _status_answer(request, sign_in)
+        return await sign_in(request)
 
     return _handle(wrapper)
 

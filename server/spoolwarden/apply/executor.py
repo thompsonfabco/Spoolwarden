@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import contextlib
 import json
 import os
 import re
@@ -107,7 +108,7 @@ def _https_local_ok(url: str) -> bool:
     return not https_local_refusal(url)
 
 
-def https_local_refusal(url: str) -> str:
+def https_local_refusal(url: str, *, timeout: float = 3) -> str:
     """"" when this host's own server answers the probe of `url`; else why it does not."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -125,7 +126,7 @@ def https_local_refusal(url: str) -> str:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _DirectProbe(),
                                          urllib.request.HTTPSHandler(context=ctx))
     try:
-        with opener.open(url, timeout=3) as response:
+        with opener.open(url, timeout=timeout) as response:
             ok = response.status == 200 if url.endswith("/api/ready") else 200 <= response.status < 300
             return "" if ok else f"{url} answered {response.status}"
     except urllib.error.HTTPError as error:
@@ -1201,13 +1202,22 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
         resources = config.paths().opt / "resources"
     ex = _Exec(run, Path(resources), Path(root))
     lock = _apply_lock(ex, actions)
-    try:
-        _execute(ex, actions, step, lock)
-    finally:
+    with _activating(ex, actions, lock):    # until the run is ended, the status does not call it stopped
+        try:
+            _execute(ex, actions, step, lock)
+        finally:
+            if lock is not None:
+                lock.release()
         if lock is not None:
-            lock.release()
-    if lock is not None:
-        _finish_activation(ex)
+            _finish_activation(ex)
+
+
+def _activating(ex: _Exec, actions: list[Action], lock):
+    """A fresh activation's run goes on from this apply's Phase 1 through the end of Phase 2."""
+    from .. import datastore_mode, datastore_status
+    if lock is None or not any(a.kind == "datastore_activate_fresh" for a in actions):
+        return contextlib.nullcontext()
+    return datastore_status.running(_under(ex.root, str(datastore_mode.record_path())))
 
 
 def datastore_mode_windows() -> bool:

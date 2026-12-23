@@ -19,7 +19,7 @@ from starlette.testclient import TestClient
 from at02 import lifecycle_cases
 from fakes import serving
 from spoolwarden import apply, config, hostlayout, inventory_backends, modules, native_inventory_service, pairing, readiness, status, storage
-from spoolwarden import datastore_mode as dm
+from spoolwarden import datastore_mode as dm, datastore_status
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import activation_archive, conversion_freeze
@@ -138,7 +138,12 @@ def switch_enterprise_on(monkeypatch, archive: Path) -> None:
     under its lock. The database cluster is the caller's database.xml; no unit is really started."""
     monkeypatch.setattr(activation_archive, "ARCHIVE", archive)
     own_work_folder(monkeypatch, archive.parent / "conversion-work")
-    monkeypatch.setattr(activation_archive, "finish", lambda *args, **kwargs: [])    # it asks a serving Hub
+    def finish(*args, **kwargs) -> list:                # the real one asks a serving Hub; the run ends all the same
+        datastore_status.publish("finished")
+        conversion_freeze.run_file().unlink(missing_ok=True)
+        return []
+
+    monkeypatch.setattr(activation_archive, "finish", finish)
     monkeypatch.setattr(executor, "_after_activation", lambda rest: rest)   # no backup timer: it is a system unit
     monkeypatch.delenv(executor.NO_FRESH_ACTIVATION, raising=False)
     apply.execute([apply.Action(kind) for kind in ("datastore_record", "datastore_recompute",

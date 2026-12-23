@@ -8,8 +8,10 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import anyio
+from starlette.responses import JSONResponse
 
-from .. import __version__, config, datastore_mode, datastore_status, hub_view, redact, status, updates
+from .. import __version__, config, datastore_mode, datastore_status, hub_view, lan, redact, status, updates
+from ..setup_page.proxy import HOME_ONLY, host_ok
 from . import jobs
 
 
@@ -101,6 +103,28 @@ def answer(page, whole: bool, station_pairing: str | None = None, state=None, ve
             "job": jobs.view(0, with_text=False)}
 
 
+def _status_route(page, guarded):
+    """The status, or what /api/ready tells anyone when no sign-in can be read (D741): a home caller never waits for
+    the database longer than the Hub's readiness check."""
+    def public():
+        return JSONResponse(datastore_status.withheld(datastore_status.ask_hub), headers={"Cache-Control": "no-store"})
+
+    def home(request) -> bool:
+        nets = lan.parse_lan((config.load_last_known().get("web") or {}).get("lan") or ())    # files only
+        return lan.is_lan(page._ip(request), nets) and host_ok(request, page.hosts)
+
+    async def route(request):
+        body = await anyio.to_thread.run_sync(datastore_status.blocked, datastore_status.ask_hub)
+        if body is None:
+            response = await guarded(request)
+            return response if response.status_code != 503 else await anyio.to_thread.run_sync(public)
+        if not await anyio.to_thread.run_sync(home, request):
+            return JSONResponse({"error": HOME_ONLY}, 403)
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    return route
+
+
 def routes(page) -> list[tuple]:
     async def read(request, body):
         return await anyio.to_thread.run_sync(answer, page, False)
@@ -113,7 +137,7 @@ def routes(page) -> list[tuple]:
 
         def view():
             if restricted:
-                return datastore_status.withheld()
+                return datastore_status.withheld(datastore_status.ask_hub)
             return datastore_status.view(ready=datastore_status.ask_hub, last_backup=hub_view.last_backup)
 
         return await anyio.to_thread.run_sync(view)
@@ -132,4 +156,4 @@ def routes(page) -> list[tuple]:
                 verified_admin = await page.code_grant(request) == ref
         return await anyio.to_thread.run_sync(answer, page, True, r.get("state"), state, verified_admin)
 
-    return [("/datastore-status", page.guard(read_status), "GET"), ("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]
+    return [("/datastore-status", _status_route(page, page.guard(read_status)), "GET"), ("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]
