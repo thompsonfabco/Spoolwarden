@@ -101,6 +101,7 @@ class Run:
         self.role = role
         self.st = sync_io.load_state(dirs)
         self.uploaded = False
+        self.orca_failure: str | None = None  # why Orca Slicer's presets did not go up, to name beside Bambu Studio's
         self.change_reason = change_reason
         self.fresh_sent = False
         self.orca_on = False
@@ -248,6 +249,8 @@ class Run:
             if e.status not in (400, 413):
                 raise
             err = f"{e.status} {e.code}: {e.message}"
+            if kind.startswith("orca_"):
+                self.orca_failure = f"the server refused the {label} upload ({err})"
             self.st.setdefault("rejected", {})[kind] = {"kind": kind, "hash": here, "at": self.now, "error": err}
             self.save()
             self.log(f"the server refused the {label} upload ({err}); not sending this version again for {UPLOAD_BACKOFF // 3600} h")
@@ -271,6 +274,25 @@ class Run:
         self.log(f"uploaded the {label} ({len(data)} bytes{', ' + extra if extra else ''})")
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
             self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
+
+    def _send_orca(self, kind: str, data: bytes, here: str, unread: OSError | None) -> None:
+        """_send for Orca Slicer. With Bambu Studio already failed, a failure here is kept to be named with that
+        one, which ends the run."""
+        try:
+            self._send(kind, data, here)
+        except (ApiError, Offline, CertChanged, OSError) as e:
+            if unread is None or (isinstance(e, ApiError) and e.code == "other_pc"):
+                raise
+            self.orca_failure = f"{LABELS[kind]} not uploaded: {store.plain_text(e)}"
+            self.log(self.orca_failure)
+
+    def _raise_unread(self, unread: OSError | None) -> None:
+        """End the run with Bambu Studio's failure; `also` carries Orca Slicer's, for the command line's words."""
+        if unread is None:
+            return
+        if self.orca_failure:
+            unread.also = self.orca_failure
+        raise unread
 
     def _note_left_out(self, app: str) -> None:
         """Keep the names of `app` that are not uploaded for `status`, and log each one once. The other slicer's
@@ -319,11 +341,11 @@ class Run:
                 data = zips.pack(self.o.user_filament, LIVE_MAX)
             except (zips.TooLarge, OSError) as e:
                 self._failed("orca_live", h, str(e))
+                self.orca_failure = f"Orca Slicer live presets not uploaded: {store.plain_text(e)}"
                 self.log(f"Orca Slicer live presets not uploaded: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
             else:
-                self._send("orca_live", data, h)
-        if unread is not None:
-            raise unread  # the failure path of the command line, as without Orca Slicer
+                self._send_orca("orca_live", data, h, unread)
+        self._raise_unread(unread)  # the failure path of the command line, as without Orca Slicer
 
     def _orca_off(self, note: str, unsupported: bool = False) -> None:
         self.orca_on = False
@@ -420,6 +442,7 @@ class Run:
                             self.save()
             except (zips.TooLarge, OSError) as e:
                 self._failed(kind, h, str(e))
+                self.orca_failure = f"Orca Slicer not synced this run: {store.plain_text(e)}"
                 self.log(f"Orca Slicer not synced this run: {e}; not tried again for {UPLOAD_BACKOFF // 3600} h")
                 self.orca_on, orca = False, []
 
@@ -429,11 +452,12 @@ class Run:
             self._send("system", sys_zip, system)
         for kind, data, h in orca:
             if self.orca_on:
-                self._send(kind, data, h)
+                self._send_orca(kind, data, h, unread)
+                if unread is not None and self.orca_failure:
+                    break  # one failed upload is enough to name; the Hub may be out of reach
                 if kind == "orca_live" and self._backed_off("orca_live", h):
                     self.orca_on = False
-        if unread is not None:
-            raise unread  # nothing is compared or installed with a folder that could not be read
+        self._raise_unread(unread)  # nothing is compared or installed with a folder that could not be read
         return here
 
     def orca_accepted(self) -> set[str] | None:

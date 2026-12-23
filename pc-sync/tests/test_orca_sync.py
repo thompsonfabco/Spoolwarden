@@ -646,6 +646,41 @@ def test_a_locked_bambu_preset_fails_the_run_the_same_with_and_without_orca(env,
     assert "live" in _uploads(c) and "error_crash" not in told
 
 
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root opens a file of any mode")
+@pytest.mark.parametrize("failure,words", [
+    (client.Offline("no answer"), "no answer"),
+    (client.ApiError(500, "x", "boom"), "boom"),
+    (client.ApiError(400, "x", "bad zip"), "bad zip"),
+])
+def test_both_failures_of_one_run_are_named(env, monkeypatch, capsys, failure, words):
+    folders, orca, dirs = env
+    state = _state(folders, orca)
+    state.update(live_hash=None, system_hash=None, orca_live_hash=None, orca_system_hash=None)
+    c = OrcaClient(state)
+    c.fail_kind["orca_live"] = failure
+    told = []  # what the Hub is told
+    monkeypatch.setattr(c, "heartbeat", lambda outcome, *a: told.append(outcome))
+    store.save_config(dirs, {"host": "127.0.0.1", "port": 9, "fp": "ab" * 32})
+    store.save_token(dirs, "test-token")
+    monkeypatch.setattr(cli, "_settle_pair", lambda d, cfg, tok, echo: (cfg, tok))
+    monkeypatch.setattr(cli.studio, "primary", lambda *a, **k: (folders, None))
+    monkeypatch.setattr(cli, "_secondaries", lambda *a, **k: ([], False))
+    monkeypatch.setattr(cli, "_locate_orca", lambda *a, **k: orca)
+    monkeypatch.setattr(cli, "_sync_client", lambda *a, **k: c)
+    monkeypatch.setattr(cli.studio, "running", lambda: False)
+    monkeypatch.setattr(cli.studio, "orca_running", lambda: False)
+    preset = folders.user_filament / "base" / "Acme PLA @BBL H2D.json"
+    release = _hold(preset)
+    try:
+        code = cli.cmd_run(dirs, folders.root.parent, False)
+    finally:
+        release()
+    said = sync_io.load_state(dirs)["last_error"]["detail"]
+    assert code == 1 and told == ["error_crash"]
+    assert f"could not open {preset}" in said and "Orca Slicer" in said and words in said
+    assert f"error: {said}" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("fails", [("bambu",), ("orca",), ("bambu", "orca")])
 def test_an_upload_failing_after_the_install(env, monkeypatch, fails):
     folders, orca, dirs = env

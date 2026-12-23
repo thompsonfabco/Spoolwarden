@@ -47,6 +47,12 @@ def _locked_file(e: PermissionError) -> str:
     return str(p)
 
 
+def _also(e: Exception) -> str:
+    """The words for a second failure of the same run (sync.Run._raise_unread), or nothing."""
+    also = getattr(e, "also", "")
+    return f"; also, {also}" if also else ""
+
+
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
         print(store.plain_text(msg), end=end, flush=True)
@@ -367,9 +373,9 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
                 where = _locked_file(e)
                 return _fail(dirs, echo, f"could not open {where}: another program has it open or it is read-only. "
-                             "Close that program; the next run tries again", "crash", cfg, token, role=role)
+                             f"Close that program; the next run tries again{_also(e)}", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
-                return _fail(dirs, echo, f"{type(e).__name__}: {e}", "crash", cfg, token, role=role)
+                return _fail(dirs, echo, f"{type(e).__name__}: {e}{_also(e)}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:
         if echo:
             echo("Another sync run is in progress.")
