@@ -690,6 +690,7 @@ def check_rows(sink, rows) -> set[str]:
     again; condition.cleared (feature_off) for a raised one whose row no longer exists. Rows that are notes or
     detail lines are not checks. A row that could not be read is left alone, and while anything was not read none is
     cleared as gone; returns the keys left alone."""
+    rows = list(rows)                       # all made before what was read for them is looked at
     missed = database_ask.step_missed()     # whether a read failed while the rows were made
     database_ask.step()                     # each row says for itself whether it was read
     seen = {}

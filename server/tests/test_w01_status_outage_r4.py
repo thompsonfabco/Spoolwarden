@@ -78,6 +78,7 @@ def test_the_real_sink_says_whether_the_event_is_kept(monkeypatch, room):
 
     def full(**_kwargs):
         raise OSError(errno.ENOSPC, "no space left")
+    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
     if not room:
         monkeypatch.setattr(audit_spool, "spool_event", full)
@@ -92,6 +93,7 @@ def test_the_real_sink_says_whether_the_event_is_kept(monkeypatch, room):
 def test_the_same_event_waits_in_the_spool_once(monkeypatch):
     def away():
         raise StoreUnavailable("no", reason="connect_failed")
+    monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.ENTERPRISE_PG))
     monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
     loop = watch.Loop(event_sink.StoreSink(events.PgEventStore()))
     _away(loop)
@@ -245,8 +247,9 @@ def test_a_device_warning_that_was_not_read_is_a_row(monkeypatch):
         database_ask.missed(StoreUnavailable(reason="55P03"))
     monkeypatch.setattr(status, "device_warning", unread)
     monkeypatch.setattr(cli, "_no_systemd", lambda: True)
+    monkeypatch.setattr(status, "inventory_rows", lambda *_a: iter(()))
     with database_ask.once():
-        found = list(status.rows({"modules": {"server": True}}, live_key=False))
+        found = list(status.rows(config.load(), live_key=False))
     (row,) = [r for r in found if r.key == "devices.out-of-date"]
     assert isinstance(row, status.UnreadRow) and row.state == status.INFO
     assert any(r.key == "hub.alerts-waiting" for r in found)
@@ -258,7 +261,7 @@ def test_a_count_not_given_says_why(monkeypatch, reason, word):
     from spoolwarden.inventory import outbox, save_intent
 
     def refused():
-        raise moved_store.Unreachable(StoreUnavailable("no", reason=reason))
+        raise moved_store.Unreachable("no", reason=reason)
     monkeypatch.setattr(outbox, "not_sent_count", refused)
     monkeypatch.setattr(save_intent, "left_over", refused)
     for row in (*status.not_sent_rows(), *status.station_save_rows()):
@@ -268,7 +271,7 @@ def test_a_count_not_given_says_why(monkeypatch, reason, word):
 
 @pytest.mark.parametrize("reason", ["connect_failed", "restore_incomplete", "pool_exhausted", "schema_incompatible"])
 def test_a_command_says_start_postgresql_only_when_it_does_not_answer(capsys, reason):
-    cli._database_unreachable(moved_store.Unreachable(StoreUnavailable("no", reason=reason)))
+    cli._database_unreachable(moved_store.Unreachable("no", reason=reason))
     said = " ".join(capsys.readouterr())
     assert ("start PostgreSQL" in said) == (reason == "connect_failed"), said
 
@@ -277,7 +280,7 @@ def test_a_key_that_was_not_read_says_why(monkeypatch):
     from spoolwarden.cli import context
 
     def refused():
-        raise moved_store.Unreachable(StoreUnavailable("no", reason="pool_exhausted"))
+        raise moved_store.Unreachable("no", reason="pool_exhausted")
     monkeypatch.setattr(context, "_key_in_database", lambda: True)
     monkeypatch.setattr(context, "key_stored", refused)
     with database_ask.once():

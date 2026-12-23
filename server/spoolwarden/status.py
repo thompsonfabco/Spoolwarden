@@ -42,6 +42,8 @@ class UnreadRow(Row):
     """A row made while something it is made from could not be read: the watcher neither raises nor clears its alert.
     The fields are a Row's, so it reads and prints as one."""
 
+    unread = True      # what the watcher asks a row; not a field, so the status JSON is unchanged
+
 
 def _unread(row: Row) -> Row:
     return UnreadRow(**vars(row)) if type(row) is Row else row
