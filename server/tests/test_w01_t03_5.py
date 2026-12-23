@@ -798,10 +798,10 @@ def test_a_database_that_does_not_answer_holds_the_end_no_longer_than_both_limit
 def test_a_disk_that_does_not_answer_holds_the_end_no_longer_than_both_limits(moved_pg, pg, tmp_path,  # noqa: F811
                                                                               inventory_api):
     original = datastore_mode.read_mode().record
+    _write_mode(original, datastore_mode.HOME)    # the service starts on the file store
     database = tmp_path / "inventory.db"
     create_empty(database)
     inventory_meta.create(tmp_path / inventory_meta.PATH.name)
-    _write_mode(original, datastore_mode.HOME)    # the service starts on the file store
     with _service(tmp_path, hooks=_FROZEN_DISK + _SHORT_LIMITS) as (process, port, flags, log), _client(port) as client, \
             ThreadPoolExecutor(1) as pool:
         request = pool.submit(client.post, inventory_api + "vendor", json={"name": "half"})
@@ -838,7 +838,7 @@ def test_an_unfinished_request_of_a_listed_client_is_answered_at_the_end(moved_p
     original = datastore_mode.read_mode().record
     port = _free_port()
     policy = tmp_path / "policy.json"
-    policy.write_text(json.dumps({"bind": "127.0.0.1", "clients": [], "armed": True}), encoding="utf-8")
+    policy.write_text(json.dumps({"bind": "127.0.0.1", "clients": ["127.0.0.1"], "armed": True}), encoding="utf-8")
     hooks = f"""
 from spoolwarden import inventory_api_clients as api
 listed = api.ClientList("127.0.0.1", (api.Client("127.0.0.1", "tool", api.READ_WRITE),))
