@@ -8,7 +8,6 @@ import os
 import shutil
 import sqlite3
 import stat
-import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -23,7 +22,7 @@ from ...import_adapters import core
 from ...inventory import import_look, import_rows
 from . import conversion_files as files
 from . import conversion_freeze as freezer
-from . import conversion_import, conversion_preflight, conversion_seals, conversion_validate
+from . import conversion_import, conversion_preflight, conversion_replay, conversion_seals, conversion_validate
 
 _START_DATABASE = "start the database, then run this again"  # what to do when the database is down
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
@@ -270,18 +269,31 @@ def _live_path(live: core.Source, name: str) -> Path:
     return getattr(live, top) / rest
 
 
-def _private_copy(live: core.Source, path: Path, target: Path) -> None:
-    with files.source(live, path) as (handle, _info), open(target, "xb") as copy:
-        shutil.copyfileobj(handle, copy)
+def _private_copy(live: core.Source, path: Path, target: Path, stage: conversion_replay.Stage) -> None:
+    with files.source(live, path) as (handle, info):
+        stage.admit(info, path)
+        with open(target, "xb") as copy:
+            shutil.copyfileobj(handle, copy)
 
 
-def _readable(path: Path, database: bool) -> bool:
+def _readable(path: Path, database: bool, stage: conversion_replay.Stage | None = None) -> bool:
     """Whether the program could read this file: a database that passes its check, an XML or JSON file that parses, and
     for any other file not the run of zero bytes a lost write leaves. A file that could not be looked at (no right, a
-    full disk, an I/O error) is neither: that raises."""
+    full disk, an I/O error) is neither: that raises. With `stage`, its child opens the database. Without one, a
+    process that is root replays nothing (D574): it judges the file by itself, as the snapshot holds it."""
     try:
         if database:
-            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+            # immutable=1 ignores the sidecars, so only for a file without them. An unfinished journal is rolled back,
+            # which needs write access: only a private copy ever has one beside it.
+            if stage is None and safe_fs.really_root():
+                mode = "mode=ro&immutable=1"
+            elif path.with_name(f"{path.name}-journal").exists():
+                mode = "mode=rw"
+            else:
+                mode = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "mode=ro&immutable=1"
+            if stage is not None:
+                return stage.check(path, mode)
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as db:
                 return db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         data = path.read_bytes()
         if path.suffix == ".xml":
@@ -309,11 +321,26 @@ def _why(exc: Exception) -> str:
 
 
 def _source_readable(folder: Path, live: core.Source, path: Path, database: bool) -> bool:
-    """_readable of a source, on a private copy in the run's folder. A copy that cannot be made (a full disk) says
-    nothing about the source and raises: a sound, newer file must not be taken for damaged."""
-    with tempfile.TemporaryDirectory(dir=folder) as own:
-        _private_copy(live, path, Path(own) / path.name)
-        return _readable(Path(own) / path.name, database)
+    """_readable of a source, on a private copy. A copy that cannot be made (a full disk) says nothing about the source
+    and raises: a sound, newer file must not be taken for damaged. With sidecars the copy is opened by the rights of the
+    source folder's owner only (conversion_replay), else it lies in the run's folder."""
+    sidecars = []       # (path, name) of what SQLite would replay
+    if database:
+        for suffix in freezer._SIDECARS:
+            sidecar = path.with_name(f"{path.name}{suffix}")
+            info = files.stat_of(live, sidecar)
+            if info is None:
+                continue
+            if not stat.S_ISREG(info.st_mode):      # judging the file without it could answer wrongly
+                raise safe_fs.Refused(1, f"{sidecar} is not a regular file. Remove it, then run the command again",
+                                      str(sidecar))
+            sidecars.append(sidecar)
+    with conversion_replay.stage(live, path, [s.name for s in sidecars], folder) as own:
+        target = own.path / path.name
+        _private_copy(live, path, target, own)
+        for sidecar in sidecars:
+            _private_copy(live, sidecar, own.path / sidecar.name, own)
+        return _readable(target, database) if own.who is None else _readable(target, database, own)
 
 
 def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str]) -> list[str]:
@@ -478,7 +505,15 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         told.append(("Left as they are" if frozen else "The Hub has run since, so no source was touched")
                                     + f"; these differ from the snapshot, which is kept: {', '.join(unlike)}.")
                 except safe_fs.Refused as exc:
-                    raise freezer.FreezeRefused("link", " ".join(filter(None, (str(exc), _restored_line(folder))))) from exc
+                    units = ("These services are still stopped, and stay so until the abandon or a resume ends: "
+                             f"{', '.join(dm.freeze_units())}." if frozen else "This abandon stopped no service.")
+                    refusal = freezer.FreezeRefused("link", " ".join(filter(None, (
+                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units,
+                        f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, then "
+                        "`sudo spoolwarden datastore migrate --abandon` again. If the cause cannot be corrected, move "
+                        "the named file away first: --abandon then puts the snapshot's copy in its place."))))
+                    refusal.says_next = True    # its own next command: a resume is not offered beside it
+                    raise refusal from exc
                 except freezer.FreezeRefused:
                     raise
                 except Exception as exc:  # noqa: BLE001 - whatever it was, no source is replaced for it

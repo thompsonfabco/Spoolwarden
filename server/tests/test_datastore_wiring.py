@@ -638,7 +638,17 @@ def test_a_busy_transition_lock_says_to_wait_not_to_restart_the_check():
 
 
 def test_the_check_unit_has_a_start_timeout():
-    assert _values(_unit(hostlayout.DATASTORE_CHECK_UNIT), "Service", "TimeoutStartSec") == ["90"]
+    assert _values(_unit(hostlayout.DATASTORE_CHECK_UNIT), "Service", "TimeoutStartSec") == ["300"]
+
+
+def test_a_caller_waits_longer_than_the_check_unit_may_take(monkeypatch):
+    from spoolwarden.enterprise.store import conversion_freeze as freezer
+
+    waits: list[float] = []     # the timeout of each systemctl call
+    monkeypatch.setattr(freezer.subprocess, "run", lambda command, **kwargs: waits.append(kwargs["timeout"]))
+    freezer._systemctl(["systemctl", "restart", hostlayout.DATASTORE_CHECK_UNIT])
+    limit = int(_values(_unit(hostlayout.DATASTORE_CHECK_UNIT), "Service", "TimeoutStartSec")[0])
+    assert waits == [freezer.START_TIMEOUT_S] and waits[0] > limit
 
 
 @posix_only

@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import config, output, steps
+from .. import config, hostlayout, output, steps
 from ..core.constants import Timeouts
 from . import context
 from .cmd_station import _port_check
@@ -35,20 +35,26 @@ class _StationBusy(Exception):
 
 @contextlib.contextmanager
 def _station_stopped(run=subprocess.run):
+    """Stop the station for the block and start it again. Yields a list that is not empty afterwards when that start
+    had not finished within the wait."""
+    late: list[str] = []
     if context._no_systemd():
-        yield
+        yield late
         return
     if not context._is_root():
         output.note(
             f"not root, so {_STATION_SERVICE} (if it runs) is not stopped and may hold the board's port; run with "
             "sudo for a reliable check."
         )
-        yield
+        yield late
         return
     try:
-        was_active = run(["systemctl", "is-active", _STATION_SERVICE], check=False, timeout=Timeouts.HTTP_MEDIUM).returncode == 0
+        asked = run(["systemctl", "is-active", _STATION_SERVICE], check=False, capture_output=True, text=True,
+                    timeout=Timeouts.HTTP_MEDIUM)
+        # A station still starting (by an earlier step of this command too) is stopped below, so it is started again.
+        was_active = asked.returncode == 0 or (asked.stdout or "").strip() in ("activating", "reloading")
     except FileNotFoundError:
-        yield
+        yield late
         return
     except (OSError, subprocess.SubprocessError) as e:
         raise _StationBusy(f"could not ask systemd about {_STATION_SERVICE} ({e}). Nothing was flashed.")
@@ -62,11 +68,14 @@ def _station_stopped(run=subprocess.run):
                 f"could not stop {_STATION_SERVICE} (systemctl exit {stopped.returncode}); it may hold the "
                 "board's port. Nothing was flashed."
             )
-        yield
+        yield late
     finally:
         if was_active:
             try:
-                run(["systemctl", "start", _STATION_SERVICE], check=False, timeout=Timeouts.SYSTEM_OP)
+                run(["systemctl", "start", _STATION_SERVICE], check=False, timeout=hostlayout.UNIT_START_TIMEOUT_S)
+            except subprocess.TimeoutExpired:       # systemd goes on with it
+                late.append(_STATION_SERVICE)
+                output.note(hostlayout.still_starting(_STATION_SERVICE))
             except (OSError, subprocess.SubprocessError) as e:
                 output.note(f"could not start {_STATION_SERVICE} again: {e}")
 

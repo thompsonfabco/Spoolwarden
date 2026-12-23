@@ -27,7 +27,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from ... import config, safe_fs
+from ... import config, hostlayout, safe_fs
 from ...envnames import env_for_old
 from .errors import RestorePendingError, RoleCheckError, StoreError, StoreUnavailable
 
@@ -517,7 +517,12 @@ def _start_hub_units(units: list[str], run_fn: Callable[..., Any], say: Callable
     ordered = [u for u in order if u in units] + [u for u in units if u not in order]
     for unit in ordered:
         say(f"Starting {unit}...")
-        res = run_fn(["systemctl", "start", unit], capture_output=True, text=True, check=False, timeout=60)
+        try:
+            res = run_fn(["systemctl", "start", unit], capture_output=True, text=True, check=False,
+                         timeout=hostlayout.UNIT_START_TIMEOUT_S)
+        except subprocess.TimeoutExpired:       # systemd goes on with it; the other units are still started
+            say(hostlayout.still_starting(unit))
+            continue
         if getattr(res, "returncode", 1) != 0:
             err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
             raise AdminOpError(f"upgraded cluster, but could not start {unit}: {err or f'exit {res.returncode}'}")
