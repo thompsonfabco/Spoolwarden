@@ -108,6 +108,7 @@ class Run:
         self.old_hub = False                # the Hub keeps no install record per slicer (an older release)
         self._tree_cache: dict[Path, str] = {}
         self._orca_system_fp: str | None = None
+        self.unread: str | None = None  # why Bambu Studio's folders could not be read this run
 
     def _tree_hash(self, path: Path) -> str:
         cached = self._tree_cache.get(path)
@@ -272,32 +273,46 @@ class Run:
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
             self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
 
-    def _note_left_out(self) -> None:
-        """Keep the names that are not uploaded for `status`, and log each one once."""
-        trees = []  # (label, folder, prefix inside the upload zip)
-        if self.f is not None:
-            trees += [(LABELS["live"], self.f.user_filament, ""), (LABELS["system"], self.f.system_filament, "")]
-        if self.orca_on and self.o is not None:
-            trees += [(LABELS["orca_live"], self.o.user_filament, ""),
-                      (LABELS["orca_system"], self.o.system_bbl, "BBL/filament/")]
-        now = [f'{label}: "{_shown(rel)}"' for label, root, prefix in trees if root is not None
-               for rel in left_out(root, prefix)]
+    def _note_left_out(self, app: str) -> None:
+        """Keep the names of `app` that are not uploaded for `status`, and log each one once. The other slicer's
+        names are kept as they are, so a folder of one that cannot be read does not touch the other."""
+        if app == BAMBU:
+            keys = ("live", "system")  # upload kinds of this slicer
+            trees = [(self.f.user_filament, ""), (self.f.system_filament, "")]  # (folder, prefix inside the zip)
+        else:
+            keys = ("orca_live", "orca_system")
+            trees = ([(self.o.user_filament, ""), (self.o.system_bbl, "BBL/filament/")]
+                     if self.orca_on and self.o is not None else [])
+        mine = [f'{LABELS[key]}: "{_shown(rel)}"' for key, (root, prefix) in zip(keys, trees) if root is not None
+                for rel in left_out(root, prefix)]
         before = self.st.get("left_out") or []
-        new = [n for n in now if n not in before]
+        others = [n for n in before if not n.startswith(tuple(f"{LABELS[key]}: " for key in keys))]
+        new = [n for n in mine if n not in before]
         if new:
             self.log(f"{LEFT_OUT}: {'; '.join(new)}")
+        now = mine + others if app == BAMBU else others + mine
         if now != before:
             self.st["left_out"] = now
             self.save()
 
     def upload_live(self) -> None:
-        self._note_left_out()
         if self.f is not None:
-            here = self._tree_hash(self.f.user_filament)
-            self._send("live", zips.pack(self.f.user_filament, LIVE_MAX), here)
-        if self.orca_on and self.o is not None:
+            try:
+                self._note_left_out(BAMBU)
+                here = self._tree_hash(self.f.user_filament)
+                data = zips.pack(self.f.user_filament, LIVE_MAX)
+            except OSError as e:
+                if not self.orca_on:  # no other slicer to go on with: the CLI names the file
+                    raise
+                self.log(f"{BAMBU} live presets not uploaded: {store.plain_text(e)}")
+            else:
+                self._send("live", data, here)
+        if not self.orca_on:
+            self._note_left_out(ORCA)  # drops the names of a slicer that is not synced
+        elif self.o is not None:
             h = None
             try:
+                self._note_left_out(ORCA)
                 h = self._tree_hash(self.o.user_filament)
                 data = zips.pack(self.o.user_filament, LIVE_MAX)
             except (zips.TooLarge, OSError) as e:
@@ -339,23 +354,33 @@ class Run:
 
     def uploads(self, server: dict) -> str | None:
         """Pack and upload changed live/system preset trees for Bambu Studio and Orca Slicer."""
-        if self.f is not None:
-            here = self._tree_hash(self.f.user_filament)
-            system = self._tree_hash(self.f.system_filament)
-            owed = bool(self.st.get("live_owed") or self.st.get("fresh_owed"))
-            live_zip = zips.pack(self.f.user_filament, LIVE_MAX) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
-            sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX) if self._needs_upload("system", system, server.get("system_hash")) else None
-        else:
-            here = system = None
-            live_zip = sys_zip = None
-
         self.orca_on = self._orca_wanted(server)
+        self.unread = None
+        here = system = None
+        live_zip = sys_zip = None
+        if self.f is not None:
+            try:
+                self._note_left_out(BAMBU)
+                here = self._tree_hash(self.f.user_filament)
+                system = self._tree_hash(self.f.system_filament)
+                owed = bool(self.st.get("live_owed") or self.st.get("fresh_owed"))
+                live_zip = zips.pack(self.f.user_filament, LIVE_MAX) if owed or self._needs_upload("live", here, server.get("live_hash")) else None
+                sys_zip = zips.pack(self.f.system_filament, SYSTEM_MAX) if self._needs_upload("system", system, server.get("system_hash")) else None
+            except OSError as e:
+                if not self.orca_on:  # no other slicer to go on with: the CLI names the file
+                    raise
+                self.unread = f"{BAMBU} not synced this run: {store.plain_text(e)}"
+                self.log(self.unread)
+                live_zip = sys_zip = None
+
         orca: list[tuple[str, bytes, str]] = []
         self._orca_system_fp = None
-        self._note_left_out()
-        if self.orca_on:
+        if not self.orca_on:
+            self._note_left_out(ORCA)  # drops the names of a slicer that is not synced
+        else:
             kind, h = "orca_live", None
             try:
+                self._note_left_out(ORCA)
                 h = olive = self._tree_hash(self.o.user_filament)
                 owed = self.st.get("orca_live_owed") and not self._backed_off("orca_live", olive)
                 if owed or self._needs_upload("orca_live", olive, server.get("orca_live_hash")):
@@ -763,6 +788,8 @@ class Run:
             server = self.server = self.c.state()
 
         here = self.uploads(server)
+        if self.unread:  # nothing is compared or installed with a folder that could not be read
+            return self.finish("refused", self.unread)
         if self.fresh_sent:
             server = self.server = self.c.state()
 

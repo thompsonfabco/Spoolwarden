@@ -1,6 +1,8 @@
 """One sync run with Orca Slicer present (or not): uploads, install of the orca/ tree, rebuild triggers."""
 import io
 import json
+import os
+import sys
 import zipfile
 
 import pytest
@@ -110,6 +112,54 @@ def test_orca_trees_uploaded_with_target(env):
     c.calls.clear()
     assert _run(c, folders, orca, dirs, now=T0 + 60) == "no_build"
     assert _uploads(c) == []
+
+
+def _assert_only_the_other_slicer_uploaded(env, broken, break_it):
+    """Run once with every tree new to the Hub, after `break_it` made `broken` ("Bambu Studio" or "Orca Slicer")
+    unreadable (the Hub's answer is built from the folders before that)."""
+    folders, orca, dirs = env
+    st = _state(folders, orca)
+    st.update(live_hash=None, system_hash=None, orca_live_hash=None, orca_system_hash=None)
+    c = OrcaClient(st)
+    break_it()
+    outcome = _run(c, folders, orca, dirs)
+    want = ["orca_live", "orca_system"] if broken == "Bambu Studio" else ["live", "system"]
+    assert sorted(_uploads(c)) == want
+    assert f"{broken} not synced this run:" in _log(dirs) and "Permission denied" in _log(dirs)
+    if broken == "Bambu Studio":
+        assert outcome == "refused" and broken in sync_io.load_state(dirs)["last"]["detail"]
+
+
+@pytest.mark.parametrize("broken", ["Bambu Studio", "Orca Slicer"])
+def test_a_folder_whose_walk_is_refused_stops_only_its_slicer(env, monkeypatch, broken):
+    folders, orca, dirs = env
+    bad = (folders if broken == "Bambu Studio" else orca).user_filament  # its walk raises
+    real = treehash._all_files
+
+    def walk(root):
+        if root == bad:
+            raise PermissionError(13, "Permission denied", str(root))
+        return real(root)
+
+    _assert_only_the_other_slicer_uploaded(env, broken, lambda: monkeypatch.setattr(treehash, "_all_files", walk))
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs Linux file modes and a normal user")
+@pytest.mark.parametrize("broken", ["Bambu Studio", "Orca Slicer"])
+def test_a_folder_that_cannot_be_searched_stops_only_its_slicer(env, broken):
+    folders, orca, dirs = env
+    locked = (folders if broken == "Bambu Studio" else orca).user_filament / "locked"
+
+    def lock():
+        locked.mkdir()
+        (locked / "x.json").write_bytes(b"{}")
+        locked.chmod(0o400)  # it can be listed, not searched
+
+    try:
+        _assert_only_the_other_slicer_uploaded(env, broken, lock)
+    finally:
+        if locked.exists():
+            locked.chmod(0o700)
 
 
 def test_old_server_without_orca_keys_gets_no_orca_upload(env):
