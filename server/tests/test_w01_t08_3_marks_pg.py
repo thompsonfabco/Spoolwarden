@@ -316,9 +316,11 @@ def test_a_look_without_the_lock_opens_no_database(hub, monkeypatch):
     assert set(situation.decide_now().words) == {_RESUME, _ABANDON} and opened == []
 
 
-@pytest.mark.parametrize("word", (command.resume, command.abandon), ids=("resume", "abandon"))
-def test_a_lost_file_list_never_says_as_it_was_before(hub, monkeypatch, word):
-    _stop(hub, monkeypatch, _SAME, "swapped", new_machine=False)
+# resume without the list goes on only once bound: before that the staged files cannot be proven
+@pytest.mark.parametrize("word, where", ((command.resume, "bound"), (command.abandon, "swapped")),
+                         ids=("resume", "abandon"))
+def test_a_lost_file_list_never_says_as_it_was_before(hub, monkeypatch, word, where):
+    _stop(hub, monkeypatch, _SAME, where, new_machine=False)
     (files._own_folder() / files.STATE).unlink()
     rc, said = hub.word(word)
     assert rc == 0 and (restore_journal.path().parent / situation.KEPT_PRIOR).is_dir(), said
@@ -331,6 +333,7 @@ def test_a_boot_holds_when_the_server_cannot_be_asked(hub, monkeypatch):
         raise OSError("unreachable")
 
     monkeypatch.setattr(command, "connect", unreachable)
+    monkeypatch.setattr(dm, "probe_database", lambda _xml: (dm.DB_NO_ANSWER, "unreachable"))   # the boot's own question
     dm.record_path().unlink()
     _boot()
     assert dm.read_mode().record.reason == dm.RESTORE_INTERRUPTED, dm.read_mode()

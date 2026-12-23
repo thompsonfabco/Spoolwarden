@@ -244,7 +244,7 @@ def _rebuilt(seen: Look, bound: bool, restore: str) -> Journal:
         start_mode=((record.earlier_mode or record.mode) if record
                     else dm.LEGACY_SPLIT if new_machine else dm.ENTERPRISE_PG),
         start_cutover_id="" if new_machine or before is None else before.cutover_id,
-        start_generation=record.generation if record else (before.generation if before and not new_machine else 0),
+        start_generation=record.generation if record else (before.generation if before and not new_machine else 1),
         live_db=live, scratch_db=scratch, kept_db=kept, phase=phase, done=False,
         start_epoch=0 if new_machine or before is None else before.epoch,
         host_files=any(files._is_pair(e) for e in entries), abandoning=any(e.get("placed") == "given" for e in entries),
