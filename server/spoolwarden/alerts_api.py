@@ -203,6 +203,7 @@ MESSAGES = {
     "event_enterprise_break_glass_anon": "Enterprise break-glass changed",
     "event_enterprise_context_key_rotated": "Enterprise context key rotated",
     "event_enterprise_removed": "Enterprise removed",
+    "event_enterprise_removal_unreadable": "An unfinished Enterprise removal has a record that cannot be read",
     "check_siem_ok": "SIEM forwarding working ({waiting} events waiting)",
     "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
     "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
@@ -736,6 +737,8 @@ def words(ev: dict) -> tuple[str, str]:
         title = say("event_enterprise_break_glass", action=action) if action else say("event_enterprise_break_glass_anon")
         return title, ", ".join(p for p in (action, _d(ev, "reason"), _d(ev, "actor")) if p)
     if kind == "enterprise.removed":
+        if str(_d(ev, "moved_database_xml")).startswith("unreadable-record-"):    # no removal known to be complete
+            return say("event_enterprise_removal_unreadable"), str(_d(ev, "backup"))
         return say("event_enterprise_removed"), ", ".join(
             p for p in (_d(ev, "backup"), _d(ev, "moved_database_xml")) if p)
     if kind == "enterprise.context_key_rotated":

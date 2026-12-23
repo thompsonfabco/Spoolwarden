@@ -397,8 +397,11 @@ def _write_remove_journal(data: dict[str, str]) -> Path:
 
 
 def _clear_remove_journal() -> None:
-    """Remove the completed removal journal."""
-    enterprise_removal.clear(_remove_journal_path())
+    """Remove the completed removal journal; one that stays is said."""
+    journal = _remove_journal_path()
+    why = enterprise_removal.clear(journal)
+    if why:
+        _err_line(f"Note: {enterprise_removal.stays(journal, why)}.")
 
 
 def _stop_and_disable_enterprise_units(run=None) -> list[str]:
@@ -662,6 +665,7 @@ def _remove_abort(found: dict[str, str]) -> None:
 
 def _remove_enterprise_locked(args) -> int:
     """Repeat every check under the transition lock, then remove Enterprise."""
+    enterprise_removal.sweep_leftovers(_remove_journal_path())
     refused = _remove_unfinished_refusal()
     if refused is not None:
         return refused
@@ -782,6 +786,8 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
     if failed:
         _err_line(enterprise_removal.open_record(journal, failed))
         return 1
+    if os.path.lexists(journal):
+        _clear_remove_journal()
     return 0
 
 
