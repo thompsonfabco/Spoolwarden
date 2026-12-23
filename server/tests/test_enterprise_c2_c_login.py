@@ -277,6 +277,7 @@ NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, a
     "inventory_migration.py:stage": "a staging folder name for an import (never linked to the live store)",
     "enterprise/store/reverse_export_hub.py:_w_pm": "the AES-GCM key and nonces of the exported webhooks.json and its key file: they re-seal the outbound signing secrets for the local store (never a Hub login credential)",
     "backup_io.py:write_atomic": "a temporary file name",
+    "backup_io.py:owned_scratch_dir": "a working folder's name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",
     "bridge/connection.py:_on_connect": "an opaque printer reporting session identifier (no Hub or Enterprise right)",

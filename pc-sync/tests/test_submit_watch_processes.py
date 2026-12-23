@@ -263,6 +263,19 @@ class _Unreadable:
             os.chmod(self.path, 0o600)
 
 
+def _delete(path: Path) -> None:
+    """Deletes a file the watch may have open at this moment (Windows refuses that until it is closed)."""
+    end = time.monotonic() + WAIT      # when the file has been held for too long to be a read
+    while True:
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.05)
+
+
 def test_a_destination_refused_for_40_hours_is_used_once_it_opens(pc, hub):
     for name in ("a.gcode", "b.gcode", "c.gcode"):
         pc.file(name)
@@ -298,7 +311,7 @@ def test_an_unreadable_file_holds_nobody_back(pc, hub, which):
     held = _Unreadable(pc.folder / ("c.gcode" if which == "another file" else "a.gcode"))
     try:
         if which == "another file":
-            (pc.folder / "a.gcode").unlink()
+            _delete(pc.folder / "a.gcode")
         hub.refuse = []
         want = ["b.gcode"] if which == "another file" else ["b.gcode", "c.gcode"]
         pc.until(lambda: pc.queued() == want, f"{want} queued", watch)
