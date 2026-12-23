@@ -1,13 +1,18 @@
 """Further Bambu Studio folders: no download folder stays behind, a folder whose state can be read but not written
 gets nothing, and an owed update is written only from the build it was accepted for."""
+import base64
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import studio_fixture
-from sw_sync import client, installer, statexml, studio, sync_io
-from test_both_studios import (A, BETA_KEY, NEW, STAMP, STAMP2, T0, Client2, _both_have_build1, _bs, _build,  # noqa: F401
+from sw_sync import __main__ as cli
+from sw_sync import client, installer, statexml, studio, sync, sync_io
+from test_both_studios import (A, BETA_KEY, NEW, STAMP, STAMP2, T0, UID, Client2, _both_have_build1, _bs, _build,  # noqa: F401
                                _build2, _live, _log, _p, _run, _sec, _state, _zip, two)
 from test_sync import INFO
 
@@ -204,3 +209,285 @@ def test_names_in_the_primarys_state_without_a_build_are_written_as_before(two):
     sync_io.save_state(dirs, st)
     _run(c, stable, dirs, [beta], now=T0 + HOUR)
     assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]
+
+
+def _counting(stable, others, fail=()):
+    """(installs, install): each folder an install went into, 0 the first folder; those in `fail` raise."""
+    installs = []  # folder numbers, in the order installed
+
+    def install(build_dir, folders, d, **kw):
+        n = 0 if folders is stable else 1 + others.index(folders)
+        if n in fail:
+            raise OSError("disk full")
+        installs.append(n)
+        return installer.install(build_dir, folders, d, **kw)
+    return installs, install
+
+
+def _reports(c):
+    return len([x for x in c.calls if x[0] == "installed"])
+
+
+def _downloaded(c):
+    return len([x for x in c.calls if x[0] == "build"])
+
+
+UNSAVED = f"BambuStudio user {UID}: its record could not be written"  # the log's words for the first folder
+
+
+@pytest.mark.parametrize("accepted", [[], [NEW]])
+@pytest.mark.parametrize("further", [0, 2])
+def test_a_first_folder_whose_state_cannot_be_written_gets_nothing(two, tmp_path, further, accepted):
+    stable, others, dirs, secs = _three(two, tmp_path)
+    others, secs = others[:further], secs[:further]
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs, others) == "installed"
+    _build2(c, stable, accepted)
+    before = [_backups(d) for d in (dirs, *secs)]
+    installs, install = _counting(stable, others)
+    c.calls.clear()
+    release = _lock(dirs)
+    try:
+        for i in range(1, 4):
+            with pytest.raises(PermissionError):
+                _run(c, stable, dirs, others, now=T0 + i * HOUR * 7, install=install)
+        # the further folders need the first one's record only to note accepted updates
+        assert installs == ([] if accepted else list(range(1, further + 1)))
+        assert _downloaded(c) == (1 if installs else 0) and _reports(c) == 0
+        assert _backups(dirs) == before[0]
+        assert UNSAVED in _log(dirs)
+        assert _downloads(dirs) == []
+    finally:
+        release()
+    for i in range(4, 6):
+        _run(c, stable, dirs, others, now=T0 + i * HOUR * 7, install=install)
+        c.st["live_hash"] = _live(stable)
+    assert sorted(installs) == list(range(further + 1))
+    assert [_backups(d) - n for d, n in zip((dirs, *secs), before)] == [1] * (further + 1)
+    assert _reports(c) == 1
+    assert all(sync_io.load_state(d)["installed"]["stamp"] == STAMP2 for d in (dirs, *secs))
+
+
+def test_a_further_folder_with_names_still_held_in_a_locked_first_folder_waits(two, tmp_path):
+    stable, others, dirs, _secs = _three(two, tmp_path)
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs, others) == "installed"
+    _build2(c, stable, [])
+    st = sync_io.load_state(dirs)
+    st["owed_secondaries"] = {BETA_KEY: [NEW]}
+    sync_io.save_state(dirs, st)
+    installs, install = _counting(stable, others)
+    release = _lock(dirs)
+    try:
+        with pytest.raises(PermissionError):
+            _run(c, stable, dirs, others, now=T0 + HOUR, install=install)
+    finally:
+        release()
+    assert installs == [2]
+    assert f"BambuStudioBeta user {others[0].user_id}: its record" not in _log(dirs)  # its own record is fine
+
+
+def test_further_folders_go_on_when_the_locked_first_folder_already_has_the_build(two, tmp_path):
+    stable, others, dirs, _secs = _three(two, tmp_path)
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs) == "installed"
+    c.st["live_hash"] = _live(stable)
+    installs, install = _counting(stable, others)
+    release = _lock(dirs)
+    try:
+        with pytest.raises(PermissionError):
+            _run(c, stable, dirs, others, now=T0 + HOUR, install=install)
+    finally:
+        release()
+    assert installs == [1, 2]
+    assert UNSAVED in _log(dirs)
+
+
+@pytest.mark.parametrize("role", ["auto", "secondary"])
+def test_nothing_is_downloaded_for_a_locked_first_folder(two, role):
+    stable, _beta, dirs = two
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs, role=role) == "installed"
+    _build2(c, stable, [])
+    c.calls.clear()
+    release = _lock(dirs)
+    try:
+        with pytest.raises(PermissionError):
+            _run(c, stable, dirs, now=T0 + HOUR, role=role)
+    finally:
+        release()
+    assert _downloaded(c) == 0 and _downloads(dirs) == []
+
+
+def test_an_interrupted_install_is_not_resumed_into_a_locked_first_folder(two):
+    stable, _beta, dirs = two
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs) == "installed"
+    sync_io.write_marker(dirs, STAMP, dirs.backups / "20261101-000000", False, T0)
+    c.calls.clear()
+    release = _lock(dirs)
+    try:
+        with pytest.raises(PermissionError):
+            _run(c, stable, dirs, now=T0 + HOUR)
+    finally:
+        release()
+    assert _downloaded(c) == 0
+
+
+def _older_sync_installs(dirs, stamp):
+    """What v0.8.2 does to Beta's record when it installs build `stamp`: it knows nothing of owed_build."""
+    rec = sync_io.load_state(_sec(dirs))
+    for key in ("owed_accept", "error", "error_stamp", "error_at"):
+        rec.pop(key, None)
+    rec["installed"] = {"stamp": stamp, "at": T0 + 2 * HOUR}
+    sync_io.save_state(_sec(dirs), rec)
+
+
+def _older_sync_fails(dirs, stamp, name):
+    """What v0.8.2 does when `name` is accepted for build `stamp` and Beta's install of it fails."""
+    rec = sync_io.load_state(_sec(dirs))
+    rec.update(owed_accept=sorted({*rec.get("owed_accept", []), name}), error="disk full", error_stamp=stamp,
+               error_at=T0 + 3 * HOUR)
+    sync_io.save_state(_sec(dirs), rec)
+
+
+@pytest.mark.parametrize("installed_first", [True, False])
+def test_an_update_an_older_version_noted_again_is_written(two, installed_first):
+    stable, beta, dirs = two
+    c = _owed_at_build2(two, "failed")
+    if installed_first:
+        _older_sync_installs(dirs, STAMP2)
+    _older_sync_fails(dirs, STAMP3, NEW)
+    _build3(c, stable, [])
+    _run(c, stable, dirs, [beta], now=T0 + HOUR * 20)
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["260"]
+    assert "accepted for an earlier build" not in _log(dirs)
+
+
+def test_an_older_versions_note_is_not_given_the_build_the_first_folder_still_holds(two):
+    stable, beta, dirs = two
+    c = _owed_at_build2(two, "locked")
+    rec = sync_io.load_state(_sec(dirs))
+    rec["owed_accept"] = [NEW]  # noted by v0.8.2, for build 3
+    sync_io.save_state(_sec(dirs), rec)
+    _build3(c, stable, [])
+    _run(c, stable, dirs, [beta], now=T0 + HOUR * 20)
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["260"]
+
+
+def test_an_install_clears_the_builds_of_the_owed_names(two):
+    stable, beta, dirs = two
+    c = _owed_at_build2(two, "failed")
+    _run(c, stable, dirs, [beta], now=T0 + HOUR * 20)
+    rec = sync_io.load_state(_sec(dirs))
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]
+    assert not {"owed_accept", "owed_build", "owed_seen"} & set(rec)
+
+
+def test_a_dropped_name_is_named_once_while_the_folder_waits(two):
+    stable, beta, dirs = two
+    c = _owed_at_build2(two, "failed")  # Beta waits some hours before build 2 is tried again
+    rec = sync_io.load_state(_sec(dirs))
+    rec.update(owed_accept=[NEW], owed_build={NEW: STAMP})
+    sync._save_secondary(_sec(dirs), rec)
+    for i in (2, 3):
+        _run(c, stable, dirs, [beta], now=T0 + HOUR * i)
+    assert _log(dirs).count("accepted for an earlier build") == 1
+    assert "owed_accept" not in sync_io.load_state(_sec(dirs))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_names_in_an_earlier_builds_interrupted_marker_are_named(two, fails):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _build2(c, stable, [])
+    sync_io.write_marker(_sec(dirs), STAMP, _sec(dirs).backups / "20261101-000000", False, T0, {"base": [NEW]})
+    _installs, install = _counting(stable, [beta], fail={1} if fails else ())
+    for i in (1, 8):
+        _run(c, stable, dirs, [beta], now=T0 + HOUR * i, install=install)
+        c.st["live_hash"] = _live(stable)
+    lines = [ln for ln in _log(dirs).splitlines() if "accepted for an earlier build" in ln]
+    assert len(lines) == 1 and NEW in lines[0]
+    assert _bs(beta, NEW) == _p(NEW)
+
+
+def test_a_new_first_folder_forgets_what_was_held_for_it(two):
+    stable, beta, dirs = two
+    st = {"owed_secondaries": {BETA_KEY: [NEW]}, "owed_secondaries_build": {BETA_KEY: {NEW: STAMP}}}
+    sync_io.migrate_primary_records(dirs, st, studio.folder_key(stable), stable, beta, sync.Run._folder_rec(beta), T0)
+    assert not st["owed_secondaries"] and not st["owed_secondaries_build"]
+
+
+def test_only_real_download_folders_are_handed_to_the_removal(two, monkeypatch, tmp_path):
+    _stable, _beta, dirs = two
+    ours = dirs.base / ".download.ab12_cd3.tmp"
+    ours.mkdir()
+    (dirs.base / ".download.zzzzzzzz.tmp").write_text("not ours", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        os.symlink(elsewhere, dirs.base / ".download.yyyyyyyy.tmp", target_is_directory=True)
+    except OSError:  # Windows without the right to make links: the file above is still checked
+        pass
+    handed = []  # names of what the removal was asked for
+    monkeypatch.setattr(sync.shutil, "rmtree", lambda p, **kw: handed.append(Path(p).name))
+    sync.drop_old_downloads(dirs)
+    assert handed == [ours.name]
+
+
+NAMES = [  # preset names that need quoting in a shell
+    "Bob's PLA @BBL X1C", "Grün Müller „matt“ PETG", "two  spaces & 50% (x)", "Cost $env:TEMP `n ’ PLA"]
+if os.name != "nt":
+    NAMES.append('say "hi" PLA')  # no Windows file has a double quote in its name
+
+
+def _typed(command, shell, echo):
+    """The arguments that `command`, typed into `shell`, hands the program (its name replaced by one that echoes them)."""
+    program = "spoolwarden-sync "
+    assert command.startswith(program)
+    rest = command[len(program):]
+    if shell == "cmd":
+        line = f'cmd /d /s /c ""{sys.executable}" "{echo}" {rest}"'
+    elif shell == "powershell":
+        script = f"& '{sys.executable}' '{echo}' {rest}"
+        line = ["powershell", "-NoProfile", "-EncodedCommand", base64.b64encode(script.encode("utf-16-le")).decode()]
+    else:
+        line = ["sh", "-c", f"'{sys.executable}' '{echo}' {rest}"]
+    out = subprocess.run(line, capture_output=True, text=True, check=True, timeout=60).stdout
+    return json.loads(out)
+
+
+def test_the_command_in_the_message_names_each_preset_word_for_word(two, tmp_path):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _build2(c, stable, [])
+    rec = sync_io.load_state(_sec(dirs))
+    rec.update(owed_accept=NAMES, owed_build=dict.fromkeys(NAMES, STAMP))
+    sync._save_secondary(_sec(dirs), rec)
+    _run(c, stable, dirs, [beta], now=T0 + HOUR)
+    echo = tmp_path / "echo.py"
+    echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    seen = {}  # shell -> the preset names its commands handed over
+    for line in _log(dirs).splitlines():
+        at = line.find("spoolwarden-sync apply-updates")
+        if at < 0:
+            continue
+        label, command = line[:at], line[at:]
+        if os.name != "nt":
+            shells = ["sh"]
+        elif "(PowerShell)" in label:
+            shells = ["powershell"]
+        elif "(Command Prompt)" in label:
+            shells = ["cmd"]
+        else:
+            shells = ["cmd", "powershell"]
+        for shell in shells:
+            args = _typed(command, shell, echo)
+            assert args[:4] == ["apply-updates", "--folder", BETA_KEY, "--name"] and len(args) == 5, args
+            seen.setdefault(shell, []).append(args[4])
+    assert seen == {s: sorted(NAMES) for s in (["cmd", "powershell"] if os.name == "nt" else ["sh"])}
+
+
+def test_status_quotes_the_name_in_its_command(capsys):
+    cli._differ_line("BambuStudioBeta", [NEW], BETA_KEY)
+    assert '--name "<preset>"' in capsys.readouterr().out
