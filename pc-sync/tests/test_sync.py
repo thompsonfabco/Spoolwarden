@@ -145,7 +145,7 @@ def test_a_name_the_hub_refuses_is_left_out_and_named_once(env, capsys):
     assert _log(dirs).count("dir./a.json") == 1
     assert sync_io.load_state(dirs)["left_out"] == ['live presets: "dir./a.json"']
     capsys.readouterr()
-    cli.cmd_status(dirs, None)
+    cli.cmd_status(dirs, folders.root.parent)
     assert capsys.readouterr().out.count("dir./a.json") == 1
     with open(lp + str(refused), "rb") as f:
         assert f.read() == b"{}"  # still on this PC

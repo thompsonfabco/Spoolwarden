@@ -50,7 +50,7 @@ def test_a_failed_write_stores_and_shows_the_plain_path(tmp_path, monkeypatch, c
     monkeypatch.setattr(zips, "pack", fail)
     dirs = store.AppDirs(tmp_path / "data")
     run = sync.Run(None, None, dirs, running=lambda: False, install=None, now=1000.0, echo=cli._out,
-                    orca=SimpleNamespace(user_filament=tmp_path / "live"))
+                    orca=SimpleNamespace(user_filament=tmp_path / "live", system_bbl=None))
     run.orca_on = True
     run.upload_live()
     written = {"state.json": dirs.state.read_text(encoding="utf-8"),
