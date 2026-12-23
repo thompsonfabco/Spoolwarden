@@ -117,7 +117,8 @@ def test_a_damaged_note_stops_the_conversion(source, content, reason):
     (folder / last_print.FILE).write_bytes(content)
     result = core.run(USAGE, source)
     assert not result.rows
-    assert [(r.code, r.reason, r.stops) for r in result.refused] == [("I27", reason, True)]
+    assert [(r.code, r.reason, r.stops) for r in result.refused] == [
+        ("I27", f"{reason}; {import_rows._NOTE_ADVICE}", True)]
 
 
 def _copied(hub, tmp_path) -> core.Source:

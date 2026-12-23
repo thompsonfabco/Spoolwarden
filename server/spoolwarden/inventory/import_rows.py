@@ -33,6 +33,7 @@ _MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")         # a month a usage entry 
 _CREDIT = re.compile(r"credit-(.+)\.json")              # a credit intent of one entry
 _PLAN = re.compile(r"settle-([0-9a-f]{32})\.json")      # a print's settlement plan
 
+_NOTE_ADVICE = "the printer's next print writes it anew, or move the file away"     # what mends a note that stops
 _STATE_LIMIT = 4194304                                  # longest body ops.hub_usage_state takes (0071)
 
 # column -> (kind, required): what a value must be for the column to take it
@@ -574,13 +575,14 @@ class _Log:
         try:
             note = core.read_json(self.folder / "usage" / last_print.FILE)
         except core.Unreadable as exc:
-            self.refused.append(core.Refused("I27", f"printers/{self.serial}/{place}", str(exc), stops=True))
+            self.refused.append(core.Refused("I27", f"printers/{self.serial}/{place}",
+                                             f"{exc}; {_NOTE_ADVICE}", stops=True))
             return
         if note is None:
             return
         if not last_print._is_sound(note):
             self.refused.append(core.Refused("I27", f"printers/{self.serial}/{place}",
-                                             "a damaged note of the last print", stops=True))
+                                             f"a damaged note of the last print; {_NOTE_ADVICE}", stops=True))
             return
         self.carry("last_print", "", note, place)
 
