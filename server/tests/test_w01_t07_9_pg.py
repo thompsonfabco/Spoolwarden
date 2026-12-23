@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.datastore_record    # tests patch datastore_mode.record_path
+pytestmark = [pytest.mark.datastore_record,    # tests patch datastore_mode.record_path
+              # Linux Hub only: a Windows Hub has no mode record (HOME, fixed in code) and never removes Enterprise
+              pytest.mark.skipif(os.name == "nt", reason="writes the mode record under a flock: a Windows Hub never "
+                                 "removes Enterprise")]
 
 from spoolwarden import audit_read, backup, config, datastore_mode, enterprise_removal, events
 from spoolwarden.enterprise import store

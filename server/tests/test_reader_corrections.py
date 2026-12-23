@@ -437,7 +437,7 @@ def test_cli_list_remove_package(hub, capsys, tmp_path):
     assert "Corrections waiting: 2" in out and a in out and b in out and "Polymaker" in out
     assert cli.main(["label-reader", "corrections", "package", str(tmp_path)]) == 0
     saved = next(tmp_path.glob("spoolwarden-corrections-*.zip"))
-    assert saved.read_bytes() == local_reader.feedback_bundle(config.load())
+    assert saved.read_bytes() == data["bundle_sent"]    # byte for byte what the reader gave
     capsys.readouterr()
     assert cli.main(["label-reader", "corrections", "remove", a, "fb-99"]) == output.FAILED
     cap = capsys.readouterr()

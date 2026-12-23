@@ -11,6 +11,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -401,6 +402,8 @@ def _stand_in_removal(m, tmp_path):
     m.setattr(backup, "create", lambda **_kw: archive)
     m.setattr(datastore_mode, "transition_lock", contextlib.nullcontext)
     m.setattr(datastore_mode, "write_record", lambda *_a, **_kw: None)
+    if os.name == "nt":    # the record lock is a flock: stood in for, so the other commands stay covered on Windows
+        m.setattr(datastore_mode, "record_lock", lambda **_kw: contextlib.nullcontext())
 
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path, capsys):

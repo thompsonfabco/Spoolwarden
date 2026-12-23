@@ -19,6 +19,7 @@ from spoolwarden.enterprise.store import conversion_freeze, reverse_export as rx
 from spoolwarden.enterprise.store import reverse_export_settings as settings_files
 from spoolwarden.import_adapters import core
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
+from test_w01_t07_3 import windows_lock  # the skip mark for cases that take the transition lock
 from test_w01_t07_3 import (  # noqa: F401  (fixtures)
     _convert, _empty_live, _export, command, connection, posix, small,
 )
@@ -113,6 +114,7 @@ def test_an_address_changed_after_the_move_is_said(connection):
     assert rx._identity_note(data, held) == []
 
 
+@windows_lock  # the Windows Hub refuses the transition lock
 def test_the_command_says_so_when_a_service_manager_does_not_answer(command, monkeypatch, capsys):
     unit = next(iter(command.running))
     answered = conversion_freeze._is_active
@@ -128,6 +130,7 @@ def test_the_command_says_so_when_a_service_manager_does_not_answer(command, mon
     assert f"did not start again, start them by hand: {unit}" in said
 
 
+@windows_lock  # the Windows Hub refuses the transition lock
 @pytest.mark.parametrize("written", [False, True])
 def test_a_stopped_export_names_a_folder_only_when_there_is_one(command, monkeypatch, capsys, written):
     def stopped(folder, connection, live, **kw):
