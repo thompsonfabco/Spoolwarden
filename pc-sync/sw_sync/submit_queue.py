@@ -11,6 +11,9 @@ from .store import win_long_path
 
 DEFAULT_WATCH_EXTENSIONS = frozenset({".gcode", ".bgcode", ".3mf"})  # supported printable artifact suffixes
 TEMP_SUFFIXES = frozenset({".tmp", ".part", ".crdownload", ".swp"})  # in-progress export suffixes skipped by watcher
+STOPS_EVERY_FILE = (401, 403)  # sign-in lost, pairing or device revoked, not allowed: the watcher ends
+FILE_REFUSED = (400, 413, 422)  # the Hub refuses this content: the watcher does not send it again
+WATCH_RETRY_SECONDS = 60.0  # wait before the watcher sends a file again after any other refusal
 
 
 class ConfirmationRequired(Exception):
@@ -370,14 +373,19 @@ def watch_folder(
     max_ticks: int | None = None,
     confirm: bool = False,
     seen_stats: dict[Path, tuple[int, int, float]] | None = None,
+    say: Callable[[str], None] | None = None,
+    retry_seconds: float = WATCH_RETRY_SECONDS,
 ) -> list[submit_store.SubmitRecord]:
-    """Watch an explicit export folder, staging files only after atomic write completion."""
+    """Watch an explicit export folder, staging files only after atomic write completion.
+
+    A refusal of one file is told once through `say` and the watch goes on; one that stops every file is raised."""
     watch_dir = Path(folder)
     if seen_stats is None:
         seen_stats = {}
     enqueued_digests: set[str] = {r.artifact_sha256 for r in submit_store.list_records(dirs)}
     staged_records: list[submit_store.SubmitRecord] = []
     ticks = 0
+    refused: dict[tuple[Path, str], float] = {}  # (file, digest) told as refused -> when it may be sent again
 
     while max_ticks is None or ticks < max_ticks:
         now_mono = time.monotonic()
@@ -397,7 +405,7 @@ def watch_folder(
                 if (now_mono - prev[2]) < settle_seconds:
                     continue
                 sha_hex, _ = submit_store.sha256_file(entry)
-                if sha_hex in enqueued_digests:
+                if sha_hex in enqueued_digests or now_mono < refused.get((entry, sha_hex), 0.0):
                     continue
                 try:
                     rec = enqueue(
@@ -411,6 +419,14 @@ def watch_folder(
                         confirm=confirm,
                     )
                 except (client.Offline, ConfirmationRequired):
+                    continue
+                except (client.ApiError, submit_store.QuotaExceeded) as exc:
+                    status = getattr(exc, "status", None)
+                    if status in STOPS_EVERY_FILE:
+                        raise
+                    if say is not None and (entry, sha_hex) not in refused:
+                        say(f"{entry.name}: not queued: {exc}")
+                    refused[entry, sha_hex] = float("inf") if status in FILE_REFUSED else now_mono + retry_seconds
                     continue
                 enqueued_digests.add(sha_hex)
                 staged_records.append(rec)

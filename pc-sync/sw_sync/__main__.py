@@ -149,6 +149,11 @@ def _pairing_refused(e: Exception) -> bool:
     return isinstance(e, client.CertChanged) or (isinstance(e, client.ApiError) and e.status < 500)
 
 
+def _device_id(value: object) -> str | None:
+    """A device id from the Hub, cleaned before it is kept or shown; None stays None."""
+    return None if value is None else client.hub_text(value)
+
+
 def _probe_pair(c: client.Client, info: dict) -> dict:
     if (info.get("enterprise") or {}).get("login_required"):
         return c.pairing_state()
@@ -176,7 +181,7 @@ def _settle_pair(dirs: store.AppDirs, cfg: dict, token: str, echo) -> tuple[dict
         store.restore_pair_aside(dirs)
         _warn(dirs, echo, f"the new pairing was refused ({e}): the earlier pairing is back in place")
         return store.load_config(dirs), store.load_token(dirs)
-    cfg["device"] = st.get("you")
+    cfg["device"] = _device_id(st.get("you"))
     store.save_config(dirs, cfg)
     store.clear_user_session(dirs)  # The new pairing may point to a different Hub.
     store.drop_pair_aside(dirs)
@@ -227,7 +232,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
             store.drop_pair_aside(dirs)
             _out(f"Saved, but not confirmed yet: {e}. It is tried again within 10 minutes.")
         return 1
-    cfg["device"] = st.get("you")
+    cfg["device"] = _device_id(st.get("you"))
     store.save_config(dirs, cfg)
     store.clear_user_session(dirs)  # The new pairing may point to a different Hub.
     store.drop_pair_aside(dirs)
@@ -239,10 +244,10 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
          "('spoolwarden-sync status' shows a wait).")
     if st.get("login_required"):
         _out(f"This Hub requires a separate user sign-in. Run '{APP} login'.")
-    owner = st.get("owner")
+    owner = _device_id(st.get("owner"))
     if cfg.get("role") == "secondary":
         _out("Role:            secondary (pull-only; will not upload or request rebuilds).")
-    elif owner and owner != st.get("you"):
+    elif owner and owner != cfg["device"]:
         _out("Another pairing owns the sync for this Hub (another PC, or this PC's earlier pairing). On the Hub: "
              f"sudo spoolwarden unpair {owner}")
     if appdata is not None or layout is not None:   # information only: the pairing is done whatever this finds
@@ -549,7 +554,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
              f"{'' if paired else ' - not paired'}")
         _out(f"Fingerprint:     {_grouped(str(cfg.get('fp', '')))}")
         if cfg.get("device"):
-            _out(f"Device id:       {cfg['device']}")
+            _out(f"Device id:       {client.hub_text(cfg['device'])}")
         if cfg.get("role") and cfg["role"] != "auto":
             desc = "secondary (pull-only)" if cfg["role"] == "secondary" else cfg["role"]
             _out(f"Role:            {desc}")
@@ -715,7 +720,7 @@ def cmd_unpair(dirs: store.AppDirs, yes: bool = False) -> int:
     except store.AlreadyRunning:
         _out("A sync run is in progress; try again in a minute.")
         return 1
-    dev = cfg.get("device")
+    dev = _device_id(cfg.get("device"))  # an older config may hold it as sent
     _out("This PC is unpaired: its token is deleted.")
     _out(f"On Spoolwarden, also run 'sudo spoolwarden unpair {dev or '<id>'}' so another PC can become the sync PC.")
     return 0
@@ -920,7 +925,7 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             if status:
                 rows = local_status(adapter, dirs)
                 for name, state, build in rows:
-                    _out(f"{state}: {name} (build {build or 'unknown'})")
+                    _out(f"{state}: {name} (build {client.hub_text(build or 'unknown')})")
                 if not rows:
                     _out("No local receipts for this target.")
                 return 0
@@ -1132,15 +1137,20 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
         _out(f"Created new order {rec.queue_id} ({rec.status}).")
         return 0
     if args.queue_cmd == "watch":
-        submit_queue.watch_folder(
-            sdirs,
-            sc,
-            Path(args.folder),
-            project_id=args.project or "",
-            destination=args.destination or "hub",
-            poll_interval=args.interval,
-            max_ticks=1 if args.once else None,
-        )
+        try:
+            submit_queue.watch_folder(
+                sdirs,
+                sc,
+                Path(args.folder),
+                project_id=args.project or "",
+                destination=args.destination or "hub",
+                poll_interval=args.interval,
+                max_ticks=1 if args.once else None,
+                say=_out,
+            )
+        except (client.ApiError, client.CertChanged) as exc:  # stops every file
+            _out(f"Watch stopped: {exc}")
+            return 1
         return 0
     return 1
 

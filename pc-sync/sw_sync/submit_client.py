@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import re
 import ssl
 import urllib.parse
 from pathlib import Path
@@ -22,6 +23,10 @@ SUBMIT_CLIENT_HEADER = f"spoolwarden-submit/{__version__}"  # client identifier 
 VALID_TLS_MODES = ("strict_ca", "pinned", "strict_ca_pinned")  # supported TLS verification modes
 ADMISSION_SCHEMA_VERSION = 2  # Hub production admission payload schema version
 DEFAULT_PLATES = ({"plate_index": 1, "copies": 1},)  # default single-plate admission spec
+UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]+")  # an upload id goes into the request path: nothing else is taken
+UPLOAD_QUOTA_MSG = ("The Hub has no room for this upload now; wait and try again. Room is held by uploads still running "
+                    "or left unfinished (at most four per user, freed after 24 hours) and by stored files, which count "
+                    "against the user's and the project's space and the Hub's disk.")  # Words for 429 upload_quota.
 
 
 class ReconciliationRequired(client.ApiError):
@@ -177,7 +182,7 @@ class SubmitClient:
                 data = resp.read()
                 status = resp.status
             except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
-                raise client.Offline(f"{addr}:{self.port}: {type(exc).__name__}: {exc}") from None
+                raise client.Offline(f"{addr}:{self.port}: {type(exc).__name__}: {client.hub_text(exc)}") from None
             finally:
                 conn.close()
 
@@ -202,6 +207,8 @@ class SubmitClient:
                 pass
             if status == 409 and code == "submission_reconciliation_required":
                 raise ReconciliationRequired(status, code, message, reconciliation_id=rec_id)
+            if status == 429 and code == "upload_quota" and not message:
+                message = UPLOAD_QUOTA_MSG
             raise client.ApiError(status, code, message)
         try:
             parsed = json.loads(data) if data else {}
@@ -264,6 +271,9 @@ class SubmitClient:
         upload_id = str(created.get("upload_id") or created.get("id") or "")
         if not upload_id:
             raise client.ApiError(200, "bad_response", "missing upload_id in upload response")
+        if not UPLOAD_ID.fullmatch(upload_id):
+            raise client.ApiError(200, "bad_response", "the Hub sent an upload id that cannot be used "
+                                                       "(only letters, digits, - and _ are taken)")
 
         offset = int(created.get("offset") or 0)
         with open(win_long_path(file_path), "rb") as fh:

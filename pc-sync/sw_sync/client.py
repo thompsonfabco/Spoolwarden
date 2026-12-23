@@ -249,7 +249,7 @@ class Client:
                     raise ValueError("Hub response exceeds download limit")
                 status = resp.status
             except (OSError, ssl.SSLError, http.client.HTTPException) as e:
-                raise Offline(f"{addr}:{self.port}: {type(e).__name__}: {e}") from None
+                raise Offline(f"{addr}:{self.port}: {type(e).__name__}: {hub_text(e)}") from None  # e can be the raw answer
             finally:
                 conn.close()
             self._good = addr
@@ -285,7 +285,13 @@ class Client:
     # --- routes -----------------------------------------------------------------------------
 
     def info(self) -> dict:
-        return self._request("GET", "/api/info", auth=False)
+        res = self._request("GET", "/api/info", auth=False)
+        if isinstance(res, dict) and "name" in res:  # the Hub's name is logged and printed: cleaned as it arrives
+            if isinstance(res["name"], str):
+                res["name"] = hub_text(res["name"])
+            else:
+                del res["name"]
+        return res
 
     def enterprise_info(self) -> dict:
         res = self.info()
@@ -436,4 +442,16 @@ def _complete_session(res) -> dict:
     token = res.get("token")
     if not isinstance(token, str) or not token:
         raise ApiError(200, "bad_response", "the Hub did not return a token")
+    # The user's name, role and permissions are kept in the session and shown.
+    user = res.get("user")
+    if isinstance(user, dict):
+        if user.get("username") is not None:
+            res["user"] = {**user, "username": hub_text(user["username"])}
+    elif user:
+        res["user"] = hub_text(user)
+    if res.get("role") is not None:
+        res["role"] = hub_text(res["role"])
+    if res.get("permissions"):
+        perms = res["permissions"]
+        res["permissions"] = [hub_text(p) for p in perms] if isinstance(perms, list) else []
     return res
