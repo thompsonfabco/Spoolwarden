@@ -63,10 +63,24 @@ def _fours(text: str) -> str:
     return re.sub(r"[0-9A-Fa-f]{32,}", lambda m: " ".join(m[0][i:i + 4] for i in range(0, len(m[0]), 4)), text)
 
 
+def checks_settings() -> tuple[dict, bool]:
+    """The settings the Checks are read with, and whether the database did not answer (a missing database.xml
+    included): then these are the settings a service starts on, so that the rows still come."""
+    try:
+        return config.load(), False
+    except moved_store.Unreachable:
+        return config.load_short(), True
+
+
+def _unread_row(what: str, key: str, group: str) -> Row:
+    return Row(FAIL, f"{what} could not be read (the database does not answer).",
+               "Check the database service: sudo spoolwarden enterprise db status", group=group, key=key)
+
+
 def header_line(cfg: dict | None = None) -> str:
     """`Spoolwarden 0.5.2 · Workshop hub · server`: the version, the Hub's display name and the setup."""
     from . import updates
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else checks_settings()[0]
     sep = output.sym("sep")
     return sep.join([f"Spoolwarden {updates.current_version()}", str(cfg.get("server_name") or "Hub"),
                      modules.mode_of(modules.enabled(cfg))])
@@ -160,7 +174,7 @@ def _station_rows(url: str) -> Iterator[Row]:
     if not state.get("scale") and not state.get("last_weight"):
         yield Row(INFO, "Weigh Station scale not seen", key="weigh-station.scale")
     from .station import panel_setup      # how the panel is connected (Devices), a panel that is not there (Weigh Station)
-    yield from panel_setup.panel_rows(config.load(), state, has_station=True)      # these rows carry their own groups
+    yield from panel_setup.panel_rows(checks_settings()[0], state, has_station=True)      # these rows carry their own groups
 
 
 def satellite_rows(cfg: dict | None = None) -> Iterator[Row]:
@@ -261,10 +275,16 @@ def rename_rows() -> Iterator[Row]:
     and no button while the inventory is being changed."""
     from . import rename_discard
     try:
+        if _converted():    # ask first: unanswered, the plan reads as damaged and the check takes the inventory lock
+            with moved_store.read():
+                pass
         found = rename_discard.unfinished()
         busy = bool(found) and rename_discard.running()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.renames", "Hub")
+        return
+    except moved_store.Unreachable:
+        yield _unread_row("Unfinished renames", "hub.renames", "Hub")
         return
     except Exception as e:  # noqa: BLE001 - the check says it could not look
         yield Row(FAIL, f"unfinished renames could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.renames")
@@ -540,6 +560,8 @@ def _key_lines(client_factory, live_key: bool) -> Iterator[Row]:
         yield from _key_check(client_factory, live_key)
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "label-reader.anthropic-key")
+    except moved_store.Unreachable:
+        yield _unread_row("The Anthropic key", "label-reader.anthropic-key", "")
 
 
 def _key_check(client_factory, live_key: bool) -> Iterator[Row]:
@@ -627,7 +649,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     `live_key` False: the Anthropic key is only looked at, not tried.
     `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing."""
     from . import cli
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else checks_settings()[0]
     p = config.paths()
     on = modules.enabled(cfg)
 
@@ -686,9 +708,12 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from _station_pairing_rows(station_pairing)
 
     if "server" in on:
-        yield Row(INFO, f"display name: {cfg['server_name']}", group="Hub", key="hub.display-name")
+        if name := cfg.get("server_name"):     # unknown while the database is away and no copy of it was kept
+            yield Row(INFO, f"display name: {name}", group="Hub", key="hub.display-name")
         try:
             paired = len(pairing.devices())
+        except moved_store.Unreachable:
+            yield _unread_row("Paired devices", "devices.paired", "Devices")
         except Exception as exc:
             if (refused := datastore_mode.refusal_from(exc)) is None:
                 raise
@@ -702,6 +727,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield _refusal_row(exc, "devices.out-of-date", "Devices")
         try:
             reads = cli._reads_today()
+        except moved_store.Unreachable:
+            yield _unread_row("Reads used today", "label-reader.reads-today", "Label Reader")
         except Exception as exc:
             if (refused := datastore_mode.refusal_from(exc)) is None:
                 raise
@@ -1129,6 +1156,8 @@ def numbers(cfg: dict | None = None) -> dict:
     for key, read in (("storage", alerts_api.storage_view), ("running_low", lambda: low_spools(cfg))):
         try:
             result[key] = read()
+        except moved_store.Unreachable:
+            result[key] = None
         except Exception as exc:
             if datastore_mode.refusal_from(exc) is None:
                 raise
@@ -1267,7 +1296,7 @@ def hub_web_rows(cfg: dict | None = None) -> list[Row]:
 
 def collect(cfg: dict | None = None, client_factory=None, station_pairing: str | None = None) -> list[Row]:
     """The console's Overview: `status` without spending an Anthropic call, and `web status` when the web module is on."""
-    cfg = cfg if cfg is not None else config.load()
+    cfg = cfg if cfg is not None else checks_settings()[0]
     on = modules.enabled(cfg)
     out = list(rows(cfg, client_factory, live_key=False, station_pairing=station_pairing))
     if "web" in on:

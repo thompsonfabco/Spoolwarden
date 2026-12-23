@@ -131,6 +131,10 @@ def health_rows(cfg):
     checks = list(configured_checks(cfg).values())
     try:
         checks.extend(_growth_checks(cfg))
+    except moved_store.Unreachable:
+        rows.append(Row(FAIL, "Storage growth could not be read (the database does not answer).",
+                        "Check the database service: sudo spoolwarden enterprise db status",
+                        group="Hub", key="extension.maintenance"))
     except datastore_mode.DatastoreRefused as exc:
         rows.append(Row(FAIL, datastore_mode.refusal_fields(exc)["message"], exc.action,
                         group="Hub", key="extension.maintenance"))
