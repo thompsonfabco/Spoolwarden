@@ -54,8 +54,9 @@ def _digest(path: Path) -> str:
 
 def _trusted(folder: Path) -> Path:
     """`folder` with the links on its way followed (D634). A link counts only where it is root's and nobody else can
-    change it or where it leads: every folder on both ways is root's and closed to others. FreezeRefused("link")
-    otherwise, each time. Without a link on the way nothing is asked."""
+    change it or where it leads: every folder on both ways is root's and closed to others, the one it ends in too.
+    FreezeRefused("link") otherwise, each time. Without a link on the way nothing is asked. What is not a folder ends
+    the way; the caller finds that out."""
     if os.name == "nt":
         return folder
     mine = safe_fs.owners()
@@ -85,7 +86,7 @@ def _trusted(folder: Path) -> Path:
             continue
         try:
             info = os.lstat(at / part)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):      # missing, or a file where a folder was looked for
             at = at.joinpath(part, *todo)
             break
         if not stat.S_ISLNK(info.st_mode):
@@ -103,7 +104,9 @@ def _trusted(folder: Path) -> Path:
             todo[:0] = target.parts[1:]
         else:
             todo[:0] = target.parts
-    if followed and not closed():
+    end = chain[-1]     # the last folder that exists: what is made or removed next lies in it
+    if followed and not (closed() and (not stat.S_ISDIR(end.st_mode) or
+                                       end.st_uid in holders and not end.st_mode & 0o022)):
         raise refused(link)
     return at
 
@@ -119,6 +122,8 @@ def _make(folder: Path) -> None:
     while not folder.exists():
         missing.append(folder)
         folder = folder.parent
+    if not folder.is_dir():     # a file, or a link to one
+        raise NotADirectoryError(errno.ENOTDIR, "not a folder", str(folder))
     for made in reversed(missing):
         made.mkdir(mode=0o700, exist_ok=True)
         _sync_folder(made.parent)

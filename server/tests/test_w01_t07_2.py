@@ -535,6 +535,80 @@ def test_a_link_changed_after_the_check_is_looked_at_again(tmp_path, monkeypatch
     assert list(other.iterdir()) == []
 
 
+def _spoil(monkeypatch, folder, fault):
+    """`folder` becomes another user's, or open to others."""
+    if fault == "another user's":
+        _belongs_to_another(monkeypatch, folder)
+    else:
+        folder.chmod(0o777)
+
+
+def _held_folder(tmp_path, which):
+    """A linked archive whose own folder exists: (the archive's path, the folder behind it)."""
+    place, held = _linked(tmp_path, which)
+    held.mkdir(mode=0o755, exist_ok=True)
+    held.chmod(0o755)
+    return place, held
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+@pytest.mark.parametrize("fault", ["another user's", "open to others"])
+def test_a_linked_archive_others_can_change_is_refused_before_the_commit(tmp_path, monkeypatch, which, fault):
+    place, held = _held_folder(tmp_path, which)
+    _spoil(monkeypatch, held, fault)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    for step in (lambda: archive.check_archivable(None, (), snapshot, place),
+                 lambda: archive.record_run(_a_run(tmp_path), place)) * 2:
+        with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+            step()
+    assert list(held.iterdir()) == []      # nothing was made behind the link
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+@pytest.mark.parametrize("fault", ["another user's", "open to others"])
+def test_a_linked_archive_spoiled_after_the_commit_stops_no_unit(hub, activated, tmp_path, monkeypatch, which, fault):
+    place, held = _held_folder(tmp_path, which)
+    archive.record_run(freezer.load_run(), place)
+    _spoil(monkeypatch, held, fault)
+    for _ in range(2):
+        with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+            archive.finish(hub, run_units=activated.run, is_active=activated.active, failing=lambda: [], archive=place)
+    assert activated.calls == []
+
+
+@posix_only
+def test_a_folder_above_the_links_target_that_others_can_change_is_refused(tmp_path):
+    _close(tmp_path)
+    outer, place = tmp_path / "outer", tmp_path / "archive"
+    for folder in (outer, outer / "held"):
+        folder.mkdir()
+        folder.chmod(0o755)
+    outer.chmod(0o777)      # the target itself stays closed
+    place.symlink_to(outer / "held", target_is_directory=True)
+    with pytest.raises(freezer.FreezeRefused, match="a link on the way to the archive"):
+        archive.record_run(_a_run(tmp_path), place)
+    assert list((outer / "held").iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["folder", "parent"])
+def test_an_archive_behind_a_link_to_a_file_is_refused_in_words(tmp_path, which):
+    _close(tmp_path)
+    file, link = tmp_path / "file", tmp_path / "link"
+    file.write_text("kept")
+    link.symlink_to(file)
+    place = link if which == "folder" else link / "archive"
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    with pytest.raises(freezer.FreezeRefused, match="could not be archived") as refused:
+        archive.check_archivable(None, (), snapshot, place)
+    assert refused.value.code == "archive"
+    assert archive.expire(place) == [] and file.read_text() == "kept"
+
+
 def test_the_retention_timer_is_installed_and_enabled_whatever_the_modules_are():
     from spoolwarden import config
     apply_plan = importlib.import_module("spoolwarden.apply.plan")     # the package's `plan` is the function
