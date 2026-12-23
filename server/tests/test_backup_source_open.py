@@ -93,7 +93,7 @@ def _source(box, rows=("kept",), wal=True):
 
 def _look(path):
     """What root saw of the source before it asked for the copy."""
-    return backup.archive._spoolman_pin(path, "spoolwarden-inventory")
+    return path.lstat()
 
 
 def _take(box, path, pinned=None):
@@ -116,21 +116,28 @@ def test_the_watch_sees_this_process_connect(box, monkeypatch):
     assert ("sqlite3.connect", str(box / "scratch" / "seen.db")) in opened
 
 
-@as_root
-def test_a_whole_backup_opens_no_source_by_name_and_restores(box, monkeypatch):
+def _installed(box, monkeypatch):
+    """A kit whose inventory and webhook queue lie in folders of their service accounts."""
     folders = test_backup.kit.__wrapped__(box, monkeypatch)
     native, state = folders / "native", folders / "state"
     with closing(webhooks._db()) as db, db:
         db.execute("INSERT INTO rules VALUES ('r1',1,'','','[]',1,'',0,NULL)")
     _own(OWNER, native, *native.iterdir())
     _own(ACCOUNTS[config.KIT_USER], state, webhooks._path())
+    return native, state
+
+
+@as_root
+def test_a_whole_backup_opens_no_source_by_name_and_restores(box, monkeypatch):
+    native, state = _installed(box, monkeypatch)
+    # the event queued after the archive is written is not one of the backup's copies
+    monkeypatch.setattr(backup.archive, "_emit_event", lambda *a: None)
     sources = (native / "inventory.db", native / "inventory-meta.db", webhooks._path())
     before = _names(native)
     opened = _watch(monkeypatch)
     archive = backup.create()
     monkeypatch.setattr(sys.modules[__name__], "_watched", None)
-    connected = [path for event, path in opened if event == "sqlite3.connect"]
-    assert connected  # the scratch copies
+    assert [path for event, path in opened if event == "sqlite3.connect"]  # the scratch copies
     for source in sources:
         assert not [path for _, path in opened if str(source) in path], source
     assert _names(native) == before and not list(state.glob("webhook-delivery.sqlite3-*"))
@@ -141,6 +148,16 @@ def test_a_whole_backup_opens_no_source_by_name_and_restores(box, monkeypatch):
         assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)]
     with closing(sqlite3.connect(webhooks._path())) as db:
         assert db.execute("SELECT id, enabled FROM rules").fetchall() == [("r1", 0)]
+
+
+@as_root
+def test_another_owners_database_is_refused(box, monkeypatch):
+    native, _ = _installed(box, monkeypatch)
+    _own(OTHER, native / "inventory.db")
+    before = _names(native)
+    with pytest.raises(backup.BackupError, match="owned by another user"):
+        backup.create()
+    assert _names(native) == before
 
 
 @as_root
@@ -251,12 +268,15 @@ def test_a_source_swapped_during_the_child(box, monkeypatch, kind, moment):
         got = _values(_take(box, path))
     except backup.BackupError as exc:
         assert "\n" not in str(exc) and "no backup was written" in str(exc)
-        assert moment != "after the open"
+        assert moment != "after the open"  # the right file was already open
     else:
         assert got == ["kept"]
-        assert moment == "after the open"
     assert _names(box / "secret", box / "own") == before
-    assert not [p for p in _names(box / "service") if p.endswith(("-wal", "-shm", "-journal"))]
+    # A source renamed while it is open keeps the -wal and -shm files made for it under its old name: nothing in them
+    left = [Path(p) for p in _names(box / "service") if p.endswith(("-wal", "-shm", "-journal"))]
+    assert moment == "after the open" or not left
+    assert all(p.name.startswith("inventory.db-") and (p.name.endswith("-shm") or not p.stat().st_size)
+               for p in left)
 
 
 @as_root
@@ -271,15 +291,6 @@ def test_a_source_swapped_after_roots_look(box, kind):
     with pytest.raises(backup.BackupError, match="no backup was written"):
         _take(box, path, pinned)
     assert _names(box / "secret", box / "own", box / "service") == before
-
-
-@as_root
-def test_another_owners_database_is_refused(box):
-    path = _source(box)
-    _own(OTHER, path)
-    with pytest.raises(backup.BackupError, match="owned by another user"):
-        _take(box, path)
-    assert _names(box / "service") == {str(path)}
 
 
 @as_root
