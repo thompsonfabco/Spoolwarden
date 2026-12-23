@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -452,8 +453,8 @@ def _stop_at(box, monkeypatch, mount, step, place, how):
     kind, line = STEPS[step]
     path = _big(box, monkeypatch, mount, 64 if place == "tmp" else 4, 100, mb=8)
     if kind == "locked":
-        os.chown(path, 0, 0)
-        path.chmod(0o600)
+        _killed_writer(path)
+        _roots(Path(f"{path}-shm"))
     if how == "killed":
         _inject(monkeypatch, line, "os.kill(os.getpid(), 9)")
     else:
@@ -533,7 +534,7 @@ def test_another_backups_sweep_leaves_a_childs_folder_in_use(box, monkeypatch):
             thread.join(0.02)
         assert _leftovers(box)
         subprocess.run([sys.executable, "-I", "-c", backup_source._COPY, str(path), "0", "0", "x", str(box / "tmp"),
-                        backup_source.LEFTOVER, "sweep"], check=True, user=OWNER, group=OWNER, extra_groups=[])
+                        backup_source.LEFTOVER, "0:0:x", "sweep"], check=True, user=OWNER, group=OWNER, extra_groups=[])
         assert _leftovers(box)
     finally:
         thread.join()
@@ -615,29 +616,14 @@ def test_a_file_the_account_may_not_read_is_named_in_one_line(box, end, owner, m
 
 
 @as_root
-def test_only_roots_private_files_are_handed_over(box):
-    path = _source(box)
-    _killed_writer(path)
-    log = Path(f"{path}-wal")
-    os.chown(path, 0, 0)
-    path.chmod(0o644)  # readable: the child opens it itself
-    _roots(log)
-    lent = backup_source._lend(path, OWNER)
-    try:
-        assert list(lent) == ["-wal"] and os.fstat(lent["-wal"]).st_ino == log.stat().st_ino
-    finally:
-        for fd in lent.values():
-            os.close(fd)
-
-
-@as_root
 def test_a_log_that_cannot_go_into_the_byte_copy_is_refused(box, monkeypatch, mount):
     mount(box / "tmp", 64)
     path = _source(box)
     grow = ("import os, sqlite3, sys\ndb = sqlite3.connect(sys.argv[1])\ndb.execute('PRAGMA wal_autocheckpoint=0')\n"
             "db.executemany('INSERT INTO t VALUES (?)', [('x' * 1048576,)] * 8)\ndb.commit()\nos._exit(0)")
     subprocess.run([sys.executable, "-I", "-c", grow, str(path)], check=True, user=OWNER, group=OWNER, extra_groups=[])
-    _roots(path)
+    Path(f"{path}-shm").unlink()
+    (box / "service").chmod(0o500)
     fill = ("os.posix_fallocate(os.open(os.path.join(own, 'fill'), os.O_CREAT | os.O_WRONLY), 0, "
             "os.statvfs(own).f_bavail * os.statvfs(own).f_frsize)")  # the place filled up by someone else
     _inject(monkeypatch, "            dest.execute(\"PRAGMA wal_checkpoint(TRUNCATE)\")  # a failure here is reported; "
@@ -664,3 +650,173 @@ def test_the_child_takes_nothing_from_roots_environment(box, monkeypatch):
     with pytest.raises(backup.BackupError) as told:
         _take(box, _source(box))
     assert "(1 [" in str(told.value) and "SPOOLWARDEN_F65_MARK" not in str(told.value) and "HOME" not in str(told.value)
+
+
+def _interrupted(box, path, after):
+    """Take a copy with a Ctrl-C `after` seconds; True when it came before the copy was made."""
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, after)
+        _take(box, path)
+    except KeyboardInterrupt:
+        return True
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    return False
+
+
+@as_root
+def test_ctrl_c_waits_for_the_childs_end_before_the_removal(box, monkeypatch):
+    path = _source(box)
+    _inject(monkeypatch, "            copy = os.path.join(own, \"copy.db\")", "__import__('time').sleep(60)")
+    real = subprocess.Popen.kill  # a child that takes a while to be gone, as one with much to give back
+    monkeypatch.setattr(subprocess.Popen, "kill", lambda child: threading.Timer(1, real, [child]).start())
+    assert _interrupted(box, path, 1)
+    assert not _leftovers(box)
+
+
+@as_root
+def test_ctrl_c_while_the_child_really_copies_leaves_nothing(box):
+    path = _source(box, rows=["x" * 1024 * 1024] * 96)
+    _killed_writer(path)
+    _roots(Path(f"{path}-shm"))  # copied byte for byte, so the folder holds a named file
+    cut = 0  # tries in which Ctrl-C came before the copy was made
+    for moment in range(1, 25):
+        cut += _interrupted(box, path, moment * 0.04)
+        assert not _leftovers(box), moment
+        (box / "scratch" / "copy.db").unlink(missing_ok=True)
+    assert cut > 3
+
+
+MARK = b"f65-roots-own-bytes"  # what the planted file of root's holds
+
+# run by the child at a step of its own: everything it has open or can open, but never more than it may
+_SCAN = ("[raise_(p) for p in __import__('glob').glob('/proc/self/fd/*') + __import__('glob').glob(tmp + '/**', "
+         "recursive=True) + __import__('glob').glob(beside + '/**', recursive=True) if readable(p)]")
+# what the scan needs, put before the child's first own name
+_SCAN_DEFS = """def raise_(p):
+    raise SystemExit('read ' + p)
+def readable(p):
+    try:
+        number = p.rpartition("/")[2]  # an open descriptor is read as it is: its file may not be opened anew
+        fd = os.dup(int(number)) if p.startswith("/proc/") else os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return stat.S_ISREG(os.fstat(fd).st_mode) and %r in os.pread(fd, 1 << 20, 0)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+""" % MARK
+
+
+@as_root
+@pytest.mark.parametrize("end", ["", "-wal", "-journal", "-shm"])
+def test_the_account_reads_no_byte_of_a_file_of_roots_under_a_name_of_the_set(box, monkeypatch, end):
+    path = _source(box)
+    planted = Path(f"{path}{end}")
+    if end:
+        planted.write_bytes(MARK * 200)
+    else:
+        planted.unlink()
+        _make(planted, [MARK.decode()])
+    _roots(planted)
+    line = "changed = "
+    monkeypatch.setattr(backup_source, "_COPY", backup_source._COPY.replace(line, _SCAN_DEFS + line, 1))
+    for step in ("found = files()", "    if own:"):
+        _inject(monkeypatch, step, _SCAN)
+    seen = []  # files of the two places that the account could read, at each of root's copies
+    real = shutil.copyfileobj
+
+    def watched(*args):
+        real(*args)
+        for found in (*(box / "tmp").rglob("*"), *(box / "service").rglob("*")):
+            if found.is_file() and MARK in found.read_bytes():
+                got = found.stat()
+                if got.st_uid or got.st_mode & 0o077:
+                    seen.append(found)
+
+    monkeypatch.setattr(backup_source.shutil, "copyfileobj", watched)
+    assert _values(_take(box, path)) == ([MARK.decode()] if not end else ["kept"])
+    assert not seen and not _leftovers(box)
+
+
+@as_root
+def test_a_journal_that_names_a_second_journal_is_not_recovered_as_root(box):
+    path = _source(box, wal=False)
+    _roots(path)
+    Path(f"{path}-journal").write_bytes(b"x" * 512 + bytes.fromhex("d9d505f920a163d7"))
+    _own(OWNER, Path(f"{path}-journal"))
+    with pytest.raises(backup.BackupError, match="names a second journal"):
+        _take(box, path)
+
+
+@as_root
+def test_roots_own_database_is_backed_up_by_command_page_job_and_nightly(box, monkeypatch):
+    native, _ = _installed(box, monkeypatch)
+    monkeypatch.setattr(backup.archive, "_emit_event", lambda *a: None)
+    _roots(native / "inventory.db")
+    with closing(sqlite3.connect(native / "inventory.db")) as db:
+        counted = db.execute("SELECT count(*) FROM spool").fetchone()[0]
+    night = box / "scratch" / "night.tar.gz"
+    night.touch()
+    backup.archive.nightly_tar(night, box / "scratch")
+    made = [backup.create(), backup.create(step=lambda text: None, actor="page")]
+    held = []  # the inventory database out of each archive
+    for archive in made:
+        with zipfile.ZipFile(archive) as z:
+            held.append(z.read(backup.archive.NATIVE_MEMBER))
+    with tarfile.open(night) as tar:
+        held.append(tar.extractfile(backup.archive.NATIVE_MEMBER).read())
+    for number, content in enumerate(held):
+        out = box / "scratch" / f"held-{number}.db"
+        out.write_bytes(content)
+        with closing(sqlite3.connect(out)) as db:
+            assert counted and db.execute("SELECT count(*) FROM spool").fetchone()[0] == counted
+
+
+@as_root
+@pytest.mark.parametrize("case", ["one disk", "backups' disk", "root's database"])
+def test_too_little_room_is_the_plain_line_first_and_no_write_is_lost(box, monkeypatch, mount, case):
+    mount(box / "tmp", 4)
+    if case == "one disk":  # database and backups: 44 MB stay free, the two copies need 56
+        mount(box / "service", 64)
+        disk, kept = box / "service", box / "service" / "backups"
+        _own(OWNER, disk)
+        path = _source(box, rows=["x" * 1024 * 1024] * 20)
+        kept.mkdir(mode=0o700)
+    else:  # the backups' own disk holds less than the database and the reserve
+        path = _source(box, rows=["x" * 1024 * 1024] * 20)
+        mount(box / "scratch", 30)
+        disk = kept = box / "scratch"
+        if case == "root's database":
+            _roots(path)
+    hub, stop, failed, wrote = disk / "hub.db", threading.Event(), [], threading.Event()
+    _make(hub)
+
+    def write():
+        with closing(sqlite3.connect(hub, timeout=30)) as db:
+            while not stop.is_set():
+                try:
+                    with db:
+                        db.execute("INSERT INTO t VALUES (?)", ("y" * 4096,))
+                        db.execute("DELETE FROM t")
+                except sqlite3.Error as exc:
+                    failed.append(str(exc))
+                wrote.set()
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    try:
+        assert wrote.wait(10)
+        with pytest.raises(backup.BackupError, match=r"no room for the copy: \d+ MB free are needed in") as told:
+            backup.archive._take_copy(path, _look(path), "spoolwarden-inventory", kept / "copy.db")
+        assert "\n" not in str(told.value)
+    finally:
+        stop.set()
+        thread.join()
+    assert not failed and not _leftovers(box)
+    assert not (kept / "copy.db").exists() or not (kept / "copy.db").stat().st_size

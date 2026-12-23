@@ -2,20 +2,22 @@
 that service account's rights opens it, so this process never does (F65, D641)."""
 from __future__ import annotations
 
-import contextlib
+from contextlib import closing, suppress
 import functools
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 
-from . import backup_io as bio, config, safe_fs
+from . import backup_io as bio, config, nofollow, safe_fs
 
 LEFTOVER = ".spoolwarden-copy-"  # how the folder the child makes for its copy is named; the file walk leaves it out
 
 # What the child runs (-I -c), the standard library only. argv: the database, the device and inode of the file root
-# looked at, the account's name, /tmp, the name above, then `suffix=descriptor` for each database file root hands over
+# looked at, the account's name, /tmp, the name above, then `device:free bytes:folder` of the disk root's copy goes to
 # (only "sweep" after these: remove what an earlier child left, nothing else). It writes a whole copy of the database
 # to standard output, which is root's scratch file. The copy is made in a folder of its own, in /tmp when that has room
 # and else beside the database, and is SQLite's online copy into a file whose name is already gone. mode=rw, so that
@@ -28,7 +30,7 @@ from contextlib import closing
 from urllib.parse import quote
 path, seen, user = sys.argv[1], (int(sys.argv[2]), int(sys.argv[3])), sys.argv[4]
 tmp, mark = sys.argv[5], sys.argv[6]
-lent = dict((a.split("=")[0], int(a.split("=")[1])) for a in sys.argv[7:] if "=" in a)
+kept, free, kept_in = sys.argv[7].split(":", 2)  # root's copy: its disk, what is free there, where
 beside = os.path.dirname(path)
 changed = "the database changed while it was being opened"
 def sweep():
@@ -49,14 +51,21 @@ def sweep():
                 pass
             finally:
                 os.close(fd)
-def folder(need):
-    need += max(16 << 20, need // 10)
+def reserved(size):
+    return size + max(16 << 20, size // 10)
+def folder(need):  # this copy and root's exist at the same time, on one disk or on two
+    wants = []
     for place in (tmp, beside):
+        shared = os.stat(place).st_dev == int(kept)
+        want = reserved(2 * need if shared else need)
+        wants.append(f"{(want >> 20) + 1} MB free are needed in {place}")
+        if not shared and int(free) < reserved(need):
+            raise SystemExit(f"no room for the copy: {(reserved(need) >> 20) + 1} MB free are needed in {kept_in}")
         room = os.statvfs(place)
-        if room.f_bavail * room.f_frsize >= need and os.access(place, os.W_OK):
+        if room.f_bavail * room.f_frsize >= want and os.access(place, os.W_OK):
             break
     else:
-        raise SystemExit(f"no room for the copy: {(need >> 20) + 1} MB free are needed in {tmp} or in {beside}")
+        raise SystemExit("no room for the copy: " + " or ".join(wants))
     while True:
         own = tempfile.mkdtemp(prefix=mark, dir=place)
         try:
@@ -92,7 +101,7 @@ def logged():  # in log (WAL) mode, which SQLite cannot open without a -shm file
 def state(found):
     return [(end, s.st_ino, s.st_size, s.st_mtime_ns) for end, s in found.items() if end != "-shm"]
 sweep()
-if sys.argv[7:] == ["sweep"]:
+if sys.argv[8:] == ["sweep"]:
     raise SystemExit(0)
 now = os.lstat(path)
 if not stat.S_ISREG(now.st_mode) or now.st_nlink != 1 or (now.st_dev, now.st_ino) != seen:
@@ -100,16 +109,16 @@ if not stat.S_ISREG(now.st_mode) or now.st_nlink != 1 or (now.st_dev, now.st_ino
 found = files()
 unread = [end for end in found if not os.access(path + end, os.R_OK)]
 for end in unread:
-    if end != "-shm" and end not in lent:
+    if end != "-shm":
         raise SystemExit(f"{path + end} cannot be read; it should belong to {user}, mode 0600")
 own = None
 try:
-    if lent or unread or ("-shm" not in found and not os.access(beside, os.W_OK) and logged()):
+    if unread or ("-shm" not in found and not os.access(beside, os.W_OK) and logged()):
         ends = [end for end in found if end != "-shm"]
         own = folder(sum(found[end].st_size for end in ends) + (found["-wal"].st_size if "-wal" in ends else 0))
         copy = os.path.join(own, "copy.db")
         for end in ends:
-            fd = lent[end] if end in unread else os.open(path + end, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(path + end, os.O_RDONLY | os.O_NOFOLLOW)
             with open(fd, "rb") as source, open(copy + end, "xb") as dest:
                 if not end and (os.fstat(fd).st_dev, os.fstat(fd).st_ino) != seen:
                     raise SystemExit(changed)
@@ -144,6 +153,8 @@ _TMP = "/tmp"  # the child's first place for its copy
 _TIMEOUT_S = 1200  # the child is killed after this: its account can stop it or keep the database locked
 _SWEEP_TIMEOUT_S = 60  # the same limit for the run that only removes what a killed child left
 _REASON_LIMIT = 200  # characters of a failure's reason that are shown
+_SET = ("", "-wal", "-journal")  # a database and the files that hold its content, by suffix
+_JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")  # ends a rollback journal that names a second journal
 
 
 class CopyFailed(Exception):
@@ -173,51 +184,91 @@ def copy_as(user: str, db: Path, pinned: bio.StatResult, copy: Path) -> None:
                           f"{'is missing' if uid is None else 'has the rights of root'}; no backup was written")
     import pwd  # not on Windows
 
-    lent: dict[str, int] = {}  # suffix -> descriptor of a database file the child is handed
     try:
         gid = pwd.getpwnam(user).pw_gid
-        lent = _lend(db, gid)
+        if _copy_closed(db, pinned, user, uid, gid, copy):
+            return
+        room = os.statvfs(copy.parent)
         with bio.create_excl(copy) as out:
             args = [sys.executable, "-I", "-c", _COPY, str(db), str(pinned.st_dev), str(pinned.st_ino), user, _TMP,
-                    LEFTOVER]
+                    LEFTOVER, f"{os.stat(copy.parent).st_dev}:{room.f_bavail * room.f_frsize}:{copy.parent.parent}"]
             run = functools.partial(
-                subprocess.run, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
-                cwd="/", start_new_session=True, check=True, user=uid, group=gid,
-                extra_groups=[], env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})
+                _run, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", cwd="/",
+                start_new_session=True, user=uid, group=gid, extra_groups=[],
+                env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})
             try:
-                run(args + [f"{end}={fd}" for end, fd in lent.items()], stdout=out, timeout=_TIMEOUT_S,
-                    pass_fds=tuple(lent.values()))
+                run(args, stdout=out, timeout=_TIMEOUT_S)
             except BaseException:  # the time limit and Ctrl-C kill the child before it can remove its folder
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                with suppress(OSError, subprocess.SubprocessError):
                     run(args + ["sweep"], stdout=subprocess.DEVNULL, timeout=_SWEEP_TIMEOUT_S)
                 raise
-    except (KeyError, OSError, subprocess.SubprocessError) as exc:
+    except (KeyError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
         raise CopyFailed(f"{db}: the account {user} could not copy it ({_reason(exc)}); no backup was written") from exc
-    finally:
-        for fd in lent.values():
-            bio.close(fd)
 
 
-def _lend(db: Path, gid: int) -> dict[str, int]:
-    """Descriptors of the database and its logs where they are root's, writable by root alone and not readable by an
-    account of the group `gid` alone: the child is handed these, since it cannot open them. Opened in the folder's
-    descriptor, never through a link."""
-    lent: dict[str, int] = {}  # suffix -> descriptor
+def _run(args: list[str], *, timeout: float, **how) -> None:
+    """subprocess.run with `check`, which does not return or raise before the child is gone: after Ctrl-C that one
+    waits a quarter of a second only, and a child still ending keeps its folder locked."""
+    with subprocess.Popen(args, **how) as child:
+        try:
+            said = child.communicate(timeout=timeout)[1]
+        finally:
+            child.kill()  # nothing to do when it has ended
+            child.wait()
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, args, stderr=said)
+
+
+def _copy_closed(db: Path, pinned: bio.StatResult, user: str, uid: int, gid: int, copy: Path) -> bool:
+    """Where a file of the database's set is root's, writable by root alone and not readable by an account of the group
+    `gid` alone, make `copy` here and say True: root reads the whole set through descriptors opened in the folder's,
+    never through a link, into its own scratch, and SQLite opens it there only. No byte of it reaches the account."""
     folder = safe_fs.open_dir(db.parent)
+    opened: dict[str, int] = {}  # suffix -> descriptor
+    changed = f"{db}: the database changed while it was being copied; no backup was written"
+
+    def look() -> dict[str, os.stat_result]:
+        return {end: got for end in _SET if (got := nofollow.lstat_at(db.name + end, folder)) is not None}
+
+    def state(found) -> list:
+        return [(end, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) for end, s in found.items()]
+
     try:
-        for end in ("", "-wal", "-journal"):
-            try:
-                fd = bio.open_read_at(folder, db.name + end, f"{db}{end}")
-            except OSError:  # missing, or not a plain file: the child says what is wrong with it
-                continue
-            found = bio.fstat(fd)
-            if found.st_uid or found.st_mode & 0o026 or (found.st_gid == gid and found.st_mode & 0o040):
-                bio.close(fd)
-            else:
-                lent[end] = fd
+        found = look()
+        if all(s.st_uid or s.st_mode & 0o026 or (s.st_gid == gid and s.st_mode & 0o040) for s in found.values()):
+            return False
+        for end in found:
+            opened[end] = bio.open_read_at(folder, db.name + end, f"{db}{end}")
+            got = bio.fstat(opened[end])
+            if not (got.st_uid == uid and got.st_mode & stat.S_IRUSR) and (got.st_uid or got.st_mode & 0o022):
+                raise CopyFailed(f"{db}{end} cannot be read; it should belong to {user}, mode 0600; "
+                                 "no backup was written")
+        main = bio.fstat(opened[""]) if "" in opened else None
+        if main is None or (main.st_dev, main.st_ino) != (pinned.st_dev, pinned.st_ino):
+            raise CopyFailed(changed)
+        need = sum(s.st_size for s in found.values()) + (found["-wal"].st_size if "-wal" in found else 0)
+        need += max(16 << 20, need // 10)
+        room = os.statvfs(copy.parent)
+        if room.f_bavail * room.f_frsize < need:
+            raise CopyFailed(f"{db}: no room for the copy: {(need >> 20) + 1} MB free are needed in "
+                             f"{copy.parent.parent}; no backup was written")
+        for end, fd in opened.items():
+            with bio.create_excl(Path(f"{copy}{end}")) as out, bio.fdopen(fd, "rb", closefd=False) as source:
+                shutil.copyfileobj(source, out, bio.CHUNK)
+        if state(look()) != state(found):
+            raise CopyFailed(changed)
     finally:
+        for fd in opened.values():
+            bio.close(fd)
         bio.close(folder)
-    return lent
+    if "-journal" in opened:  # recovery as root would delete the file such a journal names
+        with bio.open_scratch_read(Path(f"{copy}-journal")) as journal:
+            if journal.read().endswith(_JOURNAL_MAGIC):
+                raise CopyFailed(f"{db}-journal names a second journal; no backup was written")
+    with closing(bio.sqlite_scratch(copy)) as made:
+        made.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        made.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # a failure here is reported; one at close is not
+    return True
 
 
 def _reason(exc: Exception) -> str:
