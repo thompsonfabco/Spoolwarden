@@ -81,12 +81,12 @@ rows), then run `--resume`.
 
 On a Hub on PostgreSQL most settings are in the database: a value written into `config.json` or `config.xml` for one of
 them is not read, and Checks names it (`The settings file holds values that are not used`). Change a setting on its
-page, with its command, or with `sudo spoolwarden config set KEY VALUE`:
+page, with its command, or with `sudo spoolwarden config set <key> <value>`:
 
-- A list or an object is given as JSON, or read from a file with `sudo spoolwarden config set KEY --file PATH`.
+- A list or an object is given as JSON, or read from a file with `sudo spoolwarden config set <key> --file PATH`.
 - `null` takes an optional setting back to its default.
 - A value that is not accepted is refused, saying what is expected, and nothing is saved.
-- `spoolwarden config get KEY` prints the value in effect.
+- `spoolwarden config get <key>` prints the value in effect.
 - After a change the command says when it takes effect, or which command to run.
 
 Each change is recorded as a `settings.changed` event with who made it and the key, never the value. The keys are in

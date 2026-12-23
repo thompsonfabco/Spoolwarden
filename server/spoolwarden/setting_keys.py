@@ -11,13 +11,15 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlparse
 
+from .hostlayout import HUB_UNIT, WEB_UNIT
+
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")    # an "owner/name" release repository
 
 # what a saved change still needs, as the sentence printed after it
 NOW = "It is in effect now."   # nothing to do
 NEXT_CHECK = "It is used at the next check."   # read by the next update check
-RESTART_HUB = "To have it take effect, run: sudo systemctl restart filament-kit"   # read when the Hub starts
-RESTART_WEB = "To have it take effect, run: sudo systemctl restart filament-kit-web"   # read when the web unit starts
+RESTART_HUB = f"To have it take effect, run: sudo systemctl restart {HUB_UNIT.removesuffix('.service')}"   # read when the Hub starts
+RESTART_WEB = f"To have it take effect, run: sudo systemctl restart {WEB_UNIT.removesuffix('.service')}"   # read when the web unit starts
 APPLY = "To have it take effect, run: sudo spoolwarden features apply"   # written into the system by the apply
 BUILD = "To have it take effect, run: sudo spoolwarden presets build"   # read by the preset build
 
@@ -147,7 +149,7 @@ def _updates_schedule(value, cfg) -> None:
     _schedule(tuple(updates.SCHEDULES))(value, cfg)
 
 
-_ABSOLUTE = _text("the full path of a file, such as /var/lib/filament-kit/orders.json", lambda v: v.startswith("/"))   # check of a file path
+_ABSOLUTE = _text("the full path of a file, such as /srv/orders.json", lambda v: v.startswith("/"))   # check of a file path
 _HTTPS = _text("an https address", lambda v: _web_url(v, ("https",)))   # check of an https address
 _REPOSITORY = _text("a repository, owner/name", lambda v: bool(_REPO.fullmatch(v)))   # check of a repository name
 

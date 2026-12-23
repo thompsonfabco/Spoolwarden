@@ -315,6 +315,22 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
         return rc
     if rc := _root_needed(words):
         return rc
+    lock, held = config.editing(), [True]     # held from the read of the settings until they are saved
+
+    def saved() -> None:
+        if held:
+            held.pop()
+            lock.release()
+
+    lock.acquire()
+    try:
+        return _set_menu_item(item, raw, saved)
+    finally:
+        saved()
+
+
+def _set_menu_item(item: _Item, raw: str, saved) -> int:
+    """Change a setting the menu has too; `saved` releases the settings for the next change."""
     try:
         value = _config_set_value(item, raw)
     except (_Sentence, ValueError) as e:
@@ -329,30 +345,32 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
     station_policy = item.key in ("station.page_from", "station.allow")
     refresh_station = station_policy and "station" in modules.enabled(session.cfg) and not context._no_systemd()
     if value == session.stored(item):
+        saved()             # the apply may save too
         if refresh_station and not _refresh_station_policy(session.cfg):
             return output.FAILED
         output.emit({"ok": True, "key": item.key, "changed": False})
         output.result(f"Unchanged: {sentence}")
         return 0
-    return _commit_config_set(session, item, value, sentence, station_policy=station_policy, refresh_station=refresh_station)
+    return _commit_config_set(session, item, value, sentence, station_policy=station_policy,
+                              refresh_station=refresh_station, saved=saved)
 
 
-def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, *, station_policy: bool, refresh_station: bool) -> int:
+def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, *, station_policy: bool, refresh_station: bool,
+                       saved=lambda: None) -> int:
     session.staged[item.id] = value
-    with config.editing():                 # released before the apply and the restart, which may save too
-        session.cfg = config.load()
-        new = copy.deepcopy(session.cfg)
-        err = session.build(new)
-        if not err and station_policy:
-            err = context._plan_error(new)
-        if err:
-            output.error(f"nothing was saved: {err.rstrip('.')}.")
-            return 1
-        try:
-            config.save(new)
-        except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-            output.error(f"nothing was saved: {str(e).rstrip('.')}.")
-            return 1
+    new = copy.deepcopy(session.cfg)
+    err = session.build(new)
+    if not err and station_policy:
+        err = context._plan_error(new)
+    if err:
+        output.error(f"nothing was saved: {err.rstrip('.')}.")
+        return 1
+    try:
+        config.save(new)
+    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+        return 1
+    saved()                                 # before the apply and the restart, which may save too
     context._hub_audit(f"setting {item.key} changed")
     _changed_event(item.key)
     if item.key == "inventory_printer_edits":

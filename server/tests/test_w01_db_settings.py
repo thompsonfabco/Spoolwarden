@@ -37,13 +37,13 @@ SAMPLES = {
     "intake.model": ("claude-test", "claude-test", "x" * 101),
     "local_intake.repo": ("someone/reader", "someone/reader", "reader"),
     "local_intake.api": ("https://api.example.com", "https://api.example.com", "http://api.example.com"),
-    "local_intake.token_file": ("/etc/filament-kit/token", "/etc/filament-kit/token", "token"),
+    "local_intake.token_file": ("/etc/hub/token", "/etc/hub/token", "token"),
     "web_instructions": ("Ask before adding a spool.", "Ask before adding a spool.", "   "),
     "events.keep_days": ("90", 90, "10"),
     "updates.schedule": ("weekly", "weekly", "monthly"),
     "updates.repo": ("someone/hub", "someone/hub", "a/b/c"),
     "updates.api": ("https://api.example.com", "https://api.example.com", "api.example.com"),
-    "updates.token_file": ("/etc/filament-kit/token", "/etc/filament-kit/token", "token"),
+    "updates.token_file": ("/etc/hub/token", "/etc/hub/token", "token"),
     "telemetry.humidity_history": ("on", True, "often"),
     "operational_rules": ("[]", [], '{"key": "x"}'),
     "print_management.profile": ("observe_only", "observe_only", "everything"),
@@ -53,8 +53,14 @@ SAMPLES = {
 
 
 @pytest.fixture(autouse=True)
-def no_root(monkeypatch):
+def installed(request, monkeypatch):
+    """A Hub as installed (native inventory), in the database when the test asks for one; no root, no systemd."""
+    if "moved_pg" in request.fixturenames:
+        request.getfixturevalue("moved_pg")
     monkeypatch.setattr(context, "_no_systemd", lambda: True)
+    cfg = config.load()
+    modules.native_settings(cfg)
+    config.save(cfg)
 
 
 def _get(capsys, key):
@@ -129,7 +135,6 @@ def test_null_takes_an_optional_key_back_to_its_default():
 
 def test_a_value_loading_would_refuse_is_not_saved(capsys):
     cfg = config.load()
-    modules.native_settings(cfg)
     cfg["modules"] = {"server": True, "orders": True}
     cfg["orders"] = {"file": "/srv/orders.json"}
     config.save(cfg)
