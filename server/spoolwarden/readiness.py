@@ -31,7 +31,7 @@ def probe() -> dict[str, str | bool]:
             _cache = None
             if not state.ok:
                 return {"ready": False, "mode": state.mode, "reason": state.reason, "action": state.action}
-            return {"ready": True, "mode": state.mode}
+            return _sealed() or {"ready": True, "mode": state.mode}
 
         # read_mode reuses the same record object only while the file is unchanged.
         if _cache is not None and _cache[0] is state.record and monotonic() < _cache[1]:
@@ -44,6 +44,22 @@ def probe() -> dict[str, str | bool]:
         if state.record is not None:
             _cache = (state.record, monotonic() + 2, result.copy())
         return result
+
+
+def _sealed() -> dict[str, str | bool] | None:
+    """The refusal when the record says the stores are files and a seal says they moved (an older record was put back
+    and no boot check ran since): every store refuses this process, so it is not ready. Only the store folders' own
+    entries are listed; nothing is opened."""
+    if dm.windows():
+        return None
+    for root in dm.seal_roots():
+        try:
+            if dm.find_seals([root], max_depth=0):
+                return {"ready": False, "mode": dm.RECOVERY_REQUIRED, "reason": "sealed_source",
+                        "action": dm.RECORD_ACTIONS["sealed_source"]}
+        except OSError:     # a folder this process may not list: the stores' own guard still refuses them
+            continue
+    return None
 
 
 def _listener_pending() -> bool:

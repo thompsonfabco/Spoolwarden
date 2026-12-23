@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from . import hardware, layout, registry, status, tlspin
-from .. import datastore_mode, demo, elapsed
+from .. import datastore_mode, demo, elapsed, moved_store
 from ..inventory_client import InventoryError
 from ..inventory_port import inventory_provider
 
@@ -632,8 +632,9 @@ class Manager:
     def _try_sync(self) -> bool:
         try:
             self.sync()
-        except datastore_mode.DatastoreRefused as exc:
-            refusal = (exc.reason, exc.action)
+        except (datastore_mode.DatastoreRefused, moved_store.StoreError) as exc:
+            # A database that does not give the registry pauses the sync, at the Hub's start too: never "no printers".
+            refusal = datastore_mode.pause_note(exc)
             if self._sync_refusal != refusal:
                 log.warning("printer manager: registry sync paused: %s %s", *refusal)
                 self._sync_refusal = refusal
