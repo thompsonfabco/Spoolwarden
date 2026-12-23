@@ -224,7 +224,7 @@ def test_pc_sync_leaves_out_only_what_the_hub_would_not_take(tmp_path):
             with pytest.raises(builds.BadZip):
                 builds._extract(tmp_path / "one.zip", tmp_path / "no", strict_json=False)
             left_out += 1
-    assert left_out > 50
+    assert left_out > 20  # fewer on Windows, where names differing only in case are one file
 
 
 # ---------- uploads ----------
