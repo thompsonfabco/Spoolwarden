@@ -411,7 +411,7 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
 
         way_on = event_import.stop_words(broken or 0, way)
     holes = [note for note in getattr(verdict, "notes", ()) if "the file store's record accounts for them" in note
-             or "look the same here" in note]
+             or "a removal looks the same here" in note]
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
         "SELECT choices FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()[0]}
     findings = [f for f in check.findings

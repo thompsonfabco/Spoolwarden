@@ -870,13 +870,14 @@ def test_a_break_older_than_the_first_head_is_named_not_stopped(history, superus
     gap = f"events {before + 1} to {after - 1} "
     if route == "convert":
         _done, report = history.convert()
-        assert report.ok and any(gap in line and "look" in line for line in report.holes), (report.holes, cv.describe(report))
+        assert report.ok and any(gap in line and "looks the same here" in line for line in report.holes), (report.holes, cv.describe(report))
         _activate(history)
     else:
         history.on()
     found = _verdict(history)
     assert found.ok and any(gap in note and "a removal looks the same here" in note for note in found.notes), found
-    assert "events-old" in [r["partition"] for r in _holes(history)]
+    assert history.connection.execute("SELECT count(*) FROM audit.event WHERE kind = 'audit.pruned'"
+                                      " AND 'events-old' = ANY(value_values)").fetchone()[0]
 
 
 @pytest.mark.parametrize("database_note", ["marked", "none"])
