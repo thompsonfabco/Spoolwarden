@@ -6,6 +6,16 @@ from contextvars import ContextVar
 # The commits without an answer of the request under way (api/commit_unknown.py sets the list), else None.
 unconfirmed_commits: ContextVar[list | None] = ContextVar("sw_unconfirmed_commits", default=None)
 
+UNCONFIRMED_CODE = "ent_db_unconfirmed"  # `error` or `code` of an answer whose change may have been stored
+UNCONFIRMED_TEXT = "The database did not confirm the change. It may have been stored: check before you try again."  # its English message
+
+
+def note_unconfirmed() -> None:
+    """Note for the request under way, when it keeps such notes, that a change of it may have been stored."""
+    noted = unconfirmed_commits.get()
+    if noted is not None:
+        noted.append(True)
+
 
 class StoreError(RuntimeError):
     """Base exception for all Enterprise PostgreSQL storage errors."""

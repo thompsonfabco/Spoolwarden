@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from .. import config, datastore_mode, envnames, helper, hostlayout, lan, moved_store, pairing
 from ..enterprise import policy
+from ..enterprise.store.errors import UNCONFIRMED_CODE, UNCONFIRMED_TEXT, note_unconfirmed
 
 log = logging.getLogger(__name__)
 
@@ -78,11 +79,13 @@ class HelperClient:
                 os.close(fd)
 
     def __call__(self, req: dict) -> dict:
+        sent = False    # whether the whole request went out
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.settimeout(self.timeout)
                 s.connect(self.path)
                 s.sendall(json.dumps(req).encode("utf-8") + b"\n")
+                sent = True
                 s.shutdown(socket.SHUT_WR)
                 data = b""
                 while len(data) < 1024 * 1024:
@@ -94,9 +97,15 @@ class HelperClient:
             if not isinstance(reply, dict):
                 raise ValueError("not an object")
             helper.store_reply_events(reply)
+            if reply.get("code") == UNCONFIRMED_CODE:
+                note_unconfirmed()
             return reply
         except (OSError, ValueError, AttributeError) as e:
             log.error("setup: the root helper did not answer (%s)", type(e).__name__)
+            from ..enterprise.auth.helper_client import writes
+            if sent and writes(req):
+                note_unconfirmed()
+                return {"ok": False, "status": 503, "error": UNCONFIRMED_TEXT, "code": UNCONFIRMED_CODE}
             if isinstance(e, PermissionError):
                 return {
                     "ok": False,

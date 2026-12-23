@@ -123,7 +123,7 @@ export function readFailed(el, key, e, retry) {
   fill(el, SW.errorState({
     title: SW.t(key, { reason: "" }).trim(),
     text: text ?? hubText(e.message),
-    onTry: retry,
+    onTry: SW.isUnconfirmed(e) ? undefined : retry,
     details: text ? `HTTP ${e.status}` : (e.path ? `/setup/api/${e.path}\n` : "") + (e.status ? `HTTP ${e.status}: ` : "") + e.message,
   }));
 }

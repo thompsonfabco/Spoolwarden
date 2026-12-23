@@ -30,7 +30,8 @@ export function createSlotActions(c) {
     } catch (e) {
       if (e.locked) throw e;
       const raw = e.data && e.data.error && e.data.error !== "bad origin" ? e.data.error : "";
-      if (e.status === 409) SW.toast(raw && !/^[a-z0-9_]+$/.test(raw) ? hubText(raw) : t("live_undo_refused"), "warn");
+      if (SW.isUnconfirmed(e)) SW.toast(SW.unconfirmedText(e), "warn");    // it may be undone: never "could not"
+      else if (e.status === 409) SW.toast(raw && !/^[a-z0-9_]+$/.test(raw) ? hubText(raw) : t("live_undo_refused"), "warn");
       else SW.toast(t("live_undo_failed", { reason: hubText(e.message) }), "bad");
     }
   });
