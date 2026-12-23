@@ -15,7 +15,10 @@ any plain descriptor of the file drops every lock the process holds on it, so a 
 Hub's Checks) lets SQLite alone open it. The removal holds the file it checked and the write lock from its read to the
 commit, goes on only when SQLite reads that file's bytes, and reports success only when the name still is that file and
 it holds what was committed. What that process answers is not root's own: an answer of another form is refused, and its
-texts are escaped before they are shown."""
+texts are escaped before they are shown.
+
+What keeps a store from being read or written, and what to do about it, is what this process sees itself by lstat (D633,
+`_look`), never a text of that process. A command is given by root alone, for a wrong owner alone."""
 from __future__ import annotations
 
 import errno
@@ -55,7 +58,6 @@ CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); "
 MAP_FORMS = ("slotmap.json.sha256", "slotmap.json", "slotmap.xml")  # a slot map's files, removed XML last: no twin left
 MAP_WRITERS = (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)  # hold no shared lock
 LINK_NOTE = "a link stands here, not a printer folder"     # the words for a link among the printer folders
-NOT_WRITABLE = "not removed until this has been run:"      # the words before the command that corrects a store's owner
 TABLES = {          # SQLite stores: code -> (table, its rows in the reader's order, the place's words, key columns)
     "M19": (("preferences", "SELECT rowid, scope, authority FROM preferences ORDER BY scope, authority", "row",
              ("scope", "authority")),),
@@ -88,6 +90,12 @@ class Plan:
     records: list[Record] = field(default_factory=list)     # what would be removed
     blocked: list[str] = field(default_factory=list)        # damaged records this command does not remove, and why
     unfinished: bool = False        # a journal a power cut left stands beside the SQLite file: SQLite settles it
+    fix: str = ""                   # `_look`'s line: what keeps the store from being used, and what to do
+    unread: bool = False            # the store was not looked into: nothing is known of its records
+
+    @property
+    def shown_path(self) -> str:
+        return _clean(str(self.path))
 
     @property
     def store(self) -> str:
@@ -101,14 +109,15 @@ class Plan:
     def advice(self) -> str:
         """What to do about a file this command does not touch."""
         if any(LINK_NOTE in b for b in self.blocked):
-            return f"remove the link itself (never what it points to) in {self.path}"
+            return f"remove the link itself (never what it points to) in {self.shown_path}"
+        if self.fix:
+            return f"this file is not changed: {self.fix}"
+        if self.unread:
+            return "this file is not changed: it could not be looked into; run this command again"
         if self.unfinished:
-            return f"this file is not changed: {SETTLES.format(path=self.path)}"
-        if any(NOT_WRITABLE in b for b in self.blocked):
-            return ("this file is not changed: run the command shown above, then `sudo spoolwarden datastore "
-                    "discard-damaged` again")
+            return f"this file is not changed: {SETTLES.format(path=self.shown_path)}"
         remap = "map that printer's slots again in the Hub, or " if self.code == SLOT_MAP else ""
-        return (f"this file is not changed: {remap}restore {self.path} from a backup "
+        return (f"this file is not changed: {remap}restore {self.shown_path} from a backup "
                 "(`sudo spoolwarden restore` brings back the whole Hub)")
 
 
@@ -122,13 +131,18 @@ def _shown(value) -> str:
 
 
 def _clean(text: str) -> str:
-    """A text of the reading process as the owner reads it: every character that does not print is escaped."""
+    """A text or a path as the owner reads it: every character that does not print is escaped."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def _theirs(text: str) -> str:
+    """A text of the reading process: escaped, and no backquote, which marks a command, comes through (D633)."""
+    return _clean(text.replace("`", "'"))
 
 
 def _cleaned(shown) -> list:
     """`Plan.shown`, escaped: what root was shown and what the removal's process reads are compared so."""
-    return [[_clean(text) for text in part] for part in shown]
+    return [[_theirs(text) for text in part] for part in shown]
 
 
 def _file(source: core.Source, code: str) -> Path:
@@ -434,27 +448,140 @@ def _apart(path: Path) -> bool:
     return info.st_uid != os.geteuid()
 
 
-def _unwritable(path: Path) -> str:
-    """The commands that let this process, which has the folder owner's rights, remove from the SQLite store `path`: ""
-    when it may write both the folder, where SQLite makes its journal, and the file."""
+def _unwritable(path: Path) -> bool:
+    """Whether this process, which has the folder owner's rights, may not write the folder of the SQLite store `path`,
+    where SQLite makes its journal, or the file."""
+    return safe_fs.supported() and any(os.path.lexists(p) and not os.access(p, os.W_OK) for p in (path.parent, path))
+
+
+def _account(code: str) -> tuple[str, int] | None:
+    """(name, uid) of the account the store of `code` belongs to; None on a host that does not have it."""
+    name = hostlayout.HUB_USER if DAMAGED[code][1] == "state" else hostlayout.INVENTORY_USER
+    uid = config.uid_of(name)
+    return None if uid is None else (name, uid)
+
+
+def _look(source: core.Source, code: str, path: Path) -> tuple[bool, str]:
+    """This process's own look at the store `path` (for a slot map: the printer's folder) and its folder, by lstat
+    through the checked folders: nothing is opened or followed. (whether something else than a plain file stands there,
+    so that the store is not read; one line of what is wrong and what to do, "" when nothing is) (D633)."""
     if not safe_fs.supported():
-        return ""
-    uid, gid, commands = os.geteuid(), os.getegid(), []
-    for target in (path.parent, path):
-        if not os.access(target, os.W_OK):
-            try:
-                owner = os.stat(target).st_uid
-            except OSError:
-                return ""       # gone: the next step of the caller says so
-            change = f"chown {uid}:{gid}" if owner != uid else "chmod u+w"
-            commands.append(f"sudo {change} -- {shlex.quote(str(target))}")
-    return " && ".join(commands)
+        return False, ""
+    root, account = safe_fs.really_root(), _account(code)
+    folder = path if code == SLOT_MAP else path.parent
+    targets = [folder, *([folder / name for name in MAP_FORMS] if code == SLOT_MAP else [path])]
+    seen: list[tuple[Path, os.stat_result]] = []        # what is there, the folder first
+    wrong: list[str] = []                               # what is wrong, in words
+    owned: list[Path] = []                              # what belongs to another than `account`
+    stands = False
+    target = folder
+    try:
+        with core.anchored(source):
+            for target in targets:
+                info = core.lstat(target)
+                if info is None:
+                    continue
+                if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+                    wrong.append(f"a link stands at {target}: remove the link or extra name itself, never what it "
+                                 "points to")
+                    stands = True
+                    break
+                if not (stat.S_ISDIR if target == folder else stat.S_ISREG)(info.st_mode):
+                    wrong.append(f"{target} is not a plain {'folder' if target == folder else 'file'}: move it away")
+                    stands = True
+                    break
+                seen.append((target, info))
+    except core.Linked as e:
+        wrong.append(f"a link stands at {e.path}: remove the link itself, never what it points to")
+        stands = True
+    except (core.Unreadable, OSError) as e:
+        wrong.append(f"{target} cannot be looked at ({getattr(e, 'strerror', None) or e})")
+    command = ""
+    if not stands and seen:
+        read_only = False
+        with suppress(OSError):
+            read_only = bool(os.statvfs(seen[-1][0]).f_flag & os.ST_RDONLY)
+        if read_only:
+            wrong.append(f"{folder} is on a file system mounted read-only: it has to be writable")
+        for target, info in seen:
+            need = 0o700 if stat.S_ISDIR(info.st_mode) else 0o600      # what its owner has to be able to do
+            if account and info.st_uid != account[1]:
+                wrong.append(f"{target} belongs to uid {info.st_uid}, it should belong to {account[0]}")
+                owned.append(target)
+            elif info.st_mode & need != need:
+                wrong.append(f"{target} has mode {stat.S_IMODE(info.st_mode):04o}, its owner needs at least {need:04o}")
+            elif not root and not os.access(target, os.R_OK if need == 0o600 else os.X_OK):
+                wrong.append(f"{target} may not be read by this run")
+        if root and owned and not read_only and _fixed(folder.parent) and all(str(p).isprintable() for p in owned):
+            command = " && ".join(f"sudo chown -h {account[0]}: -- {shlex.quote(str(p))}" for p in owned)
+    if not wrong:
+        return False, ""
+    then = (f"run `{command}`, then this command again" if command
+            else "correct that, then run this command again" if root else "look again as root")
+    return stands, f"{_clean('; '.join(wrong))}; {then}"
+
+
+def _fixed(above: Path) -> bool:
+    """Whether only root can change the folder `above`, so that no name in it is swapped for a link under a command."""
+    try:
+        info = os.lstat(above)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+
+
+def _absent(source: core.Source, path: Path) -> bool:
+    """Nothing stands at the store's name; False when that cannot be seen."""
+    try:
+        with core.anchored(source):
+            return core.lstat(path) is None
+    except (core.Unreadable, core.Linked, OSError):
+        return False
 
 
 def _plans(source: core.Source, code: str) -> list[Plan]:
-    path = _file(source, code)
+    """The plans of one store. A store that cannot be read or written is one blocked plan, never a refusal: the other
+    stores are listed all the same (D633)."""
+    path = source.state / "printers" if code == SLOT_MAP else _file(source, code)
+    if code != SLOT_MAP:
+        if _absent(source, path):
+            return []
+        stands, fix = _look(source, code, path)
+        if stands:
+            return [_unread(code, path, "it is not read", fix)]
+    try:
+        plans = _listed(source, code)
+    except (Refused, OSError) as e:
+        return [_unread(code, path, str(e), _found(source, code, path))]
+    for plan in plans:
+        if plan.path == source.state / "printers":      # the link among the printer folders: its own words
+            continue
+        plan.fix = _look(source, code, plan.path)[1]
+        if plan.fix:
+            plan.unread = not plan.records and not safe_fs.really_root()
+            plan.blocked += [r.line for r in plan.records]
+            plan.records = []
+    return plans
+
+
+def _found(source: core.Source, code: str, path: Path) -> str:
+    """`_look`'s line for a store that could not be read; for the slot maps, of the first printer's folder it names."""
+    folders = [path]
+    if code == SLOT_MAP:
+        with suppress(core.Unreadable), core.anchored(source):
+            folders += core.entries(path)
+    return next((fix for folder in folders if (fix := _look(source, code, folder)[1])), "")
+
+
+def _unread(code: str, path: Path, why: str, fix: str) -> Plan:
+    return Plan(code, path, blocked=[f"{DAMAGED[code][0]}: {_clean(why)}"], fix=fix, unread=True)
+
+
+def _listed(source: core.Source, code: str) -> list[Plan]:
+    """The plans as the store's reader finds them: here, or for a SQLite store in a process of its own (`_apart`)."""
     if code not in TABLES:
-        return _plans_here(source, code, path)
+        return _plans_here(source, code, _file(source, code))
+    path = _file(source, code)
     try:
         if not _apart(path):
             return _plans_here(source, code, path)
@@ -466,8 +593,8 @@ def _plans(source: core.Source, code: str) -> list[Plan]:
             found = _answer(proc, None, path, stopped, "plans")[0]["plans"]
     except OSError as e:
         raise Refused(f"{path} could not be read ({e.strerror or e}); nothing was removed") from None
-    return [Plan(code, path, [Record(_clean(r["line"]), tuple(r["key"])) for r in p["records"]],
-                 [_clean(text) for text in p["blocked"]], p["unfinished"]) for p in found]
+    return [Plan(code, path, [Record(_theirs(r["line"]), tuple(r["key"])) for r in p["records"]],
+                 [_theirs(text) for text in p["blocked"]], p["unfinished"]) for p in found]
 
 
 def _plans_here(source: core.Source, code: str, path: Path, image_of=None) -> list[Plan]:
@@ -481,12 +608,7 @@ def _plans_here(source: core.Source, code: str, path: Path, image_of=None) -> li
         if not found:
             return []
         with closing(_memory(image)) as db:
-            plan = _sqlite_plan(code, path, found, db)
-        command = _unwritable(path) if plan.records else ""
-        if command:
-            plan.blocked += [f"{r.line} ({NOT_WRITABLE} `{command}`)" for r in plan.records]
-            plan.records = []
-        return [plan]
+            return [_sqlite_plan(code, path, found, db)]
     found, _rows = _read(source, code)
     if not found:
         return []
@@ -619,6 +741,9 @@ def discard(plan: Plan, source: core.Source | None = None) -> Path:
     source = source or core.Source.installed()
     with dm.transition_lock():          # no conversion or mode change starts meanwhile
         allowed(plan.code, _guarded(plan))
+        fix = _look(source, plan.code, plan.path)[1]        # as it stands now
+        if fix:
+            raise Refused(f"{plan.shown_path} is not changed by this command: {fix}; nothing was removed")
         with _held(plan, source):
             if plan.code in TABLES:
                 return _discard_sqlite(plan, source)
@@ -818,7 +943,7 @@ def _answer(proc: subprocess.Popen, kept: Path | None, path: Path, stopped: thre
                       f"was is kept in {kept}") from None
     if refused:
         copy = "" if kept is None else f". A copy of the file as it was is kept in {kept}"
-        raise Refused(_clean(message["refused"]) + copy)
+        raise Refused(_theirs(message["refused"]) + copy)
     return message, data
 
 
@@ -834,7 +959,8 @@ def _child() -> None:
             path = _file(source, request["plans"])
             stopped = f"{path} could not be read"
             plans = _plans_here(source, request["plans"], path, _copy_image)
-            _send(writer, {"plans": [{**asdict(p), "path": str(p.path)} for p in plans]})
+            _send(writer, {"plans": [{"code": p.code, "path": str(p.path), "records": [asdict(r) for r in p.records],
+                                      "blocked": p.blocked, "unfinished": p.unfinished} for p in plans]})
         else:
             stopped = f"the removal from {request['path']} stopped"
             _remove_in_child(request, reader, writer)
@@ -869,10 +995,9 @@ def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
         checked = seen.st_dev, seen.st_ino
         if "file" in request and list(checked) != request["file"]:
             raise Refused(changed)
-        command = _unwritable(path)
-        if command:
+        if _unwritable(path):
             raise Refused(f"{path} may not be written by uid {os.geteuid()}, which removes from it for the owner of its "
-                          f"folder; nothing was removed: run `{command}`, then run this command again")
+                          "folder; nothing was removed: run this command again to see what is wrong")
         with closing(_sqlite(path, write=True)) as db:
             try:
                 db.execute("PRAGMA locking_mode=EXCLUSIVE")     # no writer between the commit and the look after it

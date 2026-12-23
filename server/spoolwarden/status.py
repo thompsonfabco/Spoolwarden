@@ -290,6 +290,13 @@ def damaged_rows() -> Iterator[Row]:
         yield Row(FAIL, catalogue_text("check_damaged_unread", "Damaged records could not be looked for ({reason})",
                                        reason=f"{type(e).__name__}: {e}"), group="Hub", key="hub.damaged-records")
         return
+    unread = [p for p in plans or () if p.unread]       # stores that could not be looked into
+    plans = [p for p in plans or () if not p.unread]
+    if unread:
+        yield Row(FAIL, catalogue_text("check_damaged_unread", "Damaged records could not be looked for ({reason})",
+                                       reason="; ".join(f"{p.shown_path}: {' '.join(p.blocked)}; {p.advice}"
+                                                        for p in unread)),
+                  group="Hub", key="hub.damaged-records.unread" if plans else "hub.damaged-records")
     if not plans:
         return
     count = sum(len(p.records) + len(p.blocked) for p in plans)
@@ -299,7 +306,7 @@ def damaged_rows() -> Iterator[Row]:
     if any(p.code == damaged_discard.SLOT_MAP for p in plans):
         fix = catalogue_text("check_damaged_records_slot_map", "for a slot map, mapping that printer's slots again in "
                              "the Hub is enough. Otherwise {fix}", fix=fix)
-    waiting = [str(p.path) for p in plans if p.unfinished]     # a journal a power cut left: SQLite settles it
+    waiting = [p.shown_path for p in plans if p.unfinished]     # a journal a power cut left: SQLite settles it
     if waiting:
         fix = catalogue_text("check_damaged_records_unfinished", "a write to {path} was left unfinished, for example "
                              "by a power cut, and the Hub finishes or undoes it by itself at its next save: open the "
@@ -307,7 +314,8 @@ def damaged_rows() -> Iterator[Row]:
                              "stays. Otherwise {fix}", path=", ".join(waiting), fix=fix)
     yield Row(FAIL, catalogue_text("check_damaged_records", "{count} damaged records would stop a conversion to "
                                    "PostgreSQL", count=str(count)), fix, group="Hub", key="hub.damaged-records")
-    lines = [f"{p.path}: {line}" for p in plans for line in (*(r.line for r in p.records), *p.blocked)]
+    lines = [f"{p.shown_path}: {line}" for p in plans
+             for line in (*(r.line for r in p.records), *p.blocked, *([p.fix] if p.fix else []))]
     for number, line in enumerate(lines[:20]):
         yield Row(DETAIL, line, group="Hub", key=f"hub.damaged-records.{number}")
 

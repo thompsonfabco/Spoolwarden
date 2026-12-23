@@ -94,6 +94,17 @@ def _apart(monkeypatch) -> None:
     monkeypatch.setattr(dd, "_apart", lambda path: True)
 
 
+def _why(call, path) -> str:
+    """The refusal of `call`: raised, or for a listing the one line of the store `path`, which is not looked into (D633)."""
+    try:
+        found = call()
+    except dd.Refused as refused:
+        return str(refused)
+    plan = next(p for p in found if p.path == path)
+    assert plan.unread and not plan.records
+    return plan.blocked[0]
+
+
 def _as_root(monkeypatch) -> None:
     """Root's choices without root: the process of its own runs as this test's user."""
     monkeypatch.setattr(safe_fs, "really_root", lambda: True)
@@ -351,9 +362,8 @@ def test_a_process_that_does_not_answer_is_named_with_its_store(source, monkeypa
     monkeypatch.setattr(replay, "CHILD_TIMEOUT_S", 2)
     monkeypatch.setattr(dd, "LOCK_WAIT", 1.0)
     _apart(monkeypatch)
-    with pytest.raises(dd.Refused, match=said) as refused:
-        dd.survey(source) if step == "list" else dd.discard(plan, source)
-    assert str(path) in str(refused.value) and "\n" not in str(refused.value)
+    text = _why(lambda: dd.survey(source) if step == "list" else dd.discard(plan, source), path)
+    assert said in text and str(path) in text and "\n" not in text
 
 
 def test_a_copy_from_a_process_that_holds_no_lock_is_not_taken(source, monkeypatch):
@@ -375,9 +385,8 @@ def test_a_process_that_cannot_be_started_is_named_with_its_store(source, monkey
         raise OSError(errno.EMFILE, "Too many open files")
 
     monkeypatch.setattr(dd.subprocess, "Popen", full)
-    with pytest.raises(dd.Refused, match="could not be started") as refused:
-        dd.survey(source)
-    assert str(path) in str(refused.value)
+    text = _why(lambda: dd.survey(source), path)
+    assert "could not be started" in text and str(path) in text
 
 
 # ---- the Hub's Checks
@@ -396,6 +405,6 @@ def test_the_hubs_checks_make_no_process_for_their_own_store(source, monkeypatch
 def test_a_link_beside_the_hubs_own_store_is_refused(source, tmp_path, side):
     path = _store(source, "M19")
     os.symlink(tmp_path / "nothing", f"{path}{side}")
-    with pytest.raises(dd.Refused, match="a link stands there") as refused:
-        dd.survey(source)
-    assert str(path) in str(refused.value)
+    text = _why(lambda: dd.survey(source), path)
+    assert "a link stands there" in text
+    assert str(path) in text

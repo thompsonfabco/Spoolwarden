@@ -6,6 +6,7 @@ import errno
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import closing
@@ -76,11 +77,17 @@ def _replace(path: Path) -> None:
 
 
 def _refused(call, path: Path, said: str) -> str:
-    """The one plain line of the refusal of `call`, which names the store `path` and says `said`."""
-    with pytest.raises(dd.Refused, match=said) as refused:
-        call()
-    text = str(refused.value)
-    assert str(path) in text and text.isprintable()
+    """The one plain line of the refusal of `call`, which names the store `path` and says `said`: raised, or for a
+    listing the line of the store, which is not looked into (D633)."""
+    try:
+        found = call()
+    except dd.Refused as refused:
+        text = str(refused)
+    else:
+        plan = next(p for p in found if p.path == path)
+        assert plan.unread and not plan.records
+        text = plan.blocked[0]
+    assert re.search(said, text) and str(path) in text and text.isprintable()
     return text
 
 
@@ -224,21 +231,21 @@ def test_a_removal_takes_the_escaped_list_for_the_same_one(source, monkeypatch):
 
 # ---- 5: each refusal names the next step
 
-def _blocked(source, path: Path, command: str) -> None:
-    """The list shows the store as not removable, with `command`; nothing is kept."""
+def _blocked(source, path: Path, *said: str) -> str:
+    """The list shows the store as not removable, saying `said`; nothing is kept. Root's line for it."""
     plan, = dd.survey(source)
-    assert not plan.records and len(plan.blocked) == 1 and f"`{command}`" in plan.blocked[0]
-    assert "run the command shown above" in plan.advice
-    with pytest.raises(dd.Refused, match="run the command shown above"):
+    assert not plan.records and len(plan.blocked) == 1 and all(text in plan.fix for text in said), plan.fix
+    with pytest.raises(dd.Refused, match="is not changed by this command"):
         dd.discard(plan, source)
     assert not dd.KEEP.exists()
+    return plan.fix
 
 
 @STORES
-def test_a_store_that_may_not_be_written_is_blocked_with_the_command(source, code):
+def test_a_store_that_may_not_be_written_is_blocked_in_words(source, code):
     path = _store(source, code)
     path.chmod(0o400)
-    _blocked(source, path, f"sudo chmod u+w -- {path}")
+    assert "`" not in _blocked(source, path, f"{path} has mode 0400, its owner needs at least 0600")
     path.chmod(0o600)
     plan, = dd.survey(source)
     dd.discard(plan, source)
@@ -246,11 +253,11 @@ def test_a_store_that_may_not_be_written_is_blocked_with_the_command(source, cod
 
 
 @STORES
-def test_a_store_in_a_folder_that_may_not_be_written_is_blocked_with_the_command(source, code):
+def test_a_store_in_a_folder_that_may_not_be_written_is_blocked_in_words(source, code):
     path = _store(source, code)
     path.parent.chmod(0o500)
     try:
-        _blocked(source, path, f"sudo chmod u+w -- {path.parent}")
+        assert "`" not in _blocked(source, path, f"{path.parent} has mode 0500, its owner needs at least 0700")
     finally:
         path.parent.chmod(0o700)
 
@@ -261,7 +268,7 @@ def test_a_store_of_the_wrong_owner_is_blocked_with_the_command(source, owner):
     path = _store(source, "M19")
     os.chown(path, owner, owner)
     path.chmod(0o644)
-    _blocked(source, path, f"sudo chown {_SERVICE}:{_SERVICE} -- {path}")
+    _blocked(source, path, f"`sudo chown -h nobody: -- {path}`")
 
 
 @needs_root
@@ -269,19 +276,19 @@ def test_a_store_in_a_folder_of_roots_is_blocked_with_the_command(source):
     path = _store(source, "M19")
     os.chown(path.parent, 0, 0)
     path.parent.chmod(0o755)
-    _blocked(source, path, f"sudo chown {_SERVICE}:{_SERVICE} -- {path.parent}")
+    _blocked(source, path, f"`sudo chown -h nobody: -- {path.parent}`")
 
 
 @pytest.mark.parametrize("part", ["file", "folder"])
-def test_a_removal_that_may_not_write_keeps_no_copy_and_says_what_to_run(source, part):
+def test_the_removals_process_keeps_no_copy_of_what_it_may_not_write(source, monkeypatch, part):
     path = _store(source, "M19")
     plan, = dd.survey(source)
+    monkeypatch.setattr(dd, "_look", lambda source, code, path: (False, ""))    # it changed after root's look
     target = path if part == "file" else path.parent
     target.chmod(0o400 if part == "file" else 0o500)
     try:
-        _refused(lambda: dd.discard(plan, source), path, "may not be written.*run `sudo chmod u\\+w -- .*run this "
-                                                         "command again")
-        assert not dd.KEEP.exists()
+        said = _refused(lambda: dd.discard(plan, source), path, "may not be written.*run this command again")
+        assert "`" not in said and not dd.KEEP.exists()
     finally:
         target.chmod(0o600 if part == "file" else 0o700)
 

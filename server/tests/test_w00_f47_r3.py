@@ -96,10 +96,20 @@ def _list_here(source, code: str) -> None:
     dd._plans_here(source, code, path, dd._copy_image if AS_ROOT else None)
 
 
+def _why(call, path) -> str:
+    """The refusal of `call`: raised, or for a listing the one line of the store `path`, which is not looked into (D633)."""
+    try:
+        found = call()
+    except dd.Refused as refused:
+        return str(refused)
+    plan = next(p for p in found if p.path == path)
+    assert plan.unread and not plan.records
+    return plan.blocked[0]
+
+
 def _refused(call, path) -> None:
-    with pytest.raises(dd.Refused) as refused:
-        call()
-    assert str(path) in str(refused.value) and SECRET not in str(refused.value)
+    said = _why(call, path)
+    assert str(path) in said and SECRET not in said
 
 
 @STORES
@@ -108,7 +118,8 @@ def test_the_list_reads_no_outside_database(source, tmp_path, code, plant):
     path, outside = _stores(source, tmp_path, code)
     plant(path, outside)
     if plant is _second_name:
-        _refused(lambda: dd.survey(source), path)
+        plan, = dd.survey(source)
+        assert not plan.records and "a link stands at" in plan.fix and SECRET not in str(plan.shown) + plan.fix
         return
     plan, = dd.survey(source)       # a link that stands there already: listed, with nothing to remove
     assert not plan.records and plan.blocked and SECRET not in str(plan.shown)
@@ -182,8 +193,8 @@ def test_a_store_a_writer_is_changing_is_not_copied(source, tmp_path):
     path, _outside = _stores(source, tmp_path, "M19")
     proc = _holder(path, dd.SHARED_FIRST, dd.SHARED_SIZE)
     try:
-        with pytest.raises(dd.Refused, match="the Hub is writing"):
-            dd.survey(source)
+        plan, = dd.survey(source)
+        assert plan.unread and not plan.records and "the Hub is writing" in plan.blocked[0]
     finally:
         _end(proc)
 
