@@ -9,7 +9,7 @@ import datetime as dt
 import math
 from types import SimpleNamespace
 
-from spoolwarden.inventory_client import InventoryError
+from spoolwarden.inventory_client import UNRECONCILED_CREDIT, InventoryError
 
 SOURCES = ("bambu", "moonraker")     # who may report a row: the Hub's Bambu settlement, the Klipper job log
 RECORD_STATES = ("noted", "refused", "confirmed")     # the states a row may be recorded in without a debit
@@ -253,6 +253,8 @@ def check_reversal(row: dict, spool_id: int, body: dict) -> float:
         raise InventoryError("this usage entry took nothing off", 409, {"code": "nothing_to_undo"})
     if row["undone_at"] is not None:
         raise InventoryError("this usage entry was given back already", 409, {"code": "already_undone"})
+    if row["credit_state"] == "pending":
+        raise InventoryError(UNRECONCILED_CREDIT, 409, {"code": "spool_changed"})
     grams = row["grams"]
     if row["spool_id"] != spool_id or not grams or grams <= 0:
         raise InventoryError("this reversal does not match a recorded use", 409)
