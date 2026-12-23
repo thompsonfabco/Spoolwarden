@@ -4,9 +4,11 @@ from __future__ import annotations
 from contextlib import closing
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -58,6 +60,39 @@ def test_a_root_process_does_not_open_the_queue_itself(queue, monkeypatch):
 
 SERVICE = 1234  # the uid and gid that stand for the Hub's service account
 OTHER = 4321  # the uid and gid of neither root nor the service account
+USER = webhooks.hostlayout.HUB_USER  # the service account's name
+
+_watched: list | None = None  # the queue files this process opened, while a test watches
+_hooked = False  # True once the audit hook is in place (it cannot be removed)
+
+
+def _watch(monkeypatch):
+    """Collect every open of a queue file (SQLite's included) that this process itself makes."""
+    global _hooked
+    if not _hooked:
+        def hook(name, args):
+            if _watched is not None and name in ("open", "sqlite3.connect") and not isinstance(args[0], int):
+                if os.path.basename(os.fsdecode(args[0])).startswith(("queue.sqlite3", "webhook-delivery.sqlite3")):
+                    _watched.append(args[0])
+
+        sys.addaudithook(hook)
+        _hooked = True
+    opened = []  # what was opened from here on
+    monkeypatch.setattr(sys.modules[__name__], "_watched", opened)
+    return opened
+
+
+def _command(path):
+    """The correcting command the log must name."""
+    files = f"{shlex.quote(str(path.parent))} {shlex.quote(str(path))}"  # folder, then queue
+    return f"sudo chown -h {USER}:{USER} {files} && sudo chmod u+rwX {files}"
+
+
+def test_the_watch_sees_this_process_open_the_queue(queue, monkeypatch):
+    opened = _watch(monkeypatch)
+    with closing(webhooks._db()):
+        pass
+    assert opened
 
 
 def _service(monkeypatch):
@@ -67,15 +102,9 @@ def _service(monkeypatch):
     monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=SERVICE, pw_gid=SERVICE))
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX accounts")
-@pytest.mark.parametrize("owner,group,user,child_group", [(SERVICE, SERVICE, SERVICE, SERVICE),
-                                                          (SERVICE, 0, SERVICE, 0), (OTHER, 0, OTHER, 0),
-                                                          (OTHER, SERVICE, OTHER, SERVICE), (0, 0, SERVICE, SERVICE),
-                                                          (0, OTHER, SERVICE, SERVICE)])
-def test_the_child_gets_the_owners_rights_and_no_others(queue, monkeypatch, owner, group, user, child_group):
-    _service(monkeypatch)
-    monkeypatch.setattr(webhooks.safe_fs, "really_root", lambda: True)
-    real = Path.stat  # the queue's owner is made up
+def _made_up_owner(monkeypatch, owner, group):
+    """Let the queue's own name answer with this owner and group."""
+    real = Path.stat  # the real look
 
     def stat(self, *args, **kwargs):
         if self == webhooks._path() and kwargs.get("follow_symlinks") is False:
@@ -83,12 +112,21 @@ def test_the_child_gets_the_owners_rights_and_no_others(queue, monkeypatch, owne
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", stat)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX accounts")
+@pytest.mark.parametrize("owner,group,child_group", [(SERVICE, SERVICE, SERVICE), (SERVICE, 0, 0), (OTHER, 0, SERVICE),
+                                                     (OTHER, SERVICE, SERVICE), (0, 0, SERVICE), (0, OTHER, SERVICE)])
+def test_the_child_gets_the_service_accounts_rights_and_no_others(queue, monkeypatch, owner, group, child_group):
+    _service(monkeypatch)
+    monkeypatch.setattr(webhooks.safe_fs, "really_root", lambda: True)
+    _made_up_owner(monkeypatch, owner, group)
     calls = []  # what `subprocess.run` was asked for
     monkeypatch.setattr(webhooks.subprocess, "run", lambda args, **kwargs: calls.append(kwargs))
     webhooks.enqueue(EVENT)
     [kw] = calls
-    assert (kw["user"], kw["group"], kw["extra_groups"]) == (user, child_group, [])
-    assert set(kw["env"]) == {"LD_LIBRARY_PATH"}
+    assert (kw["user"], kw["group"], kw["extra_groups"]) == (SERVICE, child_group, [])
+    assert set(kw["env"]) == {"LD_LIBRARY_PATH"} and kw["start_new_session"] is True
     assert kw["timeout"] == webhooks._ENQUEUE_TIMEOUT_S and 0 < kw["timeout"] <= 60 and kw["check"] is True
 
 
@@ -100,28 +138,42 @@ def test_the_child_gets_the_owners_rights_and_no_others(queue, monkeypatch, owne
     (subprocess.TimeoutExpired(["x"], 30), "the queue writer did not finish within 30 s"),
     (PermissionError("Operation not permitted"), "Operation not permitted")])
 @pytest.mark.parametrize("owner", [SERVICE, OTHER, 0])
-def test_a_child_that_fails_gives_its_reason_or_the_row_is_written_here(queue, monkeypatch, failure, reason, owner):
+def test_a_child_that_fails_gives_its_reason_and_the_command(queue, monkeypatch, failure, reason, owner):
     _service(monkeypatch)
     monkeypatch.setattr(webhooks, "_as_owner", lambda uid, gid: {})
-    real = Path.stat  # the queue's owner is made up
-
-    def stat(self, *args, **kwargs):
-        if self == webhooks._path() and kwargs.get("follow_symlinks") is False:
-            return SimpleNamespace(st_uid=owner, st_gid=owner)
-        return real(self, *args, **kwargs)
+    _made_up_owner(monkeypatch, owner, owner)
 
     def run(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(Path, "stat", stat)
     monkeypatch.setattr(webhooks.subprocess, "run", run)
-    if owner == SERVICE:
-        with pytest.raises(RuntimeError) as err:
-            webhooks._enqueue_as_owner(EVENT, "fp")
-        assert str(err.value) == reason and _rows() == []
-    else:
+    opened = _watch(monkeypatch)
+    with pytest.raises(RuntimeError) as err:
         webhooks._enqueue_as_owner(EVENT, "fp")
-        assert [row[1] for row in _rows()] == ["r1"]
+    assert opened == []
+    assert str(err.value).startswith(f"{reason}. The event was not queued")
+    assert str(err.value).endswith(_command(webhooks._path())) and _rows() == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX accounts")
+@pytest.mark.parametrize("account,reason", [(None, f"there is no account {USER}"),
+                                            (0, f"the account {USER} has root's rights")])
+def test_without_a_usable_service_account_the_queue_is_not_opened(queue, monkeypatch, account, reason):
+    import pwd
+
+    def getpwnam(name):
+        if account is None:
+            raise KeyError(name)
+        return SimpleNamespace(pw_uid=account, pw_gid=account)
+
+    monkeypatch.setattr(pwd, "getpwnam", getpwnam)
+    monkeypatch.setattr(webhooks.safe_fs, "really_root", lambda: True)
+    monkeypatch.setattr(webhooks.subprocess, "run", lambda *args, **kwargs: pytest.fail("a child was started"))
+    opened = _watch(monkeypatch)
+    with pytest.raises(RuntimeError) as err:
+        webhooks.enqueue(EVENT)
+    assert opened == [] and str(err.value).startswith(reason) and _command(webhooks._path()) in str(err.value)
+    assert (f"sudo useradd --system --user-group {USER} && " in str(err.value)) is (account is None)
 
 
 def test_a_lost_event_is_logged_with_its_reason(monkeypatch, caplog):
@@ -135,13 +187,24 @@ def test_a_lost_event_is_logged_with_its_reason(monkeypatch, caplog):
     assert "backup.finished: the queue writer ended with status 3" in caplog.text
 
 
+def _may(st_uid, st_gid, mode, gid, need):
+    """True when the service account, with group `gid` and no others, has the rights `need` on such a file."""
+    shift = 6 if st_uid == SERVICE else 3 if st_gid == gid else 0  # which three bits of the mode count
+    return (mode >> shift) & need == need
+
+
 @pytest.mark.skipif(getattr(os, "getuid", lambda: -1)() != 0, reason="needs root")
-@pytest.mark.parametrize("owner,group,mode", [(o, g, 0o600) for o in (0, SERVICE, OTHER) for g in (0, SERVICE, OTHER)]
-                         + [(0, SERVICE, 0o660)])
-def test_as_root_no_mix_of_owner_and_group_loses_the_event(monkeypatch, owner, group, mode):
+@pytest.mark.parametrize("folder", [(SERVICE, SERVICE, 0o700), (0, 0, 0o755), (0, 0, 0o700), (0, SERVICE, 0o770)],
+                         ids=["own", "root-755", "root-700", "group-770"])
+@pytest.mark.parametrize("mode", [0o600, 0o660, 0o666, 0o400])
+@pytest.mark.parametrize("group", [0, SERVICE, OTHER])
+@pytest.mark.parametrize("owner", [0, SERVICE, OTHER])
+def test_as_root_the_queue_is_never_opened_here_and_the_row_is_there_or_named(monkeypatch, caplog, owner, group, mode,
+                                                                              folder):
     _service(monkeypatch)
     monkeypatch.setattr(webhooks.sys, "executable", "/usr/bin/python3")
     monkeypatch.setattr(webhooks, "_public_event", lambda event: True)
+    monkeypatch.setattr(event_sink, "_should_audit", lambda kind: True)
     top = Path(tempfile.mkdtemp(dir="/var/tmp"))
     try:
         for name in ("etc", "state"):
@@ -154,18 +217,24 @@ def test_as_root_no_mix_of_owner_and_group_loses_the_event(monkeypatch, owner, g
         with closing(sqlite3.connect(path)) as db, db:
             webhooks._schema(db)
             db.execute("INSERT INTO rules VALUES ('r1',1,'','',?,1,'',0,NULL)", ('["backup.finished"]',))
-        os.chown(top / "state", SERVICE, SERVICE)
-        (top / "state").chmod(0o700)
         os.chown(path, owner, group)
         path.chmod(mode)
-        here = []  # events this process wrote itself
-        real = webhooks._insert
-        monkeypatch.setattr(webhooks, "_insert", lambda event, fp: (here.append(event["id"]), real(event, fp)))
-        webhooks.enqueue(EVENT)
-        assert [row[1] for row in _rows()] == ["r1"]
+        os.chown(top / "state", folder[0], folder[1])
+        (top / "state").chmod(folder[2])
+        child_group = group if owner == SERVICE else SERVICE  # the group the child runs with
+        expected = _may(owner, group, mode, child_group, 6) and _may(*folder, child_group, 3)
+        sink = SimpleNamespace(write=lambda *args, **kwargs: dict(EVENT))  # stands for the event journal
+        opened = _watch(monkeypatch)
+        event_sink._write("backup.finished", None, None, {}, {}, to=sink)
+        assert opened == []
+        monkeypatch.setattr(sys.modules[__name__], "_watched", None)
+        assert [row[1] for row in _rows()] == (["r1"] if expected else [])
         assert (path.stat().st_uid, path.stat().st_gid) == (owner, group)
-        # the child writes it whenever the account it runs as may open the file
-        assert here == ([] if owner == SERVICE or mode == 0o660 else [7])
+        if expected:
+            assert "Webhook queue unavailable" not in caplog.text
+        else:
+            assert "The event was not queued" in caplog.text and _command(path) in caplog.text
+            assert "sqlite3." in caplog.text  # the reason
     finally:
         shutil.rmtree(top, ignore_errors=True)
 
@@ -175,6 +244,7 @@ def test_as_root_the_queue_is_written_with_the_owners_rights(monkeypatch):
     # the test venv lies in a private home
     monkeypatch.setattr(webhooks.sys, "executable", "/usr/bin/python3")
     monkeypatch.setattr(webhooks, "_public_event", lambda event: True)
+    _service(monkeypatch)
     top = Path(tempfile.mkdtemp(dir="/var/tmp"))
     try:
         top.chmod(0o755)

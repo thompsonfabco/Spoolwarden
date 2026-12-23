@@ -9,6 +9,7 @@ from http.client import HTTPException
 import json
 import os
 import secrets
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -154,31 +155,20 @@ _ENQUEUE_TIMEOUT_S = 30  # the child is killed after this
 
 
 def _as_owner(uid, gid):
-    """The `subprocess` arguments that run a child with the file owner's uid, the file's group and no other groups; of
-    the Hub's service account when the owner is root. Empty when this process is not root: the child is itself."""
+    """The `subprocess` arguments that run a child with the rights of the Hub's service account and no other groups:
+    with the file's group where the file is the account's own, else with the account's group. Empty when this process is
+    not root: the child is itself."""
     if not safe_fs.supported() or not safe_fs.really_root():
         return {}
-    if uid == 0:
-        import pwd  # not on Windows
+    import pwd  # not on Windows
 
-        account = pwd.getpwnam(hostlayout.HUB_USER)  # KeyError without it
+    account = pwd.getpwnam(hostlayout.HUB_USER)  # KeyError without it
+    if uid != account.pw_uid:
         uid, gid = account.pw_uid, account.pw_gid
     if uid == 0:
         raise PermissionError(f"the account {hostlayout.HUB_USER} has root's rights")
     return {"user": uid, "group": gid, "extra_groups": [],
             "env": {"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}}
-
-
-def _service_account_could_have_made(uid):
-    """True when the Hub's service account can have put a file of owner `uid` at the queue's path: only its own."""
-    if uid == 0:
-        return False
-    import pwd  # not on Windows
-
-    try:
-        return pwd.getpwnam(hostlayout.HUB_USER).pw_uid == uid
-    except KeyError:
-        return True
 
 
 def _failure_reason(exc):
@@ -188,10 +178,24 @@ def _failure_reason(exc):
     if isinstance(exc, subprocess.CalledProcessError):
         lines = (exc.stderr or "").strip().splitlines()  # the last one names the error
         return lines[-1] if lines else f"the queue writer ended with status {exc.returncode}"
+    if isinstance(exc, KeyError):
+        return f"there is no account {hostlayout.HUB_USER}"
     return str(exc)
 
 
+def _repair_command(path, exc):
+    """The command that gives the queue and its folder back to the Hub's service account."""
+    user = hostlayout.HUB_USER  # the account and its group
+    files = f"{shlex.quote(str(path.parent))} {shlex.quote(str(path))}"  # the folder first: it must be enterable
+    command = f"sudo chown -h {user}:{user} {files} && sudo chmod u+rwX {files}"
+    if isinstance(exc, KeyError):
+        command = f"sudo useradd --system --user-group {user} && {command}"
+    return command
+
+
 def _enqueue_as_owner(event, fp):
+    """Have a child queue `event`: this process, running as root, never opens the queue, whoever owns it. What the child
+    cannot write is not queued; the error names the reason and the correcting command."""
     path = _path()
     owner = path.stat(follow_symlinks=False)
     try:
@@ -200,10 +204,8 @@ def _enqueue_as_owner(event, fp):
                        cwd="/", start_new_session=True, timeout=_ENQUEUE_TIMEOUT_S, check=True,
                        **_as_owner(owner.st_uid, owner.st_gid))
     except (KeyError, OSError, subprocess.SubprocessError) as exc:
-        # A file the service account cannot have put there is written by this process, so that its event is not lost
-        if _service_account_could_have_made(owner.st_uid):
-            raise RuntimeError(_failure_reason(exc)) from exc
-        _insert(event, fp)
+        raise RuntimeError(f"{_failure_reason(exc)}. The event was not queued for delivery. To correct the queue's "
+                           f"rights, run: {_repair_command(path, exc)}") from exc
 
 
 def _insert(event, fp):
