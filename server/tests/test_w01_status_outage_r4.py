@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -12,6 +13,7 @@ from spoolwarden import cli, config, database_ask, datastore_mode as dm, event_s
 from spoolwarden.backup import policy
 from spoolwarden.enterprise.store import audit_spool, pool
 from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable
+from spoolwarden.profiles import statexml
 
 
 @pytest.fixture(autouse=True)
@@ -99,9 +101,11 @@ def test_the_same_event_waits_in_the_spool_once(monkeypatch):
     monkeypatch.setattr(events.PgEventStore, "_store", staticmethod(away))
     loop = watch.Loop(event_sink.StoreSink(events.PgEventStore()))
     _away(loop)
+    (first,) = _spool_files()
+    written = first.read_bytes()
     loop._outage["kept"] = False       # killed before the mark said the event is kept
     _away(loop)
-    assert len(_spool_files()) == 1
+    assert _spool_files() == [first] and first.read_bytes() == written     # written again it would break the chain
 
 
 class _Killed(BaseException):
@@ -141,13 +145,22 @@ def test_a_kill_at_any_point_leaves_one_start_and_one_end(monkeypatch, number, s
     assert not watch._outage_mark().exists()
 
 
-@pytest.mark.parametrize("left", ["empty", "damaged", "other_xml", "link", "dangling_link", "hard_link", "folder"])
+@pytest.mark.parametrize("left", ["empty", "damaged", "other_xml", "link", "dangling_link", "hard_link", "folder",
+                                  "link_to_a_mark", "hard_link_of_a_mark"])
 def test_a_left_over_mark_writes_no_lone_end(left, tmp_path):
     mark, other = watch._outage_mark(), tmp_path / "other"
     if left in ("empty", "damaged", "other_xml"):
         mark.write_text({"empty": "", "damaged": "<database-away", "other_xml": "<x/>"}[left], encoding="utf-8")
     elif left == "folder":
         mark.mkdir()
+    elif left.endswith("a_mark"):     # a good note, but not by a file of its own
+        text = statexml.dumps(watch.OUTAGE_MARK, {"id": str(uuid4()), "at": "2026-01-02T03:04:05Z", "kept": True,
+                                                  "closing": ""})
+        other.write_bytes(text)
+        try:
+            os.link(other, mark) if left.startswith("hard") else mark.symlink_to(other)
+        except OSError:
+            pytest.skip("no links here")
     elif left == "hard_link":
         other.write_text("kept", encoding="utf-8")
         os.link(other, mark)
@@ -162,8 +175,8 @@ def test_a_left_over_mark_writes_no_lone_end(left, tmp_path):
     loop = watch.Loop(sink)
     _back(loop)
     assert not sink.kept
-    assert other.exists() == (left in ("link", "hard_link"))
-    if other.exists():
+    assert other.exists() == (left in ("link", "hard_link", "link_to_a_mark", "hard_link_of_a_mark"))
+    if other.exists() and not left.endswith("a_mark"):
         assert other.read_text(encoding="utf-8") == "kept"
     _away(loop)
     _back(loop)
