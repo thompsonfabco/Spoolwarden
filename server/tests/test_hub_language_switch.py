@@ -409,14 +409,14 @@ def test_an_older_answer_that_arrives_last_does_not_change_the_message(hub, tmp_
 # page script: nobody chose a language here; the Hub's own language changes to German, and back
 HUB_CHANGES = PICKER + """
 await until(() => $('[name="general.language"]')?.querySelector('option[value="de"]'), "the Hub's languages");
-const hubTo = async (code) => {
+const hubTo = async (code, shown) => {
   const p = $('[name="general.language"]');
   p.value = code; p.dispatchEvent(new Event("change", { bubbles: true }));
   await until(() => calls("settings/language").some((c) => c.body.includes('"' + code + '"')), "the change");
-  await sleep(700);      // no refresh and no redraw
+  await maybe(() => shown(note()));      // no refresh and no redraw
   return note();
 };
-return { start: note(), german: await hubTo("de"), english: await hubTo("en") };
+return { start: note(), german: await hubTo("de", (n) => n.includes("loaded again")), english: await hubTo("en", (n) => n === "") };
 """
 
 
