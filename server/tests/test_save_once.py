@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -99,8 +100,10 @@ def _child(root: Path, step: dict) -> None:
             keeper = save_replay.Keeper(client)
             keeper.start()
             end = time.monotonic() + 30
-            while keeper._timer is not None or save_replay._FINISH.locked() or _is_open(save_records):
-                assert time.monotonic() < end, "the keeper did not finish"
+            # A look's thread may still be removing files when its record is already gone: the process must not end before it does.
+            while (any(getattr(t, "function", None) == keeper._look for t in threading.enumerate())     # planned or running
+                   or save_replay._FINISH.locked() or _is_open(save_records)):
+                assert time.monotonic() < end, "the keeper did not finish: a look is planned or running, or a save is still open"
                 time.sleep(0.02)
             keeper._look()                  # and whatever it is doing now is over
             keeper.stop()
