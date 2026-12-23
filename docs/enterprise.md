@@ -24,13 +24,13 @@ secrets and audit trail live in PostgreSQL (a dedicated local cluster by default
 
 ### Which database holds the current data?
 
-**Current Enterprise installations use split storage.** Enabling Enterprise adds PostgreSQL for the domains below. Inventory
-and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
+**Until you convert it, an Enterprise Hub uses split storage.** Enabling Enterprise adds PostgreSQL for the domains below.
+Inventory and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
 dump alone cannot recover the whole installation.
 
 Run `sudo spoolwarden status` on the Hub. The database mode row in Checks shows the mode and, when
 available, the record generation. It appears even with Enterprise turned off. Recording the current
-layout leaves your data in place. Moving it requires a separate migration.
+layout leaves your data in place. Moving it is a separate step (see "Moving all Hub data to PostgreSQL").
 
 | Mode in Checks | What the Hub allows |
 |---|---|
@@ -39,6 +39,42 @@ layout leaves your data in place. Moving it requires a separate migration.
 | `MIGRATING` | Only the migration may open protected stores. Wait for maintenance to finish before retrying ordinary requests. |
 | `ENTERPRISE_PG` | Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
 | `RECOVERY_REQUIRED` | Check the installation with `sudo spoolwarden datastore verify`. Protected reads and writes are blocked until recovery. |
+
+### Moving all Hub data to PostgreSQL
+
+`sudo spoolwarden datastore migrate` converts a split installation (`LEGACY_SPLIT`) into `ENTERPRISE_PG`. Read this
+before you start:
+
+- Activation cannot be undone. This release has no command that takes an activated Hub back to local files.
+- This release cannot restore the backup of a Hub on PostgreSQL with `sudo spoolwarden restore`: it answers that this
+  is not finished.
+
+Prepare the Hub first:
+
+1. Turn Enterprise on. Windows Hubs stay in `HOME` and cannot be converted.
+2. Only the built-in inventory is converted. Bring an old one in with `sudo spoolwarden inventory import`.
+3. Bring the database layout up to date: `sudo spoolwarden enterprise db migrate`.
+4. Set a backup password with `sudo spoolwarden backup password`, then run `sudo spoolwarden datastore prepare-backup`.
+   The check wants a verified backup made in the last 24 hours that holds the inventory and, when the database holds
+   records, the database.
+5. Free disk space: at least 512 MiB, and at least four times the size of the data to convert.
+6. If the check names an unfinished rename or damaged records, run `sudo spoolwarden datastore discard-rename` or
+   `sudo spoolwarden datastore discard-damaged`.
+
+For a remote database, its administrator is responsible for a supported PostgreSQL version, the expected database
+owner, encoding `UTF8` with the `C.UTF-8` collation, and the roles from `sudo spoolwarden enterprise db dba-script`.
+
+Then run `sudo spoolwarden datastore migrate`. It checks first; each refusal names what to do, and nothing changes.
+It lists the services that will stop and any records it will leave out, and asks. The Hub is stopped until the
+conversion ends. It works from a snapshot in `/var/lib/spoolwarden-conversion`, checks the result and only then
+activates the database. The old files are moved to `/var/lib/spoolwarden-authority-archive/<cutover id>`, read-only
+and for root only, and are removed after 90 days.
+
+If it stops before activation, `sudo spoolwarden datastore migrate --resume` goes on and
+`sudo spoolwarden datastore migrate --abandon` returns the Hub to how it was. After activation only `--resume` is
+possible. If two records collide, the message names a report: choose with
+`sudo spoolwarden datastore migrate --resolve REPORT --keep existing` (or `--keep source`; `--row N` picks single
+rows), then run `--resume`.
 
 ### How do I check database readiness?
 
@@ -108,7 +144,7 @@ Neither emergency login nor network recovery grants unauthenticated remote acces
 
 **Before restoring after migration**, check the database destination, especially when restoring host files.
 The Hub will refuse an archive from before migration or one without a mode, and it must be able to read the
-destination before swapping files. Use the supported reverse export when returning to the old layout. A manual
+destination before swapping files. This release has no reverse export back to the old layout. A manual
 snapshot made since the Hub last advanced its hourly database counter (epoch) can escape stale-copy detection. If Checks
 reports `epoch not recorded`, verify the affected backups before relying on them.
 
@@ -386,6 +422,7 @@ roles to the `hostssl` line and reloads PostgreSQL. Put the credentials of the n
 
 - `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
 - Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
+- `sslrootcert` may name a file only root can read. Each `sudo spoolwarden features apply` checks it and copies its certificates to `/etc/filament-kit/enterprise/db-ca.pem`, which every Spoolwarden service trusts instead; run it again after you change the CA file. The connection is refused while that copy is missing or damaged.
 - Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r`, `backup` and `inventory_r` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w`, `inventory_w` and `owner` use `target_session_attrs=read-write`.
 - Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
@@ -411,7 +448,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 
 ### The `enterprise_db` Checks row
 
-`spoolwarden status`, the Hub page Overview, the Enterprise "Database" panel, the phone web app and the Android app (read-only) report the `hub.enterprise-db` check across 11 states:
+`spoolwarden status`, the Hub page Overview, the Enterprise "Database" panel, the phone web app and the Android app (read-only) report the `hub.enterprise-db` check, with the module on or on a converted Hub:
 
 | State | Meaning | Action |
 |---|---|---|
@@ -421,16 +458,28 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
 | Role check failed (`fail`) | Start-up self-check failed a role, ownership, encoding or TLS rule | `sudo spoolwarden modules apply` |
 | Ignored recovery files (`fail`) | Legacy files cannot disable sign-in or network policy | See the break-glass runbook below |
+| Database mode refused (`fail`) | The database mode does not allow the store to be opened; the reason code is shown | Follow the action in the row |
 | Restore incomplete (`fail`) | A restore stopped mid-way; store stays closed | `sudo spoolwarden enterprise db restore --resume` (or `--abandon`) |
 | Audit spool backlog (`warn`) | Spooled events are waiting to drain into PostgreSQL | `sudo spoolwarden enterprise db maintain` |
 | Restore drill passed / failed (`ok` / `warn` / `fail`) | Latest monthly drill result; two failures in a row escalate | `sudo spoolwarden enterprise db drill` |
+| Restore drill unavailable (`warn`) | The last drill could not run; the reason is shown | Follow the action in the row |
+| Audit events refused (`warn`) | The database refused spooled events; they are not in the audit trail | Read the `audit.spool_broken` events and the `.refused` files in the audit spool folders, record what they hold, then remove the files |
 | Cluster major old (`warn`) | Local PostgreSQL major is below the OS default | `sudo spoolwarden enterprise db upgrade` |
-| Data folder high (`warn`) | PostgreSQL data folder exceeds 80% full | Free disk space or review retention under Enterprise > SIEM Forwarding |
+| Data folder high (`warn`) | PostgreSQL data folder exceeds 80% full (`fail` from 90%) | Free disk space or review retention under Enterprise > SIEM Forwarding |
 | Dead tuples high (`warn`) | Table bloat exceeds 30% dead tuples | `sudo spoolwarden enterprise db maintain` (or `REINDEX CONCURRENTLY`) |
 
 Beside that row, a note (`hub.enterprise-db-roles`, `info`) says when a remote database lacks roles that this version adds,
 until its administrator runs the new role script (`sudo spoolwarden enterprise db dba-script`). The note never replaces the
-row above: the state shown is still the worst one.
+row above: the state shown is still the worst one. A second note (`hub.enterprise-db-locks`) says when a restore of the
+database would be refused because `max_locks_per_transaction` is too low, and what to change.
+
+### Other database rows in Checks
+
+| Row | When it fails | Action |
+|---|---|---|
+| `hub.datastore-mode` | The mode is not healthy (the reason code is shown), or a backup's epoch was not recorded | Follow the action in the row |
+| `hub.backup` | Converted Hub only: the last backup failed, no result is recorded or readable, or no backup has finished for too long. On the first day after the database is bound, no result yet is a note | No result yet: `sudo spoolwarden backup create`. Otherwise `sudo journalctl -u filament-kit-backup.service` |
+| `hub.inventory-not-sent` | Inventory changes made before a restore were not confirmed and are not sent again | Look for them in the inventory (`sudo spoolwarden inventory not-sent` lists them), then `sudo spoolwarden inventory not-sent seen` |
 
 ### Logs and scheduled maintenance
 
@@ -569,7 +618,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 ### Logical snapshot dump
 
 `filament-kit-backup.service` and manual backups (`sudo spoolwarden backup create` or the Backup tab) include
-`enterprise/spoolwarden.dump` created as `sw_backup` using a consistent exported snapshot (`pg_dump --snapshot=<id> --data-only --format=custom --compress=6 --enable-row-security`). The included schemas and excluded tables come from `manifest.xml`:
+`enterprise/spoolwarden.dump` created as `sw_backup` using a consistent exported snapshot (`pg_dump --snapshot=<id> --data-only --format=custom --compress=zstd:1 --enable-row-security`; `--compress=6` with a client without zstd). The included schemas and excluded tables come from `manifest.xml`:
 
 - **Backed up:** accounts, credentials, policy history and derived rows, roles and grants, service accounts, encrypted configuration secrets, SAML/OIDC replay caches, revocations, audit events, conditions and SIEM targets.
 - **Excluded (`schema-only`):** active sessions, seals, seal credentials, pending sign-ins, proofs, PKCE codes, code grants, lockout counters/attempts, known-network markers, enrolment codes, helper attempts, OIDC flows and SAML requests. Every restore therefore signs everyone out.
@@ -710,7 +759,8 @@ Spoolwarden Enterprise supports FIDO2/WebAuthn passkeys (`webauthn` provider) fo
 
 ## Break-glass and database command reference
 
-All commands run on the Hub with `sudo`, except `datastore show`, `enterprise status` and `enterprise devices` without options, which need none. `enterprise status`, `enterprise devices` without options and `enterprise db dba-script` only print, and record no audit event.
+All commands run on the Hub with `sudo`, except `datastore show`, `enterprise status` and `enterprise devices` without options, which need none. While demo mode is on, the `datastore` commands other than `datastore show` and `datastore check-start`
+are refused. `enterprise status`, `enterprise devices` without options and `enterprise db dba-script` only print, and record no audit event.
 
 | Command | What it does |
 |---|---|
@@ -718,35 +768,37 @@ All commands run on the Hub with `sudo`, except `datastore show`, `enterprise st
 | `enterprise db status` | Shows local/remote mode, PostgreSQL major, schema version, pool, drill and spool status |
 | `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |
 | `enterprise db migrate [--to N] [--no-render]` | Runs pending migrations transactionally and renders manifest grants/RLS/views |
-| `enterprise db maintain` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check) |
-| `enterprise db restore DUMP [--allow-wider \| --disaster]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` | Runs, resumes or abandons a crash-safe database restore. Use explicit `--disaster` on a verified fresh recovery host. |
-| `enterprise db drill` | Runs an end-to-end restore verification drill in a temporary cluster |
-| `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
-| `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
+| `enterprise db maintain [--drill]` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check); `--drill` runs the restore drill too |
+| `enterprise db restore DUMP [--allow-wider \| --disaster]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` (`-y` answers the question) | Runs, resumes or abandons a crash-safe database restore. Use explicit `--disaster` on a verified fresh recovery host. |
+| `enterprise db drill [--dump FILE]` | Runs an end-to-end restore verification drill in a temporary cluster, of the latest backup dump or of FILE |
+| `enterprise db upgrade [--drop-old] [--target-major N] [-y]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
+| `enterprise db rotate-context-key [-y]` | Rotates the HMAC key in `ctx.key` |
 | `enterprise db dba-script` | Prints the role script for the administrator of a remote database; it can be run again after an update |
 | `enterprise policy repair [--allow-list CIDRS] [-y]` | Writes a new whole policy when the stored one is damaged or blank (root, on the Hub) |
-| `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
-| `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
+| `enterprise policy set admins_local_only on\|off [-y]` | Enables or disables local-only administrator enforcement |
+| `enterprise audit export [--out FILE] [--format jsonl\|csv\|json] [--since ID] [--until ID] [--kind PREFIX] [--security-only] [--limit N]` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
 | `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain against the chain heads the SIEM received in FILE (every `siem.anchor` event the SIEM holds, or `head_id`/`head_hash` with the SIEM's time). Prefer `received_at`, the SIEM's own receipt time (when present only it is used), over `at`, the time in the forwarded event; a time later than the verification time plus one day, or earlier than the time of an anchor with a lower id, is not used. Exit 0: verified; exit 1: any mismatch. The SIEM's anchors and their times are the authority: a prune counts only once an anchor covers it, and may have removed an anchored event only if, by the SIEM's time, that anchor was older than the retention period. **Without `--anchors` the command still exits 0 for a consistent chain but warns that the start of the chain is unproven** (the oldest events, or the whole trail, could have been removed with a forged prune). Checking a partial export (`audit export --since`) on its own can report a false failure at an `audit.chain_merge` whose base event lies before the export; this command checks the whole trail and has no such false failure |
-| `enterprise create-admin <name>` | Creates a local administrator (password prompted twice) |
+| `enterprise create-admin <name> [--display-name NAME]` | Creates a local administrator (password prompted twice) |
 | `enterprise reset-password <user>` | Sets a local user's password |
 | `enterprise reset-mfa <user>` | Clears a local user's second-factor credentials |
 | `enterprise mfa-enrol-code <user>` | Issues a single-use 15-minute enrolment code |
 | `enterprise passkey list <user>` | Lists active passkeys for a local user |
 | `enterprise passkey remove <user> <id>` | Revokes a local user's passkey, clears seals/sessions, and emits `auth.factor_revoked` |
-| `enterprise disable-login` | Refused. Use `reset-password` or `create-admin` at the root terminal |
-| `enterprise emergency-unlock` | Revokes sessions and seals and clears lockouts without changing sign-in |
-| `enterprise break-glass clear` | Removes the ignored `break-glass.xml` file |
+| `enterprise disable-login [-y]` | Refused. Use `reset-password` or `create-admin` at the root terminal |
+| `enterprise emergency-unlock [-y]` | Revokes sessions and seals and clears lockouts without changing sign-in |
+| `enterprise break-glass clear [-y]` | Removes the ignored `break-glass.xml` file |
 | `enterprise break-glass --network-open` | Refused. Network policy stays in force |
-| `enterprise enable-local-accounts` | Turns local sign-in back on |
-| `enterprise setup-code-fallback on\|off` | `off` disables the legacy fallback file. `on` is refused |
-| `enterprise revoke-all-sessions` | Ends every session and every root seal |
-| `enterprise rotate-master-key` | Generates a new master key and re-encrypts `policy.config_secret` and `ops.acme_account` in one transaction |
+| `enterprise enable-local-accounts [-y]` | Turns local sign-in back on |
+| `enterprise setup-code-fallback on\|off [-y]` | `off` disables the legacy fallback file. `on` is refused |
+| `enterprise revoke-all-sessions [-y]` | Ends every session and every root seal |
+| `enterprise rotate-master-key [-y]` | Generates a new master key and re-encrypts `policy.config_secret` and `ops.acme_account` in one transaction |
 | `enterprise key-mode [auto\|credential\|file]` | Shows or changes where the master key is stored |
-| `enterprise key-export --out FILE`, `key-import FILE` | Exports or imports the master key wrapped under a passphrase |
-| `enterprise clear-allowlist` | Empties the admin IP allow-list |
+| `enterprise key-export --out FILE`, `key-import FILE [-y]` | Exports or imports the master key wrapped under a passphrase |
+| `enterprise clear-allowlist [-y]` | Empties the admin IP allow-list |
 | `enterprise devices [--legacy allow\|block] [--role KIND=ROLE]` | Shows or sets paired-device role mappings |
-| `enterprise egress [--proxy host:port \| --no-proxy]` | Rewrites the outbound allow-list or configures the HTTP CONNECT proxy |
+| `enterprise egress [--proxy host:port \| --no-proxy \| --scheduled]` | Rewrites the outbound allow-list or configures the HTTP CONNECT proxy; `--scheduled` is the hourly timer's run |
+| `enterprise ldap-sync [--confirm] [--scheduled] [-y]` | Runs one LDAP sync pass; `--confirm` removes the accounts the share guard held back; `--scheduled` is the hourly timer's run |
+| `enterprise ldap-claim OLD_HOST [-y]` | After the LDAP server was renamed, moves the accounts of the old host to the directory configured now |
 | `datastore show` | Displays the database mode recorded in `/etc/spoolwarden-authority/datastore-mode.xml` |
 | `datastore verify` | Checks the record and whether the root rules agree with it (read-only) |
 | `datastore check-start` | Boot check: writes a missing record, updates a `HOME` or `LEGACY_SPLIT` record that no longer fits, or ends a dead migration; never fails the boot |
@@ -758,6 +810,12 @@ All commands run on the Hub with `sudo`, except `datastore show`, `enterprise st
 | `datastore discard-damaged [-y]` | Removes damaged records that block a conversion, after saving a copy of each file |
 | `datastore prepare-backup` | Creates an encrypted backup with the database before a conversion |
 | `datastore migrate [--resume \| --abandon \| --resolve REPORT --keep existing\|source [--row N]] [-y]` | Converts to PostgreSQL, resolves collision report rows, or resumes/abandons an unfinished conversion. Converting stops the Hub until it ends; activation cannot be undone, and `-y` answers the question in advance |
+| `backup create [--out FOLDER]` | Writes a backup zip; with Enterprise on it holds the database |
+| `backup list` | Lists the backups on the Hub |
+| `backup keep DAYS` | Keeps the nightly backups for 1 to 365 days |
+| `backup password [--show \| --remove] [-y]` | Sets, shows or removes the backup password |
+| `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so is `--without-sealed-secrets`, which is only for such a backup |
+| `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
 
 ## Uninstall behaviour
 

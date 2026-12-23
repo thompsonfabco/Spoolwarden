@@ -119,7 +119,7 @@ def test_the_list_reads_no_outside_database(source, tmp_path, code, plant):
     plant(path, outside)
     if plant is _second_name:
         plan, = dd.survey(source)
-        assert not plan.records and "a link stands at" in plan.fix and SECRET not in str(plan.shown) + plan.fix
+        assert not plan.records and "has a second name" in plan.fix and SECRET not in str(plan.shown) + plan.fix
         return
     plan, = dd.survey(source)       # a link that stands there already: listed, with nothing to remove
     assert not plan.records and plan.blocked and SECRET not in str(plan.shown)

@@ -8,6 +8,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,7 +17,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from at02 import lifecycle_cases
-from spoolwarden import apply, config, hostlayout, modules, native_inventory_service, readiness, storage
+from fakes import serving
+from spoolwarden import apply, config, hostlayout, inventory_backends, modules, native_inventory_service, pairing, readiness, status, storage
 from spoolwarden import datastore_mode as dm
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
@@ -40,7 +42,7 @@ def test_a_raised_epoch_passes(tmp_path, monkeypatch):
 
 
 def _run(tmp_path, monkeypatch, *, disable=(1, "turning Enterprise off is the uninstall flow"), save=False,
-         ready=True, rebind=b""):
+         ready=True, rebind=b"", disable_seconds=1):
     """The case's measured part on a stand-in installation; each argument is one way the product could answer."""
     etc = tmp_path / "etc"  # stands for the installed settings folder
     etc.mkdir()
@@ -54,6 +56,8 @@ def _run(tmp_path, monkeypatch, *, disable=(1, "turning Enterprise off is the un
             done = subprocess.run([sys.executable, "-c", *argv[3:]], capture_output=True, text=True)
             return done.returncode, done.stdout + done.stderr
         if "disable" in argv:
+            if timeout < disable_seconds:
+                raise subprocess.TimeoutExpired(argv, timeout)
             if save:
                 (etc / "config.xml").write_bytes(b"enterprise off")
             return disable
@@ -83,15 +87,27 @@ def test_a_refused_toggle_and_a_ready_hub_pass(tmp_path, monkeypatch):
     ({"save": True}, "settings changed"),
     ({"rebind": dm.render(replace(BOUND, generation=4))}, "changed the mode record"),
     ({"rebind": dm.render(replace(BOUND, database_name="other", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, cutover_id="d" * 32, epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, system_identifier="8", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, changed_at="2026-12-23T00:00:01Z", epoch=8))}, "changed the mode record"),
+    ({"rebind": dm.render(replace(BOUND, release="0.8.2", epoch=8))}, "changed the mode record"),
     ({"rebind": dm.render(replace(BOUND, epoch=6))}, "changed the mode record"),
     ({"rebind": _RISEN.replace(b">8</epoch>", b">9</epoch>")}, "changed the mode record"),
     ({"rebind": b"rewritten"}, "changed the mode record"),
     ({"ready": False}, "not ready"),
-], ids=["toggle-allowed", "settings-saved", "generation", "database", "epoch-fell", "checksum", "not-a-record",
+], ids=["toggle-allowed", "settings-saved", "generation", "database", "cutover", "system", "changed-at",
+        "release", "epoch-fell", "checksum", "not-a-record",
         "not-ready"])
 def test_each_fault_fails_the_case(tmp_path, monkeypatch, answers, message):
     with pytest.raises(RuntimeError, match=message):
         _run(tmp_path, monkeypatch, **answers)
+
+
+def test_an_allowed_toggle_that_runs_a_whole_apply_fails_on_the_refusal_check(tmp_path, monkeypatch):
+    """The toggle control: the allowed disable applies for minutes and saves the settings; the case must not end on its
+    command's time limit instead."""
+    with pytest.raises(RuntimeError, match="did not report its refusal"):
+        _run(tmp_path, monkeypatch, disable=(0, ""), save=True, disable_seconds=600)
 
 
 def test_a_result_without_readiness_is_not_accepted(tmp_path, monkeypatch):
@@ -220,3 +236,46 @@ def test_the_toggle_step_stays_split_because_of_the_owners_record(home_hub, monk
     assert guest.toggles("toggle")["mode"] == "LEGACY_SPLIT"
     assert ran == [("locations", "add", guest.OWNER_LOCATION), ("modules", "enable", "enterprise", "--yes"),
                    ("modules", "disable", "enterprise", "--yes")]
+
+
+@pytest.mark.datastore_record
+@pytest.mark.skipif(os.name != "posix", reason="Linux mode record")
+def test_a_fresh_activation_asks_for_no_look(home_hub, monkeypatch, tmp_path):
+    """F76: a healthy Hub right after the enable has no row that needs a look; on a later day the missing backup is
+    the one that does."""
+    home_hub.enable()
+    provider = None                                     # the inventory's store, open once the Hub is bound
+    server = None                                       # the inventory service, on a free port
+    try:
+        cfg = config.load()
+        cfg["modules"]["ai_intake"] = False             # no Anthropic key to ask for
+        config.save(cfg)
+        switch_enterprise_on(monkeypatch, tmp_path / "archive")
+        store.reset_for_tests()
+        assert dm.read_mode().mode == dm.ENTERPRISE_PG
+        provider = native_inventory_service._backend()()
+        server = serving.start(native_inventory_service.create_app(home_hub.source.inventory / "inventory.db",
+                                                                   provider=provider))
+        monkeypatch.setattr(inventory_backends, "NATIVE_URL", server.url)
+        modules.native_settings(cfg)
+        config.save(cfg)
+        monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")    # the fixture has no units to ask systemd about
+        (home_hub.source.etc / "cert.pem").write_bytes(b"cert")
+        monkeypatch.setattr(pairing, "fingerprint", lambda pem: "ab" * 32)
+
+        def asked() -> tuple[dict, list]:
+            rows = list(status.rows(live_key=False))
+            return {r.key: r for r in rows}, [r.key for r in rows if r.state == status.FAIL]
+
+        found, failed = asked()
+        assert failed == []
+        assert found["hub.backup"].state == status.INFO
+        assert "sudo spoolwarden backup create" in found["hub.backup"].text
+        monkeypatch.setattr(status, "BACKUP_FIRST_DAY", timedelta(0))
+        found, failed = asked()
+        assert failed == ["hub.backup"] and found["hub.backup"].fix == "sudo spoolwarden backup create"
+    finally:
+        if server is not None:
+            server.stop()
+        if provider is not None:
+            provider.close()

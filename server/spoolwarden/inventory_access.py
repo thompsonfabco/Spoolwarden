@@ -3,9 +3,11 @@
 on the way, by a POSIX ACL entry of its own (acl.py), and do nothing else there. It gets no group and may not list a
 name. Search also opens what every account may read by its name, so each such file in those two folders gets an entry
 that gives this account nothing; a file with a second hard link is the exception: it is left as it is and logged
-(nofollow.open_node), so a world-readable one stays readable to the account. No entry widens a mode: where an owner's
-chmod shuts the folders to the group, they stay shut to this account, and acl.py says so. The one file it reads there is
-the copy of a remote database server's CA (SERVER_CA). It has the search only while the database holds the data or is being moved to (D657):
+(nofollow.open_node), so a world-readable one stays readable to the account. So does a file whose mode gives the group
+nothing and others something (0604): Linux does not look at its access list. No entry widens a mode: where an owner's
+chmod shuts the folders to the group, they stay shut to this account, and acl.py says so. The one file it
+reads there is the copy of a remote database server's CA (SERVER_CA). It has the search only while the database holds the
+data or is being moved to (D657):
 the writer of the mode record calls `follow` at every change, so the search is there before the service first looks."""
 from __future__ import annotations
 

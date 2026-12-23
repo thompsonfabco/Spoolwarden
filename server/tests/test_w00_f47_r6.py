@@ -248,11 +248,12 @@ def test_a_link_or_a_folder_in_the_stores_place_is_blocked_in_words(source, tmp_
         target.mkdir()
     else:
         (os.symlink if what == "link" else os.link)(victim, target)
-    with pytest.raises(dd.Refused, match="a link stands|not a plain"):
+    with pytest.raises(dd.Refused, match="a link stands|has a second name|not a plain"):
         dd.discard(plan, source)
     plans = _list(source, paths)
     _sound(plans, code)
-    _blocked(source, plans[code], "is not a plain" if what == "folder" else "a link stands")
+    said = {"folder": "is not a plain", "link": "a link stands", "second name": "has a second name"}[what]
+    _blocked(source, plans[code], said)
     _wordy(plans[code].fix)
     assert victim.read_text() == "{}"
 

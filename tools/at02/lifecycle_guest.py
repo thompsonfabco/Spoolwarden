@@ -56,6 +56,7 @@ WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.se
            f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
+APPLY_LIMIT = 1200  # seconds for a command that may run a whole apply, such as a disable that is wrongly allowed
 OWNER_LOCATION = "AT02 shelf"  # the one record of an owner that keeps the toggle case's Hub split
 
 
@@ -262,7 +263,8 @@ def toggles(case):
     mode("ENTERPRISE_PG")
     require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
     before = [(ETC / f).read_bytes() for f in ("config.xml", "config.json")]
-    rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", success=False)
+    # A refusal answers at once. The limit is for a disable that is allowed: it must end, so that the next line judges it.
+    rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", timeout=APPLY_LIMIT, success=False)
     require(rc == 1 and "uninstall flow" in " ".join(output.split()), "Enterprise disable did not report its refusal")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
     record = RECORD.read_bytes()

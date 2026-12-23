@@ -5,13 +5,16 @@ Used to give the web unit's own user (filament-kit-web, never in the filament-ki
 folders it needs from the kit server's state and settings (apply's `web_state`, and every root writer of a file
 the web reads: config.json, web_passphrase, anthropic_key). A grant keeps the entries already there, and adds or
 replaces the named users given. No grant changes the mask or the owning group's entry of a file or folder that is there:
-what the mode shuts out stays shut and is said (once per path and day, with the mode the path needs), so the owner's
-chmod back restores everything. The one exception: where the group's own entry is short of what perms.TABLE gives the
-group and the mode of today allows it, it is set back. A path without an ACL whose mode shuts the named user out gets
-none. An ACL that is already as asked is not written again. Everything is a no-op where xattrs or ACLs are not
+what the mode shuts out stays shut and is said, with the mode the path needs, so the owner's chmod back restores
+everything. An apply that a person started always says it; other runs say it once per path and day. The one exception:
+where the group's own entry is short of what perms.TABLE gives the group and the mode of today allows it, it is set
+back. A first entry writes the group's own entry with the table's right added; the mask keeps the effect as it is. A
+path without an ACL whose mode shuts the named user out gets none. An ACL that is already as asked is not written
+again. Everything is a no-op where xattrs or ACLs are not
 supported (Windows, a file system without ACLs): `supported()` says which."""
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import stat
@@ -27,6 +30,8 @@ USER_OBJ, USER, GROUP_OBJ, GROUP, MASK, OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x
 UNDEFINED = 0xFFFFFFFF
 R, W, X = 4, 2, 1
 SAID = "user.spoolwarden.said"  # xattr on a path: the day its shut rights were last told
+AUTOMATIC = "SPOOLWARDEN_AUTOMATIC"  # set in the environment of a run no person started (the update timer's unit)
+_told: set[str] | None = None  # inside a person's apply: what it has said so far; None in any other run
 
 
 def supported() -> bool:
@@ -120,14 +125,32 @@ def _account(uid: int) -> str:
         return f"uid {uid}"
 
 
-def _say(fd: int, text: str) -> None:
-    """Print `text` about the open path `fd`, once per path and day (told where the day cannot be kept on it)."""
-    today = time.strftime("%Y-%m-%d").encode()
+@contextlib.contextmanager
+def persons_apply():
+    """An apply that a person started: it says each shut path (once in the run), whatever was said that day."""
+    global _told
+    before = _told
+    _told = None if os.environ.get(AUTOMATIC) else set()
     try:
-        if os.getxattr(fd, SAID) == today:
-            return
-    except OSError:
-        pass
+        yield
+    finally:
+        _told = before
+
+
+def _say(fd: int, text: str) -> None:
+    """Print `text` about the open path `fd`: in a person's apply once per run, else once per path and day (told where
+    the day cannot be kept on it)."""
+    today = time.strftime("%Y-%m-%d").encode()
+    if _told is None:
+        try:
+            if os.getxattr(fd, SAID) == today:
+                return
+        except OSError:
+            pass
+    elif text in _told:
+        return
+    else:
+        _told.add(text)
     print(text)
     try:
         os.setxattr(fd, SAID, today)
@@ -160,7 +183,10 @@ def _set_access(fd: int, st: os.stat_result, users: dict[int, int], where) -> No
                  f"`sudo chmod {want:o} {where}`, then `sudo spoolwarden modules apply`.")
     if held is None and shut:
         return                          # an entry now would keep the group's short right through a chmod back
-    _write(fd, ACCESS, held, _with_users(entries, users))
+    new = _with_users(entries, users)   # the mask of a first entry is the group's right of today
+    if held is None:
+        new = [(tag, perm | wanted if tag == GROUP_OBJ else perm, eid) for tag, perm, eid in new]
+    _write(fd, ACCESS, held, new)
 
 
 def _write(target, name: str, old: list[tuple[int, int, int]] | None, new: list[tuple[int, int, int]]) -> None:

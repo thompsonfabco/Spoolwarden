@@ -1929,6 +1929,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/restore/never_wider.py": ROOTONLY + " (last-admin scratch dir)",
     "enterprise/store/restore/pg_dump_restore.py": ROOTONLY + " (pg_dump/pg_restore scratch and encrypted dump)",
     "enterprise/store/restore/steps.py": ROOTONLY + " (restore-pending marker and backup scratch)",
+    "enterprise/store/restore/stall.py": ("reads only: the size of the root-only dump and script files, and /proc "
+                                          "of the database's server process"),
     "cli/cmd_enterprise.py": NOFILE + " (shutil.which looks for systemctl)",
     "enterprise/store/activation.py": ETC,
     "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
