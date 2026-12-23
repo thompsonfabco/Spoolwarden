@@ -157,11 +157,19 @@ def _unfinished(source: core.Source) -> list[str]:
     """What the preflight refuses as half-done, read again now that nothing writes, and prints that stopped before
     their amounts were known."""
     found = [f"{r.message} {r.action}" for r in conversion_preflight.unfinished_work(source)]
-    for adapter in import_rows.ADAPTERS:
-        if "I27" in adapter.codes:
-            found += [f"{item.place}: {item.reason}" for item in adapter.read(source)
-                      if isinstance(item, core.Refused) and item.code == "I27"
-                      and item.reason.startswith("a print that stopped")]
+    try:
+        with core.anchored(source):     # the live folders: no link is followed (F47)
+            for adapter in import_rows.ADAPTERS:
+                if "I27" in adapter.codes:
+                    found += [f"{item.place}: {item.reason}" for item in adapter.read(source)
+                              if isinstance(item, core.Refused) and item.code == "I27"
+                              and item.reason.startswith("a print that stopped")]
+    except core.Linked as e:
+        found.append(f"{e.path} cannot be read: {e}.")
+    except core.Unreadable as e:
+        found.append(f"A source cannot be read: {e}.")
+    except core.CopyFailed as e:
+        found.append(f"{e}; {e.advice}.")
     return found
 
 

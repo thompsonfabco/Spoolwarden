@@ -207,10 +207,10 @@ def _handle_discard_damaged(args, **_kw) -> int:
         print("No damaged record was found.")
         return 0
     for plan in plans:
-        print(f"{plan.path}:")
+        print(f"{plan.shown_path}:")
         for line in (*(r.line for r in plan.records), *plan.blocked):
             print(f"  {line}")
-        if plan.blocked:
+        if plan.blocked or plan.fix:
             print(f"  Not changed: {plan.advice}.")
     todo = [p for p in plans if p.records and not p.blocked]
     if not todo:
@@ -229,10 +229,10 @@ def _handle_discard_damaged(args, **_kw) -> int:
             _refusal_error(e)
             return 1
         except Exception as e:  # noqa: BLE001 - this file is as the text says; go on with the next
-            _err_line(f"{plan.path}: {e}")
+            _err_line(dd._clean(f"{plan.path}: {e}"))
             status = 1
             continue
-        print(f"Removed {len(plan.records)} damaged records from {plan.path}. The whole file as it was is kept in "
+        print(f"Removed {len(plan.records)} damaged records from {plan.shown_path}. The whole file as it was is kept in "
               f"{kept}; when you no longer need it: sudo rm -rf -- {kept}")
     return status
 

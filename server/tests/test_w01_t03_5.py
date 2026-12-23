@@ -847,12 +847,18 @@ listed = api.ClientList("127.0.0.1", (api.Client("127.0.0.1", "tool", api.READ_W
 nis._listener_clients = lambda path: listed
 nis.takeover.PORT = {port}
 nis.RUNTIME_FOLDER = Path({str(tmp_path)!r})
+from spoolwarden import http_body
+read = http_body.read_bytes
+async def reading(*args, **kwargs):
+    (flags / "reading").touch()
+    return await read(*args, **kwargs)
+http_body.read_bytes = reading
 """
-    with _service(tmp_path, "--legacy-policy", str(policy), hooks=hooks, port=port) as (process, _, _, log), \
+    with _service(tmp_path, "--legacy-policy", str(policy), hooks=hooks, port=port) as (process, _, flags, log), \
             socket.create_connection(("127.0.0.1", port)) as caller:
         caller.sendall(f"POST {inventory_api}{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
                        "Content-Length: 100\r\n\r\n{\"na".encode())
-        time.sleep(0.5)
+        _until(lambda: (flags / "reading").exists(), "the service did not start to read the body")
         started = time.monotonic()    # when the mode changed
         _write_mode(original, datastore_mode.HOME)
         assert process.wait(15) == 1, log.read_text(errors="replace")
