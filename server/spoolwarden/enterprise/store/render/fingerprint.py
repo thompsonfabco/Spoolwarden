@@ -2,7 +2,8 @@
 
 A render rewrites grants and policies of every table and so holds exclusive locks until it commits; a running Hub waits
 behind them. After a full render its inputs and the catalog it left are noted in the comment of schema `ops`. While both
-are still the same a render has nothing to do; a right changed by hand changes the catalog, and the next run mends it."""
+are still the same a render has nothing to write; a right or a column changed by hand changes the catalog, and the next
+run renders again. The note never decides what is checked: the gate runs either way."""
 from __future__ import annotations
 
 import dataclasses
@@ -25,8 +26,8 @@ _CATALOG = (    # each query gives, in a fixed order, everything of one kind tha
     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p','v','m','S') AND "
     + _USER_SCHEMAS + " ORDER BY 1, 2",
     "SELECT n.nspname, c.relname, a.attname, a.attacl::text FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE a.attacl IS NOT NULL AND " + _USER_SCHEMAS
-    + " ORDER BY 1, 2, 3",
+    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE a.attnum > 0 AND NOT a.attisdropped "   # views follow columns
+    "AND c.relkind IN ('r','p','v','m') AND " + _USER_SCHEMAS + " ORDER BY 1, 2, 3",
     "SELECT schemaname, tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
     "ORDER BY 1, 2, 3",
     "SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner), "
