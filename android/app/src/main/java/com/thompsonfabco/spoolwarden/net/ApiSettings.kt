@@ -186,6 +186,16 @@ internal suspend fun hub(api: Api): HubAnswer? = with(api) {
     }
 }
 
+/** `GET api/datastore-status`: null when the Hub has no such call (an older Hub, 404). */
+internal suspend fun datastoreStatus(api: Api): DatastoreStatus? = with(api) {
+    val body = try {
+        call(request(ApiEndpoints.DATASTORE_STATUS).get())
+    } catch (e: ApiError) {
+        if (e.status == 404) return null else throw e
+    }
+    DatastoreWire.status(body) ?: throw ApiError(200, ApiError.BAD_RESPONSE, apiStandIn(200))
+}
+
 /**
  * `POST api/demo/leave` (any paired phone): leaves the demo and answers whether the Hub is still in it (false).
  * 409 `not_in_demo` when the demo is already off ([ApiError.code]).

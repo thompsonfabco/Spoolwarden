@@ -34,6 +34,7 @@ import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.alerts.AlertTarget
 import com.thompsonfabco.spoolwarden.alerts.AlertsRoute
 import com.thompsonfabco.spoolwarden.alerts.SettingsAlertsRoute
+import com.thompsonfabco.spoolwarden.datastoreVmKey
 import com.thompsonfabco.spoolwarden.healthVmKey
 import com.thompsonfabco.spoolwarden.hubVmKey
 import com.thompsonfabco.spoolwarden.nav.HomeGraph
@@ -72,6 +73,7 @@ import com.thompsonfabco.spoolwarden.ui.components.SwToastState
 import com.thompsonfabco.spoolwarden.ui.components.TopBarActions
 import com.thompsonfabco.spoolwarden.ui.components.rememberSectionDrill
 import com.thompsonfabco.spoolwarden.ui.home.showLabelPhotos
+import com.thompsonfabco.spoolwarden.ui.hub.DatastoreViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HealthViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
@@ -144,9 +146,11 @@ internal fun SpoolwardenApp(
     val hubKey = "${config?.fingerprint.orEmpty()}:${System.identityHashCode(api)}"
     val hubVm: HubViewModel = viewModel(key = hubVmKey(hubKey), factory = viewModelFactory { initializer { HubViewModel(load = { currentApi().hub() }) } })
     val healthVm: HealthViewModel = viewModel(key = healthVmKey(hubKey), factory = viewModelFactory { initializer { HealthViewModel { days -> currentApi().health(days) } } })
+    val datastoreVm: DatastoreViewModel = viewModel(key = datastoreVmKey(hubKey), factory = viewModelFactory { initializer { DatastoreViewModel({ currentApi().datastoreStatus() }) } })
     PairedAnswerEffect(api, online, inPairing, hubVm::reread)
     val hubUi by hubVm.state.collectAsStateWithLifecycle()
     val healthUi by healthVm.state.collectAsStateWithLifecycle()
+    val datastoreUi by datastoreVm.state.collectAsStateWithLifecycle()
     val pairScope = rememberCoroutineScope()
     val context = LocalContext.current
     fun pushPairing() { if (!nav.leaveSettingsForPairing()) { hubBefore = hubIdentity(config); nav.navigate(PairGraph) { launchSingleTop = true } } }
@@ -175,7 +179,7 @@ internal fun SpoolwardenApp(
         nav, app, api, online, config, pairings, info, rememberLabelRoutes(api, online), showLabelPhotos(info),
         appearance, look, shown, update, alertsUi, alertsOn, alertsConfigUi, alertsConfigModel, voiceUi,
         skipFingerprintCheck, localNetwork, toast, pairScope, context, appContext, lifecycle,
-        hubVm, hubUi, healthVm, healthUi, lowRequest, notice,
+        hubVm, hubUi, healthVm, healthUi, datastoreVm, datastoreUi, lowRequest, notice,
         ::currentApi, ::pushPairing, ::finishPairing, { nav.navigate(HubGlanceRoute) { launchSingleTop = true } },
         { nav.navigate(SettingsGraph) { launchSingleTop = true } }, tabTapped, routeAlertTarget, ::openQueued,
     ) { summaryTab, text -> sectionSummaries = sectionSummaries + (summaryTab to text) }

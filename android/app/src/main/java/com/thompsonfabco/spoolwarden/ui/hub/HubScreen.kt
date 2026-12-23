@@ -65,6 +65,8 @@ internal fun HubScreen(
     onHealthTryAgain: () -> Unit = {},
     /** Opens the inventory screen; offered only when the Hub names console screens (0.8.0), never on a 0.7.7 Hub. */
     onOpenInventory: (() -> Unit)? = null,
+    /** The state of the Hub's database, above everything else; null leaves it out. */
+    datastore: DatastoreUi? = null,
 ) {
     val space = SpoolwardenTheme.space
     val links = LocalUriHandler.current
@@ -84,6 +86,7 @@ internal fun HubScreen(
                     .padding(space.s4),
                 verticalArrangement = Arrangement.spacedBy(space.s3),
             ) {
+                if (datastore != null) datastorePanel(datastore, online, nowMillis)?.let { DatabasePanel(it) }
                 if (ui.unavailable) {
                     Text(stringResource(R.string.app_hub_unavailable), style = MaterialTheme.typography.bodyLarge)
                 } else {
@@ -126,6 +129,20 @@ internal fun HubScreen(
                 }
             }
         }
+    }
+}
+
+/** The database: one quiet line when all is well, else the mode, the reason, what to do and the move's progress. */
+@Composable
+private fun DatabasePanel(panel: DatastorePanel) {
+    val quiet = panel.quiet
+    if (quiet != null) {
+        Text(hubText(quiet), color = SpoolwardenTheme.colors.muted, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    SettingsPanel {
+        GroupTitle(stringResource(R.string.datastore_title))
+        panel.lines.forEach { LineView(it) }
     }
 }
 

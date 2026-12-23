@@ -56,6 +56,8 @@ import com.thompsonfabco.spoolwarden.ui.alerts.AlertsScreen
 import com.thompsonfabco.spoolwarden.ui.app.HubNoticePage
 import com.thompsonfabco.spoolwarden.ui.components.SwToastState
 import com.thompsonfabco.spoolwarden.ui.hub.HealthUi
+import com.thompsonfabco.spoolwarden.ui.hub.DatastoreUi
+import com.thompsonfabco.spoolwarden.ui.hub.DatastoreViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HealthViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
 import com.thompsonfabco.spoolwarden.ui.hub.HubScreen
@@ -139,6 +141,8 @@ internal class NavGraphEnv(
     val hubUi: HubUi,
     val healthVm: HealthViewModel,
     val healthUi: HealthUi,
+    val datastoreVm: DatastoreViewModel, // reads the database status
+    val datastoreUi: DatastoreUi, // what the database panel draws
     val lowRequest: Int,
     val notice: PairNotice?,
     val currentApi: () -> Api,
@@ -208,11 +212,13 @@ private fun NavGraphBuilder.hubSharedRoutes(env: NavGraphEnv) {
             if (env.online) {
                 env.hubVm.refresh()
                 env.healthVm.refresh()
+                env.datastoreVm.refresh()
             }
         }
         HubScreen(
             env.hubUi, env.online,
-            onTryAgain = env.hubVm::refresh,
+            onTryAgain = { env.hubVm.refresh(); env.datastoreVm.refresh() },
+            datastore = env.datastoreUi,
             health = env.healthUi,
             onHealthDays = env.healthVm::setDays,
             onHealthTryAgain = env.healthVm::refresh,

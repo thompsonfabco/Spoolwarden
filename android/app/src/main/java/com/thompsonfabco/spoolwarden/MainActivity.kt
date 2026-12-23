@@ -199,6 +199,7 @@ internal fun DemoNoticeBanner(
 
 internal fun hubVmKey(hubKey: String): String = "$hubKey:0"
 internal fun healthVmKey(hubKey: String): String = "$hubKey:1"
+internal fun datastoreVmKey(hubKey: String): String = "$hubKey:2"
 internal fun enterpriseLoginVmKey(hubKey: String): String = "enterprise-login:$hubKey"
 internal fun presetUpdatesVmKey(api: Api): String = "preset-updates-${System.identityHashCode(api)}"
 internal fun spoolVmKey(id: Int): String = "spool-${id}"

@@ -17,7 +17,7 @@ sealed interface HubText {
 }
 
 fun HubText.resolve(context: Context): String = when (this) {
-    is HubText.Words -> context.getString(id, *args.toTypedArray())
+    is HubText.Words -> context.getString(id, *args.map { if (it is HubText) it.resolve(context) else it }.toTypedArray())
     is HubText.FromHub -> text
     is HubText.Joined -> parts.joinToString(" · ") { it.resolve(context) }
 }
