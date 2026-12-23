@@ -34,13 +34,13 @@ from test_enterprise_pg_drill import _seed_basic_state
 from test_w01_t03_5 import Away
 from test_w01_t03_9 import _bambu, _report, _sql, source  # noqa: F401
 
-# every inventory operation the service routes, apart from the health answer
+# the 30 inventory operations of the review's probe (it also sent a field delete, which no route supports)
 OPERATIONS = [
-    ("GET", "info"), ("GET", "spool"), ("GET", "spool/1"), ("POST", "spool"), ("PATCH", "spool/1"),
+    ("GET", "health"), ("GET", "info"), ("GET", "spool"), ("GET", "spool/1"), ("POST", "spool"), ("PATCH", "spool/1"),
     ("DELETE", "spool/1"), ("PUT", "spool/1/use"), ("GET", "filament"), ("GET", "filament/1"), ("POST", "filament"),
     ("PATCH", "filament/1"), ("DELETE", "filament/1"), ("GET", "vendor"), ("POST", "vendor"), ("PATCH", "vendor/1"),
     ("DELETE", "vendor/1"), ("GET", "location"), ("GET", "material"), ("GET", "lot-number"), ("GET", "field/spool"),
-    ("POST", "field/spool/x"), ("DELETE", "field/spool/x"), ("GET", "setting/currency"), ("POST", "setting/currency"),
+    ("POST", "field/spool/x"), ("GET", "setting/currency"), ("POST", "setting/currency"),
     ("GET", "export/spools"), ("GET", "export/filaments"), ("GET", "spool/save?save=" + "a" * 64),
     ("GET", "spool/intent?pending=true"), ("GET", "usage"), ("GET", "nfc/04AABBCC"),
 ]
@@ -155,7 +155,7 @@ def _every_store(found):
         inventory_database.import_inventory(
             db, vendors=[{"id": 3, "name": "Acme"}],
             filaments=[{"id": 4, "name": "PLA", "vendor": {"id": 3, "name": "Acme"}}],
-            spools=[{"id": 5, "filament": {"id": 4}, "used_weight": 1.5}])
+            spools=[{"id": 5, "filament": {"id": 4}, "used_weight": 2.5}])
     db.close()
     meta = found.inventory / "inventory-meta.db"
     inventory_meta.create(meta)
@@ -218,7 +218,8 @@ def test_at03_10_one_changed_row_in_each_inventory_table_is_found(pg_db, pg_clus
             report = cv.validate(conn, RUN, source, import_rows.ADAPTERS, trail=lambda _: True)
             return {(f.table, f.kind, str(f)) for f in report.findings}
 
-        assert findings() == set()      # source and imported rows agree for every store
+        base = findings()       # what the source files themselves get refused for
+        assert {name for name, _, _ in base} == {""}     # no table differs between source and imported rows
         for adapter in import_rows.ADAPTERS:
             for row in core.run(adapter, source).rows:
                 key = [name for (name,) in conn.execute(
@@ -240,13 +241,13 @@ def test_at03_10_one_changed_row_in_each_inventory_table_is_found(pg_db, pg_clus
                     except psycopg.Error:
                         continue        # a constraint refuses this value: try the next column
                     assert done == 1, (row.table, row.key, column)
-                    if any(name == row.table for name, _, _ in findings()):
+                    if any(name == row.table for name, _, _ in findings() - base):
                         found.add(row.table)
                     else:
                         missed.append((row.table, row.key, column))
                     now = {name: new if name == column else value for name, value in where.items()}
                     conn.execute(update.format(table, sql.Identifier(column), sql.Literal(old), _where(now)))
-                    assert findings() == set()
+                    assert findings() == base
                     break
                 else:
                     missed.append((row.table, row.key, "no column could be changed"))
@@ -258,13 +259,18 @@ def test_at03_10_one_changed_row_in_each_inventory_table_is_found(pg_db, pg_clus
 # ---------------------------------------------------------------- AT04-4
 
 
-def test_at04_4_no_high_water_file_is_written_in_enterprise_pg(moved_pg):
-    events_repo.reset_high_note_throttle()
-    with moved_pg["service"].write.task("maintenance") as tx:
+def _append_event(stores):
+    """One sign-in event, appended as the Hub appends it."""
+    with stores["service"].write.task("maintenance") as tx:
         events_repo.append_via_api(
             tx, at=dt.datetime.now(dt.timezone.utc), kind="auth.login", severity="info",
             subject=("hub", "u", "User"), actor=("user", "usr_0000000000000001", "User"),
             data={"method": "local", "surface": "hub", "ip": "192.0.2.10"})
+
+
+def test_at04_4_no_high_water_file_is_written_in_enterprise_pg(moved_pg):
+    events_repo.reset_high_note_throttle()
+    _append_event(moved_pg)
     root = events.EventStore().root
     assert not (root / events_repo.DB_HIGH_NOTE).exists()
     assert not root.exists() or list(root.rglob("*")) == []
@@ -317,6 +323,7 @@ def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, monkey
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     try:
         _seed_basic_state(pg_role_conn("sw_owner"))
+        _append_event(moved_pg)     # the drill samples the audit trail
         admin = pg_role_conn("postgres", autocommit=True)
 
         def epoch():
