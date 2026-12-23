@@ -5,7 +5,6 @@ from fakes.local_inventory import Local, make_inventory
 from spoolwarden import csv_io
 from spoolwarden.inventory import mutations, save_records, save_replay
 from spoolwarden.native_inventory_service import create_app
-from spoolwarden.setup_console import history_tab
 from starlette.testclient import TestClient
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_spools import _go, hub, stock  # noqa: F401  (fixtures)
@@ -22,7 +21,8 @@ def real(tmp_path, monkeypatch):
     make_inventory(tmp_path / "import.db")
     with TestClient(create_app(tmp_path / "import.db"), base_url="http://localhost") as service:
         client = Local(service)
-        monkeypatch.setattr(history_tab, "configured_client", lambda *a, **k: client)
+        imports = csv_io.import_spools
+        monkeypatch.setattr(csv_io, "import_spools", lambda sm, text, **kw: imports(client, text, **kw))
         yield client
     save_records._kept.clear()
 
