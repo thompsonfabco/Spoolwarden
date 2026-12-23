@@ -630,8 +630,8 @@ def _read_saves(source: core.Source) -> Iterator[core.Row | core.Refused]:
                                stops=True)
             continue
         rows = rec["rows"]
-        if len(rows) != 1 or not rec["uid"] or rec["outcome"] == "replaced":
-            yield _refuse("I30", name, "not a save a station can repeat here; it is not carried over")
+        if len(rows) != 1 or not rec["uid"] or rec["tag"] == "none" or rec["outcome"] == "replaced":
+            yield _refuse("I30", name, "a save without a tag to link; a repeat of it is answered from its spools")
             continue
         yield core.Row("inventory.save_intent", (records.IMPORTED, match[1]), {
             "producer": records.IMPORTED, "save_id": match[1], "request_digest": rec["digest"],
