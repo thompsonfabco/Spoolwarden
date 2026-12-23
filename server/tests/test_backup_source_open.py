@@ -651,8 +651,8 @@ def test_a_change_during_a_byte_copy_is_refused(box, monkeypatch):
 
 @as_root
 def test_the_child_takes_nothing_from_roots_environment(box, monkeypatch):
-    monkeypatch.setenv("FK_F65_MARK", "1")
+    monkeypatch.setenv("SPOOLWARDEN_F65_MARK", "1")
     _inject(monkeypatch, "def sweep():", "raise SystemExit(f'{sys.flags.isolated} {sorted(os.environ)}')")
     with pytest.raises(backup.BackupError) as told:
         _take(box, _source(box))
-    assert "(1 [" in str(told.value) and "FK_F65_MARK" not in str(told.value) and "HOME" not in str(told.value)
+    assert "(1 [" in str(told.value) and "SPOOLWARDEN_F65_MARK" not in str(told.value) and "HOME" not in str(told.value)
