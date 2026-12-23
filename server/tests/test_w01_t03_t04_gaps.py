@@ -475,7 +475,7 @@ def test_at03_10_one_changed_row_in_each_inventory_table_is_found(pg_db, pg_clus
                     missed.append((row.table, row.key, "no column could be changed"))
     tables = {name for adapter in import_rows.ADAPTERS for name in adapter.tables}      # the inventory tables
     assert missed == []
-    assert len(tables) == 10 and found == tables
+    assert len(tables) == 11 and found == tables
 
 
 # ---------------------------------------------------------------- AT04-4
