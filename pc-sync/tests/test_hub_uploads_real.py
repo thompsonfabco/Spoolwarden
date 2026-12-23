@@ -34,7 +34,7 @@ from spoolwarden.plugins.print_management import artifact_parser, artifact_store
 
 from sw_sync import client, submit_client, submit_queue, submit_store  # noqa: E402
 
-_SPEC = importlib.util.spec_from_file_location("hub_conftest", HUB_ROOT / "server" / "tests" / "conftest.py")
+_SPEC = importlib.util.spec_from_file_location("hub_conftest", HUB_ROOT / "server" / "tests" / "conftest.py")  # the server suite's conftest, loaded by path
 _HUB_CONFTEST = importlib.util.module_from_spec(_SPEC)  # the server suite's isolation, under a name of its own
 _SPEC.loader.exec_module(_HUB_CONFTEST)
 # autouse in that suite: the database mode record of a test Hub, a made-up host name, no journal, no system writes.
