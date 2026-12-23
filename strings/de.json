@@ -5998,6 +5998,7 @@
   "event_siem_anchor": "Anker der Audit-Kette an das SIEM gesendet (Ereignis {head_id}).",
   "event_audit_rejected": "Ein Sicherheitsereignis wurde vom Ereignisspeicher abgelehnt: {kind}.",
   "check_siem_ok": "SIEM-Weiterleitung funktioniert ({waiting} Ereignisse warten)",
+  "check_siem_last_failed": "SIEM-Weiterleitung: die letzte Zustellung ist fehlgeschlagen ({error}); {waiting} Ereignisse warten, sie bleiben gespeichert und werden erneut gesendet",
   "check_siem_failing": "SIEM-Weiterleitung schlägt fehl ({count} Versuche in Folge, {waiting} Ereignisse warten; sie bleiben gespeichert und werden erneut gesendet)",
   "check_siem_fix": "SIEM-Ziel unter Enterprise, SIEM-Weiterleitung prüfen",
   "check_siem_cursor": "Die SIEM-Weiterleitung kann ihren Stand nicht speichern ({error}); er wird bis zum Neustart des Hubs im Speicher gehalten",
