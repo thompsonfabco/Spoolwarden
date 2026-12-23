@@ -444,6 +444,7 @@ def test_no_resume_is_offered_beside_a_refusal_that_says_what_comes_next(tmp_pat
     monkeypatch.setattr(recovery, "abandon", refuse)
     monkeypatch.setattr(freezer, "run_file", lambda: tmp_path / "run.json")
     monkeypatch.setattr(cmd_datastore.demo, "stop", lambda: None)
+    monkeypatch.setattr(cmd_datastore, "_require_root", lambda: True)
     monkeypatch.setattr(cmd_datastore.datastore_mode, "read_mode", lambda: SimpleNamespace(mode="migrating"))
     monkeypatch.setattr(cli.context, "_confirm", lambda *a, **kw: None)
     args = SimpleNamespace(abandon=True, resume=False, resolve=None, keep=None, row=None, yes=True)
