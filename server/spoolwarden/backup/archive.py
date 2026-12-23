@@ -559,6 +559,19 @@ def _sqlite_pinned(db: Path, pinned: bio.StatResult | None):
     return src
 
 
+def _take_copy(db: Path, pinned: bio.StatResult | None, user: str, copy: Path) -> None:
+    """Fill `copy`, in root-only scratch, with an online copy of `db`. As root, a database in a folder another account
+    can change is opened and copied by a child with the rights of its service account `user` (F65)."""
+    if pinned is not None:
+        try:
+            if bio.copy_for_root(db, pinned, user, copy):
+                return
+        except bio.CopyFailed as exc:
+            raise BackupError(str(exc)) from exc
+    with closing(_sqlite_pinned(db, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
+        source.backup(dest)
+
+
 def _spoolman_copy(w: _Writer, scratch: Path) -> _StorageCapture | None:
     cfg = config.load()
     backend = cfg.get("inventory_backend", "spoolman")
@@ -567,10 +580,10 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> _StorageCapture | None:
         return
     if native and moved_store.in_database("I01"):
         return      # the inventory is in the database dump
-    db = native_db() if native else spoolman_db()
+    db, user = (native_db(), "spoolwarden-inventory") if native else (spoolman_db(), SPOOLMAN_USER)  # and its account
     datastore_mode.guard_store("I01" if native else "I09", db)     # before pinning the live source
     if safe_fs.supported():
-        pinned = _spoolman_pin(db, "spoolwarden-inventory") if native else _spoolman_pin(db)
+        pinned = _spoolman_pin(db, user)
         if pinned is None:
             if native:
                 raise BackupError("the configured native inventory database is missing")
@@ -588,14 +601,13 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> _StorageCapture | None:
         datastore_mode.guard_store("I08", path, backend="file")
         pair = _StorageCapture(db, path, bio.lstat(path), scratch)
     copy = scratch / "spoolman.db"
-    with closing(_sqlite_pinned(db, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
-        with dst:
-            src.backup(dst)
-            if native:
-                try:
-                    verify_snapshot(dst)
-                except ValueError as exc:
-                    raise BackupError(str(exc)) from exc
+    _take_copy(db, pinned, user, copy)
+    if native:
+        with closing(bio.sqlite_scratch(copy)) as dst, dst:
+            try:
+                verify_snapshot(dst)
+            except ValueError as exc:
+                raise BackupError(str(exc)) from exc
     with bio.open_scratch_read(copy) as fh:
         write = w.native_inventory if native else w.spoolman
         write(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
@@ -618,9 +630,7 @@ def _meta_copy(w: _Writer, scratch: Path) -> None:
         if st is None or not stat.S_ISREG(st.st_mode):
             return
     copy = scratch / "meta.db"
-    with closing(_sqlite_pinned(meta, pinned)) as src, closing(bio.sqlite_scratch(copy)) as dst:
-        with dst:
-            src.backup(dst)
+    _take_copy(meta, pinned, "spoolwarden-inventory", copy)
     with bio.open_scratch_read(copy) as fh:
         w.native_meta(fh, st.st_mtime, st.st_mode, *_names(st), like=st)
 
@@ -630,14 +640,15 @@ def _webhook_copy(w, scratch):
     datastore_mode.guard_store("O20", path)
     if not bio.is_file(path):
         return
-    pinned = _spoolman_pin(path, "filament-kit") if safe_fs.supported() else None
+    account = "filament-kit"  # the webhook queue's service account
+    pinned = _spoolman_pin(path, account) if safe_fs.supported() else None
     st = pinned or bio.lstat(path)
     if st is None or (safe_fs.supported() and pinned is None):
         raise BackupError("the webhook database changed during backup")
     copy = scratch / WEBHOOK_DB
     try:
-        with closing(_sqlite_pinned(path, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
-            source.backup(dest)
+        _take_copy(path, pinned, account, copy)
+        with closing(bio.sqlite_scratch(copy)) as dest:
             bio.disarm_webhook_copy(dest)
     except (ValueError, bio.SqliteError) as exc:
         raise BackupError("the webhook settings could not be backed up safely") from exc

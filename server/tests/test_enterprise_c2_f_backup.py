@@ -594,7 +594,8 @@ ATTRIBUTES = {
             "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir", "owned_scratch_dir", "remove_dead_scratch", "note_reserved", "remove_dead_dumps",
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "sync_handle", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
-            "xattrs_fd", "zip_writer"},
+            "xattrs_fd", "zip_writer",
+             "CopyFailed", "copy_for_root"},
     # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
                "load_bootstrap", "paths"},

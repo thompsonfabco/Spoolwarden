@@ -7469,6 +7469,19 @@
     <!-- 1=count 2=spools -->
     <string name="analytics_orders_summary">%1$d orders saved (%2$s spools).</string>
     <string name="analytics_orders_empty">No filament orders imported yet.</string>
+    <!-- 1=file -->
+    <string name="analytics_orders_damaged">The saved order history %1$s is damaged or cannot be read. Imports are refused until it is replaced or repaired.</string>
+    <string name="analytics_orders_replace_btn">Replace the damaged file</string>
+    <string name="analytics_orders_replace_title">Replace the damaged order history?</string>
+    <string name="analytics_orders_replace_body">The damaged file is kept under another name. The new history holds only the orders pasted here; other orders, shown ones too, are left out of it.</string>
+    <!-- 1=file -->
+    <string name="analytics_orders_kept">The damaged file is kept as %1$s.</string>
+    <!-- 1=file -->
+    <string name="analytics_orders_folder">%1$s is a folder, not the order history file. Imports are refused until the folder is moved away or removed.</string>
+    <string name="analytics_orders_readable">The order history is readable again, so nothing was replaced. Your pasted orders are still here: choose Import orders to add them.</string>
+    <string name="analytics_orders_missing">The order history file is missing, so there was nothing to replace. Your pasted orders are still here: choose Import orders to add them.</string>
+    <string name="analytics_orders_refused">Nothing was imported and the file was left as it is. Replace the damaged file, or repair it.</string>
+    <string name="analytics_orders_nothing">Nothing was imported.</string>
     <string name="analytics_orders_format">Format</string>
     <string name="analytics_orders_format_auto">Detect automatically</string>
     <string name="analytics_orders_format_csv">CSV</string>
