@@ -443,11 +443,11 @@ def _crash_after(monkeypatch, writes: int) -> None:
     """The installer's live writes fail (OSError) after `writes` files, as a crash or a full disk would."""
     real, n = installer._write_live, [0]
 
-    def write(target, data):
+    def write(target, data, *expected):
         if n[0] >= writes:
             raise OSError(28, "No space left on device (test)")
         n[0] += 1
-        real(target, data)
+        return real(target, data, *expected)
     monkeypatch.setattr(installer, "_write_live", write)
 
 
