@@ -48,6 +48,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "cert_ca_bundle": ("enterprise.certs", _RW),
     "cert_acme_renew": ("enterprise.certs", _RW),
     "module": ("system.features", _RW),
+    "print_drain_end": ("system.features", _RW),
     "apply": ("system.features", _RW),
     "mode": ("system.features", _RW),
     "job": ("system.features", _RW),

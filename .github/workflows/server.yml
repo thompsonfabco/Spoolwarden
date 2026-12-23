@@ -34,7 +34,7 @@ concurrency:
 # The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web,enterprise], every suite, -rs. Without
 # [web] the web module's tests skip themselves, and that is the module facing the internet. Run whole on a 4-core runner the server
 # suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 6 shards (--shard I/6, a fixed
-# split of the test files), the browser_audit tests in four jobs of their own, and the other suites in a third. The job `test` at the
+# split of the test files), the browser_audit tests in eight jobs of their own, and the other suites in a third. The job `test` at the
 # end is what a required check names: it passes only when all of them did. server/tests/test_testenv_shards.py proves that the
 # shards, the audit job and the rest together run every test file and that this file runs every one of them.
 jobs:
@@ -95,10 +95,10 @@ jobs:
     timeout-minutes: 30
     strategy:
       # SW_CI_MAX_PARALLEL (repository variable, Settings > Variables) tunes this without a commit; set it to 2 to get the old cap back
-      max-parallel: ${{ fromJSON(vars.SW_CI_MAX_PARALLEL || '4') }}
+      max-parallel: ${{ fromJSON(vars.SW_CI_MAX_PARALLEL || '8') }}
       fail-fast: false
       matrix:
-        audit: [1, 2, 3, 4]
+        audit: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
 
@@ -130,7 +130,7 @@ jobs:
       - name: Server tests, the browser audits
         env:
           SPOOLWARDEN_TESTENV_RESULTS: ${{ runner.temp }}/sw-results
-        run: bash tools/testenv.sh --shard audit:${{ matrix.audit }}/4
+        run: bash tools/testenv.sh --shard audit:${{ matrix.audit }}/8
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()

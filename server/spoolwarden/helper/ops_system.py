@@ -162,6 +162,22 @@ def _module(req: dict) -> dict:
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(cfg))}
 
 
+def _print_drain_end(req: dict) -> dict:
+    """The Hub page's way out of a Print management drain; job intake stays closed."""
+    from spoolwarden.plugins.print_management import service
+
+    _jobs._not_applying()
+    try:
+        ended = service.end_drain(from_helper=True)
+    except modules.DrainError as exc:
+        raise Refused(409, str(exc), code=f"print_end_drain_{exc.stage}") from None
+    except modules.ModuleError as exc:
+        raise Refused(409, str(exc)) from None
+    if ended:
+        _emit_settings_changed(group="modules", feature="print_management", names="draining")
+    return {"changed": ended}
+
+
 def _mode(req: dict) -> dict:
     mode = modules.canonical_mode(req.get("mode"))
     if mode not in modules.MODES:
@@ -699,6 +715,7 @@ _SET_RULE = AccessRule(min_role="system.settings", allow_local_setup=True, step_
 OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("check", {}, _ADMIN_RULE, _check),
     OpSpec("module", {"name": _n_text(64), "on": _n_flag, "settings": _n_obj}, _FEAT_RULE, _module, "settings.changed"),
+    OpSpec("print_drain_end", {}, _FEAT_RULE, _print_drain_end, "settings.changed"),
     OpSpec("mode", {"mode": _n_text(64), "settings": _n_obj}, _FEAT_RULE, _mode, "settings.changed"),
     OpSpec("apply", {}, _FEAT_RULE, _apply),
     OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag,
