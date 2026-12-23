@@ -11,6 +11,7 @@ import os
 import secrets
 import shlex
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -152,60 +153,82 @@ with closing(sqlite3.connect(sys.argv[1], timeout=6)) as db, db:
                    (hashlib.sha256(text.encode()).hexdigest(), rule, version, ident, kind, at, fp, time.time()))
 """
 _ENQUEUE_TIMEOUT_S = 30  # the child is killed after this
+_REASON_LIMIT = 200  # characters of a failure's reason that are logged
+_SIDE_FILES = ("-journal", "-wal", "-shm")  # endings of the files SQLite keeps beside a database
 
 
-def _as_owner(uid, gid):
-    """The `subprocess` arguments that run a child with the rights of the Hub's service account and no other groups:
-    with the file's group where the file is the account's own, else with the account's group. Empty when this process is
-    not root: the child is itself."""
+def _as_owner():
+    """The `subprocess` arguments that run a child with the rights of the Hub's service account: its user, its own group
+    whatever group the queue has, and no others. Empty when this process is not root: the child is itself."""
     if not safe_fs.supported() or not safe_fs.really_root():
         return {}
     import pwd  # not on Windows
 
     account = pwd.getpwnam(hostlayout.HUB_USER)  # KeyError without it
-    if uid != account.pw_uid:
-        uid, gid = account.pw_uid, account.pw_gid
-    if uid == 0:
+    if account.pw_uid == 0:
         raise PermissionError(f"the account {hostlayout.HUB_USER} has root's rights")
-    return {"user": uid, "group": gid, "extra_groups": [],
+    return {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": [],
             "env": {"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")}}
 
 
 def _failure_reason(exc):
-    """One line that says why the child did not queue the event."""
+    """One printable line of limited length that says why the child did not queue the event."""
     if isinstance(exc, subprocess.TimeoutExpired):
         return f"the queue writer did not finish within {exc.timeout} s"
-    if isinstance(exc, subprocess.CalledProcessError):
-        lines = (exc.stderr or "").strip().splitlines()  # the last one names the error
-        return lines[-1] if lines else f"the queue writer ended with status {exc.returncode}"
     if isinstance(exc, KeyError):
         return f"there is no account {hostlayout.HUB_USER}"
-    return str(exc)
+    text = str(exc)
+    if isinstance(exc, subprocess.CalledProcessError):
+        lines = (exc.stderr or "").strip().splitlines()  # the last one names the error
+        text = lines[-1] if lines else f"the queue writer ended with status {exc.returncode}"
+    # the child's error can quote what is stored in the queue
+    return "".join(c if c.isprintable() else " " for c in text)[:_REASON_LIMIT]
 
 
-def _repair_command(path, exc):
-    """The command that gives the queue and its folder back to the Hub's service account."""
+def _lacks(found, account, need):
+    """True when `account`, with its own group only, lacks the rights `need` on a file that has the stat `found`."""
+    shift = 6 if found.st_uid == account.pw_uid else 3 if found.st_gid == account.pw_gid else 0
+    return (found.st_mode >> shift) & need != need
+
+
+def _repair_command(path):
+    """The command that gives the queue, its side files and its folder back to the Hub's service account, when the
+    account lacks rights on one of them; else empty (another fault, which the command would not correct)."""
+    import pwd  # not on Windows
+
     user = hostlayout.HUB_USER  # the account and its group
-    files = f"{shlex.quote(str(path.parent))} {shlex.quote(str(path))}"  # the folder first: it must be enterable
-    command = f"sudo chown -h {user}:{user} {files} && sudo chmod u+rwX {files}"
-    if isinstance(exc, KeyError):
-        command = f"sudo useradd --system --user-group {user} && {command}"
-    return command
+    try:
+        account = pwd.getpwnam(user)
+        folder = os.lstat(path.parent)
+        found = {name: os.lstat(name) for name in (path, *(path.with_name(path.name + end) for end in _SIDE_FILES))
+                 if os.path.lexists(name)}
+    except (KeyError, OSError):
+        return ""
+    if account.pw_uid == 0 or stat.S_ISLNK(folder.st_mode) or path not in found or stat.S_ISLNK(found[path].st_mode):
+        return ""
+    found = {name: at for name, at in found.items() if not stat.S_ISLNK(at.st_mode)}
+    if not _lacks(folder, account, 0o3) and not any(_lacks(at, account, 0o6) for at in found.values()):
+        return ""
+    files = " ".join(shlex.quote(str(name)) for name in (path.parent, *found))  # the folder first: it must be enterable
+    # chmod follows a link, so it runs with the account's rights, not root's
+    return f"sudo chown -h {user}:{user} {files} && sudo -u {user} chmod u+rwX {files}"
 
 
 def _enqueue_as_owner(event, fp):
     """Have a child queue `event`: this process, running as root, never opens the queue, whoever owns it. What the child
-    cannot write is not queued; the error names the reason and the correcting command."""
+    cannot write is not queued; the error names the reason and, where one is known, the way to correct it."""
     path = _path()
-    owner = path.stat(follow_symlinks=False)
     try:
         subprocess.run([sys.executable, "-I", "-c", _ENQUEUE, str(path)],
                        input=json.dumps([event["id"], event["at"], event["kind"], fp]), text=True, capture_output=True,
-                       cwd="/", start_new_session=True, timeout=_ENQUEUE_TIMEOUT_S, check=True,
-                       **_as_owner(owner.st_uid, owner.st_gid))
+                       cwd="/", start_new_session=True, timeout=_ENQUEUE_TIMEOUT_S, check=True, **_as_owner())
     except (KeyError, OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(f"{_failure_reason(exc)}. The event was not queued for delivery. To correct the queue's "
-                           f"rights, run: {_repair_command(path, exc)}") from exc
+        advice = ""  # what the owner can do
+        if isinstance(exc, KeyError):
+            advice = " Run the installer again."
+        elif command := _repair_command(path):
+            advice = f" To correct the queue's rights, run: {command}"
+        raise RuntimeError(f"{_failure_reason(exc)}. The event was not queued for delivery.{advice}") from exc
 
 
 def _insert(event, fp):
