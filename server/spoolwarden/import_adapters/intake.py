@@ -49,7 +49,7 @@ def _refuse(code: str, place: str, why: Exception | str) -> core.Refused:
 
 def _mtime(path: Path) -> datetime:
     """The time of a file or folder, for a source that holds none."""
-    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    return datetime.fromtimestamp(core.mtime(path), timezone.utc)
 
 
 def _value(value):
@@ -67,9 +67,9 @@ def _folders(code: str, root: Path, label: str) -> Iterator[tuple[int, Path] | c
         yield _refuse(code, label, error)
         return
     for number, folder in enumerate(found, 1):
-        if folder.is_symlink():
+        if core.is_link(folder):
             yield _refuse(code, f"{label} folder number {number}", "a link instead of a folder")
-        elif folder.is_dir():
+        elif core.is_dir(folder):
             yield number, folder
 
 
@@ -350,7 +350,7 @@ def _per_printer(code: str, names: tuple[str, ...], rows: Callable) -> Callable:
                 yield item
                 continue
             number, folder = item
-            if not any((folder / name).exists() or (folder / name).is_symlink() for name in names):
+            if not any(core.exists(folder / name) for name in names):
                 continue
             place = _place("printers", "printer", folder.name, number) + f" {names[0]}"
             if not PRINTER_ID.fullmatch(folder.name):
@@ -393,7 +393,7 @@ def _mapping_status(serial: str, folder: Path, place: str):
         return
     data, holder = found      # `saved_at`: what the file's time says
     yield core.Row("printer.mapping_status", (serial,),
-                   {"serial": serial, "doc": _value({**data, "saved_at": holder.stat().st_mtime})})
+                   {"serial": serial, "doc": _value({**data, "saved_at": core.mtime(holder)})})
 
 
 def _snapshot(serial: str, folder: Path, place: str):
@@ -409,10 +409,10 @@ def _snapshot(serial: str, folder: Path, place: str):
                   "saved_at": _at(at) if type(at) in (int, float) else _mtime(holder)}
     except (core.Unreadable, _Bad):
         there = [folder / n for n in ("slottest-snapshot.xml", "slottest-snapshot.json")]
-        holder = next(p for p in there if p.exists() or p.is_symlink())
+        holder = next(p for p in there if core.exists(p))
         notes = [_refuse("M08", place, CORRUPT)]
         values = {"serial": serial, "corrupt": True, "kind": None, "doc": None,
-                  "saved_at": datetime.fromtimestamp(holder.lstat().st_mtime, timezone.utc)}
+                  "saved_at": datetime.fromtimestamp(core.mtime(holder), timezone.utc)}
     yield from notes
     yield core.Row("printer.slot_snapshot", (serial,), values)
 
