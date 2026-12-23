@@ -645,8 +645,15 @@ def _sql(pg_cluster, pg_db, *statements: str) -> None:
             found.execute(statement)
 
 
+def _hub_event(kind: str) -> None:
+    """An event of the security chain (auth.denied) or one outside it (print.finished)."""
+    from spoolwarden import event_sink, events
+
+    events.store().write(kind, {"type": "printer" if kind == "print.finished" else "hub", "id": "p1"}, event_sink.HUB)
+
+
 @posix
-@pytest.mark.parametrize("kind", ["auth.denied", "printer.online"])
+@pytest.mark.parametrize("kind", ["auth.denied", "print.finished"])
 def test_events_written_again_under_old_numbers_make_the_proof_worthless(moved_pg, connection, pg_cluster, pg_db,
                                                                          tmp_path, monkeypatch, capsys, kind):
     import psycopg
@@ -656,7 +663,7 @@ def test_events_written_again_under_old_numbers_make_the_proof_worthless(moved_p
     out.parent.mkdir(mode=0o700)
     keys.mkdir()
     for _ in range(3):
-        _event(kind)
+        _hub_event(kind)
     _export(connection, _empty_live(tmp_path), out, private=keys / "export.key", public=keys / "trust" / "export.pub")
     monkeypatch.setattr(pp, "_connect", lambda: psycopg.connect(
         pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), autocommit=True))
@@ -666,7 +673,7 @@ def test_events_written_again_under_old_numbers_make_the_proof_worthless(moved_p
     _sql(pg_cluster, pg_db, "DELETE FROM audit.event",
          "UPDATE audit.chain_head SET last_id = 0, chain_id = 0, chain_hash = decode(repeat('00', 32), 'hex')")
     for _ in range(3):
-        _event(kind)
+        _hub_event(kind)
     assert _main(*args) == 1
     assert "are not the ones the snapshot has" in capsys.readouterr().err
 
@@ -687,6 +694,20 @@ def test_a_change_without_an_event_in_what_people_edit_is_seen(exported, pg_clus
     assert exported.run() == 1
     assert "changed since the snapshot (inventory.setting)" in capsys.readouterr().err
     assert exported.run("--accept-older", exported.report["written_at"]) == 0
+
+
+@posix
+@pytest.mark.parametrize("key,refused", [(None, False), ("a_persons_field", True)])
+def test_the_fields_the_hub_adds_itself_are_no_change_and_a_person_s_are(exported, pg_cluster, pg_db, capsys, key,
+                                                                         refused):
+    from spoolwarden.inventory_meta import KIT_FIELDS
+
+    entity, own, kind = KIT_FIELDS[0]
+    _sql(pg_cluster, pg_db, f"DELETE FROM inventory.field WHERE entity = '{entity}' AND key = '{key or own}'",
+         "INSERT INTO inventory.field (entity, key, name, \"order\", field_type) "
+         f"VALUES ('{entity}', '{key or own}', 'n', 0, '{kind}')")
+    assert exported.run() == (1 if refused else 0), capsys.readouterr()
+    assert ("inventory.field" in capsys.readouterr().err) is refused
 
 
 @posix
@@ -755,7 +776,7 @@ def test_every_command_the_refusal_prints_is_one_the_hub_has():
     assert [ln.split()[2:4] for ln in printed] == [["backup", "password"], ["datastore", "export-legacy"],
                                                    ["backup", "create"]]
     for line in printed:
-        cli._build_parser().parse_args(line.split()[2:])
+        cli._build_parser()[0].parse_args(line.split()[2:])
 
 
 def test_a_mount_table_without_a_root_mount_refuses(tmp_path):

@@ -29,6 +29,7 @@ from . import reverse_export_native as native
 
 MOUNTS = Path("/proc/self/mountinfo")           # the kernel's table of what is mounted where
 CHAIN_FILE = "native/audit.chain_head.json"     # the export's file that names the last event of its snapshot
+FIELDS_FILE = "native/inventory.field.json"     # the export's field definitions
 OWN_EVENT = "backup.finished"                   # written after the snapshot by the backup itself: it holds no data
 START_EVENTS = (                                # what the Hub alone writes about itself when its services stop and start
     "hub.started", "check.failed", "check.ok", "condition.cleared", "storage.low", "storage.ok", "device.down",
@@ -36,8 +37,9 @@ START_EVENTS = (                                # what the Hub alone writes abou
 STAMP = "%Y-%m-%dT%H:%M:%SZ"                    # the form a snapshot's time is shown in and typed back in
 NOT_DONE = "Nothing was stopped or removed."    # begins every refusal of the first check
 NOT_REMOVED = "Nothing was removed."            # begins every refusal of the second, after the services stopped
-USER_TABLES = (                                 # edited by people, often with no event; the Hub adds fields itself
-    "inventory.filament", "inventory.setting", "inventory.spool", "inventory.vendor")
+USER_TABLES = (                                 # edited by people, often with no event
+    "inventory.field", "inventory.filament", "inventory.setting", "inventory.spool", "inventory.vendor")
+FIELDS_TABLE = "inventory.field"                # here the Hub's service adds its own rows when it starts
 WAY_ON = ("Make a proof that the purge does not remove, then name it. Set a backup password first, if none is set:\n"
           "  sudo spoolwarden backup password\n"
           "  sudo spoolwarden datastore export-legacy /root/spoolwarden-export\n"
@@ -172,7 +174,10 @@ def _report_proof(path: Path, public: Path, cutover: str, purged: Purged,
         found.update(last=row.get("last_id", 0), hash=str(row.get("chain_hash") or "").removeprefix("\\x") or None,
                      stored=row.get("last_stored_at"))
     today = _tables(connection)
-    found["changed"] = sorted(t for t, d in today.items() if t in then and then[t] != d)
+    changed = {t for t, d in today.items() if t in then and then[t] != d}
+    if FIELDS_TABLE in changed and FIELDS_FILE in report["files"] and not _fields_changed(folder, connection):
+        changed.discard(FIELDS_TABLE)
+    found["changed"] = sorted(changed)
     return found
 
 
@@ -220,6 +225,21 @@ def _tables(connection: Any | None) -> dict[str, str]:
     except Exception:  # noqa: BLE001 - never converted, or gone: the event count says what it can
         return {}
     return found
+
+
+def _fields_changed(folder: Path, connection: Any) -> bool:
+    """A field of the export that is gone or different, or a new one that is not one the Hub adds itself."""
+    from ...inventory_meta import KIT_FIELDS
+
+    data = rx.Data(connection)
+    exported = json.loads((folder / FIELDS_FILE).read_bytes())["rows"]
+    now = {(r["entity"], r["key"]): r for r in map(json.loads, native.rows(data, FIELDS_TABLE,
+                                                                          native.columns(data)[FIELDS_TABLE]))}
+    for row in exported:
+        today = now.pop((row["entity"], row["key"]), None)
+        if today is None or any(today.get(k) != v for k, v in row.items()):
+            return True
+    return bool(set(now) - {(entity, key) for entity, key, _kind in KIT_FIELDS})
 
 
 def _chain_at(connection: Any, last: int) -> str:
