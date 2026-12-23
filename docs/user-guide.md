@@ -468,7 +468,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `undo [<event id>] [-y]` | Undo a spool or slot change (root; asks) | (none) |
 | `usage [--by month] [--printer PRINTER]` | Show filament used by printers | (none) |
 | `export <dataset> [--out FILE] [--days N] [--printer PRINTER]` | Export Hub data as CSV (root) | Spools |
-| `import spools\|locations <file> [-y]` | Import spools or locations from CSV (root; asks) | Spools |
+| `import spools\|locations <file> [--again] [-y]` | Import spools or locations from CSV (root; asks) | Spools |
 | `report [--out FILE]` | Collect a redacted Hub report (root) | Logs |
 | `status --history [--days 7\|30]` | Show check changes in the last 7 or 30 days | (none) |
 | `pair --home-assistant [--control] [--text] [--no-wait]` | Pair Home Assistant (`--control` grants printer and slot control) | (none) |
@@ -1624,8 +1624,8 @@ the Hub stops in the middle. The device keeps the save until the Hub has answere
 
 What this does not cover:
 
-- **The Claude connector and CSV import** send no id. A stop of the Hub in the middle of one connector add does not double spools,
-  but asking a second time, or importing the same file twice, adds them again. Look at the list first.
+- **The Claude connector** sends no id. A stop of the Hub in the middle of one add does not double spools, but asking a second
+  time adds them again. Look at the list first.
 - **An inventory that a plugin provides** cannot recognise a repeated save. The devices then save as before, without
   the protection.
 - **A Hub with user sign-in** protects the app, the station and its own page. The public address of the `web` Feature saves as before
@@ -1636,6 +1636,28 @@ What this does not cover:
 - **Late activity entries.** When the activity could not be written at once, the entries for the new spools come later than a change
   you made to them meanwhile, and that change can then no longer be undone.
 - **Large saves.** While the Hub writes the history of several hundred spools, another save waits some seconds for its answer.
+
+## Importing a spool list twice
+
+The Hub knows a spool list by what is in the file. It does not matter whether the import was started on the Hub page, with
+`sudo spoolwarden import spools <file>` or through the API, or which browser or computer the file came from.
+
+- **The import stopped.** Import the same file again. Only the missing spools are added.
+- **The import is done.** Importing the file again adds nothing. You are told the day it was imported and how many spools it
+  had, also when some of them are used up or removed since.
+- **You want the same spools a second time**, for example the same order again. On the page press **Add all … again**, on the
+  command line add `--again`, in the API send `again=true`. If that second import stops, import the file again as usual,
+  without `--again`, to add the rest.
+- **The import cannot be finished** (the inventory refused a spool, a spool of the stopped import was removed, or you gave the
+  save up under **Checks**). Check the spool list, then import a file with only the missing spools.
+- **A file that you changed** is another file. Its spools are added, also those the old file had. Take the rows that are already
+  in the spool list out of the file first.
+- **After 30 days** the Hub keeps less about an import. It still adds nothing by itself, but it may no longer know the day, and a
+  stopped import may no longer be finished by a repeat. Check the spool list, then import a file with only the missing spools.
+- **API.** Send `import_id` (any UUID) to ask for this. An import without `import_id` and without `again=true` adds the spools each
+  time. After an answer that did not arrive, send the file again without `again=true`, also when it was sent with it.
+- **No protection** with an inventory that a plugin provides, in the demo, and on the command line when the Hub's data is in
+  PostgreSQL and the command cannot read the Hub's records.
 
 ## Tag readers and printer slots
 

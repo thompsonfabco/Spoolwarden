@@ -198,10 +198,12 @@ def _call_export(page, set_name: str, params: dict) -> str | bytes:
     return data
 
 
-def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict, import_id: str | None = None) -> dict:
+def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict, import_id: str | None = None,
+                 again: bool = False) -> dict:
     with event_sink.acting(actor):
         if kind == "spools":
-            return csv_io.import_spools(_spoolman(page), raw_text, dry_run=dry_run, import_id=import_id)
+            return csv_io.import_spools(_spoolman(page), raw_text, dry_run=dry_run, import_id=import_id, again=again,
+                                        hint="csv_again_page")
         return csv_io.import_locations(raw_text, dry_run=dry_run, sm=_spoolman(page))
 
 
@@ -364,7 +366,8 @@ def routes(page) -> list[tuple]:
         actor = await page_actor(page, request)
         try:
             res = await anyio.to_thread.run_sync(_call_import, page, kind, raw_text, dry_run, actor,
-                                                 request.query_params.get("import_id"))
+                                                 request.query_params.get("import_id"),
+                                                 request.query_params.get("again") == "1")
         except csv_io.CsvError as e:
             raise Refused(e.status, e.message, code=e.code,
                           **({"partial_spool_ids": e.spool_ids} if e.spool_ids else {})) from None

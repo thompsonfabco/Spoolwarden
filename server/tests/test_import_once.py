@@ -1,5 +1,7 @@
-"""F91: a CSV spool import with an id adds the file's spools once, however often it is asked and wherever it stops. The
-import runs against the real inventory service; the stops are real ends of a child process at every step that leaves it."""
+"""F91: the Hub knows a CSV spool import by what is in the file. It adds the file's spools once, however often and by whom
+it is asked and wherever it stops, and a second time only when the person says so. The import runs against the real
+inventory service; the stops are real ends of a child process at every step that leaves it. The tests below `shared` run
+again in ENTERPRISE_PG (`test_import_once_pg`)."""
 import json
 import os
 import sqlite3
@@ -179,40 +181,196 @@ def _at_spool(sm, number: int, error: BaseException, hook: str = "before") -> No
     setattr(sm, hook, cut)
 
 
-def test_a_repeat_adds_nothing_and_the_same_file_on_purpose_adds_again(sm):
-    first, again = _import(sm), _import(sm)
+def _added_entries() -> int:
+    from spoolwarden import events
+    return len(events.EventStore().read(kinds="spool.added")["events"])
+
+
+def _cli(sm, monkeypatch, tmp_path, again=False) -> tuple[int, list[dict]]:
+    """(the exit code, the JSON documents) of `spoolwarden import spools`."""
+    from spoolwarden import csv_io, history_cli
+    documents: list[dict] = []
+    monkeypatch.setattr(history_cli, "_need_root", lambda command: None)
+    monkeypatch.setattr(history_cli, "confirmed", lambda *a, **k: None)
+    monkeypatch.setattr(history_cli.output, "emit", documents.append)
+    monkeypatch.setattr(csv_io.storage, "current", lambda: RULES)
+    (tmp_path / "spools.csv").write_text(FILE, encoding="utf-8")
+    code = history_cli.cmd_import(lambda: sm, kind="spools", file=str(tmp_path / "spools.csv"), again=again)
+    return code, documents
+
+
+def _keeper_finishes(sm, monkeypatch) -> None:
+    from spoolwarden.inventory import save_records, save_replay
+    monkeypatch.setattr(save_replay, "THEIRS_S", 0)
+    for key in save_records.keys():
+        save_replay._take_up(sm, key)
+
+
+# ---------------------------------------------------------------- shared: also run in ENTERPRISE_PG
+
+def test_a_whole_import_is_never_added_again_by_itself(sm):
+    first, again = _import(sm), _import(sm, import_id=OTHER)
     assert _count(sm) == 5 and len(first["spool_ids"]) == 5 and again["spool_ids"] == [] and again["add"] == 0
     preview = _import(sm, dry_run=True)
-    assert (preview["before"], preview["add"], preview["total"]) == (5, 0, 5)
+    assert (preview["imported"], preview["before"], preview["add"], preview["total"]) == ("whole", 5, 0, 5)
     assert [r["line"] for r in preview["rows"]] == ["Already added"] * 3
-    assert _import(sm, import_id=OTHER)["add"] == 5 and _count(sm) == 10
+    assert preview["message"].startswith("This file was imported on 2") and ", 5 spools. Nothing was added." in preview["message"]
+    assert "send again=true" in preview["message"]
+    assert _import(sm, again=True)["add"] == 5 and _count(sm) == 10
+    assert _import(sm)["add"] == 0 and _count(sm) == 10                 # the second import is the newest one now
 
 
-def test_without_an_id_an_import_works_as_before(sm):
-    for _ in range(2):
-        out = _import(sm, import_id=None)
-    assert _count(sm) == 10 and "before" not in out and len(out["spool_ids"]) == 5
+def test_the_word_alone_asks_for_it_too(sm):
+    assert _import(sm, import_id=None, again=True)["add"] == 5      # nothing to add a second time: the first import
+    assert _import(sm, import_id=None, again=True)["add"] == 5 and _count(sm) == 10
 
 
-def test_an_inventory_without_marks_imports_as_without_an_id(sm):
-    sm.inventory_backend_key = "external"
+def test_a_second_import_that_stopped_is_finished_by_a_plain_repeat(sm):
+    from spoolwarden import csv_io
+    from spoolwarden.inventory_client import InventoryError
+    _import(sm)
+    _at_spool(sm, 3, InventoryError("gone"))
+    with pytest.raises(csv_io.CsvError):
+        _import(sm, again=True)
+    assert _count(sm) == 7 and _import(sm)["add"] == 3 and _count(sm) == 10 and _import(sm)["add"] == 0
+
+
+@pytest.mark.parametrize("spool", [1, 2, 3, 5])
+def test_the_command_adds_nothing_after_the_keeper_finished_it(sm, monkeypatch, tmp_path, capsys, spool):
+    _at_spool(sm, spool, Killed())
+    with pytest.raises(Killed):
+        _cli(sm, monkeypatch, tmp_path)
+    _keeper_finishes(sm, monkeypatch)
+    finished = _count(sm)
+    code, _ = _cli(sm, monkeypatch, tmp_path)
+    assert code == 0 and _count(sm) == 5 and _added_entries() == 5
+    if finished == 5:
+        assert "This file was imported on" in capsys.readouterr().out
+    assert _cli(sm, monkeypatch, tmp_path)[0] == 0 and _count(sm) == 5
+    assert "run the command again with --again" in capsys.readouterr().out
+    assert _cli(sm, monkeypatch, tmp_path, again=True)[0] == 0 and _count(sm) == 10
+
+
+def test_the_count_and_row_are_right_when_the_inventory_fails_inside_a_part(sm):
+    from spoolwarden import csv_io
+    from spoolwarden.inventory_client import InventoryError
+    down = []
+
+    def after(method, path, body):
+        if method == "POST" and path.startswith("spool/save") and _count(sm) >= 4:
+            sm.after = lambda *a: None
+            down.append(1)
+            raise InventoryError("lost", unsure=True)
+    sm.after = after
+    sm.before = lambda method, path, body: down and _raise(InventoryError("down"))
+    with pytest.raises(csv_io.CsvError) as stopped:
+        _import(sm)
+    sm.before = lambda *a: None
+    assert down and stopped.value.code == "csv_import_stopped"
+    assert "At least" in str(stopped.value) and "could not count them" in str(stopped.value)
+    assert stopped.value.row_unknown is not None
+    assert _import(sm)["add"] == 5 - 4 and _count(sm) == 5
+
+
+def _raise(error):
+    raise error
+
+
+def test_a_refused_placement_in_a_later_part_tells_what_was_added(sm, monkeypatch):
+    from spoolwarden import csv_io, inventory
+    from spoolwarden.inventory import mutations
+    real = mutations._place_items
+
+    def place(client, items, rules):
+        if sum(it["count"] for it in items) == 1:       # only the third save has one spool
+            raise inventory.ItemsInvalid("full", [{"item": 0, "field": "location", "message": "Every box is taken"}])
+        return real(client, items, rules)
+    monkeypatch.setattr(mutations, "_place_items", place)
+    with pytest.raises(csv_io.CsvError) as stopped:
+        _import(sm)
+    assert stopped.value.code == "csv_import_stopped" and len(stopped.value.spool_ids) == 4 == _count(sm)
+    assert "4 of 5 spools are added" in str(stopped.value) and "from row 3" in str(stopped.value)
+    assert "Every box is taken" in str(stopped.value)
+    assert [(r["n"], r["count"], len(r["spool_ids"])) for r in stopped.value.rows_added] == [(1, 2, 2), (2, 2, 2)]
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_stopped_command_gives_its_document(sm, monkeypatch, tmp_path, capsys, again):
+    from spoolwarden.inventory_client import InventoryError
+    if again:
+        assert _cli(sm, monkeypatch, tmp_path)[0] == 0
+    _at_spool(sm, 3, InventoryError("gone", status=422))
+    code, documents = _cli(sm, monkeypatch, tmp_path, again=again)
+    doc = documents[-1]
+    assert code != 0 and doc["ok"] is False and len(doc["spool_ids"]) == 2 and doc["row_unknown"] is None
+    assert [(r["n"], r["count"], r["spool_ids"]) for r in doc["rows_added"]] == [(1, 2, doc["spool_ids"])]
+    assert doc["error"].startswith("The import stopped.") and doc["fix"].startswith("Run the same command again")
+    assert ("Leave out --again." in doc["fix"]) is again
+
+
+def test_a_repeat_beside_another_one_counts_only_its_own_spools(sm, monkeypatch):
+    from spoolwarden.inventory import import_once
+    early = import_once.status(sm, _items())
+    assert _import(sm)["add"] == 5
+    real, told = import_once.status, []
+
+    def stale(*a, **k):
+        told.append(1)
+        return early if len(told) == 1 else real(*a, **k)
+    monkeypatch.setattr(import_once, "status", stale)       # asked before the other one made anything
     out = _import(sm)
-    assert _count(sm) == 5 and "before" not in out and len(out["spool_ids"]) == 5
+    assert out["add"] == 0 and out["spool_ids"] == [] and out["imported"] == "whole" and _count(sm) == 5
 
 
-def test_a_file_changed_between_two_tries_is_refused(sm):
+def _items() -> list[dict]:
+    from spoolwarden import csv_io
+    return [csv_io._spool_row_to_item(row)[0] for row in csv_io._decode_csv(FILE)]
+
+
+def test_a_removed_spool_leaves_the_import_done(sm):
+    _import(sm)
+    sm._request("DELETE", f"spool/{sm.get('spool')[0]['id']}")
+    out = _import(sm)
+    assert out["add"] == 0 and ", 5 spools." in out["message"] and _count(sm) == 4
+
+
+def test_a_stopped_import_with_a_removed_spool_needs_the_word(sm):
+    from spoolwarden import csv_io
+    from spoolwarden.inventory_client import InventoryError
+    _at_spool(sm, 2, InventoryError("gone"))
+    with pytest.raises(csv_io.CsvError):
+        _import(sm)
+    sm._request("DELETE", f"spool/{sm.get('spool')[0]['id']}")
+    out = _import(sm)
+    assert out["imported"] == "ended" and out["add"] == 0 and _count(sm) == 0
+    assert "cannot be finished" in out["message"]
+    assert _import(sm, again=True)["add"] == 5
+
+
+def _tidy_all() -> None:
+    import time
+
+    from spoolwarden.inventory import save_records
+    save_records.tidy(time.time() + save_records.KEEP_S + 60)
+
+
+def test_after_the_records_are_pruned_nothing_is_added_by_itself(sm):
+    _import(sm)
+    _tidy_all()
+    out = _import(sm)
+    assert out["imported"] == "old" and out["add"] == 0 and _count(sm) == 5
+    assert "no longer keeps the details. 5 of its 5 spools" in out["message"]
+    assert _import(sm, again=True)["add"] == 5 and _count(sm) == 10
+
+
+def test_a_stopped_import_whose_first_record_is_pruned_is_still_finished(sm):
     from spoolwarden import csv_io
     from spoolwarden.inventory_client import InventoryError
     _at_spool(sm, 3, InventoryError("gone"))
     with pytest.raises(csv_io.CsvError):
         _import(sm)
-    assert _count(sm) == 2                       # the first save is whole, the rest is not begun
-    changed = FILE.replace("Acme,Grey,PLA,1000,1,", "Acme,Blue,PLA,1000,1,")       # only the last row differs
-    for dry_run in (True, False):
-        with pytest.raises(csv_io.CsvError) as refused:
-            _import(sm, changed, dry_run=dry_run)
-        assert refused.value.code == "csv_import_changed" and "nothing was added" in str(refused.value)
-    assert _count(sm) == 2
+    _tidy_all()
+    assert _import(sm)["add"] == 3 and _count(sm) == 5
 
 
 @pytest.mark.parametrize(("spool", "made", "row", "code", "after"), [
@@ -227,12 +385,29 @@ def test_a_refusal_part_way_tells_count_and_row(sm, spool, made, row, code, afte
         _import(sm)
     assert stopped.value.code == code and len(stopped.value.spool_ids) == made == _count(sm)
     assert f"{made} of 5 spools are added; the first one that is missing is from row {row}." in str(stopped.value)
+    out = _import(sm)
+    assert out["add"] == after - made and _count(sm) == after
     if code == "csv_import_partly":
-        with pytest.raises(csv_io.CsvError):
-            _import(sm)
-    else:
-        assert _import(sm)["add"] == after - made
-    assert _count(sm) == after
+        assert out["imported"] == "ended" and _import(sm, again=True)["add"] == 5 and _count(sm) == 8
+
+
+def test_a_changed_file_is_another_import(sm):
+    _import(sm)
+    assert _import(sm, FILE.replace("Red", "Blue"))["add"] == 5 and _count(sm) == 10
+
+
+# ---------------------------------------------------------------- file modes only
+
+def test_without_an_id_an_import_works_as_before(sm):
+    for _ in range(2):
+        out = _import(sm, import_id=None)
+    assert _count(sm) == 10 and "before" not in out and len(out["spool_ids"]) == 5
+
+
+def test_an_inventory_without_marks_imports_as_without_an_id(sm):
+    sm.inventory_backend_key = "external"
+    out = _import(sm)
+    assert _count(sm) == 5 and "before" not in out and len(out["spool_ids"]) == 5
 
 
 def test_a_lost_answer_of_a_spool_is_told_and_the_repeat_finishes(sm):
@@ -277,40 +452,35 @@ def test_the_keeper_leaves_the_command_lines_save_alone_while_it_is_young(sm, mo
     assert _count(sm) == 2
 
 
-def _cli(sm, monkeypatch, tmp_path) -> int:
-    from spoolwarden import csv_io, history_cli
-    monkeypatch.setattr(history_cli, "_need_root", lambda command: None)
-    monkeypatch.setattr(history_cli, "confirmed", lambda *a, **k: None)
-    monkeypatch.setattr(csv_io.storage, "current", lambda: RULES)
-    (tmp_path / "spools.csv").write_text(FILE, encoding="utf-8")
-    return history_cli.cmd_import(lambda: sm, kind="spools", file=str(tmp_path / "spools.csv"))
-
-
 @pytest.mark.parametrize("spool", [1, 2, 3, 5])
 def test_the_same_command_finishes_a_stopped_import(sm, monkeypatch, tmp_path, capsys, spool):
     _at_spool(sm, spool, Killed())
     with pytest.raises(Killed):
         _cli(sm, monkeypatch, tmp_path)
     assert _count(sm) == spool - 1
-    assert _cli(sm, monkeypatch, tmp_path) == 0 and _count(sm) == 5
-    assert "imported before" not in capsys.readouterr().out
+    assert _cli(sm, monkeypatch, tmp_path)[0] == 0 and _count(sm) == 5
+    assert "was imported" not in capsys.readouterr().out
 
 
-def test_the_command_run_again_after_a_whole_import_says_so_and_adds_again(sm, monkeypatch, tmp_path, capsys):
-    assert _cli(sm, monkeypatch, tmp_path) == 0
-    assert "imported before" not in capsys.readouterr().out
-    assert _cli(sm, monkeypatch, tmp_path) == 0 and _count(sm) == 10
-    assert "This file was imported before. Going on adds its spools a second time." in capsys.readouterr().out
+def test_one_client_finishes_what_another_began(sm, monkeypatch, tmp_path):
+    from spoolwarden import csv_io
+    from spoolwarden.inventory_client import InventoryError
+    _at_spool(sm, 3, InventoryError("gone"))
+    with pytest.raises(csv_io.CsvError):
+        _import(sm)
+    assert _cli(sm, monkeypatch, tmp_path)[0] == 0 and _count(sm) == 5
+    assert _import(sm, import_id=OTHER)["add"] == 0 and _count(sm) == 5
 
 
-def test_the_command_does_not_stick_to_an_import_that_cannot_be_finished(sm, monkeypatch, tmp_path):
+def test_the_command_does_not_add_again_after_an_import_that_cannot_be_finished(sm, monkeypatch, tmp_path):
     from spoolwarden.inventory_client import InventoryError
     _at_spool(sm, 4, InventoryError("no room", status=422))
-    assert _cli(sm, monkeypatch, tmp_path) != 0 and _count(sm) == 3
-    assert _cli(sm, monkeypatch, tmp_path) == 0 and _count(sm) == 8
+    assert _cli(sm, monkeypatch, tmp_path)[0] != 0 and _count(sm) == 3
+    assert _cli(sm, monkeypatch, tmp_path)[0] != 0 and _count(sm) == 3
+    assert _cli(sm, monkeypatch, tmp_path, again=True)[0] == 0 and _count(sm) == 8
 
 
-def test_the_api_and_the_setup_page_pass_the_id_on(folders, monkeypatch):
+def test_the_api_and_the_setup_page_pass_the_id_and_the_word_on(folders, monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
@@ -319,16 +489,17 @@ def test_the_api_and_the_setup_page_pass_the_id_on(folders, monkeypatch):
     from spoolwarden.setup_console import history_tab
 
     seen = []
-    monkeypatch.setattr(csv_io, "import_spools", lambda sm, text, **kw: seen.append(kw.get("import_id")) or {})
+    monkeypatch.setattr(csv_io, "import_spools",
+                        lambda sm, text, **kw: seen.append((kw.get("import_id"), kw.get("again"))) or {})
     monkeypatch.setattr(routes_spools, "get_ctx", lambda request: SimpleNamespace(sm=None, rules=lambda: RULES))
 
     async def stream():
         yield FILE.encode()
-    request = SimpleNamespace(stream=stream, query_params={"dry_run": "0", "import_id": IMPORT})
+    request = SimpleNamespace(stream=stream, query_params={"dry_run": "0", "import_id": IMPORT, "again": "true"})
     asyncio.run(routes_spools.import_spools_route(request))
     monkeypatch.setattr(history_tab, "configured_client", lambda *a, **k: None)
-    history_tab._call_import(SimpleNamespace(), "spools", FILE, False, {"type": "cli"}, IMPORT)
-    assert seen == [IMPORT, IMPORT]
+    history_tab._call_import(SimpleNamespace(), "spools", FILE, False, {"type": "cli"}, IMPORT, True)
+    assert seen == [(IMPORT, True), (IMPORT, True)]
 
 
 def test_a_wrong_id_is_refused(sm):

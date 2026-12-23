@@ -1,8 +1,30 @@
-"""F91 on the setup page: an import whose answer was lost keeps its id in the browser, also over a reload, so the same file
-finishes it; an answered one is forgotten, so choosing the file again is a new import. The Hub's answers are stand-ins."""
+"""F91 on the setup page, with the real import behind it: after a lost answer the same file adds nothing twice, also in a
+browser that can keep nothing; only the button that says so adds the file a second time."""
+import pytest
+from fakes.local_inventory import Local, make_inventory
+from spoolwarden import csv_io
+from spoolwarden.inventory import mutations, save_records, save_replay
+from spoolwarden.native_inventory_service import create_app
 from spoolwarden.setup_console import history_tab
+from starlette.testclient import TestClient
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_spools import _go, hub, stock  # noqa: F401  (fixtures)
+from test_import_once import RULES
+
+
+@pytest.fixture
+def real(tmp_path, monkeypatch):
+    """The Hub page's import goes to a real inventory service."""
+    monkeypatch.setattr(save_replay, "_record_lines", lambda items: None)
+    monkeypatch.setattr(mutations, "_record_lines", lambda items: None)
+    monkeypatch.setattr(csv_io.storage, "current", lambda: RULES)
+    save_records._kept.clear()
+    make_inventory(tmp_path / "import.db")
+    with TestClient(create_app(tmp_path / "import.db"), base_url="http://localhost") as service:
+        client = Local(service)
+        monkeypatch.setattr(history_tab, "_spoolman", lambda page: client)
+        yield client
+    save_records._kept.clear()
 
 # the page script that chooses the CSV file and unlocks the page first
 PICK = r"""
@@ -16,39 +38,40 @@ const pick = async () => {
   data.items.add(new File(["vendor,name,material,net\nPolymaker,PolyLite PLA,PLA,1000\n"], "spools.csv", { type: "text/csv" }));
   input.files = data.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  await until(() => $("#csv-import-spools tbody tr") && !$("#csv-import-spools .btn--primary").disabled, "preview");
+  await until(() => $("#csv-import-spools tbody tr") && !$("#csv-import-spools [data-action=import-again]").disabled
+      && (!$("#csv-import-spools .btn--primary").disabled || !$("#csv-import-spools [data-action=import-again]").hidden), "preview");
 };
 await unlock();
 await until(() => $(".spools-more"), "spools more button");
 """
 
 
-def test_a_lost_answer_keeps_the_id_and_an_answer_forgets_it(hub, stock, tmp_path, monkeypatch):  # noqa: F811
-    seen = []
-
-    def answer(page, kind, raw_text, dry_run, actor, import_id=None):
-        seen.append((dry_run, import_id))
-        return {"rows": [{"n": 1, "ok": True, "problems": [], "line": "one"}], "add": 1, "before": 0, "total": 1}
-    monkeypatch.setattr(history_tab, "_call_import", answer)
+def test_a_lost_answer_adds_nothing_twice_and_the_named_button_adds_again(hub, stock, real, tmp_path):  # noqa: F811
     page = _go(hub, tmp_path, PICK + r"""
+Storage.prototype.setItem = () => { throw new Error("the browser's storage is full"); };
 await pick();
-const real = window.fetch;
+const fetched = window.fetch;
 window.fetch = async (url, init) => {   // the Hub does the import, and its answer never arrives
-  const reply = await real(url, init);
+  const reply = await fetched(url, init);
   if (!String(url).includes("dry_run=0")) return reply;
-  window.fetch = real;
+  window.fetch = fetched;
+  await reply.clone().text();
   throw new TypeError("the connection broke");
 };
-$("#csv-import-spools .btn--primary").click();
-await until(() => text($("#csv-import-spools")).includes("no spool is added twice"), "the sentence of the lost answer");
+const main = () => $("#csv-import-spools .btn--primary");
+const named = () => $("#csv-import-spools [data-action=import-again]");
+main().click();
+await until(() => text($("#csv-import-spools")).includes("Choose the same file again to see what is there"), "lost");
+await until(() => !named().hidden && !named().disabled, "the preview after the lost answer");
+if (!text($("#csv-import-spools")).includes("This file was imported on")) throw new Error("not told that it is there");
+if (!main().disabled) throw new Error("the main button would add it again");
 $("#csv-import-spools .detail__close").click();
 await until(() => !$("#csv-import-spools"), "closed");
 await pick();
-$("#csv-import-spools .btn--primary").click();
-await until(() => !$("#csv-import-spools"), "imported");
-await pick();
+if (!main().disabled || named().hidden) throw new Error("choosing the file again would add it again");
+if (!text(named()).includes("Add all 1 again")) throw new Error("the button is not named: " + text(named()));
+named().click();
+await until(() => !$("#csv-import-spools"), "added a second time");
 """)
     assert page is not None
-    ids = [i for _, i in seen]
-    assert [d for d, _ in seen] == [True, False, True, True, False, True]
-    assert len(set(ids[:5])) == 1 and ids[0] and ids[5] != ids[0]
+    assert len(real.get("spool")) == 2

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import datetime as dt
 import pathlib
 import sys
@@ -39,6 +40,8 @@ CLI_STATUS_HISTORY_EMPTY = "No check changes in the last {days} days."
 CLI_USAGE_EMPTY_MONTH = "No filament used this month."
 CLI_USAGE_EMPTY = "No filament used yet."
 CLI_EXPORT_WROTE = "Wrote {n} rows to {file}."
+log = logging.getLogger(__name__)  # this module's logger
+
 CLI_IMPORT_SUMMARY = "Checked {total} rows: {ok} can be added, {bad} has problems."
 CLI_IMPORT_ASK_SPOOLS = "Add {n} spools?"
 CLI_IMPORT_ASK_LOCATIONS = "Apply {n} location changes?"
@@ -368,12 +371,13 @@ def cmd_export(sm_factory, *, dataset: str, out_file: str | None = None, days: i
     return 0
 
 
-def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool) -> dict:
+def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool, again: bool = False) -> dict:
     """The Hub page's import (setup_console/history_tab._call_import), made as the command line."""
     from . import csv_io, event_sink
     with event_sink.acting({"type": "cli"}):
         if kind == "spools":
-            return csv_io.import_spools(sm_factory(), csv_text, dry_run=dry_run, command_line=True)
+            return csv_io.import_spools(sm_factory(), csv_text, dry_run=dry_run, command_line=True, again=again,
+                                        hint="csv_again_cli")
         return csv_io.import_locations(csv_text, dry_run=dry_run, sm=sm_factory())
 
 
@@ -432,7 +436,24 @@ def _import_failed(kind: str, csv_text: str, e: Exception) -> int:
     return output.FAILED
 
 
-def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
+def _import_stopped(e, again: bool) -> int:
+    """A spool import that added some of its spools and no more: the same document as `_import_failed` gives."""
+    from .station.page import say
+    if e.code == "csv_import_stopped":
+        fix = CLI_IMPORT_AGAIN[:1].upper() + CLI_IMPORT_AGAIN[1:]
+        if again:
+            fix = f"{fix} {say('csv_import_no_again_cli')}"
+    elif e.code == "csv_import_partly":
+        fix = CLI_IMPORT_STOPPED_FIX
+    else:
+        fix = say("csv_import_missing_fix")
+    output.error(e.message, fix)
+    output.emit({"ok": False, "spool_ids": e.spool_ids, "rows_added": e.rows_added, "row_unknown": e.row_unknown,
+                 "error": e.message, "fix": fix})
+    return output.FAILED
+
+
+def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False, again: bool = False) -> int:
     rc = _need_root(f"sudo spoolwarden import {kind} {file}")
     if rc is not None:
         return rc
@@ -452,7 +473,7 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
         output.error(CLI_IMPORT_BAD_CSV)
         return output.FAILED
     try:
-        dry = _import_call(sm_factory, kind, csv_text, True)
+        dry = _import_call(sm_factory, kind, csv_text, True, again)
     except stopped as e:
         return _import_failed(kind, csv_text, e)
     except (ValueError, ProfileError) as e:
@@ -467,20 +488,33 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
                   "; ".join(p.get("text", "") for p in r.get("problems") or [])] for r in rows]
         output.out_lines(output.table(["ROW", "WHAT", "PROBLEMS"], trows, long=1, right=(0,)))
     add_n = int(dry.get("add") or 0) + int(dry.get("change") or 0)
-    if dry.get("imported_before"):
-        from .station.page import say as catalogue_say
-        output.out(catalogue_say("csv_import_again"))
+    if dry.get("imported"):
+        if dry.get("unfinished"):       # all spools are there; what follows a save is still to be written
+            try:
+                _import_call(sm_factory, kind, csv_text, False)
+            except (*stopped, ValueError, ProfileError) as e:
+                log.warning("what follows the earlier import waits: %s", e)
+        output.emit({**dry, "dry": True})
+        output.out(dry["message"])
+        return 0 if dry["imported"] == "whole" else output.FAILED
+    if dry.get("message"):
+        output.out(dry["message"])
     if add_n <= 0 and not dry.get("before"):
         output.emit({**dry, "dry": True})
         output.out(CLI_IMPORT_NOTHING)
         return output.FAILED
     ask = CLI_IMPORT_ASK_SPOOLS.format(n=dry.get("add", 0)) if kind == "spools" else CLI_IMPORT_ASK_LOCATIONS.format(
         n=add_n)
-    rc = confirmed(ask, f"import {kind}", f"sudo spoolwarden import {kind} {file}", yes)
+    rc = confirmed(ask, f"import {kind}", f"sudo spoolwarden import {kind} {file}{' --again' if again else ''}", yes)
     if rc is not None:
         return rc
     try:
-        res = _import_call(sm_factory, kind, csv_text, False)
+        res = _import_call(sm_factory, kind, csv_text, False, again)
+    except csv_io.CsvError as e:
+        if e.rows_added or e.row_unknown is not None or e.code.startswith("csv_import_"):
+            return _import_stopped(e, again)
+        output.error(e.message)
+        return output.FAILED
     except stopped as e:
         return _import_failed(kind, csv_text, e)
     except (ValueError, ProfileError) as e:
@@ -490,6 +524,8 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
     if kind == "spools":
         ids = ", ".join(str(i) for i in (res.get("spool_ids") or []))
         output.out(CLI_IMPORT_DONE_SPOOLS.format(n=res.get("add", 0), ids=ids))
+        if res.get("imported"):
+            output.out(res["message"])
     else:
         output.out(CLI_IMPORT_DONE_LOCATIONS.format(add=res.get("add", 0), change=res.get("change", 0)))
     return 0
@@ -605,6 +641,7 @@ def add_parser(sub) -> None:
     p.add_argument("kind", choices=["spools", "locations"], help="what to import")
     p.add_argument("file", help="CSV file to import")
     p.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
+    p.add_argument("--again", action="store_true", help="add the spools of a file that was imported before once more")
 
     p = sub.add_parser("report", help="collect a redacted Hub report (root)")
     p.add_argument("--out", default=None, help="copy the report to this file")
@@ -623,7 +660,7 @@ def run(args: argparse.Namespace, api, sm_factory=None) -> int:
     if args.cmd == "export":
         return cmd_export(sm_factory, dataset=args.dataset, out_file=args.out, days=args.days, printer=args.printer)
     if args.cmd == "import":
-        return cmd_import(sm_factory, kind=args.kind, file=args.file, yes=args.yes)
+        return cmd_import(sm_factory, kind=args.kind, file=args.file, yes=args.yes, again=args.again)
     if args.cmd == "report":
         return cmd_report(out_file=args.out)
     return output.USAGE
