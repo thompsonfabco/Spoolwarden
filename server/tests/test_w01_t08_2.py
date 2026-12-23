@@ -22,7 +22,7 @@ def _journal(**over) -> restore_journal.Journal:
 
 
 def _state(mode=dm.ENTERPRISE_PG, cutover="c" * 32, generation=4):
-    return SimpleNamespace(mode=mode, record=SimpleNamespace(cutover_id=cutover, generation=generation))
+    return SimpleNamespace(mode=mode, record=SimpleNamespace(cutover_id=cutover, generation=generation, reason=""))
 
 
 def _refused(code, call, *args, **kwargs) -> None:

@@ -52,6 +52,8 @@ def _record(database_name: str) -> dm.Record:
     if record is None or not (renamed or state.mode == dm.RECOVERY_REQUIRED):
         raise _refuse(f"the record says {state.mode}", reason="recovery_required",
                       action="only a RECOVERY_REQUIRED record is re-bound; nothing was changed")
+    if record.reason == dm.RESTORE_INTERRUPTED:
+        raise _refuse("a database restore is unfinished", reason=record.reason, action=dm.ACTIONS[record.reason])
     if record.reason == "migration_interrupted":
         raise _refuse("a conversion stopped", reason="migration_interrupted",
                       action=dm.ACTIONS["migration_interrupted"])
@@ -156,9 +158,10 @@ def _write_database_name(name: str) -> None:
 
 
 def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = False,
-               confirmed: tuple[int, int] | None = None) -> dm.Record:
+               confirmed: tuple[int, int] | None = None, hold: bool = False) -> dm.Record:
     """Bind `database_name` as the dataset of the record `expected`: raise its epoch above the higher of its own and
-    the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier.
+    the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier; with `hold`
+    (a restore) the record stays RECOVERY_REQUIRED instead, for the restore to release.
 
     The database may be older than the record (a restored or promoted copy). The caller holds the transition lock and
     has established that this database is the intended one; here only the cutover id must match the record's (and,
@@ -192,8 +195,11 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
     with dm.record_lock():
         if dm.read_mode().record != expected:
             raise changed
-        new = replace(dm.transition(expected, dm.ENTERPRISE_PG, database_name=database_name, epoch=epoch,
-                                    system_identifier=system), generation=generation)
+        kept = ({"reason": dm.RESTORE_INTERRUPTED, "earlier_mode": expected.earlier_mode or dm.ENTERPRISE_PG}
+                if hold else {})    # a restore binds, and releases the mode itself
+        new = replace(dm.transition(expected, dm.RECOVERY_REQUIRED if hold else dm.ENTERPRISE_PG,
+                                    database_name=database_name, epoch=epoch, system_identifier=system, **kept),
+                      generation=generation)
         dm.write_record(new)
     return new
 

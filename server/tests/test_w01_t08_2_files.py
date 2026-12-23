@@ -30,6 +30,7 @@ CUTOVER = "0f8fad5b-d9cb-469f-a165-70867728950e"           # the installation th
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     """The four roots, the journal's folder and a work folder, all below tmp_path."""
+    monkeypatch.setattr(restore_journal, "_move", lambda *a, **k: None)    # the record is a stand-in: nothing to hold
     folders = {name: tmp_path / "host" / name for name in (ETC, STATE, WEB, STATION)}
     for folder in folders.values():
         folder.mkdir(parents=True)

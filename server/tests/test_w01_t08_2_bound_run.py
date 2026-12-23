@@ -10,7 +10,7 @@ from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.enterprise.store.restore import bound_run
 
-RECORD = SimpleNamespace(mode=dm.ENTERPRISE_PG, cutover_id="c1", generation=2, database_name="spool")  # the Hub's
+RECORD = SimpleNamespace(mode=dm.ENTERPRISE_PG, cutover_id="c1", generation=2, database_name="spool", reason="")  # the Hub's
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +18,7 @@ def installation(monkeypatch, tmp_path):
     monkeypatch.setattr(restore_journal, "path", lambda: tmp_path / "restore-journal.xml")
     monkeypatch.setattr(dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(mode=RECORD.mode, record=RECORD))
+    monkeypatch.setattr(restore_journal, "_move", lambda *a, **k: None)    # the record is a stand-in: nothing to hold
 
 
 def test_a_running_service_is_refused(monkeypatch):

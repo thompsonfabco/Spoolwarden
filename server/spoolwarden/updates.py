@@ -563,7 +563,9 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
 
 
 def _job_refusal(name: str, verified: str | None) -> str | None:
-    problem = idle_problem()
+    from . import datastore_mode
+
+    problem = datastore_mode.restore_held_text() or idle_problem()
     if problem:
         return problem
     if name != "rollback":
@@ -605,6 +607,11 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
     if not _installed():
         print("error: Spoolwarden is not installed here (no settings file); install it with get.sh",
               file=sys.stderr)
+        return 1
+    from . import datastore_mode
+    held = datastore_mode.restore_held_text()     # before anything is asked of the release server
+    if held:
+        print(f"error: {held}", file=sys.stderr)
         return 1
     try:
         s = settings(cfg)
@@ -979,6 +986,9 @@ def _target_schema_xml(target: str) -> bytes | None:
 def _mode_unfit_text(target: str) -> str | None:
     """Why the kept release `target` cannot take over a Hub whose record keeps database protection (ENTERPRISE_PG,
     MIGRATING, RECOVERY_REQUIRED), or None. Anything that cannot be verified refuses."""
+    held = datastore_mode.restore_held_text()
+    if held:
+        return held
     mode = datastore_mode.read_mode().mode
     if mode not in datastore_mode.AUTH_MODES:
         return None

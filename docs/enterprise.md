@@ -67,6 +67,7 @@ is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 | `migrating` | The Hub is in maintenance while data moves. |
 | `recovery_required` | The owner must check the database mode before work can resume. |
 | `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. |
+| `restore_interrupted` | A restore of the database is not finished: run `sudo spoolwarden restore --resume` or `--abandon`. |
 
 See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
 associated with each code.

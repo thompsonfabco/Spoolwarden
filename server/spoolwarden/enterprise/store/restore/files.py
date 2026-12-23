@@ -728,6 +728,9 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
     if not (journal.phase == "rebound" and journal.done):
         if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
             bound_run._services_stopped()
+    restore_journal.hold(journal)       # on the disk before the first rename (D617)
+    if not (journal.phase == "rebound" and journal.done):
+        if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
             journal = swap.swap(admin, journal)
         if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
             journal = restore_journal.completed(journal)
@@ -742,13 +745,14 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
     finish(journal)
     notes = bound_run._notes()
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
+    restore_journal.release(dm.ENTERPRISE_PG)       # every check has passed
     bound_run._forget()
     return lines + newer + [f"The empty database of the install is kept as {journal.kept_db}."]
 
 
 def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
-    """The first record of this installation: ENTERPRISE_PG with the archive's cutover id, the row's generation, this
-    cluster and a new epoch. The database is committed before the record, so a stop in between is repeated."""
+    """The first record of this installation: the archive's cutover id, the row's generation, this cluster and a new
+    epoch, still held in RECOVERY_REQUIRED. The database is committed before the record, so a stop in between is repeated."""
     def plain(cutover: str) -> str:
         return str(cutover).replace("-", "")
 
@@ -760,7 +764,7 @@ def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
                 raise Refused("binding", "the restored database holds another cutover row; nothing was bound")
             dm.forget_cache()
             current = dm.read_mode().record
-            if current is not None and current.mode == dm.ENTERPRISE_PG and plain(current.cutover_id) == plain(wanted):
+            if current is not None and current.cutover_id and plain(current.cutover_id) == plain(wanted):
                 return
             if current is None or current.cutover_id or current.mode not in (dm.LEGACY_SPLIT, dm.RECOVERY_REQUIRED):
                 raise Refused("binding", "the record changed meanwhile; nothing was bound")
@@ -774,8 +778,9 @@ def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:
         dm.forget_cache()
         if dm.read_mode().record != current:
             raise Refused("binding", "the record changed meanwhile; nothing was bound")
-        record = dm.transition(current, dm.ENTERPRISE_PG, cutover_id=wanted, database_name=journal.live_db,
-                               system_identifier=system, epoch=epoch)
+        record = dm.transition(current, dm.RECOVERY_REQUIRED, cutover_id=wanted, database_name=journal.live_db,
+                               system_identifier=system, epoch=epoch, reason=dm.RESTORE_INTERRUPTED,
+                               earlier_mode=journal.start_mode)
         dm.write_record(replace(record, generation=generation))
 
 

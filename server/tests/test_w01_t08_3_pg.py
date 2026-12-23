@@ -98,12 +98,13 @@ def hub(epg, tmp_path, monkeypatch):
         found = {}
         for folder in (*roots.values(), dm.record_path().parent):
             for path in sorted(folder.rglob("*")):
-                if path.is_file() and not path.name.endswith(".lock"):
+                if path.is_file() and not path.name.endswith(".lock") and path != dm.record_path():
                     found[str(path)] = (path.read_bytes(), path.stat().st_mode & 0o777)
         return found
 
     def state() -> SimpleNamespace:
-        return SimpleNamespace(databases=databases(), rows=rows(), files=host_files())
+        record = dataclasses.replace(dm.read_mode().record, changed_at="", release="")    # not when it was written
+        return SimpleNamespace(databases=databases(), rows=rows(), files=host_files(), record=record)
 
     def make(name="made"):
         """A real encrypted backup of the Hub as it stands."""
@@ -149,7 +150,7 @@ def _unchanged(hub, before) -> None:
     """The Hub as a whole is as it was, and nothing of a restore is left."""
     after = hub.state()
     assert restore_journal.load() is None and after.databases == before.databases
-    assert after.files == before.files
+    assert after.files == before.files and after.record == before.record
     assert {t for t in before.rows.keys() | after.rows.keys() if before.rows.get(t) != after.rows.get(t)} == set()
     assert not [p for p in (hub.tmp / "backups").glob("*") if p.is_dir()]      # no decrypted copy stays
 
@@ -416,15 +417,6 @@ def test_a_re_bound_restore_is_not_abandoned(hub, monkeypatch):
     assert rc == 1 and restore_journal.load() is not None, said
     _open(hub)
     assert hub.rows(f"{hub.epg.dbname}_before_restore") == before.rows
-
-
-@pytest.mark.xfail(strict=True, reason="product fault: a restore that breaks off after a rename leaves the record "
-                   "ENTERPRISE_PG and so does check-start; DB-01-T08 section 8 wants RECOVERY_REQUIRED")
-@pytest.mark.parametrize("where", [name for name in _BREAKS if name != "after the re-bind"])
-def test_a_broken_off_swap_reads_recovery_required(hub, monkeypatch, where):
-    _broken(hub, monkeypatch, where)
-    dm.check_start()     # the boot check, as after a restart
-    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED
 
 
 # ---------------------------------------------------------------- AT08-5: the destination

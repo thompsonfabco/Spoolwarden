@@ -166,6 +166,12 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
                 HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
                 PYVER FK_MARKER OLD_NAME)
 
+# An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
+refuse_held_restore() {
+    grep -qs '<reason>restore_interrupted</reason>' "$AUTHORITY_DIR/datastore-mode.xml" || return 0
+    die 'A restore of the database is not finished. The only ways on are `sudo spoolwarden restore --resume` and `sudo spoolwarden restore --abandon`'
+}
+
 # A Hub whose data is in its database refuses a release older than the oldest that database allows, when this
 # script is run directly (the updater checks before it hands over). The same check is in get.sh.
 refuse_older_release() {
@@ -636,6 +642,7 @@ fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
     echo "note: this is WSL, which is not a supported server: a phone on your network cannot reach a server inside it."
 fi
+refuse_held_restore
 refuse_older_release || exit 1
 [ "$MIGRATE" -ne 1 ] || migrate_start
 [ "$MIGRATE" -ne 2 ] || migrate_run

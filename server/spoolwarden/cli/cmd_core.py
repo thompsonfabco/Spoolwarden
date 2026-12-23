@@ -244,6 +244,11 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
 
     if not context._no_systemd() and not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden uninstall"))
+    from .. import datastore_mode
+    held = datastore_mode.restore_held_text()     # an older release's removal script would not ask
+    if held:
+        output.error(held)
+        return 1
     kept = _kept_release()
     if kept is None:
         ver = updates.current_version()
@@ -319,7 +324,7 @@ def _handle_update(args, **_kw) -> int:
     return updates.rollback(cfg) if args.rollback else updates.update(cfg, scheduled=args.scheduled)
 
 
-COMMANDS: tuple[CommandSpec, ...] = (
+COMMANDS: tuple[CommandSpec, ...] = (    # the core commands the command line registers
     CommandSpec(
         path=("status",),
         help="check services, the built-in inventory, key, certificate",

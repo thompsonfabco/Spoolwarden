@@ -123,8 +123,8 @@ def _proven_swapped(admin, journal: Journal) -> None:
 def _proven_bound(journal: Journal) -> None:
     """Before a restore says it worked: the record names the restored database."""
     record = dm.read_mode().record
-    if (record is None or record.mode != dm.ENTERPRISE_PG or record.database_name != journal.live_db
-            or (record.epoch or 0) <= journal.start_epoch):
+    if (record is None or record.mode != dm.ENTERPRISE_PG and record.reason != dm.RESTORE_INTERRUPTED
+            or record.database_name != journal.live_db or (record.epoch or 0) <= journal.start_epoch):
         raise Refused("binding", "the record does not show the restored database as bound, so the restore is not "
                       "finished: run `sudo spoolwarden restore --resume`")
 
@@ -213,6 +213,8 @@ def _forward(admin, journal: Journal, connect: Connect | None = None) -> list[st
     record marked stale meanwhile or a half-written one is taken up by the next call."""
     if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
         _services_stopped()
+    restore_journal.hold(journal)       # on the disk before the first rename (D617)
+    if journal.phase in ("target-verified", "rename-live", "rename-scratch"):
         journal = swap.swap(admin, journal)
     if journal.phase == "swapped" and not journal.done:    # stopped between its two journal writes
         journal = restore_journal.completed(journal)
@@ -220,13 +222,14 @@ def _forward(admin, journal: Journal, connect: Connect | None = None) -> list[st
     _proven_swapped(admin, journal)
     files.apply(journal)        # before the journal says "rebound": from then on it places nothing
     journal = restore_journal.intend(journal, "rebound")
-    datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True)
+    datastore_rebind.bind_above(journal.live_db, dm.read_mode().record, same_cluster=True, hold=True)
     bound_live.fence(connect, journal.live_db)
     journal = restore_journal.completed(journal)
     _proven_bound(journal)
     newer = files.closing_lines(journal, abandoned=False)
     files.finish(journal)
     lines = _notes().read_text(encoding="utf-8").splitlines() if _notes().exists() else []
+    restore_journal.release(dm.ENTERPRISE_PG)       # every check has passed
     _forget()
     return lines + newer + [f"The database from before the restore is kept as {journal.kept_db}."]
 
@@ -276,5 +279,6 @@ def abandon(connect: Connect) -> list[str]:
             _proven_abandoned(admin, journal)
             newer = files.closing_lines(journal, abandoned=True)
             files.finish(journal)           # the copies stay until every check has passed
+        restore_journal.release(journal.start_mode)     # exactly what was here before
         _forget()
         return newer

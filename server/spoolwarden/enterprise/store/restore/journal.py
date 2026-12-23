@@ -116,7 +116,8 @@ def recheck(journal: Journal, archive_sha256: str | None, state: dm.ModeState) -
     if archive_sha256 is not None and archive_sha256 != journal.archive_sha256:
         raise Refused("archive", "this is not the archive the unfinished restore reads")
     allowed = [journal.start_mode]
-    if PHASES.index(journal.phase) >= PHASES.index("rename-live"):
+    held = state.record is not None and state.record.reason == dm.RESTORE_INTERRUPTED    # this restore's own mark
+    if held or PHASES.index(journal.phase) >= PHASES.index("rename-live"):
         allowed.append(dm.RECOVERY_REQUIRED)
     if journal.phase in ("swapped", "rebound"):
         allowed.append(dm.ENTERPRISE_PG)        # the new record of the re-bind
@@ -133,6 +134,29 @@ def recheck(journal: Journal, archive_sha256: str | None, state: dm.ModeState) -
             and not (booted and record.generation > journal.start_generation)):
         raise Refused("binding", "the record names another installation or generation than at the start of the "
                       "restore. Nothing is changed")
+
+
+def _move(mode: str, *, only_held: bool = False, **fields: str) -> None:
+    """Write `mode` over the record, under the record lock and on the disk on return. The generation stays: it is the
+    database row's. With `only_held`, a record this restore does not hold is left as it is."""
+    if dm.read_mode().record is None:
+        return      # no record reads as RECOVERY_REQUIRED already
+    with dm.record_lock():
+        dm.forget_cache()
+        record = dm.read_mode().record
+        if record is None or only_held and record.reason != dm.RESTORE_INTERRUPTED:
+            return
+        dm.write_record(replace(dm.transition(record, mode, **fields), generation=record.generation))
+
+
+def hold(journal: Journal) -> None:
+    """Before the first rename (D617): RECOVERY_REQUIRED, and it stays until `release`."""
+    _move(dm.RECOVERY_REQUIRED, reason=dm.RESTORE_INTERRUPTED, earlier_mode=journal.start_mode)
+
+
+def release(mode: str) -> None:
+    """The final mode, once a resume or an abandon has passed its own checks."""
+    _move(mode, only_held=True)
 
 
 def swap_state(journal: Journal, databases: set[str]) -> str:

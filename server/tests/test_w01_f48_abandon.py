@@ -157,7 +157,7 @@ def same_hub(epg, tmp_path, monkeypatch):
     _drop_databases(raw, names[1], names[2])
 
 
-def _clean_install(epg, tmp_path, monkeypatch) -> SimpleNamespace:
+def _clean_install(epg, tmp_path, monkeypatch, *, generation: int = 0) -> SimpleNamespace:
     """A new machine with a backup to restore, before the restore begins. The record is a stand-in; the two databases are
     real and empty."""
     raw = _cluster(epg)
@@ -177,9 +177,10 @@ def _clean_install(epg, tmp_path, monkeypatch) -> SimpleNamespace:
     token.chmod(0o640)
     monkeypatch.setattr(dm, "seal_roots", lambda: tuple(host.roots.values()))
     monkeypatch.setattr(activation_archive, "ARCHIVE", tmp_path / "archive")
-    record = SimpleNamespace(mode=dm.LEGACY_SPLIT, cutover_id="", generation=0, epoch=0, database_name=live)
+    record = SimpleNamespace(mode=dm.LEGACY_SPLIT, cutover_id="", generation=generation, epoch=0, database_name=live, reason="")
     state = SimpleNamespace(mode=dm.LEGACY_SPLIT, record=record)    # what `read_mode` answers
     monkeypatch.setattr(dm, "read_mode", lambda *a: state)
+    monkeypatch.setattr(restore_journal, "_move", lambda *a, **k: None)    # no record to hold or release
     _open_words(monkeypatch, raw)
 
     def bind(_connect, _journal_) -> None:
@@ -187,7 +188,7 @@ def _clean_install(epg, tmp_path, monkeypatch) -> SimpleNamespace:
         record.cutover_id, record.epoch = CUTOVER, 1
 
     monkeypatch.setattr(restore_files, "_bind_new", bind)
-    journal = restore_journal.Journal(hashlib.sha256(DUMP).hexdigest(), CUTOVER, dm.LEGACY_SPLIT, "", 0, *names,
+    journal = restore_journal.Journal(hashlib.sha256(DUMP).hexdigest(), CUTOVER, dm.LEGACY_SPLIT, "", generation, *names,
                                       host_files=True)
     _archive_of(host, DUMP)
 

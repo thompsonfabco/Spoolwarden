@@ -35,6 +35,16 @@ esac
 
 [ "$(id -u)" -eq 0 ] || { echo "error: run as root: sudo ./uninstall.sh" >&2; exit 1; }
 
+# An unfinished database restore holds the Hub: nothing is removed (the installed program says so, in its own words).
+held=""
+if [ -x "$FK_VENV/bin/python" ]; then
+    held=$("$FK_VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(d.restore_held_text())' 2>/dev/null) || held=""
+fi
+if [ -n "$held" ]; then
+    echo "error: $held" >&2
+    exit 1
+fi
+
 if [ "$PURGE" -eq 1 ]; then
     echo "--purge deletes ALL spool data, settings, paired phones and backups."
     answer=""
