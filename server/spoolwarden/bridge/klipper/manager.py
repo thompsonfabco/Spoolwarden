@@ -408,8 +408,8 @@ class KlipperFamily(LoadsMixin):
             self.sync()
             if not starting:
                 self._forget_twins()
-        except datastore_mode.DatastoreRefused as exc:
-            refusal = (exc.reason, exc.action)
+        except (datastore_mode.DatastoreRefused, moved_store.StoreError) as exc:
+            refusal = datastore_mode.pause_note(exc)      # a database away at the start too: tried again each round
             if self._sync_refusal != refusal:
                 log.warning("klipper: registry sync paused: %s %s", *refusal)
                 self._sync_refusal = refusal

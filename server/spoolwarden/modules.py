@@ -527,6 +527,22 @@ def needs_spoolman_url(on, cfg: dict) -> bool:
     return False
 
 
+def orders_file_error(value: str) -> str | None:
+    """None when `value` is an existing .json file in the Hub's state folder, else what is wrong."""
+    from pathlib import Path
+    from . import config
+    state = config.paths().state.resolve()
+    p = Path(value)
+    try:
+        real = p.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        real = None
+    if (not p.is_absolute() or p.suffix.lower() != ".json" or real is None or not real.is_file()
+            or state not in real.parents):
+        return f"orders.file must be an existing .json file in {state}"
+    return None
+
+
 def check_setting(key: str, value: str) -> str | None:
     """Error text for a bad value, or None."""
     value = value.strip()

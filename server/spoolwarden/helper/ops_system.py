@@ -103,15 +103,9 @@ def _check(req: dict) -> dict:
 
 
 def _orders_file(value: str) -> None:
-    state = config.paths().state.resolve()
-    p = Path(value)
-    try:
-        real = p.resolve(strict=True)
-    except (OSError, RuntimeError):
-        real = None
-    if (not p.is_absolute() or p.suffix.lower() != ".json" or real is None or not real.is_file()
-            or state not in real.parents):
-        raise Refused(400, f"orders.file must be an existing .json file in {state}")
+    problem = modules.orders_file_error(value)
+    if problem:
+        raise Refused(400, problem)
 
 
 def _answers(raw) -> dict[str, str]:

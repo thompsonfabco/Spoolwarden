@@ -602,6 +602,29 @@ def _save_lock(etc_dir: Path):
         return lock
 
 
+def editing():
+    """Held around a read of the settings, a change and its `save`, so that of two changes at once none is lost."""
+    return _save_lock(_xml_file().parent)
+
+
+def unused_file_keys() -> list[str]:
+    """ENTERPRISE_PG: the database keys a settings file holds with another value than the one in effect, so an edit of
+    the file that does nothing. [] in the file modes."""
+    if not _in_database():
+        return []
+    held = split_bootstrap(load_files_raw())[1]
+    if not held:
+        return []
+    used = load()
+    out: list[str] = []
+    for key, value in held.items():
+        if isinstance(value, dict) and isinstance(used.get(key), dict):
+            out += [f"{key}.{name}" for name, v in value.items() if used[key].get(name) != v]
+        elif used.get(key) != value:
+            out.append(key)
+    return sorted(out)
+
+
 # set by the setup helper while it saves an Enterprise switch-off: the page gives the SIEM notice afterwards, because
 # the helper has no network
 MODULE_NOTICE_BY_PAGE: contextvars.ContextVar[bool] = contextvars.ContextVar("module_notice_by_page", default=False)

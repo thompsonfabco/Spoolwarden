@@ -43,7 +43,8 @@ def recover_mapping(mapper) -> None:
 def discovery_callback(manager):
     """The SSDP listener's `on_found`. A configured printer the manager is connected to keeps its IP whatever an
     announcement says (an announce from elsewhere cannot steer the Access Code to another host); the registry
-    logs every IP change of a configured printer. An unreadable registry is logged at most once a minute."""
+    logs every IP change of a configured printer. An unreadable registry, or a database that does not give it, is
+    logged at most once a minute."""
     last_error = [float("-inf")]
 
     def found(info: dict) -> None:
@@ -55,11 +56,14 @@ def discovery_callback(manager):
         keep = manager.state(serial) in CONNECTED
         try:
             registry.detected(serial, info["ip"], info.get("model", ""), info.get("name", ""), keep_ip=keep)
-        except registry.RegistryError as e:
+        except (registry.RegistryError, datastore_mode.DatastoreRefused, moved_store.StoreError) as e:
             now = time.monotonic()
             if now - last_error[0] >= REGISTRY_ERROR_EVERY:
                 last_error[0] = now
-                log.error("printer discovery: %s", e)
+                if isinstance(e, registry.RegistryError):
+                    log.error("printer discovery: %s", e)
+                else:
+                    log.warning("printer discovery paused (%s): %s", *datastore_mode.pause_note(e))
     return found
 
 

@@ -582,9 +582,19 @@ def run_migrations(
 
             if render:
                 from . import render as render_mod
+                from .render import fingerprint
 
-                render_mod.apply_manifest(conn, additive=False)
-                render_mod.check_rls_gate(conn)
+                unchanged = not pending and fingerprint.unchanged(cur, roles)
+                if unchanged:   # nothing to write again; the gate still runs, and takes no lock that stops a plain read
+                    render_mod.refresh_rows(conn)
+                    try:
+                        render_mod.check_rls_gate(conn, policy_text_noted=True)
+                    except RoleCheckError:
+                        unchanged = False       # mended by a full render where it can be, else refused by its gate
+                if not unchanged:
+                    render_mod.apply_manifest(conn, additive=False)
+                    render_mod.check_rls_gate(conn)
+                    fingerprint.note(cur, roles)
 
             return new_version
 

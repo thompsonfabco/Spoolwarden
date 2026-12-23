@@ -384,3 +384,5 @@ test_w01_remote_ca.py
 test_w01_remote_ca_r2.py
 test_w01_t06_8_credit.py
 test_w01_scoped_import.py
+test_w01_db_settings_pg.py
+test_w01_t07_faults.py
