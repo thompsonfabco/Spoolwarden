@@ -1,26 +1,33 @@
 """Further Bambu Studio folders: no download folder stays behind, a folder whose state can be read but not written
 gets nothing, and an owed update is written only from the build it was accepted for."""
 import os
+from pathlib import Path
 
 import pytest
 
 import studio_fixture
-from sw_sync import client, installer, studio, sync_io
+from sw_sync import client, installer, statexml, studio, sync_io
 from test_both_studios import (A, BETA_KEY, NEW, STAMP, STAMP2, T0, Client2, _both_have_build1, _bs, _build,  # noqa: F401
                                _build2, _live, _log, _p, _run, _sec, _state, _zip, two)
 from test_sync import INFO
 
 STAMP3 = "20261104-010203"   # the build after STAMP2
 HOUR = 3600                  # seconds; runs here are hours apart, past every retry wait
-pytestmark = pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root writes into any folder")  # Linux root ignores the lock
 
 
 def _lock(sd):
     """The state in `sd` can be read, not written; returns the release. Windows: its files are held by a handle that
-    lets others only read them. Elsewhere: the folder itself is read-only."""
+    lets others only read them. Elsewhere, where no handle and no folder mode that the Sync leaves alone does that,
+    every write of a file in the folder is refused."""
     if os.name != "nt":
-        sd.base.chmod(0o500)
-        return lambda: sd.base.chmod(0o700)
+        patch, write = pytest.MonkeyPatch(), statexml.atomic_write
+
+        def refuse(path, *a, **kw):
+            if Path(path).parent == sd.base:
+                raise PermissionError(13, "Permission denied", str(path))
+            return write(path, *a, **kw)
+        patch.setattr(statexml, "atomic_write", refuse)
+        return patch.undo
     import ctypes
     kernel = ctypes.windll.kernel32
     kernel.CreateFileW.restype = ctypes.c_void_p
