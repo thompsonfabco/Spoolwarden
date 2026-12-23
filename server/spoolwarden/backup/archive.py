@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .. import API_VERSION, __version__, backup_crypt, backup_io as bio, config, demo, modules, nofollow, safe_fs
-from .. import backup_source
 from ..inventory_database import verify_snapshot
 from .policy import (
     DAILY,
@@ -374,12 +373,12 @@ def _sqlite_pinned(db: Path, pinned: bio.StatResult | None):
 def _take_copy(db: Path, pinned: bio.StatResult | None, user: str, copy: Path) -> None:
     """Fill `copy`, in root-only scratch, with an online copy of `db`. As root, a database in a folder another account
     can change is opened and copied by a child with the rights of its service account `user` (F65)."""
-    if pinned is not None and safe_fs.really_root() and backup_source.others_can_change(db.parent):
+    if pinned is not None:
         try:
-            backup_source.copy_as(user, db, pinned, copy)
-        except backup_source.CopyFailed as exc:
+            if bio.copy_for_root(db, pinned, user, copy):
+                return
+        except bio.CopyFailed as exc:
             raise BackupError(str(exc)) from exc
-        return
     with closing(_sqlite_pinned(db, pinned)) as source, closing(bio.sqlite_scratch(copy)) as dest:
         source.backup(dest)
 
@@ -390,8 +389,7 @@ def _spoolman_copy(w: _Writer, scratch: Path) -> None:
     native = backend == "native"
     if not native and (backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or "")):
         return
-    db = native_db() if native else spoolman_db()
-    user = "spoolwarden-inventory" if native else SPOOLMAN_USER  # the service account the database belongs to
+    db, user = (native_db(), "spoolwarden-inventory") if native else (spoolman_db(), SPOOLMAN_USER)  # and its account
     if safe_fs.supported():
         pinned = _spoolman_pin(db, user)
         if pinned is None:
@@ -442,13 +440,13 @@ def _webhook_copy(w, scratch):
     path = config.paths().state / WEBHOOK_DB
     if not bio.is_file(path):
         return
-    pinned = _spoolman_pin(path, config.KIT_USER) if safe_fs.supported() else None
+    pinned = _spoolman_pin(path, "filament-kit") if safe_fs.supported() else None
     st = pinned or bio.lstat(path)
     if st is None or (safe_fs.supported() and pinned is None):
         raise BackupError("the webhook database changed during backup")
     copy = scratch / WEBHOOK_DB
     try:
-        _take_copy(path, pinned, config.KIT_USER, copy)
+        _take_copy(path, pinned, "filament-kit", copy)
         with closing(bio.sqlite_scratch(copy)) as dest:
             bio.disarm_webhook_copy(dest)
     except (ValueError, bio.SqliteError) as exc:

@@ -32,6 +32,7 @@ from typing import Iterator
 
 from defusedxml import ElementTree as SafeET
 
+from . import backup_source
 from . import backup_crypt, nofollow, safe_fs
 
 CHUNK = 2**20
@@ -643,6 +644,18 @@ def open_tar(path: Path) -> Iterator[tarfile.TarFile]:
 
 def tar_writer(fh) -> tarfile.TarFile:
     return tarfile.open(fileobj=fh, mode="w:gz", format=tarfile.PAX_FORMAT)
+
+
+CopyFailed = backup_source.CopyFailed  # copy_for_root's refusal
+
+
+def copy_for_root(db: Path, pinned: os.stat_result, user: str, copy: Path) -> bool:
+    """As root, a database in a folder another account can change: fill `copy` by a child with the rights of its
+    account `user` and say True. Otherwise False, nothing done."""
+    if not safe_fs.really_root() or not backup_source.others_can_change(db.parent):
+        return False
+    backup_source.copy_as(user, db, pinned, copy)
+    return True
 
 
 def sqlite_ro(path: Path) -> sqlite3.Connection:

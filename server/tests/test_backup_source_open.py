@@ -24,7 +24,7 @@ as_root = pytest.mark.skipif(not LINUX or os.getuid() != 0, reason="Linux, as ro
 not_root = pytest.mark.skipif(not LINUX or os.getuid() == 0, reason="Linux, as an ordinary user")  # the in-process case
 
 # Made-up service accounts, by number: the namespace has no such names.
-ACCOUNTS = {"filament-kit": 1500, "spoolwarden-inventory": 1501, "spoolman": 1502}
+ACCOUNTS = {config.KIT_USER: 1500, "spoolwarden-inventory": 1501, "spoolman": 1502}
 OWNER = ACCOUNTS["spoolwarden-inventory"]  # the account whose database most cases copy
 OTHER = 1600  # an account that owns none of the databases
 
@@ -113,12 +113,12 @@ def test_the_watch_sees_this_process_connect(box, monkeypatch):
 
 @as_root
 def test_a_whole_backup_opens_no_source_by_name_and_restores(box, monkeypatch):
-    kit = test_backup.kit.__wrapped__(box, monkeypatch)
-    native, state = kit / "native", kit / "state"
+    folders = test_backup.kit.__wrapped__(box, monkeypatch)
+    native, state = folders / "native", folders / "state"
     with closing(webhooks._db()) as db, db:
         db.execute("INSERT INTO rules VALUES ('r1',1,'','','[]',1,'',0,NULL)")
     _own(OWNER, native, *native.iterdir())
-    _own(ACCOUNTS["filament-kit"], state, webhooks._path())
+    _own(ACCOUNTS[config.KIT_USER], state, webhooks._path())
     sources = (native / "inventory.db", native / "inventory-meta.db", webhooks._path())
     before = _names(native)
     opened = _watch(monkeypatch)
