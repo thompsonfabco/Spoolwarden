@@ -364,6 +364,9 @@ test_w01_t03_t04_gaps.py
 test_w01_t08_2_sql.py
 test_w01_inventory_access.py
 test_w01_t05_7.py
+test_w01_t07_3.py
+test_w01_t07_3_faults.py
+test_w01_t07_3_settings.py
 test_w01_backup_edges.py
 test_w01_t06_8_chain.py
 test_w01_t06_8_abandon.py

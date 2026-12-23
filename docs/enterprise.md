@@ -45,7 +45,8 @@ layout leaves your data in place. Moving it is a separate step (see "Moving all 
 `sudo spoolwarden datastore migrate` converts a split installation (`LEGACY_SPLIT`) into `ENTERPRISE_PG`. Read this
 before you start:
 
-- Activation cannot be undone. This release has no command that takes an activated Hub back to local files.
+- Activation cannot be undone: an activated Hub stays on PostgreSQL. Its data can be
+  [written out as local files](#exporting-a-postgresql-hub-as-local-files) for another installation.
 - This release cannot restore the backup of a Hub on PostgreSQL with `sudo spoolwarden restore`: it answers that this
   is not finished.
 
@@ -75,6 +76,61 @@ If it stops before activation, `sudo spoolwarden datastore migrate --resume` goe
 possible. If two records collide, the message names a report: choose with
 `sudo spoolwarden datastore migrate --resolve REPORT --keep existing` (or `--keep source`; `--row N` picks single
 rows), then run `--resume`.
+
+### Exporting a PostgreSQL Hub as local files
+
+`sudo spoolwarden datastore export-legacy DIR` writes the data of a Hub on PostgreSQL into DIR, a new or empty folder
+that only root can read. It stops the Hub's services while it runs and starts them again, after a lost terminal or a kill
+too; a service that does not come back is named and the command ends with an error. The database mode and the data are not
+changed. DIR is made by the command (or is an empty folder that is root's alone).
+
+DIR then holds:
+
+- `etc/`, `state/`, `web/`, `inventory/` and `backups/`: the files in the formats of a Hub without PostgreSQL. Passwords,
+  keys and tokens are in them in clear. `etc/config.xml` holds every setting the Hub runs with, as a Hub without
+  PostgreSQL takes them: Enterprise and the modules that need it are off there, and the report names them.
+- `native/`: one versioned JSON file for each database table, with the columns the program lists as safe to write. Password
+  hashes, second-factor seeds, session keys, the hashes of codes and tokens and sealed values are left out; each file
+  names the columns it leaves out.
+- `backup/`: an encrypted backup with everything in it, password hashes too, made and verified before the files were
+  written. Its password is not in the folder: keep it, and keep the folder as safe as the Hub.
+- `export-report.json` and `export-report.sig`: the hash, mode and owner of every file, signed with this installation's
+  export key.
+
+**What a Hub without PostgreSQL does not get.** It does not read `native/`, so these are only there: saves made after the
+move, users and roles, the sign-in policy, production records and inventory receipts. These are in no file outside `backup/`:
+password hashes, second-factor seeds, session keys, the hashes of codes and tokens, sealed Enterprise settings, pairing
+codes and unfinished uploads. The command and the report say the same.
+
+A backup password must be set first. A folder that holds `UNFINISHED` is not a finished export: remove it and run the
+command again. `sudo spoolwarden datastore export-legacy --check DIR` checks a folder against its report with the public
+key in `/etc/spoolwarden-export-trust/` (`export.pub`). It gives the export's age and, when the database is
+reached, the tables written since. It compares each file's size and hash and finds added and missing files; it does not
+compare modes, owners or empty folders.
+
+**Settings files that do not go out.** Only the files the program lists are copied into `etc/`. The backup password, the
+root helper's second factor, the setup code, the trusted computers, lockout records, this machine's markers, everything
+a backup leaves out and the Enterprise files stay. The report names each file left out and why; a file the program does
+not know stays too, and the command says so. Unlock each computer again on the new Hub.
+
+**Putting the files into a Hub without PostgreSQL.** On a freshly installed Hub of the same or a later release, stop its
+services, then run this with your export folder in the place of `DIR`:
+
+```
+sudo sh -c 'cd DIR && cp -a etc/. /etc/filament-kit/ && cp -a state/. /var/lib/filament-kit/ && cp -a web/. /var/lib/filament-kit-web/ && cp -a inventory/. /var/lib/spoolwarden-inventory/ && cp -a backups/. /var/backups/filament-kit/'
+```
+
+Then run `sudo spoolwarden modules apply`. Leave `native/`, `backup/` and the report where they are.
+
+The folder's owners are kept by number, and another installation may give the same names other numbers. To move to
+another computer, or before you remove the old installation, pack the folder with `sudo tar -C DIR -cf export.tar .` and
+unpack it on the new Hub with `sudo tar -C DIR -xpf export.tar`: tar keeps the owners by name. The archive holds the
+passwords and keys in clear; remove it when the files are in place.
+
+Events from before the move are written as they were. One whose text the move shortened is written as it is: the
+report names it, the old hash chain cannot be proven past it and a later move refuses it. Events since the move are
+written without a chain hash. Security records among them are only in `native/`, and the command says how many.
+Klipper job counters and printer addresses kept since the move are only in `native/` too.
 
 ### How do I check database readiness?
 
@@ -144,7 +200,8 @@ Neither emergency login nor network recovery grants unauthenticated remote acces
 
 **Before restoring after migration**, check the database destination, especially when restoring host files.
 The Hub will refuse an archive from before migration or one without a mode, and it must be able to read the
-destination before swapping files. This release has no reverse export back to the old layout. A manual
+destination before swapping files. To go back to local files, use
+[the export](#exporting-a-postgresql-hub-as-local-files). A manual
 snapshot made since the Hub last advanced its hourly database counter (epoch) can escape stale-copy detection. If Checks
 reports `epoch not recorded`, verify the affected backups before relying on them.
 
@@ -765,6 +822,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 
 | Command | What it does |
 |---|---|
+| `datastore export-legacy DIR [--check]` | Writes a PostgreSQL Hub's data out as local files into DIR, with a signed report; `--check` compares a written folder with its report. See [Exporting a PostgreSQL Hub as local files](#exporting-a-postgresql-hub-as-local-files) |
 | `enterprise status` | Shows module status, login policy, user/session counts and database summary |
 | `enterprise db status` | Shows local/remote mode, PostgreSQL major, schema version, pool, drill and spool status |
 | `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |

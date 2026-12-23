@@ -15,13 +15,18 @@ from .inventory_backends import validate_selection
 def authority_id(cfg: dict) -> str:
     """Return an opaque identity without exposing connection details."""
     validate_selection(cfg)
-    return dataset_id(cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"], demo.is_on())
+    return dataset_id(*selected(cfg), demo.is_on())
 
 
 _LOCK = locks.ProcessLock(lambda: config.paths().state / "inventory-generation.lock")  # Serialize generation creation and rotation.
 
 # Keep concurrent Hub reads out of the Windows rename window without touching a lock file on read.
 _EPOCH_IO = threading.Lock()
+
+
+def selected(cfg) -> tuple[str, str]:
+    """The inventory's backend and address in `cfg`."""
+    return cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"]
 
 
 def selection_key(backend, url, demo_mode):
@@ -113,7 +118,7 @@ def rotate(cfg, expected=None):
     from . import inventory
     validate_selection(cfg)
     demo_mode = demo.is_on()
-    picked = (cfg.get("inventory_backend", "spoolman"), cfg["spoolman_url"])  # backend and address
+    picked = selected(cfg)  # backend and address
     if _in_database(demo_mode):
         return _rotate_in_database(selection_key(*picked, False),
                                    expected)
