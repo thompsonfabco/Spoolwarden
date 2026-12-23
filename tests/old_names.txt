@@ -352,7 +352,7 @@ COUNT | N4 | release-notes/ | 1
 COUNT | N7 | release-notes/ | 0
 COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
-COUNT | N1 | server/spoolwarden/ | 331
+COUNT | N1 | server/spoolwarden/ | 334
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 97
@@ -379,10 +379,10 @@ COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 41
 # +1: the installed Hub unit name in the first-enable plan of test_w01_t07_8.py
-COUNT | N1 | server/tests/ | 844
+COUNT | N1 | server/tests/ | 855
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1014
+COUNT | N4 | server/tests/ | 1017
 COUNT | N5 | server/tests/ | 47
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)

@@ -62,6 +62,9 @@ def _account_units() -> dict[str, str]:
 
 def _probe_argv(unit_text: str, folder: Path) -> list[str]:
     words = shlex.split(_values(unit_text, "ExecStart")[0])
+    if "--legacy-policy" in words:      # root's takeover record: it picks routes, not where the data lives
+        at = words.index("--legacy-policy")
+        del words[at:at + 2]
     words = [str(folder / w.lstrip("/")) if w.startswith(("/var/", "/etc/")) else w for w in words]
     if words[0].endswith("/python"):
         assert words[1:3] == ["-I", "-m"], words
@@ -98,7 +101,8 @@ def readers(tmp_path_factory) -> dict[str, str]:
 def test_the_probe_finds_the_programs_that_read(readers):
     """The watch itself: these are known to read, so a probe that sees nothing fails here and not silently."""
     assert {"filament-kit.service", "filament-kit-web.service", "filament-kit-build.service",
-            "filament-kit-library.service", "filament-kit-inventory.service"} <= set(readers)
+            "filament-kit-library.service", "filament-kit-inventory.service",
+            "filament-kit-moonraker-inventory.service"} <= set(readers)
 
 
 def _local_dropins(root: Path) -> None:
