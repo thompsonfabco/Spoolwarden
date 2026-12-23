@@ -35,6 +35,11 @@ MIN_SERVER_VERSION_NUM = 160000
 DEFAULT_SCHEMA_REQUIRES = 4
 OPEN_TIMEOUT = 5.0  # seconds: what the first connections of a store's pools may take together, as connect_timeout
 LONG_OPEN_PAUSE = 60.0  # seconds after an opening that used up OPEN_TIMEOUT in which a pool's first connection has PoolSpec.timeout
+# How long a pooled connection waits for the server's next answer before it is given up. A frozen server keeps its sockets
+# open and its kernel answers TCP keepalives, so only a limit on this side ends the wait.
+ANSWER_WITHIN = 10.0    # seconds for a request's statements: twice the longest statement limit of the pooled roles
+CHECK_WITHIN = 5.0      # seconds for the checks of a new or a checked-out connection
+RECONNECT_WITHIN = 5.0  # seconds a pool goes on retrying one connection; after that a later request starts over
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,52 @@ POOL_SPECS: dict[ProcessName, tuple[PoolSpec, PoolSpec | None]] = {    # (read p
         None,
     ),
 }
+
+
+class _NoAnswer(Exception):
+    """The server did not answer within the connection's limit."""
+
+
+def _until(gen: Any, deadline: float) -> Any:
+    """A psycopg wait generator that gives up at `deadline`. psycopg resumes it at least every tenth of a second, also
+    when the socket says nothing."""
+    try:
+        wanted = next(gen)
+        while True:
+            ready = yield wanted
+            wanted = gen.send(ready)    # first take what has arrived
+            if time.monotonic() >= deadline:
+                raise _NoAnswer()
+    except StopIteration as done:
+        return done.value
+
+
+def _limit_waits(conn: Any) -> None:
+    """Make every exchange with the server on `conn` end within `conn.sw_answer_within` seconds. A connection that does
+    not is closed, so no pool hands it out again, and the caller gets psycopg's OperationalError."""
+    wait = getattr(conn, "wait", None)
+    if wait is None:
+        return
+
+    def limited(gen: Any, *args: Any, **kwargs: Any) -> Any:
+        seconds = conn.sw_answer_within
+        try:
+            return wait(_until(gen, time.monotonic() + seconds), *args, **kwargs)
+        except _NoAnswer:
+            conn.close()
+            psycopg, _psycopg_pool = _import_psycopg()
+            raise psycopg.OperationalError(f"no answer from the database within {seconds:g} seconds") from None
+
+    conn.sw_answer_within = CHECK_WITHIN  # seconds the next exchange may take
+    conn.wait = limited
+
+
+def allow_slow_statement(cur: Any, seconds: float) -> None:
+    """Until `cur`'s connection goes back to its pool: a statement that may run for `seconds`, and the commit after it,
+    are waited for that much longer."""
+    conn = getattr(cur, "connection", None)    # a stand-in cursor has none, and so no limit to raise
+    if conn is not None:
+        conn.sw_answer_within = seconds + ANSWER_WITHIN
 
 
 @dataclass(frozen=True)
@@ -478,6 +529,7 @@ class _PooledConnector:
         `restore_state.restore_pending`, whose row (kept by an abandoned disaster restore without the host file)
         closes the store as the start-up self-check does. Noted here, raised by `connection()`: a raising check only
         makes the pool try other connections until it times out."""
+        conn.sw_answer_within = CHECK_WITHIN
         prev = conn.autocommit
         if not prev:
             conn.autocommit = True
@@ -492,6 +544,7 @@ class _PooledConnector:
         self._checkout.pending = (str(row[0] or ""), str(row[1] or "unknown")) if row is not None else None
 
     def _configure(self, conn: Any) -> None:
+        _limit_waits(conn)
         try:
             run_self_check(conn, self._cfg, self._role_key)
         except dm.DatastoreRefused:
@@ -522,6 +575,7 @@ class _PooledConnector:
                 raise translated from exc
             raise StoreUnavailable(str(exc), reason="connect_failed") from exc
         try:
+            _limit_waits(first)
             run_self_check(first, self._cfg, self._role_key)
         finally:
             try:
@@ -537,6 +591,7 @@ class _PooledConnector:
             max_waiting=self._spec.max_waiting,
             max_idle=self._spec.max_idle,
             max_lifetime=self._spec.max_lifetime,
+            reconnect_timeout=RECONNECT_WITHIN,
             check=self._check_checkout,
             configure=self._configure,
             open=False,
@@ -548,6 +603,7 @@ class _PooledConnector:
             try:
                 with pool.connection(timeout=self._spec.timeout if timeout is None else timeout) as conn:
                     self.open_wait, reached = time.monotonic() - began, True
+                    conn.sw_answer_within = ANSWER_WITHIN
                     info = run_self_check(conn, self._cfg, self._role_key)
             finally:
                 if not reached:
@@ -578,6 +634,7 @@ class _PooledConnector:
                 with self._taken_lock:
                     self._taken += 1
                 held = True
+                conn.sw_answer_within = ANSWER_WITHIN
                 pending = getattr(self._checkout, "pending", None)
                 if pending is not None:
                     raise RestorePendingError(
