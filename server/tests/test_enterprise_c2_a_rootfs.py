@@ -1939,6 +1939,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/conversion_preflight.py": READ + " (sizes, free space and the spool-save records, the latter by path)",
     "enterprise/store/conversion_recovery.py": "writes source folders through safe_fs; by path only the root-only "
                                                "snapshot, report and run file, and read-only checks of the sources",
+    "enterprise/store/conversion_replay.py": "by path only its own working folders in /var/tmp, which the child cannot "
+                                             "rename; source folders only through safe_fs",
     "enterprise/store/conversion_seals.py": "seals in source folders go through safe_fs; by path only the journal in "
                                             "the root-only snapshot",
     "enterprise/store/damaged_discard.py": "writes source folders only through descriptors (safe_fs, the Hub's own "

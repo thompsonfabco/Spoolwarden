@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 ROOTS = ("etc", "state", "web", "inventory", "backups")   # the folders of a snapshot (its Source), copied for the readers
+_SIDECARS = ("-wal", "-shm", "-journal")    # beside a database: not copied, a snapshot's database is whole
 
 
 def copy_tree(source: Any, tree: Path) -> Any:
@@ -38,6 +39,9 @@ def copy_tree(source: Any, tree: Path) -> Any:
                 os.chown(target, info.st_uid, info.st_gid)
             for name in files + [d for d in folders if (here / d).is_symlink()]:
                 path, made = here / name, target / name
+                # A reader as root would replay it (D574).
+                if any(name.endswith(s) and (here / name[:-len(s)]).is_file() for s in _SIDECARS):
+                    continue
                 if path.is_symlink():
                     os.symlink(os.readlink(path), made)
                 elif path.is_file():

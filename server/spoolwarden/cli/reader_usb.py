@@ -6,13 +6,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import config, output, steps
+from .. import config, hostlayout, output, steps
 from ..core.constants import Timeouts
 from . import context
 from .cmd_station import _port_check
 from .common import _err_line
 
 _STATION_SERVICE = "filament-kit-station.service"
+_RUNNING = ("active", "activating", "reloading")    # the `is-active` answers of a station that is up or coming up
+_owed: list[str] = []       # the station, while this flash still has to bring it up again
+_failed: list[str] = []     # the station, once a start of it in this flash ended with an error
 
 
 def _token_store(reader_tokens):
@@ -33,25 +36,76 @@ class _StationBusy(Exception):
     """filament-kit-station.service could not be stopped, so it may still hold the serial ports."""
 
 
+def _ask(run, *cmd: str) -> subprocess.CompletedProcess:
+    return run(["systemctl", *cmd], check=False, capture_output=True, text=True, timeout=Timeouts.HTTP_MEDIUM)
+
+
+def _state(run) -> tuple[bool, str]:
+    """Whether the station is up or coming up, and what `is-active` said."""
+    asked = _ask(run, "is-active", _STATION_SERVICE)
+    said = (asked.stdout or "").strip()
+    return asked.returncode == 0 or said in _RUNNING, said
+
+
+def _was_wanted(run) -> bool:
+    """Up, coming up, or with a start queued: a station waiting for a unit it is ordered after is "inactive"."""
+    if _state(run)[0]:
+        return True
+    jobs = _ask(run, "list-jobs", "--no-legend", _STATION_SERVICE).stdout or ""     # "id unit type state"
+    return any(line.split()[1:3] in ([_STATION_SERVICE, "start"], [_STATION_SERVICE, "restart"])
+               for line in jobs.splitlines())
+
+
+def _start_station(run, late: list[str]) -> None:
+    """Start the station again, and say so when it is not running afterwards. `late` is filled then."""
+    by_hand = f"Start it with: sudo systemctl start {_STATION_SERVICE}"    # for the owner
+    try:
+        code = run(["systemctl", "start", _STATION_SERVICE], check=False,
+                   timeout=hostlayout.UNIT_START_TIMEOUT_S).returncode
+        up, state = _state(run) if code == 0 else (False, "")
+    except subprocess.TimeoutExpired:       # systemd goes on with it
+        late.append(_STATION_SERVICE)
+        output.note(hostlayout.still_starting(_STATION_SERVICE))
+        return
+    except (OSError, subprocess.SubprocessError) as e:
+        _failed.append(_STATION_SERVICE)
+        output.note(f"could not start {_STATION_SERVICE} again: {e}. {by_hand}")
+        return
+    if code != 0:
+        _failed.append(_STATION_SERVICE)
+        output.note(f"{_STATION_SERVICE} did not start again (systemctl exit {code}). {by_hand}")
+    elif not up:
+        late.append(_STATION_SERVICE)
+        output.note(f"{_STATION_SERVICE} is not running again ({state or 'no state'}). {by_hand}")
+    else:
+        _owed.clear()
+
+
 @contextlib.contextmanager
 def _station_stopped(run=subprocess.run):
+    """Stop the station for the block and start it again. Yields a list that is not empty afterwards when the station
+    is not known to run again, or a start of it in this flash ended with an error."""
+    late: list[str] = []
     if context._no_systemd():
-        yield
+        yield late
         return
     if not context._is_root():
         output.note(
             f"not root, so {_STATION_SERVICE} (if it runs) is not stopped and may hold the board's port; run with "
             "sudo for a reliable check."
         )
-        yield
+        yield late
         return
     try:
-        was_active = run(["systemctl", "is-active", _STATION_SERVICE], check=False, timeout=Timeouts.HTTP_MEDIUM).returncode == 0
+        # One owed from the board question is started again, whatever became of it since.
+        wanted = _was_wanted(run) or bool(_owed)
     except FileNotFoundError:
-        yield
+        yield late
         return
     except (OSError, subprocess.SubprocessError) as e:
         raise _StationBusy(f"could not ask systemd about {_STATION_SERVICE} ({e}). Nothing was flashed.")
+    if wanted and not _owed:
+        _owed.append(_STATION_SERVICE)
     try:
         try:
             stopped = run(["systemctl", "stop", _STATION_SERVICE], check=False, timeout=Timeouts.SYSTEM_OP)
@@ -62,13 +116,11 @@ def _station_stopped(run=subprocess.run):
                 f"could not stop {_STATION_SERVICE} (systemctl exit {stopped.returncode}); it may hold the "
                 "board's port. Nothing was flashed."
             )
-        yield
+        yield late
     finally:
-        if was_active:
-            try:
-                run(["systemctl", "start", _STATION_SERVICE], check=False, timeout=Timeouts.SYSTEM_OP)
-            except (OSError, subprocess.SubprocessError) as e:
-                output.note(f"could not start {_STATION_SERVICE} again: {e}")
+        if wanted:
+            _start_station(run, late)
+        late.extend(_failed)
 
 
 def _answers_as_panel(port: str) -> bool:
@@ -83,21 +135,11 @@ def _answers_as_panel(port: str) -> bool:
     return ser is not None
 
 
-@contextlib.contextmanager
-def _service_paused(run):
-    was_active = run(["systemctl", "is-active", _STATION_SERVICE], check=False, capture_output=True).returncode == 0
-    if was_active:
-        run(["systemctl", "stop", _STATION_SERVICE], check=False, capture_output=True)
-    try:
-        yield
-    finally:
-        if was_active:
-            run(["systemctl", "start", _STATION_SERVICE], check=False, capture_output=True)
-
-
 def _refuse_panel_board(port: str, explicit: bool, found, run=None) -> int | None:
+    _owed.clear()
+    _failed.clear()
     try:
-        with _service_paused(run) if run else _station_stopped():
+        with _station_stopped(run) if run else _station_stopped():
             is_panel = _answers_as_panel(port)
     except _StationBusy as e:
         _err_line(str(e))
@@ -285,8 +327,14 @@ def _finish_usb_flash(a, rs, rf, reader_tokens, ask, ask_secret, run, job, port,
     settings = {"ssid": ssid, "pass": password, "base": base, "token": token, "buzzer_low": buzzer == "low", **(home or {})}
     if real_key:
         settings["ota_key"] = key_pem
-    with _service_paused(run):
-        result = rf.setup(port, settings, reflash=bool(getattr(a, "reflash", False)), run=run, step=job.next)
+    try:
+        with _station_stopped(run) as late:
+            result = rf.setup(port, settings, reflash=bool(getattr(a, "reflash", False)), run=run, step=job.next)
+    except _StationBusy as e:
+        if tid:
+            _token_store(reader_tokens).revoke(tid)
+        _err_line(f"{e}" + (" The new token was removed." if tid else ""))
+        return 1
     if not result.ok:
         if tid:
             _token_store(reader_tokens).revoke(tid)
@@ -298,4 +346,4 @@ def _finish_usb_flash(a, rs, rf, reader_tokens, ask, ask_secret, run, job, port,
     print(f"Buzzer: {buzzer}-triggered. Unplug it from the server and power it where it lives; it keeps its settings.")
     if not real_key:
         print("Note: without --ota-pubkey it refuses updates over Wi-Fi; running this again with the board plugged in here updates it.")
-    return 0
+    return output.FAILED if late else 0

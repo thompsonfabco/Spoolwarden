@@ -156,7 +156,7 @@ def test_at03_6_no_method_is_served_that_the_list_does_not_have(moved_pg, tmp_pa
                         continue
                     body = None if method in ("GET", "DELETE") else {}
                     answer = client.request(method, inventory_api + path, json=body)
-                    if answer.status_code not in (404, 405, 422):
+                    if answer.status_code not in (404, 405):     # a 422 means a handler read the body: served
                         served.append((method, path, answer.status_code, answer.text[:90]))
     finally:
         provider.close()
