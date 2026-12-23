@@ -714,8 +714,15 @@ def _carried(plan: dict) -> dict:
     from ..bridge import settlement
 
     due = (settlement.PLANNED, settlement.SENDING)
-    return {**plan, "rows": [{**row, "state": settlement.UNCERTAIN} if row["state"] in due else row
-                             for row in plan["rows"]]}
+
+    def taken_up(row: dict) -> dict:
+        if row["state"] in due:
+            return {**row, "state": settlement.UNCERTAIN}
+        if row["state"] == settlement.CONFIRMED and not row["published"]:
+            return {**row, "owed": True}        # its event is not out, and the import writes none
+        return row
+
+    return {**plan, "rows": [taken_up(row) for row in plan["rows"]]}
 
 
 def _print_ids(value) -> bool:
