@@ -1599,6 +1599,17 @@ def test_an_open_record_stays_after_the_mode_record_moved_on(tmp_path, monkeypat
     datastore_mode.establish(recompute=True)    # another writer of the record, not the start
     assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.LEGACY_SPLIT
 
+    _status, line = datastore_mode.check_start()    # a database is configured again and does not answer
+
+    assert "still open" in line and str(_journal()) in line
+    assert _journal().exists() and _all_removed_events(env) == 0
+
+    class Database:
+        def read(self, _since, _limit, _kinds, **_kw):
+            return {"events": [], "next": 0}
+
+    monkeypatch.setattr(events, "PgEventStore", Database)    # it answers and holds no such event
+
     datastore_mode.check_start()
 
     assert not _journal().exists() and _all_removed_events(env) == 1
