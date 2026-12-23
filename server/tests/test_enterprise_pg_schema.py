@@ -204,7 +204,7 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "reader_token_counter reader_seen reader_config endpoint_pin overview_layout connector_client "
     "connector_token ").split()} | {("intake", table) for table in (
     "read_stamp order_line failed_read failed_read_photo pending_read pending_read_photo "
-    "history_record history_photo ").split()} | {("profiles", table) for table in (
+    "history_record history_photo save_record ").split()} | {("profiles", table) for table in (
     "line line_invalid document live_file live_system_file live_meta build build_file build_held "
     "library_version library_entry library_control library_local_entry ").split()} | {("production", table) for table in (
     "artifact_blob artifact_chunk upload_chunk ").split()}
@@ -464,7 +464,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 262
+    assert len(tables) == 263
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]

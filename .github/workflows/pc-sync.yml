@@ -4,9 +4,9 @@ on:
   push:
     branches: ['**']
     tags: ['**']
-    paths: ['pc-sync/**', '.github/workflows/pc-sync.yml']
+    paths: ['pc-sync/**', '.github/workflows/pc-sync.yml', 'tools/line_guard.py']
   pull_request:
-    paths: ['pc-sync/**', '.github/workflows/pc-sync.yml']
+    paths: ['pc-sync/**', '.github/workflows/pc-sync.yml', 'tools/line_guard.py']
 permissions:
   contents: read
 jobs:
@@ -89,7 +89,8 @@ jobs:
         run: pip install "./pc-sync[test]"
 
       - name: Tests
-        run: pytest -n 16 --basetemp="${{ runner.temp }}/pt" -rfEs pc-sync/tests
+        # line_guard: a very long output line keeps the runner busy and the step never ends
+        run: python tools/line_guard.py pytest -n 16 --basetemp="${{ runner.temp }}/pt" -rfEs pc-sync/tests
 
       - name: PyInstaller
         if: runner.os == 'Windows'

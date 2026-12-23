@@ -542,6 +542,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/setup/api/enterprise/siem", "enterprise.audit"),
     ("/setup/api/modules", "system.features"),
     ("/setup/api/features", "system.features"),
+    ("/setup/api/print-management", "system.features"),
     ("/setup/api/start", "spools.inventory"),
     ("/setup/api/languages", "spools.inventory"),
     ("/setup/api/orders", "spools.inventory"),

@@ -1,8 +1,8 @@
 """What the Hub keeps about each save, so that it can finish one after a stop and answer a repeated one.
 
-Responsibility: the files `<state>/intake-saves/<key>.xml`: reading, checking, storing, keeping in memory while the disk
-refuses, setting a damaged one aside, the tag a record reserves, and the ids of the saves whose records are gone. What a
-record means for the inventory is decided by the marks on the spools (`inventory_database.SAVE_MARK`) in `save_replay`.
+Responsibility: the files `<state>/intake-saves/<key>.xml`, or in ENTERPRISE_PG the rows of `intake.save_record`, which
+hold the same bytes: reading, checking, storing, keeping in memory while the disk or the database refuses, setting a damaged
+one aside, the tag a record reserves, and the ids of the saves whose records are gone. What a record means for the inventory is decided by the marks on the spools (`inventory_database.SAVE_MARK`) in `save_replay`.
 
 How to extend in 2 steps:
 1. Add the field in `save_replay`, where the record is made, and its kind to `_is_sound` below.
@@ -10,7 +10,9 @@ How to extend in 2 steps:
 
 Each file ends with the checksum of what is before it, so one wrong character makes it a damaged one. A damaged file is
 set aside and shown in Checks; one that a newer release wrote stays where it is. Neither is acted on. Beside the record of a
-save that reserves a tag there is an empty `<key>.tag`, so that asking for a tag reads these records only. Only the Hub process writes here. Another process that cannot read the folder sees no reservations."""
+save that reserves a tag there is an empty `<key>.tag` (a row says it in `reserved`), so that asking for a tag reads these
+records only. Only the Hub process writes here. Another process that cannot read the records sees no reservations. A
+database that does not answer raises an OSError, like a disk that does not."""
 from __future__ import annotations
 
 import copy
@@ -23,7 +25,8 @@ import threading
 import time
 from pathlib import Path
 
-from .. import config, datastore_mode, demo, inventory_database, pairing, safe_fs
+from .. import config, datastore_mode, demo, inventory_database, moved_store, pairing, safe_fs
+from ..inventory_client import InventoryError
 from ..inventory_identity import client_authority
 from ..profiles import statexml
 from .provider import inventory_provider
@@ -34,6 +37,7 @@ VERSION = 1  # the record format this code reads and writes
 TAG = "intake-save"  # the root element of a record
 STORE = "I30"  # the records' code in the datastore guard
 FOLDER = "intake-saves"  # their folder in the state directory
+TABLE = "intake.save_record"  # their table in ENTERPRISE_PG
 FILE = re.compile(r"([0-9a-f]{64})\.xml")  # a save's record
 ASIDE_FILE = re.compile(FILE.pattern + r"\.unreadable(?:\.\d)?")  # a damaged one that was set aside
 TAG_FILE = re.compile(r"([0-9a-f]{64})\.tag")  # says that the record beside it may reserve a tag
@@ -81,6 +85,43 @@ def _tag_path(key: str) -> Path:
     return folder() / f"{key}.tag"
 
 
+def _db() -> bool:
+    """Whether the records are rows of the database here and now."""
+    return moved_store.in_database(STORE)
+
+
+class DatabaseError(OSError):
+    """The database refused a request for the records. An OSError, so every caller takes it as a file it cannot read or
+    write; `__cause__` is the store's own error."""
+
+
+def in_database() -> bool:
+    """Whether the records are rows of the database here and now, for what tells the person where they are."""
+    return _db()
+
+
+def _in_db(name: str, *args, write: bool = False):
+    """One function of the records' table in a transaction of its own, so a record is committed before what follows it."""
+    from ..enterprise.store.errors import PermissionDenied, StoreError, TransactionConflict
+    from ..enterprise.store.repos import save_records as table
+
+    try:
+        with (moved_store.write(own=True) if write else moved_store.read()) as tx:
+            return getattr(table, name)(tx, *args)
+    except OSError:
+        raise                               # a database that does not answer is one already
+    except StoreError as e:
+        # not a lost race, and not a reader without the right: a fault of the program or of the database's set-up
+        if not isinstance(e, TransactionConflict) and (write or not isinstance(e, PermissionDenied)):
+            log.error("the database refused %s of the records of saves", name, exc_info=True)
+        raise DatabaseError(str(e)) from e
+
+
+def _where(key: str) -> Path:
+    """What Checks names a record by."""
+    return Path(TABLE, key) if _db() else _path(key)
+
+
 def render(rec: dict) -> bytes:
     """The record's file."""
     raw = statexml.dumps(TAG, rec)
@@ -91,6 +132,11 @@ def render(rec: dict) -> bytes:
 
 def store(rec: dict) -> None:
     """Write the record so that it survives a power loss, or raise one of CANNOT_STORE."""
+    if _db():
+        _in_db("put", rec["key"], render(rec), _reservation(rec) is not None, write=True)
+        with _guard:
+            _kept.pop(rec["key"], None)
+        return
     path = _path(rec["key"])
     datastore_mode.guard_store(STORE, path)
     raw = render(rec)
@@ -139,6 +185,9 @@ def load(key: str) -> dict | None:
     with _guard:
         if key in _kept:
             return copy.deepcopy(_kept[key])
+    if _db():
+        raw = _in_db("record", key)
+        return None if raw is None else _parse(raw, key)
     path = _path(key)
     datastore_mode.guard_store(STORE, path)
     try:
@@ -187,31 +236,44 @@ def _all(values, sound) -> bool:
 
 
 def remove(key: str) -> None:
-    """Forget a save that made nothing. OSError when the file cannot go: it keeps its reservation until it can."""
-    path = _path(key)
-    datastore_mode.guard_store(STORE, path)
+    """Forget a save that made nothing. OSError when the record cannot go: it keeps its reservation until it can."""
+    db, path = _db(), _path(key)
+    if not db:
+        datastore_mode.guard_store(STORE, path)
     with _guard:
         _kept.pop(key, None)
-    if path.parent.is_dir():
+    if db:
+        _in_db("delete", key, write=True)
+    elif path.parent.is_dir():
         with _files:
             path.unlink(missing_ok=True)
             _tag_path(key).unlink(missing_ok=True)
         safe_fs.fsync_dir(path.parent)
 
 
-def forget_left(key: str) -> None:
-    """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record."""
+def forget_left(key: str) -> bool:
+    """Remove what a failed first write of the record may have left, so that a save that wrote nothing is no record.
+    False: it cannot be removed now."""
     try:
+        if _db():
+            _in_db("delete", key, write=True)
+            return True
         with _files:
             _path(key).unlink(missing_ok=True)
             _tag_path(key).unlink(missing_ok=True)
-    except OSError as e:
+    except CANNOT_STORE as e:
         log.warning("the record of save %s, which wrote nothing, cannot be removed: %s", key[:12], e)
+        return False
+    return True
 
 
 def set_aside(key: str) -> None:
     """Move a damaged record out of the way, so that the marks alone decide. OSError when it cannot be moved."""
     from ..bridge.usage import _set_aside
+    if _db():
+        _in_db("set_aside", key, write=True)
+        log.warning("the record of save %s is damaged; kept aside in its row", key[:12])
+        return
     path = _path(key)
     aside = _set_aside(path, STORE)
     if aside is None:
@@ -234,6 +296,8 @@ def count_look(key: str, why: str) -> None:
 
 def is_finished(key: str) -> bool:
     """The save was finished, and its record was removed after KEEP_S."""
+    if _db():
+        return _in_db("finished", key)
     path = folder() / FINISHED
     datastore_mode.guard_store(STORE, path)
     try:
@@ -243,6 +307,9 @@ def is_finished(key: str) -> bool:
 
 
 def _note_finished(keys_: list[str]) -> None:
+    if _db():
+        _in_db("finish", keys_, write=True)     # the rows stay, without their records
+        return
     path = folder() / FINISHED
     datastore_mode.guard_store(STORE, path)
     fd = safe_fs.open_path(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -263,17 +330,20 @@ def _names(pattern: re.Pattern) -> list[str]:
 
 
 def keys() -> list[str]:
-    """Every save with a record, on disk or in memory."""
+    """Every save with a record, stored or in memory."""
     with _guard:
         kept = set(_kept)
-    return sorted({FILE.fullmatch(n)[1] for n in _names(FILE)} | kept)
+    stored = _in_db("keys") if _db() else (FILE.fullmatch(n)[1] for n in _names(FILE))
+    return sorted(kept.union(stored))
 
 
 def tidy(now: float | None = None) -> None:
     """Remove what a stop left of unfinished writes, and the finished records that are old enough once their keys are noted;
     set the damaged ones aside. It needs no lock: a finished record is final, and a file that may be in use is left."""
     now = now or time.time()
-    for name in [*_names(LEFT_FILE), *(n for n in _names(TAG_FILE) if not _path(TAG_FILE.fullmatch(n)[1]).exists())]:
+    left = [] if _db() else [*_names(LEFT_FILE),
+                             *(n for n in _names(TAG_FILE) if not _path(TAG_FILE.fullmatch(n)[1]).exists())]
+    for name in left:
         path = folder() / name
         datastore_mode.guard_store(STORE, path)
         try:
@@ -310,11 +380,13 @@ def _judged(key: str) -> tuple[str, dict | None]:
 def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
     """(damaged records, set aside or not yet; records of a newer release; saves that are only in memory; unfinished ones
     that LOOKS looks could not finish) for Checks."""
-    found = {"damaged": [folder() / n for n in _names(ASIDE_FILE)], "newer": [], "": []}
+    aside = ([Path(TABLE, f"{k}.unreadable") for k in _in_db("asides")] if _db()
+             else [folder() / n for n in _names(ASIDE_FILE)])
+    found = {"damaged": aside, "newer": [], "": []}
     waiting = []
     for key in keys():
         state, rec = _judged(key)
-        found[state].append(_path(key))
+        found[state].append(_where(key))
         if rec is not None and rec["phase"] != CLOSED and rec["looks"] >= LOOKS:
             waiting.append(rec)
     with _guard:
@@ -327,20 +399,37 @@ def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
 def holder(sm, uid: str) -> str | None:
     """The key of the unfinished save that still has to link the tag `uid` in this client's inventory, or None. The caller
     holds `_LOCK`. Where no records can be (another inventory, the demo) there are none. In the Enterprise database the
-    inventory keeps the pending tags (`save_intent`), and one that does not answer raises."""
+    inventory keeps the pending tags of stations too (`save_intent`), and either that does not answer raises."""
     sm = getattr(sm, "client", sm)          # a provider around the client
     if getattr(sm, "inventory_backend_key", None) != "native" or demo.is_on():
         return None
     if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
         intent = inventory_provider(sm).save_intent(uid=uid)
-        return None if intent is None else key_of(intent["producer"], intent["save_id"])
+        if intent is not None:
+            return key_of(intent["producer"], intent["save_id"])
+    try:
+        names = _reserving()
+        if not names:
+            return None
+        wanted = (client_authority(sm), uid)
+        return next((key for key in sorted(names) if _reserves(key) == wanted), None)
+    except OSError as e:
+        raise InventoryError(f"the records of saves cannot be read: {e}", status=503) from e
+
+
+def _reserving() -> set[str]:
+    """The saves that may reserve a tag."""
     with _guard:
         names = set(_kept)
-    names |= {TAG_FILE.fullmatch(n)[1] for n in _names(TAG_FILE)}
-    if not names:
-        return None
-    wanted = (client_authority(sm), uid)
-    return next((key for key in sorted(names) if _reserves(key) == wanted), None)
+    if not _db():
+        return names | {TAG_FILE.fullmatch(n)[1] for n in _names(TAG_FILE)}
+    try:
+        return names.union(_in_db("reserved"))
+    except DatabaseError as e:
+        from ..enterprise.store.errors import PermissionDenied
+        if not isinstance(e.__cause__, PermissionDenied):   # a process without the right sees no reservations, as with the files
+            raise
+        return names
 
 
 def _reserves(key: str) -> tuple | None:

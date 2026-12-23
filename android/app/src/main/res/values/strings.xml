@@ -52,6 +52,14 @@
     <string name="prod_status_unavailable">The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.</string>
     <!-- 1=pending 2=admitted 3=uncertain -->
     <string name="prod_drain_counts">Pending: %1$s, Admitted: %2$s, Uncertain: %3$s.</string>
+    <string name="prod_drain_end">End drain</string>
+    <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
+    <string name="prod_drain_end_running">Ending the drain…</string>
+    <string name="prod_drain_ended">The drain is ended. Job intake stays closed until you open it on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
+    <string name="prod_drain_ended_observe">The drain is ended. This profile only observes, so job intake stays closed.</string>
+    <string name="prod_drain_end_refused">The drain cannot be ended yet: a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Finish or reconcile the open work here, or run on the Hub for the steps: `sudo spoolwarden print-management end-drain`.</string>
+    <string name="prod_drain_end_unknown">The drain cannot be ended: the database could not be asked about open work. Try again when it answers.</string>
+    <string name="prod_intake_closed">Job intake is closed. To open it, run on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
     <!-- 1=cap -->
     <string name="prod_perm_missing">Missing permission: %1$s</string>
     <string name="prod_queue">Production queue</string>
@@ -7956,6 +7964,7 @@
     <string name="ent_db_busy">Enterprise database is busy. Try again.</string>
     <string name="inventory_maintenance">The inventory is being maintained. Try again in a minute.</string>
     <string name="ent_db_unconfirmed">The database did not confirm the change. It may have been stored: check before you try again.</string>
+    <string name="save_unconfirmed">The database did not confirm the change. Send it again: it will not add the spools twice.</string>
     <string name="ent_policy_unreadable_banner">The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: sudo spoolwarden enterprise policy repair</string>
     <string name="cli_policy_repair_question">Write a new whole Enterprise policy in place of the damaged one?</string>
     <string name="cli_policy_repair_readable">The Enterprise policy reads fine; nothing was changed.</string>
@@ -8295,12 +8304,14 @@
     <!-- 1=count -->
     <string name="check_saves_damaged">%1$d damaged records of saved spools are set aside; the Hub does nothing for them</string>
     <string name="check_saves_damaged_fix">check that the spools you added last are in the list once and have their tags, then remove the files</string>
+    <string name="check_saves_damaged_fix_db">check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record</string>
     <!-- 1=count -->
     <string name="check_saves_newer">%1$d records of saved spools are from a newer release; the Hub does nothing for them</string>
     <string name="check_saves_newer_fix">update the Hub to the release that wrote them</string>
     <!-- 1=count -->
     <string name="check_saves_unsaved">%1$d saves of new spools cannot be recorded; their spools are in the inventory</string>
     <string name="check_saves_unsaved_fix">free disk space or make the Hub\'s state folder writable; the Hub then finishes them by itself</string>
+    <string name="check_saves_unsaved_fix_db">check that the database answers and has free space; until then do not stop the Hub, which has them only in memory</string>
     <!-- 1=at 2=made 3=total 4=reason -->
     <string name="check_saves_waiting">The spools added on %1$s are not finished: %2$s of %3$s are in the inventory. %4$s</string>
     <!-- 1=tag -->
@@ -8368,6 +8379,8 @@
     <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
     <!-- 1=reason -->
     <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>
+    <string name="save_db_refused">the database refused the request</string>
+    <string name="save_db_unanswered">the database did not answer</string>
     <string name="save_no_space">The Hub has no free space. Nothing was saved; your entry is kept.</string>
     <string name="save_conflict">This save was already sent with other values. Nothing new was saved.</string>
     <string name="save_replaced">The inventory was replaced since this save. Check the list before you add these spools again.</string>
