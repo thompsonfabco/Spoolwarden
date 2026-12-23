@@ -215,6 +215,7 @@ test_print_management_control_gate.py
 test_print_management_dispatch.py
 test_print_management_drain_at090.py
 test_print_management_drain_outage.py
+test_print_management_end_drain.py
 test_print_management_endpoints.py
 test_print_management_enterprise_off_ru.py
 test_print_management_feature.py
@@ -328,6 +329,8 @@ test_w01_t04_8_b.py
 test_w01_t04_8_c.py
 test_w01_t04_8b_1.py
 test_w01_t04_8b_2.py
+test_w01_save_records_pg.py
+test_w01_save_records_r2_pg.py
 test_w01_t04_8b_3.py
 test_w01_t04_8b_p13_intents.py
 test_w01_t04_8b_p13_oauth.py

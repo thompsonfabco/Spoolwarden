@@ -34,6 +34,7 @@ ROOT_COMMANDS = [
     ["gateway-client", "list"],
     ["gateway-qualification", "show"],
     ["drain"],
+    ["end-drain"],
 ]
 
 
@@ -81,6 +82,19 @@ def test_a_root_command_passes_the_gate_with_roots_own_roles(command, root_machi
     said = capsys.readouterr()
     assert UNAVAILABLE not in said.out + said.err
     assert refused_by_database() == []
+
+
+@pytest.mark.datastore_record
+def test_a_converted_installation_ends_its_drain(root_machine, refused_by_database, monkeypatch, capsys):
+    cfg = config.load()
+    cfg["print_management"]["draining"] = True
+    config.save(cfg)
+    assert config.load()["print_management"]["draining"] is True
+    capsys.readouterr()
+    assert cli.main(["print-management", "end-drain"]) == 0, capsys.readouterr()
+    assert config.load()["print_management"]["draining"] is False
+    assert config.print_management_activation() == service.policy_record(config.load())
+    assert not refused_by_database()
 
 
 @pytest.mark.datastore_record

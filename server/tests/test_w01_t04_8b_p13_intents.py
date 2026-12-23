@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
+
 from spoolwarden import event_sink, intake_history, status, tags
 from spoolwarden.inventory import mutations, save_intent, save_records, save_replay
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)

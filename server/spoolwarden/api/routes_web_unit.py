@@ -42,10 +42,13 @@ def _actor(request: Request, body: dict) -> dict:
     return dict(event_outbox.ACTOR_PHONE) if by == PAGE else {"type": "connector", "id": str(request.state.device), "name": ""}
 
 
-async def _answer(request: Request, body: dict, fields: frozenset, run, *, keyed: bool = False) -> JSONResponse:
-    """`run` as the web unit's client. A refusal says `by_hub`, which tells it from one of a Hub without these routes."""
+async def _answer(request: Request, body: dict, fields: frozenset, run, *, keyed: bool = False,
+                  signed_in: bool = False) -> JSONResponse:
+    """`run` as the web unit's client, or as the signed-in person it passes on. A refusal says `by_hub`, which tells it
+    from one of a Hub without these routes."""
     try:
-        with event_sink.acting(_actor(request, _only(body, fields))):
+        actor = _actor(request, _only(body, fields))
+        with event_sink.acting(event_sink.current_actor() if signed_in else actor):
             return JSONResponse(await run_in_threadpool(run), headers={"Cache-Control": "no-store"})
     except Exception as exc:  # noqa: BLE001 - the client must know whether to keep its save
         reply = _err(409, exc.code, str(exc)) if isinstance(exc, TapChanged) else _to_response(exc)
@@ -58,11 +61,14 @@ async def web_add(request: Request) -> JSONResponse:
     ctx = get_ctx(request)
     body = save_identity.unpack(await _json(request))
 
+    signed_in = getattr(request.state, "paired_device_id", None) is None    # a person's session, not the unit's token
+
     def run() -> dict:
+        scope = save_identity.save_scope(request) if signed_in else save_identity.WEB_UNIT_SCOPE
         return Tools(ctx.sm).add_once(body.get("items"), _opt(body, "dry_run", bool, True), _opt(body, "link_tag", str) or None,
-                                      body=body, scope=save_identity.WEB_UNIT_SCOPE,
+                                      body=body, scope=scope,
                                       history={"source": "web", "device": "web page", "read_id": None})
-    return await _answer(request, body, ADD_FIELDS, run, keyed="save_id" in body)
+    return await _answer(request, body, ADD_FIELDS, run, keyed="save_id" in body, signed_in=signed_in)
 
 
 async def web_open(request: Request) -> JSONResponse:

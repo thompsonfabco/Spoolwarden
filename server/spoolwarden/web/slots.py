@@ -265,8 +265,8 @@ class KitApi:
         limit = {} if timeout == 30 else {"timeout": timeout}     # `_call`'s own unless a caller has less time
         return self._call("GET", path, bearer=bearer, **limit)
 
-    def post(self, path: str, body: dict):
-        return self._call("POST", path, body)
+    def post(self, path: str, body: dict, *, bearer: str | None = None, headers: dict | None = None):
+        return self._call("POST", path, body, headers, bearer=bearer)
 
     def patch(self, path: str, body: dict):
         return self._call("PATCH", path, body)
