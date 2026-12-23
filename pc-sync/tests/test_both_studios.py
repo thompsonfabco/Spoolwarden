@@ -209,6 +209,31 @@ def test_accepted_updates_are_owed_to_a_secondary_that_failed(two):
 
 # --- a secondary never blocks the primary ----------------------------------------------------
 
+@pytest.mark.parametrize("fails", ["installed", "upload"])
+def test_accepted_updates_are_owed_to_a_secondary_when_the_run_fails_after_the_install(two, fails):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _build2(c, stable, [NEW])
+    real = c.installed
+
+    def installed(*a, **k):  # the connection breaks during the report, or during the upload that follows it
+        c.fail[fails] = client.Offline("gone")
+        return real(*a, **k)
+
+    c.installed = installed
+    with pytest.raises(client.Offline):
+        _run(c, stable, dirs, [beta], now=T0 + 600)
+    assert _bs(beta, NEW)["nozzle_temperature"] != ["240"]
+    c.fail.clear()
+    c.installed = real
+    _run(c, stable, dirs, [beta], now=T0 + 1200)
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]
+    assert not sync_io.load_state(_sec(dirs)).get("owed_accept")
+    backups = sorted(p.name for p in _sec(dirs).backups.iterdir())
+    _run(c, stable, dirs, [beta], now=T0 + 1800)  # nothing is done twice
+    assert sorted(p.name for p in _sec(dirs).backups.iterdir()) == backups
+
+
 def test_a_failed_secondary_does_not_block_the_primary(two):
     stable, beta, dirs = two
 

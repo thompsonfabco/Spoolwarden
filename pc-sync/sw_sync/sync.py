@@ -657,6 +657,8 @@ class Run:
                 self.st["orca_live_owed"] = True
 
         self.st["differing"] = list(getattr(res, "differing", []) or [])
+        # before the report is recorded and sent: the Hub stops offering these updates once it has it
+        self._owe_secondaries((accept or {}).get("base"))
         self.save()
         if res.stale:
             self.log(f"{len(res.stale)} presets are no longer generated{STALE_WHY}; delete them in Bambu Studio: {', '.join(res.stale)}")
@@ -680,7 +682,7 @@ class Run:
         if self.role != "secondary":
             self.report(stamp, trees, written, install_id)
             self.upload_live()
-        self.secondaries(stamp, build_dir, (accept or {}).get("base"))
+        self.secondaries(stamp, build_dir)
         backup_name = res.backup.name if res.backup is not None else (res.backup_orca.name if res.backup_orca is not None else "none")
         if self.f is None:
             return self.finish("installed", f"installed build {stamp} ({len(installed_orca)} Orca Slicer presets written, {len(kept)} kept, backup {backup_name})")
@@ -903,20 +905,31 @@ class Run:
                 f"(never replaced; to take the generated ones: sudo spoolwarden presets accept-updates): {', '.join(names)}"
             )
 
-    def secondaries(self, stamp: str, build_dir: Path | None = None, accepted: list | None = None) -> None:
+    def _secondary_record(self, f: StudioFolders) -> tuple[store.AppDirs, dict, dict]:
+        """(app dirs of the secondary folder `f`, its state with the folder named, the state as it is on disk)."""
+        sd = store.AppDirs(self.d.base / "folders" / studio.folder_key(f))
+        sd.ensure()
+        rec = sync_io.load_state(sd)
+        before = dict(rec)
+        rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
+        return sd, rec, before
+
+    def _owe_secondaries(self, accepted: list | None) -> None:
+        """Note the accepted updates for every secondary folder, so that a run that fails later does not lose them."""
+        for f in self.sec if accepted else []:
+            sd, rec, before = self._secondary_record(f)
+            rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(accepted))
+            if rec != before:
+                sync_io.save_state(sd, rec)
+
+    def secondaries(self, stamp: str, build_dir: Path | None = None) -> None:
         if not self.sec:
             return
         work = None
         try:
             for f in self.sec:
                 where = f"{f.variant} user {f.user_id}"
-                sd = store.AppDirs(self.d.base / "folders" / studio.folder_key(f))
-                sd.ensure()
-                rec = sync_io.load_state(sd)
-                before = dict(rec)
-                rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
-                if accepted:
-                    rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(accepted))
+                sd, rec, before = self._secondary_record(f)
                 if rec != before:
                     sync_io.save_state(sd, rec)
                 marker = sync_io.read_marker(sd)
