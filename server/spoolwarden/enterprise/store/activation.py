@@ -89,8 +89,8 @@ def _release_waiting(cur: Any, run_id: str, only: str = "") -> None:
         cur.execute(statement, values)
     cur.execute("SELECT domains->%s FROM sw_meta.migration_run WHERE run_id = %s", (REMOVAL, run_id))
     removed = (cur.fetchone() or [None])[0]
-    if removed:         # what the file store's retention removed, on the head both trails now share
-        event_import.append_pruned(cur, removed, set(), "sw_backup")
+    for record in removed or []:    # what is not in the trail, on the head both trails now share
+        event_import.append_pruned(cur, record, set(), "sw_backup")
     cur.execute("DELETE FROM sw_meta.import_pending WHERE run_id = %s", (run_id,))
 
 

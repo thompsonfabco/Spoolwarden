@@ -68,15 +68,21 @@ def _read_db_high_note(file_store: events.EventStore) -> tuple[int, int, str]:
 def _verify_file_events(
     file_events: list[dict[str, Any]],
     chain_starts: dict[str, int],
-) -> None:
-    """Verify the v1 hash chain over `file_events`; raises ValueError on tampering or broken links."""
-    prev_hash: str | None = None
+    heads: frozenset[str] = frozenset(),
+) -> list[dict[str, str]]:
+    """Verify the v1 hash chain over `file_events`; raises ValueError on tampering or broken links. Returns the records
+    of the breaks that the database `heads` in the note explain (`import_adapters.events.chain_gaps`)."""
+    from ...import_adapters.events import chain_gaps
+
+    chain: list[tuple[int, str, str]] = []  # the chained events as (id, hash it follows, own hash)
+    unchained: list[int] = []               # ids of the events without a hash
     for ev in file_events:
         kind = str(ev.get("kind") or "")
         is_sec = event_kinds.is_security(kind)
         entry_hash = str(ev.get("entry_hash") or "")
         ev_prev = str(ev.get("prev_hash") or "")
         if not entry_hash:
+            unchained.append(int(ev["id"]))
             if not is_sec:
                 continue
             start = chain_starts.get(kind)
@@ -88,11 +94,11 @@ def _verify_file_events(
         expected = events.chain_hash(ev_prev, events.chain_payload(ev))
         if expected != entry_hash:
             raise ValueError(f"File event {ev['id']} failed v1 hash-chain verification")
-        if prev_hash is not None and ev_prev != prev_hash:
-            raise ValueError(
-                f"File event {ev['id']} prev_hash does not match preceding chained file event"
-            )
-        prev_hash = entry_hash
+        chain.append((int(ev["id"]), ev_prev, entry_hash))
+    records, broken = chain_gaps(chain, heads, unchained)
+    if broken:
+        raise ValueError(f"File event {broken} prev_hash does not match preceding chained file event")
+    return records
 
 
 def _file_high_water(file_store: events.EventStore) -> int:
@@ -257,17 +263,6 @@ def _upsert_condition(cur: Any, ev: dict[str, Any]) -> None:
     )
 
 
-def _ranges(ids: list[int]) -> str:
-    """Ascending ids as "8-10,12"."""
-    spans: list[list[int]] = []
-    for i in ids:
-        if spans and i == spans[-1][1] + 1:
-            spans[-1][1] = i
-        else:
-            spans.append([i, i])
-    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in spans)
-
-
 def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool],
             way: list | None = None) -> dict[str, str] | None:
     """The values of the `audit.pruned` record for the events the file store's retention removed between the database's
@@ -288,7 +283,7 @@ def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool
     cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head")
     row = cur.fetchone()
     last_id, chain_id, chain_hash = (int(row[0]), int(row[1]), bytes(row[2]).hex()) if row else (0, 0, events.ZERO_HASH)
-    from ...import_adapters.events import mark_covers
+    from ...import_adapters.events import id_ranges, mark_covers
 
     after = trail.after
     if not _HEX64.match(after) or after == events.ZERO_HASH:
@@ -330,7 +325,7 @@ def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool
     values = {"anchor_hash": after, "before_hash": chain_hash, "below_id": str(last), "first_id": str(first),
               "keep_days": str(keep), "partition": "events-hole", "removed": str(removed)}
     if kept:
-        values["unchained"] = _ranges(kept)
+        values["unchained"] = id_ranges(kept)
     return values
 
 
@@ -352,8 +347,8 @@ def stop_words(event_id: int, way: list) -> str:
 
 
 def check_switch_on(conn: Any, *, events_dir: Path | None = None) -> None:
-    """The import of a switch on, rolled back: SwitchOnStopped before the switch on has changed anything. Other
-    failures are left to the import itself, which comes after the sessions have ended."""
+    """The import of a switch on, rolled back: SwitchOnStopped, before the switch on has changed anything, for all the
+    import would refuse. Other failures are left to the import itself, which comes after the sessions have ended."""
     import psycopg
 
     try:
@@ -362,6 +357,8 @@ def check_switch_on(conn: Any, *, events_dir: Path | None = None) -> None:
             raise psycopg.Rollback(trial)
     except SwitchOnStopped:
         raise
+    except (ValueError, psycopg.DataError, psycopg.IntegrityError) as exc:     # what the files hold is refused
+        raise SwitchOnStopped(f"Enterprise was not switched on and no event was imported. {exc}") from exc
     except Exception:  # noqa: BLE001 - whatever else fails, fails again in the import
         log.debug("The trial import failed; the import reports it", exc_info=True)
 
@@ -399,10 +396,12 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             db_chain_hash_hex = db_chain_hash.hex()
 
             to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
-            _verify_file_events(to_import, chain_starts)
+            from ...import_adapters.events import chain_gaps, file_trail, mark_covers, note_heads
+
+            heads = note_heads(file_store.root)
+            gaps = _verify_file_events(to_import, chain_starts, heads)
             _refuse_owner_kinds(cur, to_import)
 
-            from ...import_adapters.events import file_trail, mark_covers
             from .conversion_validate import _database_trail, _verdict
 
             hole = None     # the record of a gap the file store's retention left behind the database's trail
@@ -474,6 +473,15 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                 and chained_imported
                 and str(chained_imported[0].get("prev_hash") or "") != db_chain_hash_hex
             )
+            if needs_merge:     # a branch from an event the database does not hold, after a head it has lost
+                first = chained_imported[0]
+                cur.execute("SELECT 1 FROM audit.event WHERE hash = %s", (bytes.fromhex(str(first["prev_hash"])),))
+                if cur.fetchone() is None:
+                    lost, broken = chain_gaps(
+                        [(int(first["id"]), str(first["prev_hash"]), str(first["entry_hash"]))], heads,
+                        (int(e["id"]) for e in to_import if not e.get("entry_hash")), (db_chain_id, db_chain_hash_hex))
+                    if not broken:
+                        gaps, needs_merge = lost + gaps, False
 
             if needs_merge:
                 file_base_hash = str(chained_imported[0]["prev_hash"])
@@ -555,9 +563,9 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             if files_pruned_below:
                 hole = {"anchor_hash": first_prev, "below_id": str(files_pruned_below), "keep_days": "0",
                         "partition": "events-files", "removed": "0"}
-            if hole:
-                append_pruned(cur, hole, ensured_months, backup_role)
-            if db_chain_id and (hole or needs_merge):
+            for record in ([hole] if hole else []) + gaps:     # the start first: its rule allows no database row before it
+                append_pruned(cur, record, ensured_months, backup_role)
+            if gaps or db_chain_id and (hole or needs_merge):
                 verdict = _verdict(conn)
                 if not verdict.ok:
                     raise SwitchOnStopped("Enterprise was not switched on and no event was imported. "
@@ -569,8 +577,9 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
 def append_pruned(
     cur: Any, values_map: dict[str, str], ensured_months: set, backup_role: str | None
 ) -> None:
-    """Append the chained `audit.pruned` event with these values (what the file store's retention removed: partition
-    `events-files` or `events-hole`) on the chain head, as the owner's retention job does for a dropped partition."""
+    """Append the chained `audit.pruned` event with these values (what is not in the trail: partition `events-files` or
+    `events-hole` for what the file store's retention removed, `events-head` for a break at a database head) on the
+    chain head, as the owner's retention job does for a dropped partition."""
     # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
     cur.execute("SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) FROM audit.chain_head "
                 "FOR UPDATE")

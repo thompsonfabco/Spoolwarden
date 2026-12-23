@@ -731,7 +731,7 @@ def words(ev: dict) -> tuple[str, str]:
         )
     if kind == "audit.pruned":
         part = _d(ev, "partition")
-        if part == "events-hole":
+        if part in ("events-hole", "events-head"):
             kept = _d(ev, "unchained")
             title = say("event_audit_hole_kept" if kept else "event_audit_hole", first=_d(ev, "first_id"),
                         last=_d(ev, "below_id"), count=_d(ev, "removed"), ids=kept)

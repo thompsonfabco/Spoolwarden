@@ -533,10 +533,11 @@ def _restore_erased(head: int, anchors: list[dict], bodies: dict[int, dict],
 _HASH_RE = re.compile(r"[0-9a-f]{64}")   # a chain hash as text
 HOLE_PARTITION = "events-hole"  # partition of the audit.pruned record of a gap the file store's retention left
 HOLE_KEEP_FLOOR_DAYS = 30       # the file store never removes a month that ended less than this long ago
+HEAD_PARTITION = "events-head"  # partition of the record of a file chain break at a database head (no retention rule)
 
 
 def _hole(body: dict) -> tuple[int, int, str, str, str] | None:
-    """The gap an `events-hole` record names as (first id, last id, hash before, hash after, the ids inside it kept
+    """The gap an `events-hole` or `events-head` record names as (first id, last id, hash before, hash after, the ids inside it kept
     without a hash), None when it names none."""
     data = body.get("data") or {}
     first, last = _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), 0) or 0
@@ -547,7 +548,8 @@ def _hole(body: dict) -> tuple[int, int, str, str, str] | None:
         return None
     removed = last - first + 1 - sum(b - a + 1 for a, b in spans)
     if (not 0 < first <= last or removed <= 0 or (_int(data.get("removed"), 0) or 0) != removed
-            or (_int(data.get("keep_days"), 0) or 0) < HOLE_KEEP_FLOOR_DAYS
+            or (data.get("partition") == HOLE_PARTITION
+                and (_int(data.get("keep_days"), 0) or 0) < HOLE_KEEP_FLOOR_DAYS)
             or not _HASH_RE.fullmatch(before) or not _HASH_RE.fullmatch(after)):
         return None
     return first, last, before, after, kept
@@ -586,7 +588,8 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     rows_by_id = {int(r["id"]): r for r in rows}
     holes: dict[int, tuple[int, int, str, str, str]] = {}    # record id -> the gap it names
     for rid, body in sorted(verified_bodies.items()):
-        if body.get("kind") != "audit.pruned" or str((body.get("data") or {}).get("partition")) != HOLE_PARTITION:
+        if (body.get("kind") != "audit.pruned"
+                or str((body.get("data") or {}).get("partition")) not in (HOLE_PARTITION, HEAD_PARTITION)):
             continue
         found = _hole(body) if _is_db_row(rows_by_id[rid]) else None
         if (found is None or rid <= found[1] or any(found[0] <= i <= found[1] for i in verified_bodies)

@@ -348,19 +348,28 @@ def _as_activated(connection: Any) -> Any:
     return found
 
 
-def _removal(connection: Any, source: core.Source, way: list) -> dict | None:
-    """What the activation records of the events the file store's retention removed, if anything. `way`: see
-    `event_import.removal`."""
+def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | None:
+    """What the activation records of the events that are not in the trail: what the file store's retention removed,
+    then the breaks at a database head. `way`: see `event_import.removal`."""
     from ... import config, watch
-    from ...import_adapters.events import file_trail
+    from ...import_adapters.events import chain_gaps, file_trail
     from . import event_import
 
     trail = file_trail(source.state / "events")
     if trail is None:
         return None
     with connection.transaction(), connection.cursor() as cur:
-        return event_import.removal(cur, trail, watch.keep_days_now(config.load()),
+        hole = event_import.removal(cur, trail, watch.keep_days_now(config.load()),
                                     lambda: _database_trail(connection), way)
+        cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head")
+        row = cur.fetchone()
+        last_id, before = 0, None       # the database's newest id, and its newest chained event as (id, hash)
+        if row is not None:
+            last_id = int(row[0])
+            if int(row[1]) and (hole is None or hole["partition"] != "events-hole"):     # else that record links them
+                before = (int(row[1]), bytes(row[2]).hex())
+    gaps, _broken = chain_gaps((e for e in trail.chain if e[0] > last_id), trail.heads, trail.unchained, before)
+    return (([hole] if hole else []) + gaps) or None
 
 
 def validate(connection: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,

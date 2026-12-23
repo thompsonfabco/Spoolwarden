@@ -14,7 +14,7 @@ import math
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -182,18 +182,53 @@ class FileTrail:
     at: str                                     # its time, which its hash covers
     high_water: int                             # the high-water mark
     note: tuple[tuple[int, str, int], ...]      # the prune's note: (last chained id removed, its hash, keep_days)
-    unchained: tuple[int, ...]                  # the kept events without a hash that are older than `first`
+    unchained: tuple[int, ...]                  # the ids of the kept events without a hash
     heads: frozenset[str] = frozenset()         # the database heads the switch off added to the note
-    had_database: bool = False                  # whether the database has written `db-high.xml` here
+    headless: bool = False                      # whether `db-high.xml` here is older than those heads
+    chain: tuple[tuple[int, str, str], ...] = ()    # the chained events as (id, hash it follows, own hash)
 
     def unexplained_start(self) -> bool:
         """For a database that holds no trail: the note has removals below the kept files, and neither one of them nor
-        a database head in it is what the first chained event follows. Not so on a Hub that switched off before the
+        a database head in it is what the first chained event follows. Not so on a Hub with a database from before the
         switch off added the head: its note cannot say, so it counts as a note that does not speak."""
         said = {e[1] for e in self.note if e[0] < self.first}
-        if not said or self.after in said or self.after in self.heads:
-            return False
-        return bool(self.heads) or not self.had_database
+        return bool(said) and self.after not in said and self.after not in self.heads and not self.headless
+
+
+def chain_gaps(chain: Iterable[tuple[int, str, str]], heads: Container[str], unchained: Iterable[int] = (),
+               before: tuple[int, str] | None = None) -> tuple[list[dict[str, str]], int]:
+    """Which breaks in the file chain over `chain` (ascending, as `FileTrail.chain`) are explained: the event follows a
+    database head in the note. Returns the values of an `audit.pruned` record (partition `events-head`) for each, and
+    the id of the first event after a break nothing explains (0: none). `before`: (id, hash) of the database's newest
+    chained event, where `chain` goes on from it."""
+    records: list[dict[str, str]] = []
+    kept_ids = sorted(unchained)
+    prev = before
+    for ident, after, entry_hash in chain:
+        if prev is not None and after != prev[1]:
+            first, last = prev[0] + 1, ident - 1
+            kept = [i for i in kept_ids if first <= i <= last]
+            removed = last - first + 1 - len(kept)
+            if after not in heads or removed <= 0:
+                return records, ident
+            values = {"anchor_hash": after, "before_hash": prev[1], "below_id": str(last), "first_id": str(first),
+                      "keep_days": "0", "partition": "events-head", "removed": str(removed)}
+            if kept:
+                values["unchained"] = id_ranges(kept)
+            records.append(values)
+        prev = (ident, entry_hash)
+    return records, 0
+
+
+def id_ranges(ids: list[int]) -> str:
+    """Ascending ids as "8-10,12"."""
+    spans: list[list[int]] = []
+    for i in ids:
+        if spans and i == spans[-1][1] + 1:
+            spans[-1][1] = i
+        else:
+            spans.append([i, i])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in spans)
 
 
 def mark_covers(high: int, first: int, kept: Iterable[int]) -> bool:
@@ -219,11 +254,11 @@ def _prune_note(folder: Path) -> tuple[tuple[int, str, int], ...]:
         if not HEX64.fullmatch(entry_hash):
             raise _Bad("a hash is not a hash")
         out.append((_digits(el.get("id", "")), entry_hash, _digits(el.get("keep-days", ""))))
-    _database_heads(folder)     # an entry of either kind that is no entry refuses the note
+    database_heads(folder)     # an entry of either kind that is no entry refuses the note
     return tuple(out)
 
 
-def _database_heads(folder: Path) -> frozenset[str]:
+def database_heads(folder: Path) -> frozenset[str]:
     """The hashes of the database heads in `pruned.xml`; empty without the file. Raises as `_prune_note` does."""
     data = core.read_bytes(folder / schema.PRUNE_FILE)
     if data is None:
@@ -235,6 +270,14 @@ def _database_heads(folder: Path) -> frozenset[str]:
             raise _Bad("a hash is not a hash")
         out.add(el.get("hash", ""))
     return frozenset(out)
+
+
+def note_heads(folder: Path) -> frozenset[str]:
+    """`database_heads`, empty also for a note that cannot be read: such a note explains nothing."""
+    try:
+        return database_heads(folder)
+    except (core.Unreadable, _Bad):
+        return frozenset()
 
 
 def file_trail(folder: Path) -> FileTrail | None:
@@ -249,13 +292,18 @@ def file_trail(folder: Path) -> FileTrail | None:
     except (core.Unreadable, _Bad):
         high = 0
     try:
-        note, heads = _prune_note(folder), _database_heads(folder)
+        note, heads = _prune_note(folder), database_heads(folder)
     except (core.Unreadable, _Bad):
         return None     # a note that is there and cannot be read accounts for nothing
     first = chained[0]
+    try:
+        data = core.read_bytes(folder / "db-high.xml", SMALL_FILE)
+        headless = data is not None and not _xml(data, "db-high").get("heads")
+    except (core.Unreadable, _Bad):
+        headless = False    # what cannot be read accounts for nothing
     return FileTrail(events[0]["id"], first["id"], first["prev_hash"], first["at"], high, note,
-                     tuple(ev["id"] for ev in events if ev["id"] < first["id"]), heads,
-                     (folder / "db-high.xml").is_file())
+                     tuple(ev["id"] for ev in events if "entry_hash" not in ev), heads, headless,
+                     tuple((ev["id"], ev["prev_hash"], ev["entry_hash"]) for ev in chained))
 
 
 def _scan_folder(folder: Path) -> tuple[list[dict], list[tuple[str, str]], int]:

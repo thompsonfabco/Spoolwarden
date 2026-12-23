@@ -680,6 +680,11 @@ class EventStore:
                 prior = None
             # Other read errors must leave the unknown high-water mark alone.
             result = ET.Element(candidate.tag, candidate.attrib)
+            # `heads`: the note was first written by a version whose switch off records the database's head; a note
+            # without it is older than that, and stays without it
+            mark = "1" if prior is None else prior.get("heads")
+            if mark:
+                result.set("heads", mark)
             if prior is not None:
                 old_id = int(prior.attrib["id"])
                 old_chain = int(prior.get("chain-id", str(old_id)))
@@ -940,9 +945,8 @@ class EventStore:
             ET.SubElement(el, "removal", max(before, key=lambda e: int(e.get("id"))).attrib)
         for entry in removed:
             ET.SubElement(el, "removal", entry)
-        newest_removed = max(int(entry["id"]) for entry in removed)     # a database head below it links nothing now
-        for head in entries:
-            if head.tag == "database" and int(head.get("id")) >= newest_removed:
+        for head in entries:        # every head a switch off wrote stays: kept events may follow any of them (~100 bytes each)
+            if head.tag == "database":
                 ET.SubElement(el, "database", head.attrib)
         self._atomic(self.root / PRUNE_FILE, _dump(el) + b"\n", d)
         d.sync()

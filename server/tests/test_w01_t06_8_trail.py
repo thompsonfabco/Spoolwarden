@@ -7,6 +7,7 @@ import os
 import random
 import re
 import stat
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ from spoolwarden.enterprise.store import activation, admin_ops, cluster, event_i
 from spoolwarden.enterprise.store import conversion_files as files
 from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_validate as cv
+from spoolwarden.enterprise.store.repos import events as repo
 from spoolwarden.enterprise.store.repos.events import write_db_high_note
 from spoolwarden.events import sqlite_backend
 from spoolwarden.events.sqlite_backend import EventStore
@@ -636,11 +638,20 @@ def test_a_hub_silent_longer_than_keep_days_passes(history, superuser, route, tr
 
 
 def _forget_heads(history: History) -> None:
-    """The note as a switch off before this change left it."""
+    """The note and `db-high.xml` as the version before the database heads left them."""
     note = history.folder / "pruned.xml"
-    text, count = re.subn(r"<database [^>]*></database>", "", note.read_text(encoding="utf-8"))
-    assert count
-    note.write_text(text, encoding="utf-8")
+    assert "<database " in note.read_text(encoding="utf-8")
+    _strip_heads(history)
+
+
+def _strip_heads(history: History) -> None:
+    note = history.folder / "pruned.xml"
+    if note.exists():
+        text = re.sub(r"<database [^>]*></database>", "", note.read_text(encoding="utf-8"))
+        note.write_text(text, encoding="utf-8") if "<removal " in text else note.unlink()
+    high = history.folder / "db-high.xml"
+    if high.exists():
+        high.write_text(high.read_text(encoding="utf-8").replace(' heads="1"', ""), encoding="utf-8")
 
 
 def _first_on(history: History) -> None:
@@ -744,11 +755,215 @@ def test_a_new_database_does_not_take_a_deletion_at_the_start(history, superuser
     assert f"audit.event chain [{kept[1]}]" in chain_findings(report), report.findings
 
 
-def test_the_head_leaves_the_note_once_retention_passed_it(history):
+def test_every_head_stays_in_the_note_through_prunes(history):
     _switched_off(history)
     history.filed(now=_ago(1))
     assert events.EventStore(history.folder).prune(30)
-    assert "<database " not in (history.folder / "pruned.xml").read_text(encoding="utf-8")
+    assert "<database " in (history.folder / "pruned.xml").read_text(encoding="utf-8")
+
+
+def _both_sides(history: History, older: str = "all kept") -> tuple[list[int], list[int]]:
+    """Kept file events from before and after the database's time, then the database made anew: (before, after) ids."""
+    _keep(100)
+    _first_on(history)
+    if older == "an older month pruned":
+        history.filed(now=_ago(300))
+    before = [history.filed(now=_ago(80)) for _ in range(2)]
+    history.on()
+    _stored(history, _ago(50))
+    _db_high(history)
+    history.off()
+    after = [history.filed(now=_ago(5)) for _ in range(2)]
+    if older == "an older month pruned":
+        assert events.EventStore(history.folder).prune(100)
+    return before, after
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+@pytest.mark.parametrize("older", ["all kept", "an older month pruned"])
+def test_a_break_at_a_head_is_accepted_and_named(history, superuser, route, older):
+    before, after = _both_sides(history, older)
+    _new_database(superuser)
+    event_import.check_switch_on(history.connection, events_dir=history.folder)
+    gap = f"events {before[-1] + 1} to {after[0] - 1} "
+    if route == "convert":
+        _done, report = history.convert()
+        assert report.ok and any(gap in line for line in report.holes), (report.holes, cv.describe(report))
+        _activate(history)
+    else:
+        history.on()
+    found = _verdict(history)
+    assert found.ok and any(gap in note for note in found.notes), found
+
+
+def test_a_break_no_head_explains_stops_before_the_sessions_end(history, superuser):
+    _before, after = _both_sides(history)
+    _drop(history, after[0])            # the event that followed the head
+    _new_database(superuser)
+    with pytest.raises(event_import.SwitchOnStopped, match=f"File event {after[1]} "):
+        event_import.check_switch_on(history.connection, events_dir=history.folder)
+    _done, report = history.convert()
+    assert f"audit.event chain [{after[1]}]" in chain_findings(report), report.findings
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+def test_a_hub_whose_first_switch_off_left_no_head_is_named_not_stopped(history, superuser, route):
+    _keep(3650)
+    _first_on(history)
+    history.filed(now=_ago(300))
+    history.on()
+    _stored(history, _ago(250))
+    _db_high(history)
+    history.off()
+    _strip_heads(history)               # that switch off was the older version's
+    history.filed(now=_ago(60))
+    assert events.EventStore(history.folder).prune(100)
+    history.on()
+    _stored(history, _ago(30))
+    _db_high(history)
+    history.off()
+    history.filed(now=_ago(5))          # else chain-head.xml names an event only the lost database held
+    assert "<database " in (history.folder / "pruned.xml").read_text(encoding="utf-8")
+    _new_database(superuser)
+    _arrives(history, route)
+    assert any("starts at the imported file-store history" in n for n in _verdict(history).notes)
+
+
+def test_a_database_note_older_than_the_heads_stays_marked_so(history):
+    history.off()
+    history.on()
+    _stored(history)
+    _db_high(history)
+    note = history.folder / "db-high.xml"
+    assert 'heads="1"' in note.read_text(encoding="utf-8")
+    _strip_heads(history)
+    _stored(history)
+    _db_high(history)
+    assert "heads=" not in note.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+def test_an_unreachable_switch_off_with_a_note_behind_the_database_passes(history, route):
+    _keep(400)
+    history.off()
+    history.on()
+    _stored(history, _ago(90))
+    _db_high(history)
+    _stored(history, _ago(80))          # not in the note
+    event_import.carry_to_files(conn=None, events_dir=history.folder)
+    for _ in range(2):
+        history.filed(now=_ago(60))
+    _arrives(history, route)
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+@pytest.mark.parametrize("lost", ["the newest database event", "all since the first switch off"])
+def test_a_database_older_than_the_last_switch_off_takes_the_file_events(history, superuser, route, lost):
+    """A head in the note that the database (restored from before it) does not hold."""
+    _keep(3650)
+    _first_on(history)
+    head = history.connection.execute("SELECT chain_id, chain_hash FROM audit.chain_head").fetchone()
+    first = history.filed(now=_ago(300))
+    history.on()
+    if lost == "the newest database event":
+        head = history.connection.execute("SELECT id, hash FROM audit.event WHERE id = %s", (first,)).fetchone()
+    _stored(history, _ago(200))
+    _db_high(history)
+    history.off()
+    history.filed(now=_ago(100))
+    superuser.execute("DELETE FROM audit.event WHERE id > %s", (head[0],))
+    superuser.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s", (head[0], *head))
+    _arrives(history, route)
+    assert any("the file store's record accounts for them" in n for n in _verdict(history).notes)
+
+
+def test_a_note_held_back_is_written_when_the_interval_ends(history, monkeypatch):
+    repo.reset_high_note_throttle()
+    monkeypatch.setattr(repo, "_HIGH_NOTE_INTERVAL_S", 0.3)
+    note = history.folder / "db-high.xml"
+    assert write_db_high_note(700, force=True)
+    assert not write_db_high_note(900)
+    until = time.monotonic() + 20
+    while 'id="900"' not in note.read_text(encoding="utf-8") and time.monotonic() < until:
+        time.sleep(0.05)
+    assert 'id="900"' in note.read_text(encoding="utf-8")
+    repo.reset_high_note_throttle()
+
+
+@pytest.fixture
+def split_history(split_enterprise, connection) -> History:
+    """One of the two filled Hubs, for the rows and histories that are many."""
+    return History(split_enterprise, connection)
+
+
+def _month(history: History, days: int):
+    return history.folder / (_ago(days).strftime("%Y-%m") + ".xml")
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+@pytest.mark.parametrize("damage", ["none", "oldest kept month", "first chained event", "two oldest months"])
+@pytest.mark.parametrize("hub_was", ["never Enterprise, database anew", "switched off, database anew",
+                                     "switched off, database still there"])
+def test_damage_at_the_start_after_a_switch_off(split_history, superuser, route, damage, hub_was):
+    """Retention with the note, passing the switch off's head, then a deletion at the start of the kept months."""
+    history = split_history
+    _keep(100)
+    if hub_was.startswith("never"):
+        _new_database(superuser)
+        for _ in range(3):
+            history.filed(now=_ago(300))
+    else:
+        history.off()
+        history.on()
+        history.filed(now=_ago(400))
+        history.on()
+        _stored(history, _ago(350))
+        _db_high(history)
+        history.off()
+        history.filed(now=_ago(300))
+    oldest = [history.filed(now=_ago(108)) for _ in range(3)]
+    for days in (70, 40, 5):
+        history.filed(now=_ago(days))
+    assert events.EventStore(history.folder).prune(100)
+    if damage == "oldest kept month":
+        _month(history, 108).unlink()
+    elif damage == "first chained event":
+        _drop(history, oldest[0])
+    elif damage == "two oldest months":
+        _month(history, 108).unlink()
+        _month(history, 70).unlink()
+    if hub_was.endswith("anew"):
+        _new_database(superuser)
+    if damage == "none":
+        _arrives(history, route)
+    elif route == "convert":
+        _done, report = history.convert()
+        assert chain_findings(report), report.findings
+    else:
+        try:
+            history.on()
+        except event_import.SwitchOnStopped:
+            return
+        assert not _verdict(history).ok
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+def test_the_month_before_a_head_cannot_be_told_from_a_sound_hub(split_history, superuser, route):
+    history = split_history
+    _keep(3650)
+    history.off()
+    history.on()
+    history.filed(now=_ago(300))
+    history.filed(now=_ago(60))
+    history.on()
+    _stored(history, _ago(30))
+    _db_high(history)
+    history.off()
+    history.filed(now=_ago(5))
+    assert events.EventStore(history.folder).prune(100)
+    _month(history, 60).unlink()
+    _new_database(superuser)
+    _arrives(history, route)
 
 
 class _Dead(BaseException):
@@ -796,31 +1011,102 @@ def _tried(history: History) -> tuple[bool, str]:
     return found
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_random_sound_histories_pass(split_enterprise, connection, monkeypatch, seed):
-    """Months of events of both kinds, quiet stretches, `keep_days` raised and lowered, prunes cut off, Hubs that got
-    the note halfway. Nothing is deleted by hand, so the only stop is the one with a date, where there is no note."""
-    history = History(split_enterprise, connection)
-    drawn = random.Random(seed)
-    _keep(30)
-    history.off()
-    history.on()
-    _stored(history, _ago(2300))
-    history.off()
+def _switch_off(history: History, drawn, how: str, monkeypatch) -> None:
+    """A switch off; "killed": cut off before or after one of its writes, then run again."""
+    conn = None if how == "unreachable" else history.connection
+    if how == "killed":
+        step = drawn.choice(["carry", "note_database_head", "_put_chain_head_raw"])
+        real, after = getattr(EventStore, step), drawn.random() < .5
+
+        def killed(*args, **kwargs):
+            if after:
+                real(*args, **kwargs)
+            raise _Dead
+
+        with monkeypatch.context() as patched:
+            patched.setattr(EventStore, step, killed)
+            with pytest.raises(_Dead):
+                event_import.carry_to_files(conn=conn, events_dir=history.folder)
+    event_import.carry_to_files(conn=conn, events_dir=history.folder)
+
+
+def _note_of_the_database(history: History) -> None:
+    if history.connection.execute("SELECT chain_id FROM audit.chain_head").fetchone()[0]:
+        _db_high(history)
+
+
+def _chained_files(history: History) -> bool:
+    return any(e.get("entry_hash") for e in event_import._read_all_file_events(EventStore(history.folder)))
+
+
+# the first seed of each of the four parts of the random histories, and how many of each run here
+SEEDS = [first + n for first in (5000, 6000, 7000, 8000) for n in range(5)]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_random_sound_histories_pass(split_history, superuser, monkeypatch, seed):
+    """Months of events of both kinds, Enterprise on and off several times, the database kept, lost while on or made
+    anew, its note behind, switch offs and prunes cut off, `keep_days` raised and lowered, Hubs from before the note or
+    the heads. Nothing is deleted by hand, so the only stop is the one with a date, where there is no note."""
+    history, drawn = split_history, random.Random(seed)
     store = EventStore(history.folder)
-    day, keep_days = 2200, drawn.choice([60, 200, 400])
-    upgraded = drawn.randint(600, 1500) if drawn.random() < .4 else 9999      # until then no note is kept
     unlink = sqlite_backend._Dir.unlink_name
+    if drawn.random() < .5:
+        _new_database(superuser)        # a home Hub at the start
+    else:
+        history.off()
+        history.on()
+        _stored(history, _ago(2300))
+        _note_of_the_database(history)
+        _switch_off(history, drawn, "reachable", monkeypatch)
+    on, day, keep_days = False, 2200, drawn.choice([60, 200, 400])
+    headless_until = drawn.randint(300, 1800) if drawn.random() < .35 else 9999
+    noteless_until = (drawn.randint(headless_until, 2000)
+                      if headless_until < 1800 and drawn.random() < .5 else 9999)
+
+    def upgrade() -> None:
+        """What the older versions did not keep, until the Hub was updated."""
+        if noteless_until != 9999 and day > noteless_until:
+            (history.folder / "pruned.xml").unlink(missing_ok=True)
+        elif headless_until != 9999 and day > headless_until:
+            _strip_heads(history)
+
+    def ask() -> None:
+        if not _chained_files(history):
+            return
+        _keep(keep_days)
+        ok, words = _tried(history)
+        dated = not (history.folder / "pruned.xml").exists() and "It passes from" in words
+        assert ok or dated, (day, keep_days, words, imports.file_trail(history.folder))
 
     while day > 1:
         for _ in range(drawn.choice([0, 1, 1, 2, 4])):
-            (history.filed if drawn.random() < .6 else lambda now: _unchained(history, now))(now=_ago(day))
-        day -= drawn.choice([3, 9, 20, 40, 40, 95, 200])
+            chained = drawn.random() < .6
+            if on:
+                _stored(history, _ago(day))
+                if drawn.random() < .8:             # else the note stays behind, as its 10 s limit allows
+                    _note_of_the_database(history)
+            elif chained:
+                history.filed(now=_ago(day))
+            else:
+                _unchained(history, _ago(day))
+        day -= drawn.choice([3, 9, 20, 40, 40, 95, 200, 450])
         if day < 1:
             break
         if drawn.random() < .25:
             keep_days = drawn.choice([30, 60, 120, 400, 1000])
-        if drawn.random() < .6:
+        what = drawn.random()
+        if on:
+            if what < .5:
+                lost = drawn.random() < .3
+                how = "unreachable" if lost else drawn.choice(["reachable", "reachable", "unreachable", "killed"])
+                _switch_off(history, drawn, how, monkeypatch)
+                on = False
+                upgrade()
+                if lost:
+                    _new_database(superuser)
+            continue
+        if what < .55:
             left = drawn.randint(0, 3) if drawn.random() < .3 else None      # month files gone before the prune stops
             with monkeypatch.context() as patched:
                 if left is not None:
@@ -837,10 +1123,26 @@ def test_random_sound_histories_pass(split_enterprise, connection, monkeypatch, 
                     store.prune(keep_days, now=_ago(day))
                 except _Killed:
                     pass
-            if day > upgraded:
-                (history.folder / "pruned.xml").unlink(missing_ok=True)
-        if drawn.random() < .25 and any(history.folder.glob("20*.xml")):
-            _keep(keep_days)
-            ok, words = _tried(history)
-            dated = not (history.folder / "pruned.xml").exists() and "It passes from" in words
-            assert ok or dated, (day, keep_days, words, imports.file_trail(history.folder))
+            upgrade()
+        elif what < .65:
+            _new_database(superuser)
+        if drawn.random() < .3:
+            ask()
+            if drawn.random() < .7 and _tried(history)[0]:
+                history.on()
+                _stored(history, _ago(day))
+                _note_of_the_database(history)
+                on = True
+    if on:
+        _switch_off(history, drawn, "reachable", monkeypatch)
+        history.filed(now=_ago(1))
+    if not _chained_files(history):
+        return
+    ask()
+    if not _tried(history)[0]:
+        return                          # the dated stop
+    done, report = history.convert()
+    if done.refused:
+        report = cv.validate(history.connection, RUN, history.source, imports.ADAPTERS,
+                             accepted=tuple(cv.line_digest(cv.refusal_line(x)) for x in done.refused))
+    assert report.ok, cv.describe(report)
