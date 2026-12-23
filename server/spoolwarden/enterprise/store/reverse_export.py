@@ -11,6 +11,7 @@ comparison (`conversion_validate`); a row that is not there, or a count that dif
 legacy file has no place for is named in `LOSSY`; its value is in the table's JSON file."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -21,12 +22,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ... import hostlayout
+from ... import config, hostlayout
 from ... import datastore_mode as dm
 from ...import_adapters import core
 from . import conversion_import as ci
 from . import conversion_validate as cv
 from . import import_registry
+from .reverse_export_native import NATIVE, native, table_digests
 from .reverse_export_writers import (
     HUB_DOCUMENTS, NOT_CARRIED, ORDER_FIRST, ROOTS, SECRET_STORES, WRITERS, Data, ExportRefused, Out, _nothing,
     iso, js, source_of, xml,
@@ -36,15 +38,11 @@ REPORT = "export-report.json"                   # written last: a folder without
 SIGNATURE = "export-report.sig"                 # the report's Ed25519 signature, written just before it gets its name
 MARKER = "UNFINISHED"                           # there from the first write until the report has its name
 REPORT_VERSION = 1                              # raised when the report's fields change
-NATIVE_VERSION = 1                              # schema version of the files under native/
-NATIVE = "native"                               # one JSON file for each database table
 BACKUP = "backup"                               # the verified encrypted backup
 SIGNING_KEY = "export-signing.key"              # the private key's name, beside the mode record (root only)
 TRUST_DIR = Path("/etc/spoolwarden-export-trust")    # the public key: outside every path a purge removes
 TRUST_NAME = "export.pub"                       # the public key's file in it
 SPARE_BYTES = 256 * 1024 * 1024                 # asked for beyond the estimate of what will be written
-SYSTEM_SCHEMAS = ("pg_catalog", "information_schema", "pg_toast")    # PostgreSQL's own
-SECRET_COLUMNS = ("value_enc", "password_hash", "token_enc", "secret_enc", "private_key_enc")  # never in native/
 FORBIDDEN_TARGETS = ("/etc", "/var/lib", "/var/backups", "/opt", "/usr", "/boot", "/proc", "/sys", "/dev", "/run")   # no export there, below or above
 USERS = {"state": hostlayout.HUB_USER, "web": hostlayout.WEB_USER, "inventory": hostlayout.INVENTORY_USER,
          "backups": hostlayout.HUB_USER}        # who owns a root's files on a Hub; etc stays root's
@@ -69,6 +67,12 @@ DB_EVENT = "chain_version = 1"                  # the events of before the move:
 SINCE_THE_MOVE = ("chain_version", "security", "stored_at", "at", "actor_user_id", "prev_hash", "hash")    # event columns the database sets after the move
 AFTER_A_REFUSAL = ("Nothing on this Hub was changed and it stays on PostgreSQL. Remove the export folder; the named "
                    "record is what to report or repair before trying again")     # ends every refusal that names a record
+
+
+ONLY_IN_NATIVE = ("Only in native/, which a HOME Hub does not read: saves made after the move, users and roles, the "
+                  "sign-in policy, production records and inventory receipts.")
+IN_NO_FILE = ("In no file: password hashes, second-factor seeds, session keys, the hashes of codes and tokens, the sealed "
+              "Enterprise settings (set them again in a later move), pairing codes and unfinished uploads.")
 
 
 def _step(name: str) -> None:
@@ -96,47 +100,58 @@ def _count(data: Data, table: str, adapter: core.Adapter) -> int:
     return data.connection.execute(query).fetchone()[0]
 
 
-def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Out | None = None) -> dict[str, dict]:
+def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Out | None = None,
+            settings: dict | None = None) -> dict[str, dict]:
     """Read the export with the import adapters and look every row up in the database. {codes: {"rows": {table: n},
-    "digest": ...}}; ExportRefused naming the stores and tables that differ."""
+    "digest": ...}}; ExportRefused naming the stores and tables that differ. `settings`: what etc/config.xml must say."""
     tables, faults, found = cv._Tables(data.connection), [], {}
     shortened = set(out.shortened) if out else set()    # named in the report, so their refusal is expected
     unchained = set(out.unchained) if out else set()    # written without what only the database keeps of them
+    rebuilt = out.rebuilt if out else set()             # plans of finished prints: the database keeps none
     seen: set[int] = set()                              # the unchained events the adapter gave back
-    source = source_of(folder)
+    targets = tuple(r["target"] for r in data.rows("audit.siem_target", "target"))     # one is enough to have a cursor
+    source = source_of(folder, targets)
     requests = [r["row_id"] for r in data.rows("devices.station_request", "row_id")]
+
+    def look(name: str, counts: dict, row: core.Row) -> None:
+        if row.table == "audit.event" and row.key[0] in unchained:
+            seen.add(row.key[0])
+            values = {k: v for k, v in row.values.items() if k not in SINCE_THE_MOVE}
+            if not tables.has(row.table, values, values):
+                faults.append(f"{name}: event {row.key[0]} is not in the database as exported")
+            return
+        if row.table == "ops.hub_usage_state" and row.key[0] == "plan" and row.key[1:] in rebuilt:
+            return
+        counts[row.table] += 1
+        if row.table == ci.IDENTITY_TABLE:
+            return
+        if core.SECRET_COLUMN in row.values:
+            key = row.values["key"]
+            if row.values["store"] == "C15":        # filed under the database's row number
+                number, _, field = key.partition(":")
+                key = f"{requests[int(number) - 1]}:{field}"
+            if data.secrets(row.values["store"]).get(key) != row.values[core.SECRET_COLUMN]:
+                faults.append(f"{name}: a secret differs or is missing")
+            return
+        values = {k: v for k, v in row.values.items() if k not in LOSSY.get(row.table, ())}
+        if row.table == "ops.hub_usage_state" and values["kind"] == "plan":
+            values = _as_the_import_takes_it(data, values)
+        if values and not tables.has(row.table, values, values):
+            faults.append(f"{name}: record {row.key!r} of {row.table} is not in the database as exported")
+
     for adapter in adapters:
         name, counts = " ".join(adapter.codes), {t: 0 for t in adapter.tables}
-        result = core.run(adapter, source)
+        if adapter.codes == ("O40",):
+            result, counts = _artifacts(data, source, adapter, faults)
+        else:
+            result = core.run(adapter, source, functools.partial(look, name, counts))
         for refused in result.refused:
             if refused.code not in NOT_CARRIED and not _expected(refused) and not _is_shortened(refused, shortened):
                 faults.append(f"{name}: {refused.place}: {refused.reason}")
-        for row in result.rows:
-            if row.table == "audit.event" and row.key[0] in unchained:
-                seen.add(row.key[0])
-                values = {k: v for k, v in row.values.items() if k not in SINCE_THE_MOVE}
-                if not tables.has(row.table, values, values):
-                    faults.append(f"{name}: event {row.key[0]} is not in the database as exported")
-                continue
-            counts[row.table] += 1
-            if row.table == ci.IDENTITY_TABLE:
-                continue
-            if core.SECRET_COLUMN in row.values:
-                key = row.values["key"]
-                if row.values["store"] == "C15":        # filed under the database's row number
-                    number, _, field = key.partition(":")
-                    key = f"{requests[int(number) - 1]}:{field}"
-                if data.secrets(row.values["store"]).get(key) != row.values[core.SECRET_COLUMN]:
-                    faults.append(f"{name}: a secret differs or is missing")
-                continue
-            values = {k: v for k, v in row.values.items() if k not in LOSSY.get(row.table, ())}
-            if row.table == "ops.hub_usage_state" and values["kind"] == "plan":
-                values = _as_the_import_takes_it(data, values)
-            if values and not tables.has(row.table, values, values):
-                faults.append(f"{name}: record {row.key!r} of {row.table} is not in the database as exported")
         for table, n in counts.items():
             left = len(shortened) if table == "audit.event" else 0
-            if table not in NO_COUNT and (there := _count(data, table, adapter) - left) != n:
+            if adapter.codes != ("O40",) and table not in NO_COUNT \
+                    and (there := _count(data, table, adapter) - left) != n:
                 faults.append(f"{name}: {table} holds {there} rows, the export {n}")
         found[name] = {"rows": counts, "digest": result.digest}
     stores = set(SECRET_STORES.values())
@@ -145,10 +160,31 @@ def compare(data: Data, folder: Path, adapters=import_registry.ADAPTERS, out: Ou
             faults.append(f"secrets of store {store} have no legacy form")
     if unchained - seen:
         faults.append(f"events since the move are not read back: {sorted(unchained - seen)[:10]}")
+    if settings is not None and _files_settings(Path(folder) / "etc") != settings:
+        faults.append("the settings in etc/config.xml are not the database's")
     if faults:
         raise ExportRefused("the export does not match the database: " + "; ".join(sorted(set(faults))[:20])
                             + ". " + AFTER_A_REFUSAL)
     return found
+
+
+def _artifacts(data: Data, source: core.Source, adapter: core.Adapter, faults: list) -> tuple:
+    """The print files compared by their bytes, not by the pieces they are kept in: (the adapter's result, the rows of
+    each table). The adapter checks a file against the digest in its name and the writer checked the database's pieces."""
+    blob, chunk = adapter.tables
+    held = {r["digest"]: r["byte_length"] for r in data.rows(blob)}
+    read: dict = {}
+
+    def take(row: core.Row) -> None:
+        if row.table == blob:
+            read[row.values["digest"]] = row.values["byte_length"]
+
+    result = core.run(adapter, source, take)
+    if read != held:
+        faults.append(f"{' '.join(adapter.codes)}: the exported print files are not the database's "
+                      f"({len(read)} files, {len(held)} in the database)")
+    chunks = data.connection.execute("SELECT count(*) FROM production.artifact_chunk").fetchone()[0]
+    return result, {blob: len(read), chunk: chunks}
 
 
 def _as_the_import_takes_it(data: Data, values: dict) -> dict:
@@ -189,52 +225,6 @@ def check_registry(adapters=import_registry.ADAPTERS) -> None:
         raise ExportRefused("no reverse form for: " + ", ".join(missing + nothing))
 
 
-# ---------------------------------------------------------------- the database's tables as JSON
-
-def _tables(data: Data) -> list[tuple[str, str]]:
-    """Every table of the database: (schema, name)."""
-    return data.connection.execute(
-        "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
-        " WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname <> ALL(%s) ORDER BY 1, 2",
-        (list(SYSTEM_SCHEMAS),)).fetchall()
-
-
-def table_digests(data: Data) -> dict[str, str]:
-    """A digest of each table's rows: what `check` compares to tell whether the database was written since."""
-    found = {}
-    for schema, name in _tables(data):
-        rows = sorted(json.dumps({k: ci._encode(_plain(v)) for k, v in row.items()}, sort_keys=True)
-                      for row in data.rows(f"{schema}.{name}"))
-        found[f"{schema}.{name}"] = hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
-    return found
-
-
-def native(data: Data, out: Out) -> dict[str, int]:
-    """One versioned JSON file for every table: what no legacy file holds is here. Sealed values and password hashes
-    are never written; the file names the columns it leaves out."""
-    written = {}
-    for schema, name in _tables(data):
-        table = f"{schema}.{name}"
-        if table == "ops.sealed_secret":
-            continue        # secrets leave only in the legacy files
-        rows = data.rows(table)
-        omitted = sorted({c for row in rows for c in row if c in SECRET_COLUMNS})
-        body = {"schema_version": NATIVE_VERSION, "table": table, "omitted_columns": omitted,
-                "rows": [{k: ci._encode(_plain(v)) for k, v in row.items() if k not in omitted} for row in rows]}
-        out.file(f"{NATIVE}/{table}.json", js(body))
-        written[table] = len(rows)
-    return written
-
-
-def _plain(value: Any) -> Any:
-    """A column value `ci._encode` and JSON can take."""
-    if isinstance(value, memoryview):
-        return bytes(value)
-    if value is None or isinstance(value, (bool, int, float, str, bytes, datetime, dict, list, tuple)):
-        return value
-    return str(value)
-
-
 # ---------------------------------------------------------------- the report and its signature
 
 def public_path() -> Path:
@@ -251,10 +241,17 @@ def signing_key(private: Path, public: Path):
         raw = private.read_bytes()
     except FileNotFoundError:
         raw = Ed25519PrivateKey.generate().private_bytes_raw()
-        fd = os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(raw)
-            os.fsync(handle.fileno())
+        made = private.with_name(private.name + ".new")     # a write that fails leaves no half key under the name
+        made.unlink(missing_ok=True)
+        fd = os.open(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(made, private)
+        finally:
+            made.unlink(missing_ok=True)
     key = Ed25519PrivateKey.from_private_bytes(raw)
     public.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     half = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -351,7 +348,7 @@ def target(folder: Path, forbidden=FORBIDDEN_TARGETS, owner: int = 0) -> Path:
             raise ExportRefused(f"{folder} holds an unfinished export: remove it, then run this again")
         if os.listdir(folder):
             raise ExportRefused(f"{folder} is not empty")
-        if info.st_uid != owner or info.st_mode & 0o077:
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:     # whoever runs the export writes into it
             raise ExportRefused(f"{folder} must be {'root' if owner == 0 else 'this user'}'s alone (mode 0700)")
     elif not folder.parent.is_dir():
         raise ExportRefused(f"{folder.parent} is not there")
@@ -365,11 +362,41 @@ def needed_bytes(data: Data, source: core.Source) -> int:
     return 3 * size + 2 * settings + SPARE_BYTES
 
 
-def _settings(source: core.Source, out: Out) -> None:
-    """The settings folder's own files (config.xml, certificates): they stay files on a converted Hub. Sealed
-    sources, the Enterprise folder and what a writer makes are left to the writers."""
+def _files_settings(etc: Path) -> dict:
+    """What a folder's settings files hold, as `config.load_raw` reads them."""
+    stored = config._read_xml(etc / "config.xml")
+    if stored is not None:
+        return config._newer_json(stored, etc / "config.json")
+    path = etc / "config.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def hub_settings(data: Data, etc: Path) -> dict | None:
+    """The settings the converted Hub runs with: its files' own keys and every other key from the database. None when the
+    database holds no settings, so the files are all there is."""
+    rows = data.rows("ops.hub_document", where=f"name = '{config.SETTINGS_DOCUMENT}'")
+    if not rows:
+        return None
+    if rows[0]["unreadable"] or rows[0]["doc"] is None:
+        raise ExportRefused("the database holds settings it cannot read. " + AFTER_A_REFUSAL)
+    boot, moved = config.split_bootstrap(_files_settings(etc))[0], config.split_bootstrap(rows[0]["doc"])[1]
+    for key, value in boot.items():
+        both = isinstance(value, dict) and isinstance(moved.get(key), dict)
+        moved[key] = {**moved[key], **value} if both else value
+    return moved
+
+
+def _settings(source: core.Source, out: Out, settings: dict | None) -> None:
+    """The settings folder's own files (certificates and the like) as they are, and config.xml written from `settings`
+    with no marker of a split: HOME reads every key from it. Sealed sources, the Enterprise folder and what a writer makes
+    are left to the writers."""
+    from ...profiles import statexml
+
     top = Path(source.etc)
-    taken = {"enterprise", "anthropic_key", "local_intake_token", "github_token", "inventory-api-clients.xml"}
+    taken = {"enterprise", "anthropic_key", "local_intake_token", "github_token", "inventory-api-clients.xml",
+             config.SPLIT_MARKER, config.START_COPY}
+    if settings is not None:
+        taken |= {"config.xml", "config.json"}
     for folder, folders, files in os.walk(top):
         folders[:] = sorted(f for f in folders if not (Path(folder) == top and f in taken)
                             and not f.endswith(dm.SEAL_SUFFIX))
@@ -381,6 +408,11 @@ def _settings(source: core.Source, out: Out) -> None:
                 continue
             out.file(f"etc/{path.relative_to(top).as_posix()}", path.read_bytes(),
                      mode=stat.S_IMODE(info.st_mode) & 0o755, when=info.st_mtime)
+    if settings is not None:
+        body = json.dumps(settings, indent=2).encode("utf-8")
+        out.file("etc/config.json", body, mode=0o640)
+        out.file("etc/config.xml", statexml.dumps("config", {**settings, "json_sha256": hashlib.sha256(body).hexdigest()}),
+                 mode=0o640)
 
 
 def _owners() -> dict[str, tuple[int, int]]:
@@ -404,7 +436,8 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
     check_registry(adapters)
     for root in ROOTS:
         out.folder(root)
-    _settings(live, out)
+    settings = hub_settings(data, Path(live.etc))
+    _settings(live, out, settings)
     for adapter in sorted(adapters, key=lambda a: a.codes not in ORDER_FIRST):
         _step("write " + adapter.codes[0])
         try:
@@ -415,10 +448,11 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
             raise ExportRefused(f"a record of store {' '.join(adapter.codes)} ({', '.join(adapter.tables)}) cannot "
                                 f"be written as a file ({type(e).__name__}). " + AFTER_A_REFUSAL) from e
     _step("check")
-    stores = compare(data, out.top, adapters, out)
+    stores = compare(data, out.top, adapters, out, settings)
     _step("native")
     events = {"old_chain_unproven": out.shortened, "unchained": len(out.unchained), "only_in_native": out.only_native}
-    return {"stores": stores, "tables": native(data, out), "events": events, "notes": _notes(events),
+    return {"stores": stores, "tables": native(data, out), "events": events,
+            "notes": [*_notes(events), ONLY_IN_NATIVE, IN_NO_FILE],
             "table_digests": table_digests(data)}
 
 
@@ -438,12 +472,30 @@ def _notes(events: dict) -> list[str]:
     return notes
 
 
+def _claim(folder: Path, existed: bool, forbidden, owner: int) -> None:
+    """Make the folder, or take the empty one that was there at the first look, and look again after opening it: one that
+    another account made in between, owns or can swap is refused."""
+    if not existed:
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            raise ExportRefused(f"{folder} was made by another while the export started") from None
+    opened = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        held, named = os.fstat(opened), os.lstat(target(folder, forbidden, owner))
+        if held.st_uid != os.geteuid() or held.st_mode & 0o077 or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino):
+            raise ExportRefused(f"{folder} is not this export's alone")
+    finally:
+        os.close(opened)
+
+
 def export(folder: Path, connection: Any, live: core.Source, *, backup: Callable[[Path], Path], private: Path,
            public: Path, forbidden=FORBIDDEN_TARGETS, owner: int = 0, say: Callable[[str], None] = print) -> dict:
     """Write the export into `folder`. The caller holds the transition lock and has stopped the writers. `backup(dir)`
     writes a verified encrypted backup into `dir` and returns it. Nothing outside `folder` changes but the signing
     key, made on first use. Returns the report."""
     folder = target(folder, forbidden, owner)
+    existed = os.path.lexists(folder)
     data = Data(connection)
     identity = connection.execute("SELECT cutover_id FROM sw_meta.datastore_singleton").fetchone()
     if identity is None:
@@ -454,7 +506,7 @@ def export(folder: Path, connection: Any, live: core.Source, *, backup: Callable
     if free < need:
         raise ExportRefused(f"not enough free space: about {need // 2**20} MB are needed, {free // 2**20} MB are free")
     connection.rollback()
-    folder.mkdir(mode=0o700, exist_ok=True)
+    _claim(folder, existed, forbidden, owner)
     out = Out(folder, _owners())
     out.file(MARKER, b"This export is not finished. Remove the folder and run the command again.\n")
     say("Writing a verified encrypted backup first.")
@@ -469,7 +521,9 @@ def export(folder: Path, connection: Any, live: core.Source, *, backup: Callable
     report = {"report_version": REPORT_VERSION, "registry_version": import_registry.REGISTRY_VERSION,
               "cutover_id": str(identity[0]), "snapshot": snapshot[0], "written_at": iso(snapshot[1]),
               "folder": str(folder), "backup": archive.relative_to(folder).as_posix(), **written,
-              "not_carried": {**NOT_CARRIED, "ops.hub_usage_state": "rows of the kinds klipper and address", **{t: "columns " + ", ".join(c) for t, c in LOSSY.items()}},
+              "not_carried": {**NOT_CARRIED, "only in native/": ONLY_IN_NATIVE, "in no file": IN_NO_FILE,
+                              "ops.hub_usage_state": "rows of the kinds klipper and address are only in native/"},
+              "columns_only_in_native": {t: list(c) for t, c in LOSSY.items()},
               "files": listing(folder)}
     raw = js(report)
     _step("sign")

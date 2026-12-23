@@ -9,6 +9,7 @@ confirmation; `migrate --resume` does so too for a `migration_interrupted` recor
 from __future__ import annotations
 
 import os
+import signal
 
 from .. import datastore_mode, demo, output
 from .common import _err_line
@@ -397,6 +398,7 @@ def _handle_export_legacy(args, **_kw) -> int:
         return output.NEEDS_SUDO
     from pathlib import Path
 
+    from ..backup import policy
     from ..enterprise.store import admin_ops, conversion_freeze, reverse_export
     from ..import_adapters import core
 
@@ -431,35 +433,48 @@ def _handle_export_legacy(args, **_kw) -> int:
             _err_line("only a Hub on PostgreSQL has data to export; see `sudo spoolwarden datastore verify`")
             return 1
         reverse_export.target(folder)
+        if policy.read_password() is None:      # said before the Hub is stopped, not after
+            _err_line("set a backup password first: the export starts with an encrypted backup")
+            return 1
         print(f"Passwords, keys and tokens are written in clear files into {folder}, which only root can read. "
               "The Hub's database mode and data are not changed; the Hub stops until the export ends.")
+        down: list = []     # units that ran before and did not start again
         with datastore_mode.transition_lock():
             busy = [unit for unit in conversion_freeze._JOBS if conversion_freeze._is_active(unit)]
             if busy:
                 raise reverse_export.ExportRefused("a job is running, try again when it has ended: " + ", ".join(busy))
             units = datastore_mode.freeze_units()
             active = [unit for unit in units if conversion_freeze._is_active(unit)]
-            try:
-                still = datastore_mode.stop_units(units, conversion_freeze._systemctl, conversion_freeze._is_active)
-                if still:
-                    raise reverse_export.ExportRefused("still running after the stop: " + ", ".join(still))
-                connection = admin_ops.open_owner_connection()
+            # a lost terminal or a kill ends the export, never the Hub's start after it
+            with conversion_freeze._handled(conversion_freeze._interrupt):
                 try:
-                    connection.autocommit = True
-                    report = reverse_export.export(
-                        folder, connection, core.Source.installed(), backup=_export_backup,
-                        private=datastore_mode.record_path().parent / reverse_export.SIGNING_KEY,
-                        public=reverse_export.public_path())
+                    still = datastore_mode.stop_units(units, conversion_freeze._systemctl, conversion_freeze._is_active)
+                    if still:
+                        raise reverse_export.ExportRefused("still running after the stop: " + ", ".join(still))
+                    connection = admin_ops.open_owner_connection()
+                    try:
+                        connection.autocommit = True
+                        report = reverse_export.export(
+                            folder, connection, core.Source.installed(), backup=_export_backup,
+                            private=datastore_mode.record_path().parent / reverse_export.SIGNING_KEY,
+                            public=reverse_export.public_path())
+                    finally:
+                        connection.close()
                 finally:
-                    connection.close()
-            finally:
-                for unit in active:
-                    conversion_freeze._systemctl(["systemctl", "start", unit])
+                    with conversion_freeze._handled(signal.SIG_IGN):
+                        for unit in active:
+                            conversion_freeze._systemctl(["systemctl", "start", unit])
+                        down = [unit for unit in active if not conversion_freeze._is_active(unit)]
+                        if down:
+                            _err_line("these units did not start again, start them by hand: " + ", ".join(down))
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e)
         return 1
     except reverse_export.ExportRefused as e:
         _err_line(str(e))
+        return 1
+    except conversion_freeze.Interrupted as e:
+        _err_line(f"the export was stopped by {e}; the folder says unfinished: remove it, then run this again")
         return 1
     except Exception as e:  # noqa: BLE001 - a full disk or a stopped database: say what, the folder says unfinished
         _err_line(f"the export failed: {type(e).__name__}: {e}")
@@ -468,7 +483,7 @@ def _handle_export_legacy(args, **_kw) -> int:
           "`sudo spoolwarden datastore export-legacy --check` and the folder.")
     for note in report["notes"]:
         print(note)
-    return 0
+    return 1 if down else 0
 
 
 COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module registers

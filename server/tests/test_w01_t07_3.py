@@ -29,6 +29,7 @@ from spoolwarden import config, datastore_mode as dm, hostlayout
 from spoolwarden.cli import cmd_datastore
 from spoolwarden.enterprise.store import activation, admin_ops, conversion_freeze
 from spoolwarden.enterprise.store import conversion_import as ci
+from spoolwarden.backup import policy as backup_policy
 from spoolwarden.enterprise.store import import_registry, reverse_export as rx
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory import import_look, save_records
@@ -249,7 +250,7 @@ def test_what_the_program_writes_after_the_move_is_exported_and_converts_again(m
     held = {codes for codes, found in report["stores"].items() if sum(found["rows"].values())}
     assert {"S04", "M03", "C01", "I06", "C13", "C15", "O16 C34", "O07 O08", "O14"} <= held, sorted(held)
     assert NOT_PROVEN and report["events"]["unchained"] >= 1 and report["events"]["only_in_native"] >= 1
-    assert "only in native/" in report["notes"][-1]
+    assert any("only in native/" in n for n in report["notes"])
     assert list((first / "state" / "printers").glob("*/usage/last-print.json"))
     events = b"".join(p.read_bytes() for p in (first / "state" / "events").glob("????-??.xml"))
     assert b'kind="spool.added"' in events and b"auth.denied" not in events
@@ -514,6 +515,7 @@ def command(tmp_path, monkeypatch):
 
     monkeypatch.setattr(conversion_freeze, "_systemctl", systemctl)
     monkeypatch.setattr(rx, "target", lambda folder, *a: folder)
+    monkeypatch.setattr(backup_policy, "read_password", lambda: "a backup password")
     monkeypatch.setattr(admin_ops, "open_owner_connection",
                         lambda: SimpleNamespace(close=lambda: seen.append("closed"), autocommit=False))
 

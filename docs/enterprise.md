@@ -79,22 +79,37 @@ rows), then run `--resume`.
 ### Exporting a PostgreSQL Hub as local files
 
 `sudo spoolwarden datastore export-legacy DIR` writes the data of a Hub on PostgreSQL into DIR, a new or empty folder
-that only root can read. It stops the Hub's services while it runs and starts them again. The database mode and the data
-are not changed.
+that only root can read. It stops the Hub's services while it runs and starts them again, after a lost terminal or a kill
+too; a service that does not come back is named and the command ends with an error. The database mode and the data are not
+changed. DIR is made by the command (or is an empty folder that is root's alone).
 
 DIR then holds:
 
 - `etc/`, `state/`, `web/`, `inventory/` and `backups/`: the files in the formats of a Hub without PostgreSQL. Passwords,
-  keys and tokens are in them in clear.
-- `native/`: one versioned JSON file for each database table, without sealed values and password hashes.
+  keys and tokens are in them in clear. `etc/config.xml` holds every setting the Hub runs with.
+- `native/`: one versioned JSON file for each database table, with the columns the program lists as safe to write. Password
+  hashes, second-factor seeds, session keys, the hashes of codes and tokens and sealed values are left out; each file
+  names the columns it leaves out.
 - `backup/`: a verified encrypted backup made before the files were written.
 - `export-report.json` and `export-report.sig`: the hash, mode and owner of every file, signed with this installation's
   export key.
 
+**What a Hub without PostgreSQL does not get.** It does not read `native/`, so these are only there: saves made after the
+move, users and roles, the sign-in policy, production records and inventory receipts. These are in no file at all:
+password hashes, second-factor seeds, session keys, the hashes of codes and tokens, sealed Enterprise settings, pairing
+codes and unfinished uploads. The command and the report say the same.
+
 A backup password must be set first. A folder that holds `UNFINISHED` is not a finished export: remove it and run the
 command again. `sudo spoolwarden datastore export-legacy --check DIR` checks a folder against its report with the public
-key in `/etc/spoolwarden-export-trust/`. It gives the export's age and, when the database is
-reached, the tables written since.
+key in `/etc/spoolwarden-export-trust/` (`export.pub`). It gives the export's age and, when the database is
+reached, the tables written since. It compares each file's size and hash and finds added and missing files; it does not
+compare modes, owners or empty folders.
+
+**Putting the files into a Hub without PostgreSQL.** On a freshly installed Hub of the same or a later release, stop its
+services, then copy the content of each folder over the folder of the same name: `etc/` to `/etc/filament-kit/`, `state/`
+to `/var/lib/filament-kit/`, `web/` to `/var/lib/filament-kit-web/`, `inventory/` to `/var/lib/spoolwarden-inventory/` and
+`backups/` to `/var/backups/filament-kit/`. Keep the owners and modes (`sudo cp -a`), then run `sudo spoolwarden modules
+apply`. Leave `native/`, `backup/` and the report where they are.
 
 Events from before the move are written as they were. One whose text the move shortened is written as it is: the
 report names it, the old hash chain cannot be proven past it and a later move refuses it. Events since the move are
@@ -169,7 +184,8 @@ Neither emergency login nor network recovery grants unauthenticated remote acces
 
 **Before restoring after migration**, check the database destination, especially when restoring host files.
 The Hub will refuse an archive from before migration or one without a mode, and it must be able to read the
-destination before swapping files. This release has no reverse export back to the old layout. A manual
+destination before swapping files. To go back to local files, use
+[the export](#exporting-a-postgresql-hub-as-local-files). A manual
 snapshot made since the Hub last advanced its hourly database counter (epoch) can escape stale-copy detection. If Checks
 reports `epoch not recorded`, verify the affected backups before relying on them.
 
