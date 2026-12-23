@@ -143,46 +143,29 @@ def _safe(text: str) -> str:
     return _clean(text).replace("`", "\\x60").replace("$(", "\\x24(")
 
 
-def _other_names(source: core.Source, path: Path) -> list[Path]:
-    """The other names, below the program's folders, of the file `path`. By lstat alone: nothing is opened."""
-    mine, found = os.path.abspath(path), {}
-    with core.anchored(source):
-        try:
-            own = core.lstat(path)
-        except (core.Unreadable, OSError):
-            return []
-        for top in (source.state, source.inventory, source.etc, source.web):
-            with suppress(core.Unreadable, OSError):        # a folder that cannot be listed: the words do without
-                for other, info in core.tree(top):
-                    if own and (info.st_dev, info.st_ino) == (own.st_dev, own.st_ino):
-                        if os.path.abspath(other) != mine:
-                            found[os.path.abspath(other)] = other
-    return [found[name] for name in sorted(found)]
-
-
-def _second_name(source: core.Source, where: Path) -> str:
-    """What to remove and what to keep for a file with a second name. A name that is a store's own is not said to be
-    removed."""
-    others = _other_names(source, where)
-    stores = {name for _store, _root, name in DAMAGED.values()} | set(MAP_FORMS)
-    if not others or any(other.name in stores for other in others):
-        return catalogue_text("damaged_second_name_unfound", "{where} has a second name that cannot safely be removed "
-                              "from here: put a new copy of the file in place of {where}, and keep that",
-                              where=str(where))
-    return catalogue_text("damaged_second_name", "{where} has a second name, {other}: remove {other} and keep {where}",
-                          where=str(where), other=", ".join(map(str, others)))
+def _second_name(where: Path) -> str:
+    """What to do about a file with a second name (D682): a new copy in its place. The other name is not looked for, and
+    no file is said to be removed."""
+    return catalogue_text("damaged_second_name_unfound", "{where} has a second name that cannot safely be removed "
+                          "from here: put a new copy of the file in place of {where}, and keep that", where=str(where))
 
 
 def _link_words(where: Path, *, folder: bool) -> str:
     """What to remove and what must come back for a link; the link's own text is read, never followed."""
     try:
-        target = os.path.normpath(os.path.join(os.path.dirname(where), os.readlink(where)))
+        target = os.readlink(where)
     except OSError:
         target = "?"
     if folder:
         return catalogue_text("damaged_link_folder", "a link stands at {where}: remove the link, never what it points "
                               "to, and put the folder itself at {where}. The link points to {target}: put a copy of "
                               "that folder there if it is the program's own, else restore it from a backup",
+                              where=str(where), target=target)
+    if where.name in {DAMAGED[code][2] for code in TABLES}:     # a database: what SQLite reads beside it comes too
+        return catalogue_text("damaged_link_database", "a link stands at {where}: remove the link, never what it points "
+                              "to, and put the file itself at {where}. The link points to {target}: put a copy of that "
+                              "file there, and copies of the files beside it that end in -wal or -journal as {where}-wal "
+                              "and {where}-journal, if it is this store's own, else restore it from a backup",
                               where=str(where), target=target)
     return catalogue_text("damaged_link_file", "a link stands at {where}: remove the link, never what it points to, and "
                           "put the file itself at {where}. The link points to {target}: put a copy of that file there "
@@ -212,7 +195,7 @@ def _read(source: core.Source, code: str, *, live: bool = True) -> tuple[list[co
         with core.anchored(source) if live else nullcontext():
             result = core.run(adapter, source)
     except core.Linked as e:
-        raise _linked(source, e) from None
+        raise _linked(e) from None
     except core.CopyFailed as e:
         raise Refused(f"{e}; {e.advice}") from None
     return [i for i in result.refused if i.code == code and damaged(i)], result.rows
@@ -328,9 +311,9 @@ def _memory(image: bytes | None) -> sqlite3.Connection:
     return db
 
 
-def _linked(source: core.Source, error: core.Linked) -> Refused:
+def _linked(error: core.Linked) -> Refused:
     where = Path(error.path)
-    words = (_second_name(source, where) if str(error) == core.SECOND_NAME
+    words = (_second_name(where) if str(error) == core.SECOND_NAME
              else _link_words(where, folder=str(error) == core.LINK_FOLDER))
     return Refused(_safe(f"{where} cannot be read: {error}; {words}"))
 
@@ -378,7 +361,7 @@ def _bytes(source: core.Source, path: Path) -> dict[str, bytes]:
                     if data is not None:
                         found[side] = data
     except core.Linked as e:
-        raise _linked(source, e) from None
+        raise _linked(e) from None
     except (core.Unreadable, OSError) as e:
         raise Refused(f"{path} could not be read ({getattr(e, 'strerror', None) or e}); nothing was removed") from None
     if len(found[""]) > core.MAX_FILE:
@@ -397,7 +380,7 @@ def _named(source: core.Source, path: Path) -> tuple[int, int]:
                 if info is not None and stat.S_ISLNK(info.st_mode):
                     raise Refused(_safe(_link_words(where, folder=False)))
                 if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                    raise Refused(_safe(_second_name(source, where)))
+                    raise Refused(_safe(_second_name(where)))
     except (core.Unreadable, OSError) as e:
         raise Refused(f"{path} could not be read ({getattr(e, 'strerror', None) or e}); nothing was removed") from None
     if info is None or not stat.S_ISREG(info.st_mode):
@@ -563,7 +546,7 @@ def _look(source: core.Source, code: str, path: Path) -> Look:
                 if stat.S_ISLNK(info.st_mode):
                     link(target, a_folder=False)
                 elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                    stop(_second_name(source, target))
+                    stop(_second_name(target))
                 elif not stat.S_ISREG(info.st_mode):
                     stop(f"{target} is not a plain file, which it should be: move it away")
                 else:
