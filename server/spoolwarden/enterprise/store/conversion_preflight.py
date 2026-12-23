@@ -256,6 +256,9 @@ def _census(source: core.Source, adapters, seeded: import_registry.Seeded):
         except core.Linked as e:
             user_data = True
             stopping.append(_linked(e))
+        except core.CopyFailed as e:
+            user_data = True
+            stopping.append(Refusal("unreadable", f"{e}.", e.advice))
         except Exception as e:  # noqa: BLE001 - a store that cannot be read is not an empty one
             user_data = True
             stopping.append(Refusal("record", f"The store {' '.join(adapter.codes)} cannot be read ({type(e).__name__}).",

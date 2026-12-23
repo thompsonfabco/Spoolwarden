@@ -160,6 +160,10 @@ def _unfinished(source: core.Source) -> list[str]:
                               and item.reason.startswith("a print that stopped")]
     except core.Linked as e:
         found.append(f"{e.path} cannot be read: {e}.")
+    except core.Unreadable as e:
+        found.append(f"A source cannot be read: {e}.")
+    except core.CopyFailed as e:
+        found.append(f"{e}; {e.advice}.")
     return found
 
 

@@ -31,7 +31,12 @@ MAX_FILE = 512 * 1024 * 1024        # no source file read here is larger
 LINK_FOLDER = "a link instead of a folder"     # why a live folder's name is refused (F47): a link to a folder
 LINK_FILE = "a link is not read"                # a link to a file, or to nothing
 SECOND_NAME = "a file with a second name is not read"     # a hard link
+OUTSIDE = "a name outside the source folders is not read"   # why such a name is refused
+SCRATCH = "spoolwarden-read-"   # name prefix of the folder that holds a database's copy while it is read
+DISK_TMP = Path("/var/tmp")     # on disk, unlike /tmp: takes the copy when the backups folder cannot
+_TRIES = 3                      # opens of a file the Hub replaces between its check and its open
 _ROOTS: ContextVar[tuple[Path, ...]] = ContextVar("source_roots", default=())    # set by `anchored`, deepest first
+_BACKUPS: ContextVar[Path | None] = ContextVar("source_backups", default=None)     # set by `anchored`: for the copies
 
 
 @dataclass(frozen=True)
@@ -141,26 +146,48 @@ class Linked(Unreadable):
         self.path = path            # the name that was refused
 
 
+class CopyFailed(Exception):
+    """The private copy of a database could not be made. Not Unreadable or OSError: no adapter may take it for a
+    damaged record."""
+
+    def __init__(self, path: Path, folder: Path, error: OSError) -> None:
+        super().__init__(f"The copy of {path} made for reading could not be written in {folder} ({error.strerror})")
+        full = error.errno in (errno.ENOSPC, errno.EDQUOT)      # the disk, not the store, is what is wrong
+        self.advice = (f"free space on the disk that holds {folder}" if full else f"correct {folder}") + (
+            ", then check again")
+
+
 # ---- reading live folders (F47): inside `anchored` every name below a source folder is reached from that folder with
 # safe_fs, one part at a time; outside it (the copies of a conversion, Windows) the plain path operations are used
 
 @contextmanager
 def anchored(source: Source) -> Iterator[None]:
-    """Follow no link below the folders of `source` while the block runs."""
-    roots = (source.etc, source.state, source.web, source.inventory, source.inventory.parent,
-             source.backups or config.paths().backups)
+    """Follow no link below the folders of `source` while the block runs. Anything but a Source (a test's stand-in
+    with no folders) leaves the block as it is."""
+    if not isinstance(source, Source):
+        yield
+        return
+    backups = source.backups or config.paths().backups
+    roots = (source.etc, source.state, source.web, source.inventory, source.inventory.parent, backups)
     token = _ROOTS.set(tuple(sorted({Path(os.path.abspath(r)) for r in roots}, key=lambda r: -len(r.parts))))
+    kept = _BACKUPS.set(Path(backups))
     try:
         yield
     finally:
+        _BACKUPS.reset(kept)
         _ROOTS.reset(token)
 
 
 def _root_of(path: Path) -> Path | None:
-    """The source folder `path` is reached from; None when it is read by its path."""
-    if not safe_fs.supported():
+    """The source folder `path` is reached from; None when it is read by its path (not anchored). Anchored:
+    Unreadable for a path below none of the source folders."""
+    roots = _ROOTS.get()
+    if not roots or not safe_fs.supported():
         return None
-    return next((root for root in _ROOTS.get() if safe_fs.below(path, root)), None)
+    for root in roots:
+        if safe_fs.below(path, root):
+            return root
+    raise Unreadable(f"{path}: {OUTSIDE}")
 
 
 def _unreadable(error: OSError, otherwise: str) -> Unreadable:
@@ -192,13 +219,17 @@ def open_binary(path: Path) -> BinaryIO:
     if root is None:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         return os.fdopen(os.open(path, flags), "rb")
-    try:
-        with _held(root, path.parent) as folder:
-            return os.fdopen(safe_fs.open_file(folder, path.name, os.O_RDONLY, where=os.path.abspath(path)), "rb")
-    except FileNotFoundError:
-        raise
-    except OSError as e:
-        raise _unreadable(e, "cannot be opened") from None
+    for left in reversed(range(_TRIES)):
+        try:
+            with _held(root, path.parent) as folder:
+                return os.fdopen(safe_fs.open_file(folder, path.name, os.O_RDONLY, where=os.path.abspath(path)), "rb")
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            # ELOOP for a name that is no link: it was replaced while it was opened, as the running Hub does
+            replaced = isinstance(e, safe_fs.Refused) and e.errno == errno.ELOOP and not os.path.islink(e.filename)
+            if not (replaced and left):
+                raise _unreadable(e, "cannot be opened") from None
 
 
 def lstat(path: Path) -> os.stat_result | None:
@@ -257,6 +288,58 @@ def journal_beside(path: Path, suffixes: tuple[str, ...]) -> bool:
     return False
 
 
+def _folder_lock(folder: Path, *, wait: bool) -> int | None:
+    """A descriptor that holds the lock of this user's scratch folder `folder`, or None."""
+    import fcntl
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if os.fstat(fd).st_uid == os.geteuid():
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _sweep(parent: Path) -> None:
+    """Remove the copies a killed run left in `parent`: this user's, and locked by no one."""
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        if name.startswith(SCRATCH) and (fd := _folder_lock(parent / name, wait=False)) is not None:
+            shutil.rmtree(parent / name, ignore_errors=True)
+            os.close(fd)
+
+
+@contextmanager
+def _scratch(path: Path) -> Iterator[Path]:
+    """A locked private folder for the copy of `path`, where backups put theirs, never a folder in memory."""
+    backups = _BACKUPS.get()
+    parent = backups if backups is not None and backups.is_dir() and os.access(backups, os.W_OK | os.X_OK) else DISK_TMP
+    _sweep(parent)
+    while True:
+        try:
+            folder = Path(tempfile.mkdtemp(prefix=SCRATCH, dir=parent))
+        except OSError as e:
+            raise CopyFailed(path, parent, e) from None
+        fd = _folder_lock(folder, wait=True)
+        if fd is not None and folder.is_dir():
+            break
+        if fd is not None:                  # a sweep took it before it was locked
+            os.close(fd)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        os.close(fd)
+
+
 @contextmanager
 def database_file(path: Path) -> Iterator[Path]:
     """The path to give SQLite, which opens by name. Anchored: a private copy of the bytes read without following a
@@ -264,10 +347,13 @@ def database_file(path: Path) -> Iterator[Path]:
     if _root_of(path) is None:
         yield path.resolve()
         return
-    with tempfile.TemporaryDirectory(prefix="spoolwarden-read-") as scratch:
-        copy = Path(scratch) / path.name
-        with open_binary(path) as source, open(copy, "xb") as out:
-            shutil.copyfileobj(source, out)
+    with _scratch(path) as folder, open_binary(path) as source:
+        copy = folder / path.name
+        try:
+            with open(copy, "xb") as out:
+                shutil.copyfileobj(source, out)
+        except OSError as e:
+            raise CopyFailed(path, folder.parent, e) from None
         yield copy
 
 

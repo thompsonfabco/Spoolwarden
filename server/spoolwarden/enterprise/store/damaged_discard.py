@@ -24,7 +24,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -111,10 +111,18 @@ def _file(source: core.Source, code: str) -> Path:
     return getattr(source, root) / name
 
 
-def _read(source: core.Source, code: str) -> tuple[list[core.Refused], list[core.Row]]:
-    """(damaged records, sound rows) of one store, read by the import's own reader as the preflight reads it."""
+def _read(source: core.Source, code: str, *, live: bool = True) -> tuple[list[core.Refused], list[core.Row]]:
+    """(damaged records, sound rows) of one store, read by the import's own reader as the preflight reads it: in the
+    `live` folders no link is followed (F47)."""
     adapter = next(a for a in import_registry.ADAPTERS if code in a.codes)
-    result = core.run(adapter, source)
+    try:
+        with core.anchored(source) if live else nullcontext():
+            result = core.run(adapter, source)
+    except core.Linked as e:
+        raise Refused(f"{e.path} cannot be read: {e}. Remove the link or extra name itself, never what it points "
+                      "to") from None
+    except core.CopyFailed as e:
+        raise Refused(f"{e}; {e.advice}") from None
     return [i for i in result.refused if i.code == code and damaged(i)], result.rows
 
 
@@ -188,7 +196,8 @@ def _sqlite_plan(code: str, path: Path, found: list[core.Refused], db: sqlite3.C
 def _map_plans(source: core.Source, found: list[core.Refused]) -> list[Plan]:
     folder = source.state / "printers"
     try:
-        entries = core.entries(folder)
+        with core.anchored(source):
+            entries = core.entries(folder)
     except core.Unreadable:
         entries = []
     plans: dict[Path, Plan] = {}
@@ -254,7 +263,7 @@ def _read_copy(code: str, image: bytes | None) -> tuple[list[core.Refused], list
             fd = os.open(folder / file_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-        return _read(core.Source(folder, folder, folder, folder, folder), code)
+        return _read(core.Source(folder, folder, folder, folder, folder), code, live=False)
 
 
 def _regular(path: Path) -> bool:
@@ -282,7 +291,8 @@ def _plans(source: core.Source, code: str) -> list[Plan]:
     if code == SLOT_MAP:
         return _map_plans(source, found)
     try:
-        data = core.read_json(path)
+        with core.anchored(source):
+            data = core.read_json(path)
     except core.Unreadable:
         data = None
     return [_json_plan(code, path, found, data)]
