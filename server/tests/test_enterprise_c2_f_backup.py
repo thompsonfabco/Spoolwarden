@@ -788,7 +788,9 @@ BACKUP_SRC = BACKUP_DIR / "archive.py"
     "class logging:\n    pass",
     "def f(logging):\n    pass",
 ], ids=["a logger", "assigned", "parameter", "lambda", "capture", "rest", "alias", "own logging", "logging shadowed"])
-def test_p1_a_loggers_info_is_allowed_only_on_a_name_with_no_other_meaning(other):
+def test_p1_a_loggers_info_is_allowed_only_on_a_name_with_no_other_meaning(monkeypatch, other):
+    methods = _fs_methods() | {"info"}      # Path.info is new in 3.14: judged the same way on every interpreter
+    monkeypatch.setitem(globals(), "_fs_methods", lambda: methods)
     source = f"import logging\nlog = logging.getLogger('x')\n{other}\nlog.info('a')\n"
     reported = [line for line in _violations(source) if ".info on" in line]
     assert bool(reported) == bool(other), reported

@@ -421,8 +421,17 @@ def test_only_a_finished_archive_past_its_date_is_removed(tmp_path):
 
 # ---- the archive behind a link (D634) ----
 
+def _close(folder):
+    """`folder` and every folder above it closed to others, where this user's: a umask of 002 leaves them open."""
+    for each in (folder, *folder.parents):
+        info = each.stat()
+        if info.st_uid == os.geteuid() and info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            each.chmod(stat.S_IMODE(info.st_mode) & ~0o022)
+
+
 def _linked(tmp_path, which):
     """An archive whose own folder, or whose parent folder, is a link: (the archive's path, the folder behind it)."""
+    _close(tmp_path)
     disk, place = tmp_path / "disk", tmp_path / "var"
     for folder in (disk, place):
         folder.mkdir()
@@ -478,6 +487,7 @@ def test_an_archive_behind_roots_link_takes_the_sealed_stores_at_the_first_try(h
     for folder in ("disk", "var"):
         (tmp_path / folder).mkdir()
         (tmp_path / folder).chmod(0o755)
+    _close(tmp_path)
     link = tmp_path / "var" / ("archive" if which == "folder" else "lib")
     link.symlink_to(tmp_path / "disk", target_is_directory=True)
     place = link if which == "folder" else link / "archive"

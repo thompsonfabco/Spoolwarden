@@ -845,7 +845,7 @@ def test_a_database_that_does_not_answer_holds_the_end_no_longer_than_both_limit
     _write_mode(original, None)
     with _service(tmp_path, "--port", str(port), port=port), _client(port) as client:    # the port is free again
         assert client.get(inventory_api + "vendor").json() == []
-    assert _vendors(pg, original) == []
+    assert _vendors(pg, original, tmp_path) == []
 
 
 def test_a_disk_that_does_not_answer_holds_the_end_no_longer_than_both_limits(moved_pg, pg, tmp_path,  # noqa: F811
