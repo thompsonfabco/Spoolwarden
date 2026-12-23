@@ -116,6 +116,10 @@ def stat_of(live: core.Source, path: Path) -> os.stat_result | None:
             return os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
     except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError as exc:      # an error through the open folder names only the last part
+        if exc.filename == path.name:
+            exc.filename = str(path)
+        raise
 
 
 def link_target(live: core.Source, path: Path) -> str:
@@ -162,4 +166,9 @@ def walk(live: core.Source, top: Path) -> Iterator[tuple[Path, os.stat_result]]:
         for where, folders, names, dfd in os.fwalk(".", dir_fd=fd):
             folders.sort()
             for name in sorted(folders + names):
-                yield top / where / name, os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                try:
+                    info = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                except OSError as exc:      # an error through the open folder names only the last part
+                    exc.filename = str(top / where / name)
+                    raise
+                yield top / where / name, info
