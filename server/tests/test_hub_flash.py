@@ -159,3 +159,12 @@ def test_the_job_view_says_a_failed_job_flashed_the_reader(monkeypatch, tmp_path
                     encoding="utf-8", newline="\n")
     view = jobs.view(0, with_text=False)
     assert view.get("flashed", False) is marked and "station_down" not in view
+
+
+@pytest.mark.parametrize("code", ["de", "ru"])
+def test_a_language_pack_reaches_the_page_with_the_products_name_filled_in(hub, code: str):
+    from spoolwarden import languages
+    served = languages.strings_js(code).decode("utf-8")
+    words = json.loads(served[served.index(", {") + 2:served.rindex("));")])
+    assert "Spoolwarden" in words["flash_intro"]
+    assert "{product}" not in served and "{command}" not in served
