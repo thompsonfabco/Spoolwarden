@@ -250,7 +250,8 @@ async def _import_csv(request: Request, kind: str):
     try:
         if kind == "spools":
             res = await run_in_threadpool(
-                functools.partial(csv_io.import_spools, ctx.sm, raw_text, dry_run=dry_run, rules=ctx.rules())
+                functools.partial(csv_io.import_spools, ctx.sm, raw_text, dry_run=dry_run, rules=ctx.rules(),
+                                  import_id=request.query_params.get("import_id"))
             )
         else:
             res = await run_in_threadpool(

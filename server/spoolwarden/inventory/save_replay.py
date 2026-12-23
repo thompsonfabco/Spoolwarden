@@ -38,6 +38,7 @@ RETRY_S = 60  # the pause before the Hub looks again at a save it could not fini
 TIDY_S = 86400  # the pause between two looks for old records while the Hub runs
 EARLIER = datetime.timedelta(days=1)  # how far before its save an event is looked for (a clock that was set back)
 GIVEN_UP = "given up"  # the outcome of a save that a person ended before its spools were settled
+THEIRS_S = 600  # so long the keeper leaves alone a save that another process is making
 
 _FINISH = threading.Lock()  # one finisher at a time, so no two look for an event and both write it. Never take _LOCK inside
 
@@ -53,6 +54,7 @@ class SaveError(Exception):
 
     def __init__(self, spool_ids=(), total: int = 0, **values):
         from ..station.page import say
+        self.values = values  # what the sentence was filled with, e.g. the reason
         self.spool_ids = list(spool_ids)  # the spools of this save that are in the inventory
         self.total = total  # how many it was to make
         super().__init__(say(self.code, made=len(self.spool_ids), total=total, **values))
@@ -121,15 +123,16 @@ class SaveGivenUp(SaveError):
 # ---------------------------------------------------------------- one save
 
 def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,
-              history: dict | None = None, tag_check=None) -> AddResult:
+              history: dict | None = None, tag_check=None, part_of: str = "", theirs: bool = False) -> AddResult:
     """Add the spools and link the tag, as `add_and_link` does, at most once for this id of this sender (`save_identity`).
     The answer has `finishing` when the Hub still writes the history or the activity, and `tag_refused` when the spool is
     there without its tag. `history`: `intake_history.record_save`'s source, device, read_id, tag and weight. `tag_check`:
-    called under the lock before a new save writes anything; it raises when the tag may not be used."""
+    called under the lock before a new save writes anything; it raises when the tag may not be used. `part_of`: what
+    this save is one part of (`import_once`); the same id as part of something else is another request. `theirs`: this
+    process is not the Hub, whose keeper then leaves the save alone for THEIRS_S."""
     key = records.key_of(scope, save_identity.save_id(save_id))
     uid = None if uid is None else tags.normalize_uid(uid)
-    mutations.drop_half_characters(items)
-    digest = records.digest([items, uid, keep_sealed, *((history or {}).get(k) for k in ("read_id", "weight"))])
+    digest = _digest(items, uid, keep_sealed, history, part_of)
     _require_marks(sm)
     try:
         new = key not in records.keys()
@@ -144,7 +147,7 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
             return _by_marks(marks, digest, items)
         fresh = rec is None or (rec["phase"] == records.PLANNED and not marks)
         if fresh:
-            rec, known = _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check)
+            rec, known = _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check, theirs)
             _make(sm, rec, [], known)
         elif rec["phase"] == records.PLANNED:
             _make(sm, rec, marks)
@@ -155,6 +158,27 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
         done = None
         look_again()
     return _answer(done or rec)
+
+
+def _digest(items: list[dict], uid: str | None, keep_sealed: bool, history: dict | None, part_of: str) -> str:
+    """What tells one request of an id from another."""
+    mutations.drop_half_characters(items)
+    return records.digest([items, uid, keep_sealed, *((history or {}).get(k) for k in ("read_id", "weight")),
+                           *([part_of] if part_of else [])])
+
+
+def made_of(sm, items: list[dict], *, save_id: str, scope: str, part_of: str) -> int:
+    """How many spools of the save of these items, without a tag or a history, are in the inventory. Nothing is written."""
+    key = records.key_of(scope, save_identity.save_id(save_id))
+    digest = _digest(items, None, False, None, part_of)
+    _require_marks(sm)
+    try:
+        marks = inventory_provider(sm).saved_spools(_mark(client_authority(sm), key))
+    except InventoryError as e:
+        raise SaveUnavailable(reason=_reason(e)) from e
+    if any(m["digest"] != digest for m in marks):
+        raise SaveConflict()
+    return len(marks)
 
 
 def _require_marks(sm) -> None:
@@ -240,7 +264,7 @@ def _by_marks(marks: list[dict], digest: str, items: list[dict]) -> AddResult:
     return AddResult(spool_ids=ids, lines=[f"already saved as spool {', '.join(str(i) for i in ids)}"])
 
 
-def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -> tuple[dict, tuple]:
+def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check, theirs=False) -> tuple[dict, tuple]:
     """Check the tag, decide what is written and store that as the save's record: (the record, the vendors, filaments and
     named filaments it was decided with)."""
     single = len(items) == 1 and items[0]["count"] == 1 and (items[0].get("sealed") is False or keep_sealed)
@@ -258,7 +282,7 @@ def _plan(sm, key, digest, items, rules, uid, keep_sealed, history, tag_check) -
            "total": sum(it["count"] for it in placed), "rows": [], "events": [], "result": None, "lined": False,
            "history": history, "recorded": "done" if history is None else "due",
            "actor": dict(event_sink.current_actor()), "batch": event_sink.current_batch() or event_sink.new_batch(),
-           "audited": event_sink.is_recorded("spool.added"), "looks": 0, "why": ""}
+           "audited": event_sink.is_recorded("spool.added"), "looks": 0, "why": "", "theirs": theirs}
     try:
         records.store(rec)
     except OSError as e:
@@ -686,6 +710,8 @@ def _take_up(sm, key: str) -> bool:
         return False
     if rec["phase"] == records.CLOSED:
         return not records.keep(rec)
+    if rec.get("theirs") and time.time() - rec["stamp"] < THEIRS_S:
+        return False                        # the command line may still be at it; its repeat or a later start finishes it
     _require_marks(sm)
     with event_sink.held(), _LOCK:
         rec = records.load(key)             # as a client's retry left it meanwhile

@@ -373,7 +373,7 @@ def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool) -> dict:
     from . import csv_io, event_sink
     with event_sink.acting({"type": "cli"}):
         if kind == "spools":
-            return csv_io.import_spools(sm_factory(), csv_text, dry_run=dry_run)
+            return csv_io.import_spools(sm_factory(), csv_text, dry_run=dry_run, command_line=True)
         return csv_io.import_locations(csv_text, dry_run=dry_run, sm=sm_factory())
 
 
@@ -467,7 +467,10 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False) -> int:
                   "; ".join(p.get("text", "") for p in r.get("problems") or [])] for r in rows]
         output.out_lines(output.table(["ROW", "WHAT", "PROBLEMS"], trows, long=1, right=(0,)))
     add_n = int(dry.get("add") or 0) + int(dry.get("change") or 0)
-    if add_n <= 0:
+    if dry.get("imported_before"):
+        from .station.page import say as catalogue_say
+        output.out(catalogue_say("csv_import_again"))
+    if add_n <= 0 and not dry.get("before"):
         output.emit({**dry, "dry": True})
         output.out(CLI_IMPORT_NOTHING)
         return output.FAILED
