@@ -769,6 +769,13 @@ def test_while_a_proof_can_be_made_no_database_is_given_up(monkeypatch, tmp_path
     assert "can still be made" in capsys.readouterr().err
 
 
+def test_a_file_mode_the_script_could_not_read_does_not_pass_the_check(monkeypatch, tmp_path, capsys):
+    _state(monkeypatch, dm.HOME, True)
+    assert _main(tmp_path / "r", tmp_path, "--read", dm.HOME) == 0
+    assert _main(tmp_path / "r", tmp_path, "--read", "") == 1
+    assert "unreadable or missing" in capsys.readouterr().err
+
+
 def test_every_command_the_refusal_prints_is_one_the_hub_has():
     from spoolwarden import cli
 
