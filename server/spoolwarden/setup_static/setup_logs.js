@@ -269,7 +269,7 @@ function activityView() {
       const err = e.data && e.data.error && e.data.error !== "bad origin" ? e.data.error : "";
       const raw = err && !ACT_TEXT["activity_why_" + err] ? err : "";
       const why = actWhy(e.data && (e.data.code || err));
-      say(said, hubText(raw || why || e.message), false);
+      say(said, SW.unconfirmedText(e) || hubText(raw || why || e.message), false);
     } finally {
       if (button && button.isConnected) SW.idle(button);
     }

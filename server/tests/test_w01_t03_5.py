@@ -970,6 +970,15 @@ def test_a_service_on_postgresql_stays_in_a_refusing_mode(moved_pg, tmp_path, in
         assert process.poll() is None
 
 
+@pytest.mark.parametrize("mode", [datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED])
+def test_a_mode_that_starts_to_refuse_during_the_look_names_no_store(monkeypatch, mode):
+    answers = [datastore_mode.ModeState(datastore_mode.ENTERPRISE_PG)]     # the first read; every later one refuses
+    monkeypatch.setattr(datastore_mode, "read_mode",
+                        lambda *_a, **_k: answers.pop() if answers else datastore_mode.ModeState(mode, reason="test"))
+    assert not nis._store_moved(True)
+    assert not nis._store_moved(True)
+
+
 @pytest.mark.parametrize("listener", ["local", "legacy", "tls", "nfc"])
 def test_each_listener_ends_when_the_mode_names_the_other_store(moved_pg, tmp_path, listener):  # noqa: F811
     original = datastore_mode.read_mode().record

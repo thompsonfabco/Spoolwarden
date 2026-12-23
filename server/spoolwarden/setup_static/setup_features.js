@@ -194,7 +194,7 @@ async function previewDrawer(o) {
       await needCode(async () => {
         try { r = await api(o.path, { ...o.body, settings, code: theCode() }); } catch (e) {
           if (e.locked) throw e;
-          const msg = (e.data && e.data.error) || e.message;
+          const msg = SW.unconfirmedText(e) || (e.data && e.data.error) || e.message;
           if (isRemote443(msg, e.data)) SW.result(result, "bad", [SW.t("port_remote_refusal"), " ", networkLink()]);
           else SW.result(result, "bad", hubText(msg));
         }
@@ -213,7 +213,7 @@ async function previewDrawer(o) {
   const moreAsked = o.more ? o.more().catch(() => null) : null;
   let p = null;
   try { p = await o.read(); } catch (e) {
-    const msg = (e.data && e.data.error) || e.message;
+    const msg = SW.unconfirmedText(e) || (e.data && e.data.error) || e.message;
     if (isRemote443(msg, e.data)) refuse(SW.t("port_remote_refusal"), [networkLink()]);
     else refuse(hubText(msg));
   }

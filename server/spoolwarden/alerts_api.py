@@ -197,6 +197,15 @@ MESSAGES = {
     "event_audit_chain_merge": "Audit hash chain merged",
     "event_enterprise_db_state": "Enterprise database state: {state}",
     "event_enterprise_db_state_anon": "Enterprise database state changed",
+    "event_enterprise_db_refused_password": "the database does not accept the Hub's password",
+    "event_enterprise_db_refused_rules": "the database's access rules do not let the Hub connect",
+    "event_enterprise_db_refused_login_off": "the Hub's database account is not allowed to sign in",
+    "event_enterprise_db_refused_no_role": "the Hub's database account does not exist",
+    "event_enterprise_db_refused_no_database": "the Hub's database is not on the server",
+    "event_enterprise_db_refused_no_permission": "the Hub's database account may not use the database",
+    "event_enterprise_db_refused_slots": "the database has no free connection for the Hub",
+    "event_enterprise_db_refused_closed": "the database is not accepting connections",
+    "event_enterprise_db_refused_other": "the database refuses the Hub's login",
     "event_enterprise_db_drill_ok": "Enterprise restore drill passed",
     "event_enterprise_db_drill_failed": "Enterprise restore drill failed",
     "event_enterprise_db_upgraded": "Enterprise database upgraded to PostgreSQL {major}",
@@ -351,6 +360,20 @@ MESSAGES = {
 
 
 PRODUCT, COMMAND = "Spoolwarden", "spoolwarden"     # the catalogue holds {product} and {command} (app_name, command_name)
+
+
+# the reason code of a refused login (database_ask.refusal_code) -> the key of its sentence
+_DB_REFUSED = {
+    "password": "event_enterprise_db_refused_password",
+    "rules": "event_enterprise_db_refused_rules",
+    "login_off": "event_enterprise_db_refused_login_off",
+    "no_role": "event_enterprise_db_refused_no_role",
+    "no_database": "event_enterprise_db_refused_no_database",
+    "no_permission": "event_enterprise_db_refused_no_permission",
+    "slots": "event_enterprise_db_refused_slots",
+    "closed": "event_enterprise_db_refused_closed",
+    "other": "event_enterprise_db_refused_other",
+}
 
 
 def say(key: str, /, **fill) -> str:
@@ -730,7 +753,10 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "enterprise.db_state":
         state = _d(ev, "state")
         title = say("event_enterprise_db_state", state=state) if state else say("event_enterprise_db_state_anon")
-        return title, ", ".join(p for p in (state, _d(ev, "check"), _d(ev, "reason"), _d(ev, "detail")) if p)
+        reason = _d(ev, "reason")
+        if state == "refused":     # the watcher stores a code: the sentence is in the reader's language
+            reason = say(_DB_REFUSED.get(reason, "event_enterprise_db_refused_other"))
+        return title, ", ".join(p for p in (state, _d(ev, "check"), reason, _d(ev, "detail")) if p)
     if kind == "enterprise.db_drill":
         ok = _d(ev, "ok")
         title = say("event_enterprise_db_drill_ok") if ok in ("true", "1", "yes") else say("event_enterprise_db_drill_failed")

@@ -21,6 +21,7 @@ from spoolwarden.inventory_backends import configured_client
 import contextlib
 import functools
 import hashlib
+import io
 import json
 import logging
 import time
@@ -35,6 +36,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
 from .. import __version__, config, datastore_mode, event_sink
+from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..spoolman import Spoolman
 from . import auth, event_outbox, mcp_tools, slots
 from .intake import IntakeApp
@@ -236,6 +238,10 @@ def _ask_approver(kit_factory, body: dict) -> dict | None:
         # Approval must release the lockout attempt on outage. Grant rechecks still fail closed.
         if exc.code == 503 and not body.get("recheck"):
             raise
+        if exc.code == 500 and not body.get("recheck"):    # a commit of the Hub without an answer is told, too
+            data = exc.read()
+            if UNCONFIRMED_CODE.encode("ascii") in data:
+                raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.hdrs, io.BytesIO(data)) from exc
         return None
     except (urllib.error.URLError, OSError, ValueError):
         return None
@@ -270,6 +276,8 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
         refused = body.get("code") or body.get("error")
     except (ValueError, AttributeError):
         body, refused = {}, None
+    if refused == UNCONFIRMED_CODE:
+        return UNCONFIRMED_CODE
     if refused == "ent_db_unavailable" and body.get("reason") in ("pool_exhausted", "conflict"):
         return "ent_db_busy"
     if exc.code == 503 and refused == datastore_mode.REFUSAL_CODE:

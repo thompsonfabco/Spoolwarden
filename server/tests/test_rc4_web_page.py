@@ -32,7 +32,7 @@ class HubError extends Error {
 }
 const results = [], asked = [], calls = [];
 let reloaded = 0;
-const SW = { HubError, t: tt, icon: () => null, busy: () => true, idle: () => {},
+const SW = { isUnconfirmed: () => false, unconfirmedText: () => "", HubError, t: tt, icon: () => null, busy: () => true, idle: () => {},
   result: (line, kind, text, o) => { results.push([kind, kind ? String(text) : null, o && o.action ? o.action.label : null]); line.state = kind; },
   toast: (text, kind) => results.push([kind || "ok", String(text), null]),
   btn: (label, o = {}) => { const b = mk("button", { label, ...o }, []); b._run = o.run; return b; },
@@ -222,6 +222,7 @@ const ask = async (path) => { let hit = null; handlers.fetch({ request: { method
 
 
 LABELS_HARNESS = r"""
+const SW = { unconfirmedText: () => "" };
 const base = "/intake";
 let reply = null, asked = 0;
 const fetch = async (url) => { asked++; const r = typeof reply === "function" ? reply(url) : reply; return r; };
