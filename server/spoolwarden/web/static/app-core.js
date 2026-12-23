@@ -141,6 +141,9 @@ export function reauthAtIdp(e) {
     && Array.isArray(e.data?.options) && e.data.options.includes("reauthenticate_at_idp");
 }
 
+// the Hub's answer for a change that may have been stored: it is checked first, never just sent again
+export const unconfirmed = (e) => e.error === "ent_db_unconfirmed" || e.data?.error === "ent_db_unconfirmed";
+
 export function says(e, o = {}) {
   let text;
   if (!(e instanceof SW.HubError)) text = (e && e.message) || String(e);
@@ -153,6 +156,7 @@ export function says(e, o = {}) {
   else if (e.status === 403 && e.data?.error === "step_up_required") text = SW.t("ent_auth_step_up_text");
   else if (e.status === 403 && e.data?.error === "step_up_unavailable") text = SW.t("ent_auth_step_up_unavailable");
   else if (e.status === 403 && (e.error === "home network only" || e.data?.error === "home network only")) text = SW.t("common_offline_text");
+  else if (unconfirmed(e)) text = SW.t("ent_db_unconfirmed");
   else if (e.status === 500) text = SW.t("shell_error_internal");
   else text = e.text("") || SW.t("shell_error_status", { status: e.status });
   return o.kept && e instanceof SW.HubError && e.status === 502 ? `${text} ${SW.t("add_read_kept")}` : text;
@@ -168,7 +172,7 @@ export function ssoErrorNotice() {
 }
 
 export function offer(e, again) {
-  if (!(e instanceof SW.HubError)) return undefined;
+  if (!(e instanceof SW.HubError) || unconfirmed(e)) return undefined;
   if (reauthAtIdp(e)) {
     const provider = e.data.provider === "saml" ? "saml" : "oidc";
     const aal = Number(e.data.required_aal) || 1;

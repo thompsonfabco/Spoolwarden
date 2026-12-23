@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from .. import helper_client, password_hash, pending as pending_mod, policy_eval, registry
 from ..helper_client import HelperRefused
+from ...store.errors import UNCONFIRMED_CODE
 from ..pending import PendingSignIn
 from ..policy_eval import EvalOutcome
 from ..restrictions import RESTRICTION_ENROL_PHR
@@ -293,6 +294,10 @@ def continue_step(
             with oidc_auth.reauth_scope(reauth):
                 result = provider.verify(pend, account, proof, pol, client)
         except HelperRefused as exc:
+            if exc.code == UNCONFIRMED_CODE:    # it may have gone through: not a wrong proof
+                with st.write.task("signin") as tx:
+                    _refund_attempt(tx, reservation, clear_key=False)
+                return helper_client.map_refusal_to_outcome(exc)
             _record_verify_fail(known_reason or _helper_refusal_reason(provider, client, exc))
             return _proof_refusal(exc)
         except (FactorError, ValueError) as exc:
@@ -583,6 +588,9 @@ def complete(
                 seal=should_seal,
             )
         except HelperRefused as exc:
+            if exc.code == UNCONFIRMED_CODE:    # it may have gone through: the attempt was not a wrong one
+                with st.write.task("signin") as tx:
+                    _refund_attempt(tx, _reservation, clear_key=False)
             return helper_client.map_refusal_to_outcome(exc)
 
         if account.source != "local" and _reauth_short(session_dict, _reauth):

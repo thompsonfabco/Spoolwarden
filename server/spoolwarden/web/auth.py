@@ -842,6 +842,10 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 lockout.release(attempt)
                 log.warning("login: Enterprise database unavailable reported by Hub")
                 return _page(_db_unavailable_text(), 503, path=request.url.path)
+            if refused == "ent_db_unconfirmed":    # not a wrong sign-in: it may have gone through
+                lockout.release(attempt)
+                log.warning("login: the Hub did not confirm a change of the administrator sign-in")
+                return _page(intro, 500, **ask, form=_form(rid, _say(refused), admin=True))
             if refused == "ent_db_busy":
                 lockout.release(attempt)
                 log.warning("login: Enterprise database busy reported by Hub")
