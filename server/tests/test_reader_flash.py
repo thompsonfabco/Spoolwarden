@@ -570,3 +570,34 @@ def test_the_bundled_flash_starts_a_waiting_station_again(usb, monkeypatch, caps
     err = capsys.readouterr().err
     assert rc == code, err
     assert log.count("start") == 2 and (f"sudo systemctl start {hostlayout.STATION_UNIT}" in err) is bool(start_rc)
+
+
+def test_the_bundled_flash_removes_the_new_token_when_the_station_will_not_stop_for_it(usb, monkeypatch, capsys):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    stops: list[int] = []               # the second stop, the one before the write, fails
+    def run(cmd, **kw):
+        if cmd[1] == "stop":
+            stops.append(1)
+            return subprocess.CompletedProcess(cmd, int(len(stops) > 1))
+        return subprocess.CompletedProcess(cmd, 3 if cmd[1] == "is-active" else 0, "")
+    assert reader_usb._reader_setup_usb(_args(), _answers("Home", "l"), _answers("wifi-pass", "wifi-pass"), run=run) == 1
+    assert len(stops) == 2 and "settings" not in usb and reader_tokens.TokenStore().list() == []
+    assert "The new token was removed." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_the_pages_job_marks_a_flash_whose_station_did_not_start(usb, monkeypatch, capsys, pending: bool):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(rf, "take_pending", lambda: {"ssid": "Home", "pass": "password1", "buzzer": "high"})
+    log: list[str] = []                 # the systemctl verbs; the unit is up until the last start, which fails
+    def run(cmd, **kw):
+        log.append(cmd[1])
+        if cmd[1] == "is-active":
+            up = "stop" not in log
+            return subprocess.CompletedProcess(cmd, 0 if up else 3, "active" if up else "failed")
+        return subprocess.CompletedProcess(cmd, 1 if cmd[1] == "start" else 0, "")
+    args = _args(pending=True) if pending else _args(ssid="Home", buzzer="high")
+    rc = reader_usb._reader_setup_usb(args, _answers("y"), _answers("password1", "password1"), run=run)
+    out = capsys.readouterr().out
+    assert rc == output.FAILED and "Reader token " in out and "tag-reader revoke " in out
+    assert (f"==> station not started {hostlayout.STATION_UNIT}\n" in out) is pending

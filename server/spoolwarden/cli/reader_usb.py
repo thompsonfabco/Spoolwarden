@@ -343,6 +343,8 @@ def _finish_usb_flash(a, rs, rf, reader_tokens, ask, ask_secret, run, job, port,
     print(result.message)
     if tid:
         output.out(f"Reader token {tid} ({a.name or 'printer-station'}). Remove it later with: sudo spoolwarden tag-reader revoke {tid}")
+    if late and getattr(a, "pending", False):     # the Hub page's job: its exit code alone reads as a failed flash
+        print(f"==> station not started {_STATION_SERVICE}", flush=True)
     print(f"Buzzer: {buzzer}-triggered. Unplug it from the server and power it where it lives; it keeps its settings.")
     if not real_key:
         print("Note: without --ota-pubkey it refuses updates over Wi-Fi; running this again with the board plugged in here updates it.")
