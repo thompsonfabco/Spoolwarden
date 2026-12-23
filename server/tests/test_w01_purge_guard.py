@@ -184,7 +184,7 @@ def _note(hub, *, stopped: bool = True, proof: str | None = None) -> Path:
     named = proof or str(kept)
     sums = f"stopped={_sum((folder / 'global' / 'pg_control').read_bytes())} {folder}\n"
     hub.note.write_text(f"cutover=c1\nproof={named}\nproof_sha256={_sum(b'the proof')}\nlast=7\n"
-                        f"at=2026-01-02T03:04:05Z\n" + ("cluster=stopped\n" + sums if stopped else ""),
+                        f"at=2026-01-02T03:04:05Z\n" + ("cluster=stopped\n" if stopped else "") + sums,
                         encoding="utf-8")
     return kept
 
