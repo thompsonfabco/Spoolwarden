@@ -3,8 +3,10 @@ The file steps, the stopped services and the root account are stand-ins."""
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import os
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +14,7 @@ import pytest
 from spoolwarden import config, datastore_mode as dm, inventory_api_clients, perms
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import datastore_rebind, restore
-from spoolwarden.enterprise.store.restore import bound_run, command, files, journal as restore_journal
+from spoolwarden.enterprise.store.restore import bound_live, bound_run, command, files, journal as restore_journal
 from spoolwarden.plugins.print_management import admission_anchor
 
 pytestmark = pytest.mark.datastore_record      # the epg fixture binds a record of its own
@@ -264,6 +266,10 @@ _R, _W = "read", "read-write"     # the two roles
                  {"192.168.1.40": (_R, _R), "192.168.1.41": (_R, None)}, id="entry-removed-inside-a-network"),
     pytest.param([("192.168.1.40", _W), ("192.168.1.41", _W)], [("192.168.1.41", _W)],
                  {"192.168.1.40": (None, None), "192.168.1.41": (_W, _W)}, id="entry-removed"),
+    pytest.param([("192.168.1.0/24", _W)], [("192.168.1.0/24", _W), ("192.168.1.40", _W)],
+                 {"192.168.1.40": (_W, None)}, id="exact-added-live-keeps-write"),
+    pytest.param([("192.168.1.0/24", _W), ("192.168.1.40", _W)], [("192.168.1.0/24", _W)],
+                 {"192.168.1.40": (_W, None)}, id="exact-removed-live-keeps-write"),
 ])
 def test_no_address_does_more_than_before_or_than_the_backup_allowed(hub, monkeypatch, backup, live, expected):
     _backup_holds(monkeypatch, hub, _store_list(_entries(*backup)))
@@ -400,3 +406,96 @@ def test_a_new_machine_confirmation_says_what_comes_back(monkeypatch, tmp_path):
     said: list[str] = []      # every line shown before the question
     command.restore(tmp_path / "in.zip", yes=False, ask=lambda _prompt: "no", out=said.append)
     assert files.NEW_MACHINE_LINE in said and said[-1] == "Nothing changed."
+
+
+# ---------------------------------------------------------------- lists at random, sync bindings, claims, the limit
+
+_RANK = {None: 0, _R: 1, _W: 2}      # roles by how much they let an address do
+
+
+def _random_entry(rng: random.Random) -> str:
+    """An address or network out of a small space, so that two lists overlap often."""
+    if rng.random() < .4:
+        return f"192.168.{rng.choice((1, 2))}.{rng.randrange(16)}" + ("/32" if rng.random() < .15 else "")
+    base = rng.choice(("192.168.1.0", "192.168.1.8", "192.168.2.0", "192.168.0.0"))
+    return str(ipaddress.ip_network(f"{base}/{rng.choice((16, 23, 24, 28, 29, 31))}", strict=False))
+
+
+def _random_list(rng: random.Random, start: tuple = ()) -> tuple:
+    out = {c.address: c for c in start if rng.random() < .7}      # address to entry
+    for address in [_random_entry(rng) for _ in range(rng.randrange(8))] + [a for a in out if rng.random() < .3]:
+        out[address] = inventory_api_clients.Client(address, "n", rng.choice((_R, _W)))
+    return tuple(rng.sample(list(out.values()), len(out)))
+
+
+def test_random_list_pairs_give_no_more_and_keep_what_networks_of_both_gave():
+    rng = random.Random(591)
+    listed = inventory_api_clients.ClientList
+    for _ in range(4000):
+        backup = listed(None, _random_list(rng))
+        live = listed(None, _random_list(rng, backup.clients if rng.random() < .7 else ()))
+        after = listed(None, tuple(bound_live._narrower_of(backup, live)))
+        # each list without its exact entries: what it lets an ordinary tool do where no printer write is involved
+        nets = [listed(None, tuple(c for c in x.clients if c.network.prefixlen < 32)) for x in (backup, live)]
+        peers = {str(ip) for x in (backup, live) for c in x.clients
+                 for ip in (c.network[0], c.network[-1], c.network[0] - 1, c.network[-1] + 1,
+                            c.network[rng.randrange(c.network.num_addresses)])}
+        for peer in peers:
+            may, was = after.role_for(peer), (backup.role_for(peer), live.role_for(peer))
+            seen = (backup.clients, live.clients, peer)
+            assert _RANK[may] <= min(_RANK[r] for r in was), seen
+            if after.exact_role(peer) == _W:
+                assert (backup.exact_role(peer), live.exact_role(peer)) == (_W, _W), seen
+            # read-write that both gave is lost only where keeping it would take a new exact (printer) entry
+            if was == (_W, _W) and may != _W:
+                assert [x.role_for(peer) for x in nets] != [_W, _W], seen
+
+
+_BOUND = ("INSERT INTO devices.pc_sync_binding (session_hash, device_id, verified_at) "
+          "VALUES ('copied', 'station', now())")      # a sync binding with its device, as the backup holds it
+_UNBIND = "UPDATE devices.pc_sync_binding SET device_id = NULL"      # a session shown with two devices
+_UNCLAIMED = ("UPDATE devices.paired_device SET paired_at = NULL, claimed_at = NULL, "
+              "expires_at = now() - interval '1 hour' WHERE device_id = 'station'")      # link shown, never used
+_CLAIM = "UPDATE devices.paired_device SET paired_at = now(), claimed_at = now() WHERE device_id = 'station'"      # the link's first use since
+
+
+def test_a_binding_that_lost_its_device_does_not_get_it_back(hub, monkeypatch):
+    _backup_holds(monkeypatch, hub, _BOUND)
+    hub.run(_BOUND.replace("'station'", "NULL"))
+    hub.start()
+    assert hub.read("SELECT session_hash, device_id FROM devices.pc_sync_binding") == [("copied", None)]
+
+
+def test_a_binding_changed_while_loading_stops_the_swap(hub, monkeypatch):
+    hub.run(_BOUND)
+    _during_the_load(monkeypatch, hub, _UNBIND)
+    _refused(hub, "changed")
+
+
+def test_a_device_claimed_since_the_backup_stays_claimed(hub, monkeypatch):
+    _backup_holds(monkeypatch, hub, _UNCLAIMED)
+    hub.run(_CLAIM)
+    query = "SELECT paired_at, claimed_at, expires_at FROM devices.paired_device WHERE device_id = 'station'"
+    live = hub.read(query)
+    hub.start()
+    assert hub.read(query) == live and live[0][1] is not None
+
+
+def test_a_claim_made_while_loading_stops_the_swap(hub, monkeypatch):
+    hub.run(_UNCLAIMED)
+    _during_the_load(monkeypatch, hub, _CLAIM)
+    _refused(hub, "changed")
+
+
+@pytest.mark.parametrize("extra, refused", [(31, False), (32, True)])      # 64 and 65 entries together
+def test_more_than_64_entries_together_refuse(hub, monkeypatch, extra, refused):
+    wide = ("192.168.0.0/16", _W)
+    _backup_holds(monkeypatch, hub, _store_list(_entries(wide, *((f"192.168.1.{i}", _R) for i in range(32)))))
+    hub.run(_store_list(_entries(wide, *((f"192.168.1.{100 + i}", _R) for i in range(extra)))))
+    before = _client_list(hub)
+    if refused:
+        assert "more than 64 entries" in _refused(hub, "clients")
+        assert _client_list(hub) == before
+    else:
+        hub.start()
+        assert len(_client_list(hub)[1]) == 64

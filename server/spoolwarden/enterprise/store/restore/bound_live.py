@@ -26,7 +26,8 @@ _COUNTER = ("SELECT greatest((SELECT max(next_id) FROM devices.reader_token_coun
 _LAST_READER = 999999            # a reader id is "r" and at most six digits (devices.reader_token)
 # what of the live Hub's paired devices and tokens decides what a restored database may keep
 _DEVICE_READS = {
-    "paired": "SELECT device_id, token_hash, role, scope, name FROM devices.paired_device ORDER BY 1",
+    "paired": "SELECT device_id, token_hash, role, scope, name, paired_at, claimed_at, expires_at "
+              "FROM devices.paired_device ORDER BY 1",
     "readers": "SELECT token_id, token_sha256 FROM devices.reader_token ORDER BY 1",
     "counter": _COUNTER,
     "pins": "SELECT device_id, token_hash, jsonb_strip_nulls(jsonb_build_object('fp', body->'fp', 'port', body->'port', "
@@ -38,7 +39,7 @@ _DEVICE_READS = {
     "clients": "SELECT client_id FROM devices.connector_client ORDER BY 1",
     "tokens": "SELECT token_hash, kind, client_id, expires_at, body::text FROM devices.connector_token ORDER BY 1",
     "spent": "SELECT code_hmac, spent_at FROM devices.pairing_spent_code ORDER BY 1, 2",
-    "bindings": "SELECT session_hash FROM devices.pc_sync_binding ORDER BY 1",
+    "bindings": "SELECT session_hash, device_id FROM devices.pc_sync_binding ORDER BY 1",
 }
 # per table: the live rows it is judged by, the columns of them that count, and the removal of every other row
 _STILL_LIVE = (
@@ -120,10 +121,12 @@ def _role_at(listed: inventory_api_clients.ClientList, network) -> str | None:
 
 def _narrower_of(backup: inventory_api_clients.ClientList, live: inventory_api_clients.ClientList) -> list:
     """The entries under which no address may do more than under `backup`, nor than under `live`. A printer writes
-    only through a read-write entry for its exact address, so that one must be in both."""
+    only through a read-write entry for its exact address, so that one must be in both. An exact entry lowered for that
+    reason alone is left out where a kept read-write network still lets the address write."""
     read, read_write = inventory_api_clients.ROLES
     named = {c.network: c for c in (*live.clients, *backup.clients)}     # network to entry, the backup's name first
     out = []
+    lowered = set()      # networks of exact entries made read only because a printer write was not in both
     for network in dict.fromkeys(c.network for c in (*backup.clients, *live.clients)):
         roles = {_role_at(backup, network), _role_at(live, network)}
         if None in roles:
@@ -131,9 +134,13 @@ def _narrower_of(backup: inventory_api_clients.ClientList, live: inventory_api_c
         role = read if read in roles else read_write
         address = str(network.network_address)
         if network.prefixlen == 32 and any(side.exact_role(address) != read_write for side in (backup, live)):
+            if role == read_write:
+                lowered.add(network)
             role = read
         out.append(inventory_api_clients.Client(named[network].address, named[network].name, role))
-    return out
+    nets = inventory_api_clients.ClientList(None, tuple(c for c in out if c.network.prefixlen < 32))
+    return [c for c in out
+            if c.network not in lowered or nets.role_for(str(c.network.network_address)) != read_write]
 
 
 def _narrow_clients(cur, live_rows: list) -> list[str]:
@@ -185,9 +192,14 @@ def narrow_devices(cur, live: dict[str, list] | None) -> list[str]:
     for name, columns, statement in _STILL_LIVE:
         cur.execute(statement, [[row[i] for row in live[name]] for i in columns])
         removed += cur.rowcount
-    for device_id, token_hash, role, scope, name in live["paired"]:     # the name decides a scope too ("station")
-        cur.execute("UPDATE devices.paired_device SET role = %s, scope = %s, name = %s "
-                    "WHERE device_id = %s AND token_hash = %s", (role, scope, name, device_id, token_hash))
+    # the name decides a scope too ("station"); a device claimed since the backup stays claimed
+    for device_id, token_hash, *now in live["paired"]:
+        cur.execute("UPDATE devices.paired_device SET role = %s, scope = %s, name = %s, paired_at = %s, "
+                    "claimed_at = %s, expires_at = %s WHERE device_id = %s AND token_hash = %s",
+                    (*now, device_id, token_hash))
+    for session_hash, device_id in live["bindings"]:      # an empty device (a copied session) wins too
+        cur.execute("UPDATE devices.pc_sync_binding SET device_id = %s WHERE session_hash = %s",
+                    (device_id, session_hash))
     for pin in live["endpoint_pins"]:      # a pinned address is not trusted on first use again
         cur.execute("INSERT INTO devices.endpoint_pin (kind, key, fingerprint) VALUES (%s, %s, %s) "
                     "ON CONFLICT (kind, key) DO UPDATE SET fingerprint = EXCLUDED.fingerprint", pin)
