@@ -8,6 +8,7 @@ import tempfile
 import ipaddress
 import ssl
 import csv
+import functools
 from contextlib import asynccontextmanager, closing, nullcontext
 from datetime import datetime, timezone
 import io
@@ -336,7 +337,7 @@ def _still_running() -> str:
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     found = []    # one entry for each thread that is inside the product
     for ident, frame in sys._current_frames().items():
-        while ident != threading.get_ident() and frame is not None:
+        while not str(names.get(ident)).startswith("hard-end") and frame is not None:    # not the hard end itself
             code = frame.f_code
             if code.co_filename.startswith(product):
                 found.append(f"{names.get(ident, ident)} in {Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
@@ -345,16 +346,39 @@ def _still_running() -> str:
     return "; ".join(found) or "no call of the inventory service"
 
 
-def _end_hard(seconds: float) -> None:
-    """End the process with exit 1 although threads still run: the database rolls an unfinished write back."""
+def _tell_the_end(due: threading.Event, told: threading.Event, seconds: float) -> None:
+    """The log line of a hard end, in a thread of its own: whatever it waits for, the end does not wait for it."""
+    due.wait()
     try:
-        said = threading.Thread(daemon=True, target=logging.getLogger("uvicorn.error").error, args=(
+        logging.getLogger("uvicorn.error").error(
             "The inventory service did not end within %s s of the mode change: it is ended now. Still running: %s",
-            seconds, _still_running()))
-        said.start()
-        said.join(1)    # a log that does not take the line does not hold the end
+            seconds, _still_running())
     finally:
-        os._exit(1)
+        told.set()
+
+
+def _end_hard(due: threading.Event, told: threading.Event) -> None:
+    """End the process with exit 1 although threads still run: the database rolls an unfinished write back."""
+    due.set()
+    told.wait(1)    # a log that does not take the line does not hold the end
+    os._exit(1)
+
+
+def _end_when_due(asked: threading.Event, seconds: float, end) -> None:
+    """Wait for the stop to be asked for, give it `seconds`, then `end` the process."""
+    asked.wait()
+    time.sleep(seconds)
+    end()
+
+
+def _arm_end(asked: threading.Event) -> None:
+    """Start, with the service, the two threads of the hard end, so that a mode change needs no new thread. Setting
+    `asked` begins the limits; the threads die with a process that ends by itself."""
+    seconds = STOP_LIMIT + END_LIMIT    # from the start of the stop
+    due, told = threading.Event(), threading.Event()    # the line is to be written; it is written
+    end, hard = functools.partial(_end_hard, due, told), {"daemon": True}    # `_end_hard` as it is now, at the start
+    threading.Thread(target=_tell_the_end, args=(due, told, seconds), name="hard-end-log", **hard).start()
+    threading.Thread(target=_end_when_due, args=(asked, seconds, end), name="hard-end", **hard).start()
 
 
 def _store_moved(in_database: bool) -> bool:
@@ -449,21 +473,23 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         while True:
             try:
                 if await run_in_threadpool(_store_moved, in_database):
-                    break
+                    if on_store_moved():    # False: a stop is already under way, and stays as it is
+                        ending.set()        # requests still waiting for their body are answered now
+                        log.warning("The database mode names another inventory store: the service ends, to be started "
+                                    "again on it")
+                    return
             except Exception:
-                log.exception("The database mode could not be looked at; it is looked at again")
+                log.exception("The database mode could not be acted on; it is looked at again")
             await asyncio.sleep(MOVED_CHECK)
-        if on_store_moved():    # False: a stop is already under way, and stays as it is
-            log.warning("The database mode names another inventory store: the service ends, to be started again on it")
-            ending.set()        # requests still waiting for their body are answered now
 
     @asynccontextmanager
     async def lifespan(app):
         seeding = None      # the retry of the Hub's fields, while they cannot be written
-        if in_database and not nfc_read_only and not _seed_fields(store, log):
-            seeding = asyncio.create_task(seed_later())
+        # before the first question to the database, so that a start that hangs ends the same way
         watching = None if on_store_moved is None else asyncio.create_task(watch_store())
         try:
+            if in_database and not nfc_read_only and not await run_in_threadpool(_seed_fields, store, log):
+                seeding = asyncio.create_task(seed_later())
             async with held():
                 yield
         finally:
@@ -1268,13 +1294,7 @@ def main():
     # systemd (Restart=on-failure) starts it on that store: requests in flight finish on the store they started with.
     backend = _backend()
     moved = []    # filled when the service ends for that
-
-    def end_in_time():
-        """A thread of its own: it ends the process however the clean stop, or Python's wait for its threads, hangs."""
-        seconds = STOP_LIMIT + END_LIMIT    # from the start of the stop
-        timer = threading.Timer(seconds, _end_hard, (seconds,))    # dies with a process that ends by itself
-        timer.daemon = True
-        timer.start()
+    asked = threading.Event()    # set when the service is asked to end for that: the limits of the hard end begin
 
     def leave() -> bool:
         """Begin uvicorn's clean stop, which waits for the requests in flight; False when one is already under way."""
@@ -1283,17 +1303,18 @@ def main():
         server = getattr(signal.getsignal(signal.SIGINT), "__self__", None)
         if not isinstance(server, uvicorn.Server):
             moved.append(True)
-            end_in_time()
+            asked.set()
             signal.raise_signal(signal.SIGINT)
         elif server.should_exit:
             return False
         else:
             moved.append(True)
-            end_in_time()
+            asked.set()
             server.should_exit = True
         return True
 
     def serve(app, **options):
+        _arm_end(asked)
         uvicorn.run(app, timeout_graceful_shutdown=STOP_LIMIT, **options)
         if moved:
             sys.exit(1)     # not a clean end, or systemd would leave it stopped
