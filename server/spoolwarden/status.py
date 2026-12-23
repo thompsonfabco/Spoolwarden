@@ -25,6 +25,7 @@ from .station.page import catalogue_text
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
 BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has finished nothing for this long
 BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
+BACKUP_FIRST_DAY = timedelta(days=1)  # after the database is bound, no backup result yet is a note, not a fault
 _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks other than the state words
 
 
@@ -1049,7 +1050,7 @@ def _converted() -> bool:
 
 def backup_rows() -> Iterator[Row]:
     """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
-    result when it is a failure, and a nightly that has stopped writing."""
+    result when it is a failure, and a nightly that has stopped writing. No result at all is a note on the first day."""
     if not _converted():
         return
     from . import events
@@ -1065,12 +1066,25 @@ def backup_rows() -> Iterator[Row]:
         yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
         return
     if not ours:
-        yield Row(FAIL, "no backup result has been recorded yet", journal, group="Hub", key="hub.backup")
+        make = f"sudo {address_texts.COMMAND} backup create"
+        if _bound_today():
+            yield Row(INFO, f"no backup yet; make one with: {make}", group="Hub", key="hub.backup")
+        else:
+            yield Row(FAIL, "no backup result has been recorded yet", make, group="Hub", key="hub.backup")
     elif ours[-1]["kind"] == "backup.failed":
         reason = (ours[-1].get("data") or {}).get("reason") or "no reason recorded"
         yield Row(FAIL, f"the last backup failed: {reason}", journal, group="Hub", key="hub.backup")
     elif old:
         yield Row(FAIL, f"no backup was finished since {done[-1]['at']}", journal, group="Hub", key="hub.backup")
+
+
+def _bound_today() -> bool:
+    """The mode record last changed less than a day ago; a record without a readable time does not count."""
+    record = datastore_mode.read_mode().record
+    try:
+        return datetime.now(timezone.utc) - iso_time.parse_utc(record.changed_at) < BACKUP_FIRST_DAY
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
