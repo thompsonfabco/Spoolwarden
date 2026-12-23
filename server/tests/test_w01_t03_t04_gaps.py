@@ -1,7 +1,10 @@
 """DB-01 acceptance points that held but had no test: AT03-2, -6, -9, -10 and AT04-4, -9."""
 from __future__ import annotations
 
+import ast
+import dataclasses
 import datetime as dt
+import inspect
 import shutil
 import socket
 import sqlite3
@@ -27,6 +30,7 @@ from spoolwarden.enterprise.store import conversion_validate as cv
 from spoolwarden.enterprise.store import drill, restore
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider
 from spoolwarden.enterprise.store.repos import events as events_repo
+from spoolwarden.enterprise.store.restore.models import write_dump_manifest
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory import import_rows, observations
 from spoolwarden.inventory.sqlite_repository import SqliteObservations
@@ -34,7 +38,7 @@ from test_enterprise_pg_drill import _seed_basic_state
 from test_w01_t03_5 import Away
 from test_w01_t03_9 import _bambu, _report, _sql, source  # noqa: F401
 
-# the 30 inventory operations of the review's probe (it also sent a field delete, which no route supports)
+# every inventory operation the service's dispatch decides on (test_at03_6_* checks the list against the service)
 OPERATIONS = [
     ("GET", "health"), ("GET", "info"), ("GET", "spool"), ("GET", "spool/1"), ("POST", "spool"), ("PATCH", "spool/1"),
     ("DELETE", "spool/1"), ("PUT", "spool/1/use"), ("GET", "filament"), ("GET", "filament/1"), ("POST", "filament"),
@@ -43,7 +47,11 @@ OPERATIONS = [
     ("POST", "field/spool/x"), ("GET", "setting/currency"), ("POST", "setting/currency"),
     ("GET", "export/spools"), ("GET", "export/filaments"), ("GET", "spool/save?save=" + "a" * 64),
     ("GET", "spool/intent?pending=true"), ("GET", "usage"), ("GET", "nfc/04AABBCC"),
+    ("POST", "observations/tare"), ("POST", "observations/ratings"), ("POST", "spool/save"), ("POST", "spool/intent"),
+    ("POST", "usage"), ("GET", "usage/marker?printer=a"), ("GET", "usage/printers"), ("GET", "usage/receipt?key=a"),
 ]
+# the functions of the service that choose a route from the path of a request
+DISPATCHERS = ("dispatch", "route", "usage_route", "meta_operation", "observation")
 RUN = "3" * 32                                # the conversion run of the validation test
 SIEM_POLICY = {                               # forwarding on, to a collector that is never dialled
     "toggles": {"siem_forwarding": True, "activity_audit": True},
@@ -64,6 +72,45 @@ def test_at03_2_the_writer_role_locks_the_gate_and_cannot_change_it(pg_role_conn
 
 
 # ---------------------------------------------------------------- AT03-6
+
+
+def _route_words():
+    """What the service's dispatch compares a request's path with: (whole paths, single words)."""
+    paths, words = set(), set()     # "usage/marker" from `operation == [...]`; "tare" from any other comparison
+    for function in ast.walk(ast.parse(inspect.getsource(nis))):
+        if not (isinstance(function, ast.FunctionDef) and function.name in DISPATCHERS):
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.Dict) and function.name == "observation":       # kind -> handler
+                words.update(key.value for key in node.keys)
+            if not isinstance(node, ast.Compare):
+                continue
+            if not {"operation", "kind"} & {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}:
+                continue
+            right = node.comparators[0]
+            found = [c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+            if isinstance(node.left, ast.Name) and node.left.id == "operation" and isinstance(right, ast.List):
+                paths.add("/".join(found))
+            else:
+                words.update(found)
+    return paths, words
+
+
+def test_at03_6_the_list_of_operations_covers_the_services_own_routes(tmp_path, inventory_api):
+    provider = PostgresStoreProvider()
+    try:
+        app = nis.create_app(tmp_path / "inventory.db", provider=provider)
+    finally:
+        provider.close()
+    catch_all = inventory_api + "{operation:path}"      # the one route behind which the dispatch chooses
+    assert {route.path for route in app.routes} == {inventory_api + "spool", catch_all, "/ready"}
+    (methods,) = [route.methods for route in app.routes if route.path == catch_all]
+    assert methods - {"HEAD"} == {method for method, _ in OPERATIONS}
+    listed = {path.split("?")[0] for _, path in OPERATIONS}     # the listed paths without their query
+    paths, words = _route_words()
+    assert {"usage/marker", "spool/save"} <= paths and {"tare", "currency"} <= words    # the reading still finds them
+    assert paths - listed == set()
+    assert words - {word for path in listed for word in path.split("/")} == set()
 
 
 @pytest.mark.parametrize("mode,reason", [
@@ -89,7 +136,9 @@ def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path
                 monkeypatch.setattr(dm, "read_mode", lambda path=None: state)
             for method, path in OPERATIONS:
                 body = None if method in ("GET", "DELETE") else \
-                    ({"use_weight": 1} if path.endswith("/use") else {"name": "a"})
+                    ({"use_weight": 1} if path.endswith("/use") else
+                     {"authority": "data", "record": {}, "body": {}} if path.startswith("observations/") else
+                     {"name": "a"})
                 answer = client.request(method, inventory_api + path, json=body)
                 got = answer.json().get("reason") if answer.status_code == 503 else None
                 if got != reason:
@@ -97,7 +146,7 @@ def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path
     finally:
         if mode is not None:
             provider.close()
-    assert len(OPERATIONS) == 30 and wrong == []
+    assert len(OPERATIONS) == 38 and wrong == []
     assert opened == [] and list(tmp_path.glob("*.db*")) == []
 
 
@@ -282,7 +331,14 @@ def test_at04_4_the_siem_cursor_goes_on_after_a_restart(moved_pg, monkeypatch):
     monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
     monkeypatch.setattr(policy, "load_policy", lambda: SIEM_POLICY)
     sent = []       # what the collector took
-    monkeypatch.setattr(siem_transport, "_deliver_event", lambda event, cfg: sent.append(event))
+
+    def deliver(event, cfg):
+        if event["data"].get("setting") == "refused":       # one event the collector never takes: a counted gap
+            raise OSError("refused")
+        if event["kind"] != "siem.probe":       # the check after a refusal is no stored event
+            sent.append(event)
+
+    monkeypatch.setattr(siem_transport, "_deliver_event", deliver)
 
     def start():
         """The forwarder's memory as a new process has it."""
@@ -297,12 +353,14 @@ def test_at04_4_the_siem_cursor_goes_on_after_a_restart(moved_pg, monkeypatch):
     event_sink.set_sink(event_sink.StoreSink())
     try:
         start()
-        for name in ("a", "b"):
+        for name in ("a", "refused", "b"):
             write(name)
         assert siem._pump() is True
+        assert siem.dropped_count() == 1
         before = [event["id"] for event in sent]
         sent.clear()
         start()
+        assert siem.dropped_count() == 1        # the count of lost events is read back
         for name in ("c", "d"):
             write(name)
         assert siem._pump() is True
@@ -311,15 +369,15 @@ def test_at04_4_the_siem_cursor_goes_on_after_a_restart(moved_pg, monkeypatch):
     after = [event["id"] for event in sent]
     assert before and after == list(range(before[-1] + 1, before[-1] + 1 + len(after)))
     assert [event["data"]["setting"] for event in sent if event["kind"] == "enterprise.policy_changed"] == ["c", "d"]
-    assert siem.dropped_count() == 0
+    assert siem.dropped_count() == 1
 
 
 # ---------------------------------------------------------------- AT04-9
 
 
-def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, monkeypatch):
+def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_path, monkeypatch):
     base = Path(tempfile.mkdtemp(prefix="fkdrill-"))      # the drill's throwaway target
-    monkeypatch.setenv("FK_DRILL_TMP", str(base))
+    monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     try:
         _seed_basic_state(pg_role_conn("sw_owner"))
@@ -336,5 +394,23 @@ def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, monkey
         assert admin.execute("SELECT ok FROM ops.drill_result").fetchall() == [(True,)]
         assert list(base.iterdir()) == []
         assert "refused" in restore.steps.destination_refusal()      # a live restore stays refused
+
+        # the drill must fail on an archive that is not what its manifest records
+        dump = tmp_path / "kept.dump"
+        manifest = restore.dump_to_file(dump)
+        sidecar = restore.manifest_sidecar_path(dump)
+        assert drill.run_drill(dump_path=dump).ok       # unaltered, the same archive passes
+        passed = epoch()
+        whole = dump.read_bytes()
+        dump.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))       # one damaged byte
+        damaged = drill.run_drill(dump_path=dump)
+        assert not damaged.ok and "not the one its manifest records" in damaged.reason, damaged.reason
+        dump.write_bytes(whole)
+        counts = dict(manifest.row_counts)      # the manifest's row count of each table
+        counts["identity.app_user"] += 1
+        write_dump_manifest(sidecar, dataclasses.replace(manifest, row_counts=counts))
+        miscounted = drill.run_drill(dump_path=dump)
+        assert not miscounted.ok and "identity.app_user" in miscounted.reason, miscounted.reason
+        assert epoch() == passed and list(base.iterdir()) == []
     finally:
         shutil.rmtree(base, ignore_errors=True)
