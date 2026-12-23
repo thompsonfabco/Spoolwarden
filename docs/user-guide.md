@@ -418,7 +418,8 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `features units` | The service files the features need, one per line | (none) |
 | `config [--numbered]` | The settings menu | Settings |
 | `config show` | All settings, in menu order | Settings |
-| `config set <key> <value>` | Change one setting | Settings, one field |
+| `config set <key> <value>` (or `<key> --file PATH`) | Change one setting; a list or an object as JSON | Settings, one field |
+| `config get <key>` | One setting's value, as `config set` takes it | Settings, one field |
 | `config theme [<theme>]` | Show or set the theme for new devices | Settings > Appearance > Theme for new devices |
 | `locations` (same as `locations list`) | The storage locations in fill order | Settings > Storage locations |
 | `locations add <name> [--type bulk\|containers] [--limit N] [--count N] [--takes any\|none\|MATERIALS] [--overflow]` | Add a location | Add a location |
@@ -1245,6 +1246,18 @@ Slicer knows (for example a Sovol). This is off until you ask for it in `/etc/fi
   example: `"compatible_printers": {"0.4": "My SV08 MAX 0.4"}`.
 
 Then run `sudo spoolwarden presets build` (or wait for the next sync).
+
+Instead of editing the file you can use the command, which also works when the Hub keeps its data in PostgreSQL
+(there the file's values of these settings are not read, and Checks names them):
+
+```
+sudo spoolwarden config set presets_orca on
+sudo spoolwarden config set presets_orca_nozzles '["0.4", "0.6", "0.8"]'
+sudo spoolwarden config set slicer_printers --file printers.json
+spoolwarden config get slicer_printers
+```
+
+`printers.json` holds the list alone, from `[` to `]`.
 
 - Names look like `<brand> <line> @<printer> <nozzle>`, for example `SUNLU PLA+ 2.0 @SV08 MAX 0.4`.
 - Each line also has an **Orca Slicer parent**, the Orca system preset it starts from. The Hub picks one;

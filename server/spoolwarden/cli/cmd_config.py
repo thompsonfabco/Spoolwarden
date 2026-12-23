@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import shlex
 import sys
+from pathlib import Path
 
-from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, storage, storage_api
+from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, setting_keys, storage, storage_api
 from ..spoolman import SpoolmanError
 from . import common, context
 from .common import GroupMissing, _Ended, _Sentence, _changes_word, _lower_first
@@ -173,11 +175,12 @@ def cmd_config_show(sm_factory=None) -> int:
 
 
 def _set_keys() -> list[str]:
-    return [
+    menu = [
         it.key
         for it in _ITEMS.values()
         if it.kind not in ("secret", "storage") and not it.alert and not it.voice and it.id != "spoolman"
     ]
+    return menu + list(setting_keys.KEYS)
 
 
 def _config_set_value(it: _Item, raw: str):
@@ -208,12 +211,16 @@ def _refresh_station_policy(cfg: dict) -> bool:
     return True
 
 
-def _validate_set_item(key: str, raw: str) -> tuple[_Item | None, int]:
+def _key_names() -> str:
+    return ", ".join("backups.keep_days" if k == "backup.keep_days" else k for k in _set_keys())
+
+
+def _refuse_key(key: str) -> tuple[_Item | None, int]:
+    """(the menu's item of `key`, 0); (None, the exit code) after saying why `key` is not one `config` takes."""
     if key in _OLD_STORAGE_KEYS:
         output.error("storage locations are a list now.", "spoolwarden locations")
         return None, output.USAGE
     item = next((it for it in _ITEMS.values() if it.key == key), None)
-    keys = ", ".join("backups.keep_days" if k == "backup.keep_days" else k for k in _set_keys())
     if item is not None and item.kind == "secret":
         what = item.label if item.id == "apikey" else _lower_first(item.label)
         output.error(f"the {what} is a secret.", f"sudo spoolwarden config, {_SECRET_WHERE[item.id]}.")
@@ -223,18 +230,90 @@ def _validate_set_item(key: str, raw: str) -> tuple[_Item | None, int]:
                      "to bring in the inventory of another machine, run:", cmd="sudo spoolwarden inventory import --from-url URL --yes")
         return None, output.USAGE
     if item is None:
-        output.error(f'there is no setting called "{key}".', f"the keys are {keys}.")
+        output.error(f'there is no setting called "{key}".', f"the keys are {_key_names()}.")
         return None, output.USAGE
-    if not context._no_systemd() and not context._is_root():
-        return None, output.need_sudo(context._sudo_command("sudo spoolwarden config set " + shlex.join([key, raw])))
     return item, 0
 
 
-def cmd_config_set(key: str, raw: str) -> int:
+def _root_needed(words: list[str]) -> int:
+    """0 to go on; else the exit code after saying how to run `config set` again as root."""
+    if context._no_systemd() or context._is_root():
+        return 0
+    return output.need_sudo(context._sudo_command("sudo spoolwarden config set " + shlex.join(words)))
+
+
+def _changed_event(key: str) -> None:
+    """The settings.changed event: who changed which key, never the value."""
+    from .. import event_sink
+    from .enterprise_ops import _cli_enterprise_actor
+    event_sink.emit_stored("settings.changed", "hub", {"group": key.split(".")[0], "names": key},
+                           actor=_cli_enterprise_actor())
+
+
+def _load_error(cfg: dict) -> str | None:
+    """What loading `cfg` would refuse, or None."""
+    try:
+        modules.validate(cfg)
+    except modules.ModuleError as e:
+        return str(e)
+    return None
+
+
+def _set_database_key(key: str, raw: str) -> int:
+    """Change a key of `setting_keys.KEYS`: checked as the code that loads it reads it, and as `modules.validate`."""
+    spec = setting_keys.KEYS[key]
+    try:
+        value = setting_keys.parse(key, raw)
+        with config.editing():
+            cfg = config.load()
+            if value is not None:
+                spec.check(value, cfg)
+            default = setting_keys.value_of(config.DEFAULTS, key)
+            if setting_keys.value_of(cfg, key) == (default if value is None else value):
+                output.emit({"ok": True, "key": key, "changed": False})
+                output.result(f"Unchanged: {key}.")
+                return 0
+            new = copy.deepcopy(cfg)
+            setting_keys.put(new, key, value)
+            err = _load_error(new)
+            if err and err != _load_error(cfg):     # a problem the saved settings already have does not block
+                output.error(f"nothing was saved: {err.rstrip('.')}.")
+                return output.FAILED
+            try:
+                config.save(new)
+            except (GroupMissing, ValueError, library.LibraryError, modules.ModuleError, OSError) as e:
+                output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+                return output.FAILED
+    except ValueError as e:
+        output.error(f"nothing was saved: {key}: expected {str(e).rstrip('.')}.")
+        return output.USAGE
+    context._hub_audit(f"setting {key} changed")
+    _changed_event(key)
+    output.emit({"ok": True, "key": key, "changed": True, "next": spec.after})
+    output.result(f"Saved: {key}. Read it back with: spoolwarden config get {key}")
+    output.result(spec.after)
+    return 0
+
+
+def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
     """Change one setting, checked as the menu checks it."""
     key = _KEY_ALIASES.get(key, key)
-    item, rc = _validate_set_item(key, raw)
+    if (raw is None) == (file is None):
+        output.error("give the value or --file with it, one of the two.", "spoolwarden config set <key> <value>")
+        return output.USAGE
+    words = [key, raw] if file is None else [key, "--file", file]     # the command as typed, for the sudo line
+    if file is not None:
+        try:
+            raw = Path(file).read_text(encoding="utf-8-sig").strip()
+        except (OSError, UnicodeError) as e:
+            output.error(f"nothing was saved: {file} could not be read ({getattr(e, 'strerror', None) or 'not UTF-8 text'}).")
+            return output.USAGE
+    if key in setting_keys.KEYS:
+        return _root_needed(words) or _set_database_key(key, raw)
+    item, rc = _refuse_key(key)
     if item is None:
+        return rc
+    if rc := _root_needed(words):
         return rc
     try:
         value = _config_set_value(item, raw)
@@ -260,19 +339,22 @@ def cmd_config_set(key: str, raw: str) -> int:
 
 def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, *, station_policy: bool, refresh_station: bool) -> int:
     session.staged[item.id] = value
-    new = copy.deepcopy(session.cfg)
-    err = session.build(new)
-    if not err and station_policy:
-        err = context._plan_error(new)
-    if err:
-        output.error(f"nothing was saved: {err.rstrip('.')}.")
-        return 1
-    try:
-        config.save(new)
-    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
-        return 1
+    with config.editing():                 # released before the apply and the restart, which may save too
+        session.cfg = config.load()
+        new = copy.deepcopy(session.cfg)
+        err = session.build(new)
+        if not err and station_policy:
+            err = context._plan_error(new)
+        if err:
+            output.error(f"nothing was saved: {err.rstrip('.')}.")
+            return 1
+        try:
+            config.save(new)
+        except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+            output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+            return 1
     context._hub_audit(f"setting {item.key} changed")
+    _changed_event(item.key)
     if item.key == "inventory_printer_edits":
         from ..helper import ops_storage
         from ..helper.protocol import Refused
@@ -298,6 +380,25 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
     return 0
 
 
+def cmd_config_get(key: str) -> int:
+    """Print one setting's value as `config set` takes it: text as it is, anything else as JSON."""
+    key = _KEY_ALIASES.get(key, key)
+    if key in setting_keys.KEYS:
+        value = setting_keys.value_of(config.load(), key)
+    else:
+        item, rc = _refuse_key(key)
+        if item is None:
+            return rc
+        cfg = config.load()
+        value = _ConfigMenu(cfg, None).stored(item)
+        if item.id == "keep" and value is None:
+            from .. import intake_history
+            value = intake_history.keep(cfg)
+    output.emit({"ok": True, "key": key, "value": value})
+    output.result(value if isinstance(value, str) else json.dumps(value))
+    return 0
+
+
 def cmd_config_theme(raw: str | None) -> int:
     """Show or set the theme for new devices."""
     line = lambda val: f"Theme for new devices: {val.capitalize()} ({_THEME_WORDS[val]})."
@@ -315,23 +416,25 @@ def cmd_config_theme(raw: str | None) -> int:
         return output.USAGE
     if not context._no_systemd() and not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden config theme " + shlex.join([value])))
-    session = _ConfigMenu(config.load(), None)
-    if value == config.look(session.cfg):
-        output.emit({"ok": True, "key": "appearance.theme", "changed": False})
-        output.result("Unchanged: " + line(value))
-        return 0
-    session.staged["theme"] = value
-    new = copy.deepcopy(session.cfg)
-    err = session.build(new)
-    if err:
-        output.error(f"nothing was saved: {err.rstrip('.')}.")
-        return 1
-    try:
-        config.save(new)
-    except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-        output.error(f"nothing was saved: {str(e).rstrip('.')}.")
-        return 1
+    with config.editing():
+        session = _ConfigMenu(config.load(), None)
+        if value == config.look(session.cfg):
+            output.emit({"ok": True, "key": "appearance.theme", "changed": False})
+            output.result("Unchanged: " + line(value))
+            return 0
+        session.staged["theme"] = value
+        new = copy.deepcopy(session.cfg)
+        err = session.build(new)
+        if err:
+            output.error(f"nothing was saved: {err.rstrip('.')}.")
+            return 1
+        try:
+            config.save(new)
+        except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+            output.error(f"nothing was saved: {str(e).rstrip('.')}.")
+            return 1
     context._hub_audit("setting appearance.theme changed")
+    _changed_event("appearance.theme")
     output.emit({"ok": True, "key": "appearance.theme", "changed": True, "restarts": False, "applies": False})
     output.result(line(value))
     output.result("Devices that already chose a theme keep theirs.")
@@ -341,7 +444,7 @@ def cmd_config_theme(raw: str | None) -> int:
 COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         path=("config",),
-        help="the settings menu; config show and config set read and change one setting",
+        help="the settings menu; config get and config set read and change one setting",
         handler=lambda _a, sm_factory=None, **_kw: cmd_config(sm_factory),
     ),
     CommandSpec(
@@ -360,9 +463,16 @@ COMMANDS: tuple[CommandSpec, ...] = (
         help="change one setting, checked as the menu checks it (root)",
         args=(
             ArgSpec(("key",), {"help": "the setting's key, e.g. server_name"}),
-            ArgSpec(("value",), {"help": "its new value"}),
+            ArgSpec(("value",), {"nargs": "?", "help": "its new value; a list or an object as JSON; null takes an optional one back"}),
+            ArgSpec(("--file",), {"help": "read the value from this file instead"}),
         ),
         requires_root=True,
-        handler=lambda a, **_kw: cmd_config_set(a.key, a.value),
+        handler=lambda a, **_kw: cmd_config_set(a.key, a.value, a.file),
+    ),
+    CommandSpec(
+        path=("config", "get"),
+        help="one setting's value, as config set takes it",
+        args=(ArgSpec(("key",), {"help": "the setting's key, e.g. slicer_printers"}),),
+        handler=lambda a, **_kw: cmd_config_get(a.key),
     ),
 )

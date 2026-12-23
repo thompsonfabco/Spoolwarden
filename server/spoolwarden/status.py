@@ -721,6 +721,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
+    yield from _marked(settings_file_rows(), settings=True)
     yield from _marked(backup_rows())
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
@@ -1136,6 +1137,20 @@ def datastore_rows() -> Iterator[Row]:
         text += f", {warning}"
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
     yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+
+
+def settings_file_rows() -> Iterator[Row]:
+    """A row only when a settings file holds database keys with other values than the database's (ENTERPRISE_PG): an
+    edit of the file that does nothing (`config.unused_file_keys`)."""
+    try:
+        keys = config.unused_file_keys()
+    except (datastore_mode.DatastoreRefused, OSError, ValueError):
+        return                      # the database and unreadable-settings rows say this
+    if keys:
+        shown = address_texts.clean_line(", ".join(keys))
+        yield Row(FAIL, catalogue_text("check_file_settings_unused", "The settings file holds values that are not used: {keys}", keys=shown),
+                  catalogue_text("check_file_settings_unused_fix", "The Hub uses the database's values. Change a setting on its page or with: sudo {command} config set KEY VALUE. The next save takes these out of the file."),
+                  group="Hub", key="hub.settings-file")
 
 
 def _converted() -> bool:
