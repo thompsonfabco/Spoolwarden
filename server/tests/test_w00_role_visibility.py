@@ -1,35 +1,37 @@
 """X0346. The role editor offers the approved profile without changing authorization."""
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 import shutil
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from spoolwarden import config, demo
 from spoolwarden.enterprise import rbac
 from spoolwarden.plugins.print_management import service
-from spoolwarden.setup_console.enterprise import routes_roles
 from spoolwarden.setup_console.enterprise.context import _rbac_schema
 
 SERVER = Path(__file__).resolve().parents[1]   # where the page script's relative path starts
-# Renders the roles page from the list reply, then presses every Save: prints the control names and the posts.
+# Renders the roles page from the list reply, clicks every radio of every control, then presses every Save: prints the
+# control names, the controls whose radios are all marked unavailable and refuse the click, the texts and the posts.
 PAGE = r"""
 const fs=require("fs");
 const data=JSON.parse(fs.readFileSync(0,"utf8"));
 const src=fs.readFileSync("spoolwarden/setup_static/setup_enterprise_users.js","utf8");
-const names=[], saves=[], posts=[];
+const names=[], saves=[], posts=[], segs=[], texts=[];
 globalThis.SW={t:k=>k,empty:()=>({}),btn:(k,b)=>{if(k==="ent_role_save")saves.push(b.run);return b;},
-  segmented:({name})=>{names.push(name);return {addEventListener:()=>{}};}};
+  segmented:({name})=>{names.push(name);
+    const inputs=["NA","RO","RW"].map(value=>({value,attrs:{},clicks:[],setAttribute(k,v){this.attrs[k]=v;},addEventListener(k,f){if(k==="click")this.clicks.push(f);}}));
+    segs.push({name,inputs});return {addEventListener:()=>{},querySelectorAll:()=>inputs};}};
 const run=new Function("h","boxFor","secretSlot","change",src.replace(/^import .*;$/gm,"").replace("export function entUsersPanel","function entUsersPanel")+"\nreturn entUsersPanel;");
-run(()=>({}),()=>({}),()=>({}),(_,path,body)=>posts.push({path,body}))(data,{replaceChildren(){}});
+run((tag,attrs)=>{if(attrs&&attrs.textContent)texts.push(attrs.textContent);return {};},()=>({}),()=>({}),(_,path,body)=>posts.push({path,body}))(data,{replaceChildren(){}});
+const refuses=i=>{let stopped=false;i.clicks.forEach(f=>f({preventDefault:()=>{stopped=true;}}));return i.attrs["aria-disabled"]==="true"&&stopped;};
+const locked=segs.filter(s=>s.inputs.every(refuses)).map(s=>s.name);
 saves.forEach(save=>save());
-console.log(JSON.stringify({names,posts}));
+console.log(JSON.stringify({names,locked,texts,posts}));
 """
 
 
@@ -127,27 +129,20 @@ def _functions(names, role_id):
     return {n.rsplit("-", 1)[1] for n in names if n.startswith(f"fn-{role_id}-")}
 
 
-def test_template_cards_show_the_route_choices_and_save_without_a_baseline(profile):
-    calls = []   # every request the routes sent to the helper
-
-    async def helper(payload):
-        calls.append(payload)
-        return {"roles": []} if payload["action"] == "list" else {"role": {}}
-
-    ctx = SimpleNamespace(page=SimpleNamespace(_helper=helper, audit=lambda *args: None), emit=lambda *args: None)
-    req = SimpleNamespace(state=SimpleNamespace(enterprise_user=None))
-    data = asyncio.run(routes_roles.roles_list(ctx, req, {}))
-    page = _page(data)
-    expected = {fn for fns in data["sections"].values() for fn in fns}
+def test_builtin_cards_are_read_only_and_custom_cards_save(profile):
+    schema = _rbac_schema()
+    listed = {"id": "device", "name": "Paired phone or PC", "builtin": True, "baseline": "0" * 64}   # a seeded row
+    crew = {"id": "crew", "name": "Crew", "builtin": False, "baseline": "1" * 64}
+    page = _page({"roles": [listed, crew], "builtin_roles": schema["builtin_roles"], "sections": schema["sections"]})
+    expected = {fn for fns in schema["sections"].values() for fn in fns}
     assert "production.fleet.view" in expected
-    for role_id in data["builtin_roles"]:
+    builtin_ids = [*schema["builtin_roles"], "device"]
+    for role_id in builtin_ids:
         assert _functions(page["names"], role_id) == expected
-    assert [post["body"]["id"] for post in page["posts"]] == list(data["builtin_roles"])
-    for post in page["posts"]:
-        assert post["path"] == "enterprise/roles" and "baseline" not in post["body"]
-        # the route passes it on as a create: no 409 for a role that cannot have a baseline
-        assert asyncio.run(routes_roles.roles_upsert(ctx, req, post["body"]))["ok"]
-        assert calls[-1]["action"] == "create" and "baseline" not in calls[-1]
+    assert set(page["locked"]) == {n for n in page["names"] if n.split("-")[1] in builtin_ids}
+    assert page["texts"].count("ent_role_builtin_hint") == len(builtin_ids)
+    assert [post["body"]["id"] for post in page["posts"]] == ["crew"]     # the only Save on the page
+    assert page["posts"][0]["body"]["baseline"] == crew["baseline"]
 
 
 def test_the_page_fallback_sections_match_the_role_schema():
