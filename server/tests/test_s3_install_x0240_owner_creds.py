@@ -26,6 +26,8 @@ def remote_ok(monkeypatch):
     from spoolwarden.enterprise.store import remote
     monkeypatch.setattr(remote, "validate_remote_config", lambda cfg: None)
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "require", lambda: "/etc/ssl/certs/ca.pem")    # nor the CA copy
 
 
 def test_x0240_the_owner_uses_the_credentials_dir_of_database_xml(tmp_path, remote_ok):

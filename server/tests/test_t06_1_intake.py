@@ -230,4 +230,5 @@ def test_a_save_that_is_not_finished_stops_the_conversion_and_a_finished_one_is_
     result = core.run(adapter, source)
     assert result.rows == [] and [r.stops for r in result.refused] == [True]
     (folder / f"{key}.xml").write_bytes(save_records.render({**rec, "tag": "none"}))
-    assert [row.values["link_state"] for row in core.run(adapter, source).rows] == ["conflict"]
+    row, = core.run(adapter, source).rows     # it links no tag: carried as ended, no spool number, its repeat answered
+    assert (row.values["spool_id"], row.values["pending_uid"], row.values["link_state"]) == (0, "", "conflict")

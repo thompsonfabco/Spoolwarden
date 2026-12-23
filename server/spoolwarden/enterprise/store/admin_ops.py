@@ -222,7 +222,7 @@ def _owner_connect_kwargs(database_xml: Path | None = None) -> dict[str, Any]:
     if mode != "remote":
         raise RoleCheckError(f"unsupported database mode {mode!r}")
 
-    from . import remote
+    from . import remote, server_ca
 
     flat_cfg: dict[str, Any] = {
         **srv,
@@ -237,7 +237,7 @@ def _owner_connect_kwargs(database_xml: Path | None = None) -> dict[str, Any]:
         "dbname": str(srv.get("dbname") or "spoolwarden"),
         "user": owner_role,
         "sslmode": "verify-full",
-        "sslrootcert": str(srv.get("sslrootcert") or ""),
+        "sslrootcert": server_ca.require(),    # the program's copy of the named file (D676)
         "ssl_min_protocol_version": str(srv.get("min_tls") or "TLSv1.2"),
         "gssencmode": "disable",
         "target_session_attrs": "read-write",

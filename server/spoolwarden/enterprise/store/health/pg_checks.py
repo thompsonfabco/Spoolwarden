@@ -634,6 +634,10 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
         disk_percent = _measure_disk_percent(db_cfg["mode"]) or 0.0
         _set_ops_note(owner_conn, "db_bloat_percent", f"{bloat_percent:.2f}", now)
         _set_ops_note(owner_conn, "db_disk_percent", f"{disk_percent:.2f}", now)
+        if db_cfg["mode"] == "remote":     # the Hub cannot open a CA file that is root's alone
+            from .. import server_ca
+            differs = server_ca.differs(str(db_cfg["server"].get("sslrootcert") or ""))
+            _set_ops_note(owner_conn, "db_ca_differs", "1" if differs else "0", now)
 
         # 6. Weekly ANALYZE.
         analyzed = _run_weekly_analyze(owner_conn, now)
