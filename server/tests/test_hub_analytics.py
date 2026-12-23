@@ -15,10 +15,12 @@ from pathlib import Path
 import httpx
 import pytest
 
+from spoolwarden import orders_import, setup_code
 from spoolwarden.setup_console import analytics_tab
 from test_hub_page_audit import _missing, _node, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps
 from test_hub_settings import PRELUDE
+from test_setup_page import CODE
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "tests" / "page_drive.mjs"
@@ -141,6 +143,26 @@ const overflow = () => ({ page: document.documentElement.scrollWidth - document.
   cards: Math.max(0, ...$$(".an__main > .card").map((c) => Math.round(c.getBoundingClientRect().right - document.documentElement.clientWidth))) });
 const lines = (el) => { const cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4; return Math.round(el.getBoundingClientRect().height / lh); };
 await ready();
+"""
+
+
+# replace a damaged order history: paste, ask, answer the question
+DAMAGED_SCRIPT = r"""
+await settled();
+SW.setLock("unlocked", { code: "__CODE__" });
+await until(() => !$(".an__orders-damaged").hidden, "the damaged line");
+const out = { line: text($(".an__orders-damaged")), summary: text($(".an__orders-summary")) };
+const box = $('.an__orders textarea[name="order_data"]');
+box.value = "seller,material,price\nA,PLA,20\n";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+out.button = shown($('[data-action="replace-orders"]'));
+$('[data-action="replace-orders"]').click();
+await until(() => $("dialog[open]"), "the question");
+out.question = text($("dialog[open]"));
+$$("dialog[open] button").find((b) => text(b) === "Replace the damaged file").click();
+await until(() => text($(".an__orders-result")).includes("damaged-"), "the kept name");
+out.result = text($(".an__orders-result"));
+return out;
 """
 
 
@@ -367,3 +389,31 @@ def test_without_the_kits_analytics_the_route_answers_the_ruled_shape_with_nothi
         }
     finally:
         running.stop()
+
+
+def test_the_orders_route_flags_a_damaged_history_and_names_the_kept_copy(monkeypatch, hub, hub_app):  # noqa: F811
+    monkeypatch.setattr(analytics_tab, "read", REAL_READ)
+    path = orders_import.orders_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"damaged")
+    running = _serve(AsHttps(hub_app[0]), hub_app[1])
+    try:
+        summary = httpx.get(running.url + "/setup/api/orders").json()["summary"]
+        assert summary["damaged"] is True and summary["damaged_file"] == str(path)
+        assert httpx.get(running.url + "/setup/api/analytics").json()["orders"]["damaged"] is True
+    finally:
+        running.stop()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_page_names_the_damaged_history_and_replaces_it_after_a_question(url, hub, stub, tmp_path, width, monkeypatch):
+    monkeypatch.setattr(analytics_tab, "read", REAL_READ)
+    path = orders_import.orders_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"damaged")
+    setup_code.write(CODE)
+    out = _drive(url, tmp_path, DAMAGED_SCRIPT.replace("__CODE__", CODE), width=width)
+    assert str(path) in out["line"] and out["summary"] == "" and out["button"] is True
+    assert "kept under another name" in out["question"]
+    assert str(path) + ".damaged-" in out["result"]
+    assert path.read_bytes() != b"damaged"

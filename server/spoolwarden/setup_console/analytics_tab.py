@@ -26,13 +26,21 @@ from .texts import say
 EMPTY = {"months": [], "insights": [], "notes": []}
 
 
+def _orders_summary(items: list[dict] | None = None) -> dict:
+    """The orders summary; a damaged history is flagged and its file named."""
+    summary = orders_import.summarize_orders(items)
+    if orders_import.orders_damaged():
+        summary.update(damaged=True, damaged_file=str(orders_import.orders_path()))
+    return summary
+
+
 def read(months: int, printer: str | None) -> dict:
     """The kit's analytics for `months` months (one printer when `printer`), in the shape the Hub page reads. Until the kit has
     its analytics module the answer is the shape with nothing in it, which the page shows as "No usage yet"."""
     view = getattr(_analytics, "view", None)
     out = view(months=months, printer=printer) if callable(view) else dict(EMPTY)
     if "orders" not in out:
-        out["orders"] = {**orders_import.summarize_orders(), "damaged": orders_import.orders_damaged()}
+        out["orders"] = _orders_summary()
     cfg = config.load()
     if callable(view) and cfg.get("spoolman_url"):
         out["price_currency"] = usage_cost.inventory_currency(authority_id(cfg))
@@ -163,7 +171,7 @@ def routes(page) -> list[tuple]:
     async def get_orders(request, body):
         def _load():
             items = orders_import.load_orders()
-            summary = {**orders_import.summarize_orders(items), "damaged": orders_import.orders_damaged()}
+            summary = _orders_summary(items)
             return {"orders": items, "summary": summary}
         return await anyio.to_thread.run_sync(_load)
 
@@ -188,6 +196,7 @@ def routes(page) -> list[tuple]:
             "imported": out["imported"],
             "skipped": out["skipped"],
             "total": out["total"],
+            "kept_as": out["kept_as"],
             "summary": orders_import.summarize_orders(out["orders"]),
         }
 

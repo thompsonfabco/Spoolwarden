@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import itertools
 import hashlib
 import io
 import json
 import math
 import os
 import re
-import secrets
 from pathlib import Path
 from typing import Any, Callable
 
@@ -380,16 +380,40 @@ def orders_damaged() -> bool:
     return _read_orders()[1]
 
 
-def _set_aside(path: Path) -> str:
-    """Give a damaged history another name beside it, never one that is taken. Returns the new path."""
+def _replace_damaged(orders: list[dict[str, Any]]) -> str:
+    """Put `orders` in place of a damaged history, which keeps another name beside it (returned). The new file is complete
+    on disk before the damaged one is renamed; on any failure the history is what it was."""
+    path = orders_path()
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    kept = path.with_name(f"{path.name}.damaged-{stamp}-{secrets.token_hex(3)}")  # where the old content stays
-    os.rename(path, kept)
+    fresh = path.with_name(f"{path.name}.new")  # the new history until it takes the old one's name
+    kept: Path | None = None  # the reserved name for the damaged file
+    try:
+        _save_orders_locked(orders, fresh)
+        for n in itertools.count(1):
+            name = path.with_name(f"{path.name}.damaged-{stamp}-{n}")
+            try:
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            except FileExistsError:
+                continue
+            kept = name
+            break
+        os.replace(path, kept)
+        try:
+            os.replace(fresh, path)
+        except BaseException:
+            os.replace(kept, path)
+            kept = None
+            raise
+    except BaseException:
+        for left in (fresh, kept):
+            if left is not None and path.exists():
+                left.unlink(missing_ok=True)
+        raise
     return str(kept)
 
 
-def _save_orders_locked(orders: list[dict[str, Any]]) -> None:
-    path = orders_path()
+def _save_orders_locked(orders: list[dict[str, Any]], path: Path | None = None) -> None:
+    path = path or orders_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(orders, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     pairing._write_atomic(path, payload, 0o600, state_owned=True)
@@ -409,13 +433,8 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
     kept_as = None  # the other name of a damaged history that a replace kept
     with _STORE_LOCK:
         existing, damaged = _read_orders()
-        if damaged:
-            if not replace:
-                raise _unreadable()
-            try:
-                kept_as = _set_aside(orders_path())
-            except OSError:
-                raise _unreadable() from None
+        if damaged and not replace:
+            raise _unreadable()
         if replace:
             existing = []
         seen = {str(o.get("id")) for o in existing if o.get("id")}
@@ -429,7 +448,14 @@ def import_orders(raw: str | bytes, fmt: str = "auto", *, replace: bool = False)
             seen.add(rec["id"])
             merged.append(rec)
             added += 1
-        _save_orders_locked(merged)
+        if damaged:
+            try:
+                kept_as = _replace_damaged(merged)
+            except OSError as exc:
+                raise OrderImportError(f"The new order history could not be saved ({exc.strerror or exc}). "
+                                       f"{orders_path()} was left as it is.", code="orders_not_saved", status=500) from None
+        else:
+            _save_orders_locked(merged)
     return {
         "imported": added,
         "skipped": skipped,
