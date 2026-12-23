@@ -109,7 +109,7 @@ function endDrainControl(st, ended) {
     } catch (e) {
       if (e.locked) throw e;
       const key = END_DRAIN_REFUSALS[e.data?.code];
-      say(result, key ? SW.t(key) : hubText(e.data?.error || e.message), false);
+      say(result, SW.unconfirmedText(e) || (key ? SW.t(key) : hubText(e.data?.error || e.message)), false);
       return;
     }
     SW.toast(SW.t(takesJobs(st) ? "prod_drain_ended" : "prod_drain_ended_observe"), "ok");
