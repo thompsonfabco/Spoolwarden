@@ -113,9 +113,10 @@ def _forget_gone_callers(pool: Any) -> None:
     """Take the callers that gave up out of the queue of the psycopg pool `pool`. The library leaves them there until a
     connection is made and counts them against max_waiting: after enough of them it turns everybody away before queueing,
     and only a queued caller makes it connect again, so without connections it stayed so until a restart."""
-    with pool._lock:
-        for gone in [caller for caller in pool._waiting if caller.error]:    # it can be given no connection any more
-            pool._waiting.remove(gone)
+    if getattr(pool, "_waiting", None):    # somebody is, or was, queueing
+        with pool._lock:
+            for gone in [caller for caller in pool._waiting if caller.error]:    # no connection can be given to it
+                pool._waiting.remove(gone)
 
 
 def _commit_unanswered() -> CommitUnknown:
@@ -685,7 +686,7 @@ class _PooledConnector:
             return None
         try:
             with pool.connection(timeout=limit) as conn:
-                return conn.execute(_ASK_TIME).fetchone()[0]
+                return conn.execute("SELECT pg_catalog.statement_timestamp()").fetchone()[0]
         finally:
             _forget_gone_callers(pool)
 
@@ -858,7 +859,7 @@ class _OnDemandConnector:
             if conn is None or getattr(conn, "closed", False):
                 return None
             with _check_cursor(conn) as cur:
-                cur.execute(_ASK_TIME)
+                cur.execute("SELECT pg_catalog.statement_timestamp()")
                 return cur.fetchone()[0]
         finally:
             self._lock.release()
@@ -1031,7 +1032,6 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     return {}
 
 
-_ASK_TIME = "SELECT pg_catalog.statement_timestamp()"  # the question's statement: its answer is the server's clock
 _POOLED_ASK: dict[Any, Future] = {}  # connector -> the question last put to it; one not answered yet is shared
 _POOLED_LOCK = threading.Lock()  # guards _POOLED_ASK
 
@@ -1053,7 +1053,7 @@ def ask_database(process: ProcessName) -> datetime | None:
         raise StoreUnavailable(str(exc), reason="connect_failed") from exc
     database_ask.heard()
     try:
-        return conn.execute(_ASK_TIME).fetchone()[0]
+        return conn.execute("SELECT pg_catalog.statement_timestamp()").fetchone()[0]
     except Exception:  # noqa: BLE001 - the connection was had: that is the answer
         return None
     finally:
