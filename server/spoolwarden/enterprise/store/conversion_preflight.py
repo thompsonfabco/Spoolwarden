@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from ... import config, storage
+from ... import config, hostlayout, storage
 from ... import datastore_mode as dm
 from ...import_adapters import core, events
 from ...inventory import save_records
@@ -40,11 +40,11 @@ KEPT_SCHEMAS = ("audit", "production")      # hold the running Enterprise's reco
 PRINTER_RENAME = "printer-slot-rename.json"     # an unfinished printer rename, in the state folder (M07)
 DISCARD_ACTION = "sudo spoolwarden datastore discard-rename"      # gives up either kind of rename
 
-BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
+BACKUP_ACTION = "sudo spoolwarden backup create"     # the action a backup refusal names
 PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), start the database, then: "
                   "sudo spoolwarden datastore prepare-backup")     # also works while Enterprise is saved off
 DATABASE_ACTIONS = {                # why it did not answer -> what to do
-    "settings": "restore /etc/spoolwarden/enterprise/database.xml from a backup, or turn the Enterprise module on again",
+    "settings": f"restore {hostlayout.ETC_DIR}/enterprise/database.xml from a backup, or turn the Enterprise module on again",
     "driver": "run the installer again: the PostgreSQL client is missing",
     "login": "the server answers but refuses the owner: check the login and database in database.xml, the "
              "server's access rules (pg_hba.conf) and that it has a free connection",
@@ -171,7 +171,7 @@ def _inventory_refusals(facts: Facts):
                       "import, then check again")
     elif not facts.inventory_file:
         yield Refusal("inventory_missing", "The built-in inventory's file is not there.",
-                      "mount its disk or restore it from a backup: sudo spoolwarden backup restore")
+                      "mount its disk or restore it from a backup: sudo spoolwarden restore ZIP")
 
 
 def _data_refusals(facts: Facts, now: float):

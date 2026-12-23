@@ -477,7 +477,7 @@ database would be refused because `max_locks_per_transaction` is too low, and wh
 | Row | When it fails | Action |
 |---|---|---|
 | `hub.datastore-mode` | The mode is not healthy (the reason code is shown), or a backup's epoch was not recorded | Follow the action in the row |
-| `hub.backup` | Converted Hub only: the last backup failed, no result is recorded or readable, or no backup has finished for too long | `sudo journalctl -u filament-kit-backup.service` |
+| `hub.backup` | Converted Hub only: the last backup failed, no result is recorded or readable, or no backup has finished for too long. On the first day after the database is bound, no result yet is a note | No result yet: `sudo spoolwarden backup create`. Otherwise `sudo journalctl -u filament-kit-backup.service` |
 | `hub.inventory-not-sent` | Inventory changes made before a restore were not confirmed and are not sent again | Look for them in the inventory (`sudo spoolwarden inventory not-sent` lists them), then `sudo spoolwarden inventory not-sent seen` |
 
 ### Logs and scheduled maintenance
