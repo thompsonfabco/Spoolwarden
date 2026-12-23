@@ -75,10 +75,12 @@ function hubJobEnds(run, r) {
     if (at >= run.at) run.at = Math.min(n - 1, at);
   }
   run.running = false;
-  if (r && r.exit === 0 && !r.lost) run.done = true; else run.failed = run.at;
+  const down = r && !r.lost && r.station_down;     // flashed and reported; only the station did not start again
+  if (r && !r.lost && (r.exit === 0 || down || r.flashed)) run.done = true; else run.failed = run.at;
   fill(boxFor("flash"));
   drawRun();
-  if (run.done && run.ssid) say(boxFor("flash"), SW.t("flash_done_reader", { wifi: run.ssid }), true);
+  if (down) say(boxFor("flash"), SW.t("flash_done_station_down", { unit: down }), "warn");
+  else if (run.done && run.ssid) say(boxFor("flash"), SW.t("flash_done_reader", { wifi: run.ssid }), true);
   flashSync();
 }
 
