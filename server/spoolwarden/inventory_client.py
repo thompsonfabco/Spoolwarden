@@ -100,6 +100,10 @@ def log_refusal(error: "InventoryError", size: int) -> None:
     log.log(logging.DEBUG if ordinary else logging.WARNING, "%s (%d bytes)", error, size)
 
 
+# said when an undo's credit was sent and its result is not known: nothing is credited again
+UNRECONCILED_CREDIT = "The previous credit needs reconciliation. No additional credit was sent."
+
+
 class InventoryError(Exception):
     def __init__(self, message: str, status: int | None = None, body: dict | None = None, *, unsure: bool = False):
         super().__init__(message)

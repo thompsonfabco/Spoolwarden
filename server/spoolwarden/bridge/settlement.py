@@ -594,7 +594,8 @@ def _refuse(row: dict, error: str) -> None:
 
 
 def _publish(serial: str, plan: dict, row: dict, *, first: bool) -> None:
-    if usage_ledger.active():  # the native service wrote the audit row with the ledger row
+    owed = bool(row.get('owed'))  # confirmed before a conversion and not reported: nothing wrote its audit row
+    if usage_ledger.active() and not owed:  # the native service wrote the audit row with the ledger row
         row['published'] = True
         return
     entry = row['entry']
@@ -605,7 +606,8 @@ def _publish(serial: str, plan: dict, row: dict, *, first: bool) -> None:
              "ended": usage._epoch(entry['at']),
              **{k: entry[k] for k in ('inventory_authority', 'spool_registered') if entry.get(k)},
              "material": row.get('material'), "grams": entry['grams'], "run": plan.get('run')},
-            field="entry", since_at=usage._iso((usage._epoch(entry['at']) or usage._now()) - 86400), first=first)
+            field="entry", since_at=usage._iso((usage._epoch(entry['at']) or usage._now()) - 86400),
+            first=first and not owed)  # an owed one may have gone out just before a stop: look first
     except datastore_mode.DatastoreRefused as e:
         log.warning("usage: printer %s: the event of entry %s waits (%s). %s", serial, row['id'], e.reason, e.action)
 
