@@ -8,6 +8,8 @@ After=spoolwarden-datastore-check.service
 
 [Service]
 Type=oneshot
+# no person started this: its apply tells of a shut path once a day, like any automatic run
+Environment=SPOOLWARDEN_AUTOMATIC=1
 # root: it stops the kit's services and runs the release's install.sh (packages, /opt, units)
 ExecStart=/opt/filament-kit/venv/bin/filament-kit update --scheduled
 # Belt and braces: the updater starts what it stopped itself (also on SIGTERM), but if it was killed outright or

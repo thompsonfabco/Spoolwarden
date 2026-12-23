@@ -156,6 +156,21 @@ def _user(ex: _Exec, arg) -> None:
     ex.cmd(cmd + [name])
 
 
+def _inventory_access(ex: _Exec, unit: str, *, on: bool = True) -> None:
+    """For the native inventory's own unit: before it runs, give its account the search in the settings folder that
+    the database mode asks for (only while the database holds the data or is being moved to, D657), and take it back
+    when the unit is switched off (inventory_access, D642). Other units: nothing."""
+    from .. import datastore_mode, inventory_access
+    from ..inventory_backends import NATIVE_UNIT
+    if unit != NATIVE_UNIT or ex.dry:
+        return
+    etc = _under(ex.root, str(config.paths().etc))
+    if on:
+        inventory_access.follow(etc, datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path()))).mode)
+    else:
+        inventory_access.revoke(etc)
+
+
 NATIVE_PYTHON = "/opt/filament-kit/venv/bin/python"  # the program the inventory unit runs
 NATIVE_USER = "spoolwarden-inventory"  # the inventory service's user
 ROOT_UID = 0  # the owner a lock made by a root-run migration has
@@ -701,10 +716,13 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             if render_check is not None:
                 remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
             remote_dropins = {**remote_dropins, **inventory_remote_dropins(ex, eff_cfg)}
+            _server_ca(db_cfg)     # before the first connection: every one trusts this copy
             cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off,
                                               run_self_check=after_recompute is None, **migration)
             dropins = dict(local=False, remote_dropins=remote_dropins)
         else:
+            from ..enterprise.store import server_ca
+            server_ca.remove()
             info, _changed = cluster.provision_local_cluster(
                 root=ex.root,
                 run=ex._run,
@@ -736,6 +754,13 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         raise
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
+
+
+def _server_ca(db_cfg: dict | None) -> None:
+    """A remote database's CA file, copied where every account that connects may read it (store/server_ca.py)."""
+    if db_cfg is not None and db_cfg.get("mode") == "remote":
+        from ..enterprise.store import server_ca
+        server_ca.sync(str(db_cfg.get("sslrootcert") or ""))
 
 
 def _ensure_service_spool_parent() -> None:
@@ -1017,6 +1042,7 @@ def _step(ex: _Exec, a: Action) -> None:
         _native_init(ex, arg)
     elif k == "install_unit":
         ex.write(f"/etc/systemd/system/{arg}", (ex.resources / "systemd" / arg).read_bytes(), int(FileMode.PUBLIC_FILE))
+        _inventory_access(ex, arg)      # a migration's run installs the unit and starts it outside this plan
     elif k == "install_file":
         dest, content, mode, owner = arg
         old = _read_text(_under(ex.root, dest)) if dest == DROPIN else None
@@ -1058,6 +1084,7 @@ def _step(ex: _Exec, a: Action) -> None:
         # "Failed to disable unit ... does not exist" on every apply. Its failure stays harmless.
         if _under(ex.root, f"/etc/systemd/system/{arg}").exists():
             ex.ok(["systemctl", "disable", "--now", arg])
+        _inventory_access(ex, arg, on=False)
     elif k == "native_meta_init":
         _native_init(ex, arg, meta=True)
     elif k == "retire_spoolman":
@@ -1065,6 +1092,7 @@ def _step(ex: _Exec, a: Action) -> None:
     elif k == "daemon_reload":
         ex.cmd(["systemctl", "daemon-reload"])
     elif k == "enable":
+        _inventory_access(ex, arg)      # the enterprise folder of a first install exists by now
         _enable(ex, arg)
     elif k == "wait_http":
         _wait_http(ex, arg)
@@ -1218,6 +1246,14 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
             actions = bound_actions(actions)
             _archive_left_run(ex, lock)
         fresh_eligible = current.mode == datastore_mode.HOME or current.reason == "record_missing"
+    # A Hub without the copy of a remote server's CA (an update) gets it before any action connects; a file that
+    # cannot be used is refused by enterprise_db itself, so the rest of the apply is not held up here.
+    if not ex.dry and any(a.kind == "enterprise_db" and a.arg in ("on", True) for a in actions):
+        from ..enterprise.store import cluster
+        try:
+            _server_ca(cluster.read_database_config())
+        except RuntimeError:
+            pass
     after_recompute: list[Callable[[], None]] = []
     i = 0
     while i < len(actions):

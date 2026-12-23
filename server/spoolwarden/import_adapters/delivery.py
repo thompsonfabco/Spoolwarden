@@ -160,7 +160,7 @@ def _push_json(data):
 
 def _read_push(source: core.Source):
     aside = source.web / "push.xml.unreadable"
-    if aside.exists():
+    if core.exists(aside):
         yield core.Refused("O16", aside.name, "a set-aside damaged file is not read")
     name = "push.xml"
     try:
@@ -192,19 +192,18 @@ def _read_push(source: core.Source):
 def _hook_tables(path: Path) -> tuple[list[dict], list[dict]] | None:
     """(rules, deliveries) in row order, read without a lock or a new file; None when there is no database."""
     try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return None
+        found = core.lstat(path)
     except OSError:
         raise core.Unreadable("cannot be opened") from None
-    if not stat.S_ISREG(mode):
+    if found is None:
+        return None
+    if not stat.S_ISREG(found.st_mode):
         raise core.Unreadable("not a regular file")
-    for suffix in ("-journal", "-wal"):
-        beside = path.with_name(path.name + suffix)
-        if beside.exists() and beside.stat().st_size:
-            raise core.Unreadable("an unfinished write is beside it")
+    if core.journal_beside(path, ("-journal", "-wal")):
+        raise core.Unreadable("an unfinished write is beside it")
     try:
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        with core.database_file(path) as file, closing(
+                sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             db.row_factory = sqlite3.Row
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             rules, deliveries = ([dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
@@ -335,10 +334,10 @@ def _read_share(source: core.Source):
         yield core.Refused(SHARE, HISTORY, str(damage))
         return
     for number, folder in enumerate(folders, 1):
-        if folder.is_symlink():
+        if core.is_link(folder):
             yield core.Refused(SHARE, _place(HISTORY, "folder", folder.name, number), "a link instead of a folder")
             continue
-        if not folder.is_dir():
+        if not core.is_dir(folder):
             continue
         place = _place(HISTORY, "record", folder.name, number)
         try:
@@ -427,7 +426,7 @@ def _read_pm(source: core.Source):
             return
         if not isinstance(state, dict):
             raise core.Unreadable("not a JSON object")
-        changed = (folder / name).stat().st_mtime       # the only time there is for the seen keys
+        changed = core.mtime(folder / name)       # the only time there is for the seen keys
     except core.Unreadable as damage:
         yield core.Refused(PM, name, str(damage))
         return

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from ... import config, storage
+from ... import config, hostlayout, storage
 from ... import datastore_mode as dm
 from ...import_adapters import core, events
 from ...inventory import save_records
@@ -40,11 +40,11 @@ KEPT_SCHEMAS = ("audit", "production")      # hold the running Enterprise's reco
 PRINTER_RENAME = "printer-slot-rename.json"     # an unfinished printer rename, in the state folder (M07)
 DISCARD_ACTION = "sudo spoolwarden datastore discard-rename"      # gives up either kind of rename
 
-BACKUP_ACTION = "sudo spoolwarden backup"     # the action a backup refusal names
+BACKUP_ACTION = "sudo spoolwarden backup create"     # the action a backup refusal names
 PREPARE_ACTION = ("set a backup password (sudo spoolwarden backup password), start the database, then: "
                   "sudo spoolwarden datastore prepare-backup")     # also works while Enterprise is saved off
 DATABASE_ACTIONS = {                # why it did not answer -> what to do
-    "settings": "restore /etc/spoolwarden/enterprise/database.xml from a backup, or turn the Enterprise module on again",
+    "settings": f"restore {hostlayout.ETC_DIR}/enterprise/database.xml from a backup, or turn the Enterprise module on again",
     "driver": "run the installer again: the PostgreSQL client is missing",
     "login": "the server answers but refuses the owner: check the login and database in database.xml, the "
              "server's access rules (pg_hba.conf) and that it has a free connection",
@@ -171,7 +171,7 @@ def _inventory_refusals(facts: Facts):
                       "import, then check again")
     elif not facts.inventory_file:
         yield Refusal("inventory_missing", "The built-in inventory's file is not there.",
-                      "mount its disk or restore it from a backup: sudo spoolwarden backup restore")
+                      "mount its disk or restore it from a backup: sudo spoolwarden restore ZIP")
 
 
 def _data_refusals(facts: Facts, now: float):
@@ -216,8 +216,17 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded:
     will be left out). A row of a control table, or one import_registry.SEEDED names (`seeded` tells them, row by
     row), is not user data. A seeded refusal is still listed, as the conversion leaves it out; its line is put in
     `seeded.lines`."""
-    user_data, stopping, listed = False, [], []
     seeded = seeded if seeded is not None else import_registry.Seeded(source)
+    with core.anchored(source):     # the live folders: no link is followed (F47)
+        user_data, stopping, listed = _census(source, adapters, seeded)
+        if not seeded.settle():     # the held event and chain-start rows, now that the web pairing is known
+            user_data = True
+    return user_data, tuple(stopping), tuple(listed)
+
+
+def _census(source: core.Source, adapters, seeded: import_registry.Seeded):
+    """The pass of `read_sources` over the adapters."""
+    user_data, stopping, listed = False, [], []
     for adapter in adapters:
         try:
             tables: set[str] = set()                # of the rows read that an install does not seed
@@ -244,31 +253,49 @@ def read_sources(source: core.Source, adapters=import_registry.ADAPTERS, seeded:
                 else:
                     listed.append(f"{item.code} {item.place}: {item.reason}")
             user_data = user_data or bool(tables - set(adapter.control))
+        except core.Linked as e:
+            user_data = True
+            stopping.append(_linked(e))
+        except core.CopyFailed as e:
+            user_data = True
+            stopping.append(Refusal("unreadable", f"{e}.", e.advice))
         except Exception as e:  # noqa: BLE001 - a store that cannot be read is not an empty one
             user_data = True
             stopping.append(Refusal("record", f"The store {' '.join(adapter.codes)} cannot be read ({type(e).__name__}).",
                                     "correct the folder's rights or restore it from a backup"))
-    if not seeded.settle():         # the held event and chain-start rows, now that the web pairing is known
-        user_data = True
-    return user_data, tuple(stopping), tuple(listed)
+    return user_data, stopping, listed
+
+
+def _linked(found: core.Linked) -> Refusal:
+    """The refusal for a link, or a second name, that a read of a live folder met."""
+    return Refusal("link", f"{found.path} cannot be read: {found}.",
+                   "remove the link or extra name itself (never what it points to), then check again")
 
 
 def unfinished_saves(state: Path):
     """A refusal for each spool save (I30) that is not closed, and for each record nobody can read."""
     folder = state / save_records.FOLDER
-    for name in sorted(os.listdir(folder)) if folder.is_dir() else ():
+    if core.is_link(folder):
+        yield _linked(core.Linked(core.LINK_FOLDER, str(folder)))
+        return
+    for name in [path.name for path in core.entries(folder)] if core.is_dir(folder) else ():
         record, aside = save_records.FILE.fullmatch(name), save_records.ASIDE_FILE.fullmatch(name)
         if not record and not aside:
             continue
         rec = None
         if record:
             try:
-                rec = save_records._parse((folder / name).read_bytes(), record[1])    # reads only, sets nothing aside
+                data = core.read_bytes(folder / name)
+                if data is not None:
+                    rec = save_records._parse(data, record[1])    # reads only, sets nothing aside
+            except core.Linked as e:
+                yield _linked(e)
+                continue
             except save_records.NewerRecord:
                 yield Refusal("save_newer", f"The save record {folder / name} is from a newer release.",
                               "update the Hub to the release that wrote it")
                 continue
-            except (OSError, ValueError):
+            except (core.Unreadable, OSError, ValueError):
                 pass
         if rec is None:
             yield Refusal("save_damaged", f"The save record {folder / name} is damaged.",
@@ -295,7 +322,7 @@ def unfinished_renames(source: core.Source):
     from ...bridge import registry
 
     path = source.state / PRINTER_RENAME
-    if not os.path.lexists(path):
+    if not core.exists(path):
         return
     try:
         intent = json.loads(core.read_bytes(path))
@@ -324,26 +351,21 @@ def second_names(source: core.Source) -> tuple[Refusal, ...]:
     all its names, and a file of a user who is none of the Hub's."""
     names: dict[tuple[int, int], list[str]] = {}    # (device, file number) -> the names with more than one
     foreign, allowed = [], None
-    for root in (source.etc, source.state, source.web, source.inventory, source.backups and source.backups /
-                 "klipper-follow-queue", source.backups and source.backups / "klipper-follow-queue.work"):
-        if root is None:
-            continue
-        paths = [root] if root.is_file() else (Path(where) / name for where, _folders, found
-                                               in os.walk(root, onerror=_raise_unless_absent) for name in found)
-        for path in paths:
-            try:
-                info = os.lstat(path)
-            except FileNotFoundError:
-                continue        # the Hub works while this runs: a file listed is gone again
-            if not stat.S_ISREG(info.st_mode):
+    with core.anchored(source):
+        for root in (source.etc, source.state, source.web, source.inventory, source.backups and source.backups /
+                     "klipper-follow-queue", source.backups and source.backups / "klipper-follow-queue.work"):
+            if root is None:
                 continue
-            if info.st_nlink > 1:
-                names.setdefault((info.st_dev, info.st_ino), []).append(str(path))
-            if os.name != "nt":
-                allowed = allowed if allowed is not None else conversion_files.owners(source)
-                if info.st_uid not in allowed:
-                    foreign.append(Refusal("owner", f"{path} belongs to another user (uid {info.st_uid}).",
-                                           "give it to the service that uses it, then check again"))
+            for path, info in core.tree(root):      # a file the Hub removes meanwhile is left out
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if info.st_nlink > 1:
+                    names.setdefault((info.st_dev, info.st_ino), []).append(str(path))
+                if os.name != "nt":
+                    allowed = allowed if allowed is not None else conversion_files.owners(source)
+                    if info.st_uid not in allowed:
+                        foreign.append(Refusal("owner", f"{path} belongs to another user (uid {info.st_uid}).",
+                                               "give it to the service that uses it, then check again"))
     return (*(_two_names(sorted(found)) for found in sorted(names.values(), key=min)), *foreign)
 
 
@@ -359,31 +381,24 @@ def _two_names(names: list[str]) -> Refusal:
 
 def unfinished_work(source: core.Source) -> tuple[Refusal, ...]:
     try:
-        return (*second_names(source), *refused_storage(source), *unfinished_renames(source),
-                *unfinished_saves(Path(source.state)))
-    except OSError as e:
+        with core.anchored(source):
+            return (*second_names(source), *refused_storage(source), *unfinished_renames(source),
+                    *unfinished_saves(Path(source.state)))
+    except core.Linked as e:
+        return (_linked(e),)
+    except (OSError, core.Unreadable) as e:
         return (Refusal("unreadable", f"The Hub's state folder cannot be read ({type(e).__name__}).",
                         "correct the folder's rights, then check again"),)
 
 
-def _raise_unless_absent(error: OSError) -> None:
-    if not isinstance(error, FileNotFoundError):
-        raise error
-
-
 def source_size(source: core.Source) -> int:
     """Bytes of the regular files under the source folders, each file once, without the backups. OSError when a folder
-    cannot be listed."""
+    cannot be listed, core.Linked when a link stands in place of one."""
     skip = os.path.abspath(source.backups) if source.backups is not None else None
     seen: dict[tuple[int, int], int] = {}       # (device, inode) -> size
-    for root in (source.etc, source.state, source.web, source.inventory):
-        for folder, names, files in os.walk(root, onerror=_raise_unless_absent):
-            names[:] = [n for n in names if os.path.abspath(os.path.join(folder, n)) != skip]
-            for name in files:
-                try:
-                    info = os.lstat(os.path.join(folder, name))
-                except FileNotFoundError:
-                    continue
+    with core.anchored(source):
+        for root in (source.etc, source.state, source.web, source.inventory):
+            for _path, info in core.tree(root, skip):
                 if stat.S_ISREG(info.st_mode):
                     seen[(info.st_dev, info.st_ino)] = info.st_size
     return sum(seen.values())
@@ -510,16 +525,26 @@ def gather(source: core.Source | None = None) -> Facts:
     unfinished = (*unfinished_work(source), *stopping)
     try:
         size = source_size(source)
-    except OSError as e:
+    except core.Linked as e:
+        size = 0
+        unfinished += (_linked(e),)
+    except (OSError, core.Unreadable) as e:
         size = 0
         unfinished += (Refusal("unreadable", f"A source folder cannot be listed ({type(e).__name__}).",
                                "correct the folder's rights, then check again"),)
+    try:
+        with core.anchored(source):
+            inventory_db = source.inventory / "inventory.db"
+            inventory_file = core.is_file(inventory_db) or core.is_link(inventory_db)     # I01 names a link
+    except core.Linked as e:
+        inventory_file = True
+        unfinished += (_linked(e),)
     remote, database, note = _database_facts()
     state = Path(source.state)
     return Facts(
         mode=dm.read_mode().mode, seals=seals, remote=remote, database=database, database_note=note,
         backend=config.load().get("inventory_backend") or "spoolman",    # unset is the old outside inventory
-        inventory_file=(source.inventory / "inventory.db").is_file(),
+        inventory_file=inventory_file,
         user_data=user_data, seeded_device=seeded.device, source_bytes=size,
         free_bytes=shutil.disk_usage(state if state.exists() else state.parent).free,
         backup=newest_backup(), unfinished=unfinished, listed=listed)

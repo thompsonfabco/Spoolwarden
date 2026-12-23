@@ -1,6 +1,8 @@
 """High-level sync orchestration for sw_sync."""
 
+import os
 import re
+import shlex
 import shutil
 import tempfile
 import time
@@ -9,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import installer, statexml, store, studio, sync_diff, sync_io, sync_slicers, zips
-from .client import ApiError, CertChanged, Offline
+from .client import ApiError, CertChanged, Offline, hub_text
 from .studio import OrcaFolders, StudioFolders
 from .treehash import left_out_for, tree_hash
 
@@ -64,7 +66,8 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
     try:
         c.heartbeat(outcome)
     except Exception as e:  # noqa: BLE001 - it failed already; this is only the news
-        store.log(dirs, f"heartbeat not sent: {type(e).__name__}")
+        hubs = isinstance(e, (ApiError, Offline, CertChanged))  # their words are clean; another error's may not be
+        store.log(dirs, f"heartbeat not sent: {e if hubs else 'PC Sync could not make the request'}")
     else:
         if st["heartbeat"].pop("empty_build_pending", None):
             st["heartbeat"].pop("recovery_retry_at", None)
@@ -74,6 +77,63 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
 def _shown(name: str) -> str:
     """`name` with its unprintable characters escaped, for the log, the state file and `status`."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
+
+
+def _readable(server: dict) -> dict:
+    """The Hub's state as a run reads it. A value the run reads by name that has a shape it cannot read counts as
+    missing; a key it does not read is left as it is. `owner` and `you` are only compared, so they stay. A build needs
+    a stamp that is a clean line, since the stamp is printed and kept."""
+    def text(value: object) -> bool:
+        return value is None or isinstance(value, str)
+
+    out = dict(server)
+    for key in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash"):
+        if key in out and not text(out[key]):
+            out[key] = None             # the key stays: a Hub with no `orca_live_hash` does not know Orca Slicer
+    if "installed" in out and not isinstance(out["installed"], dict):
+        out["installed"] = None
+    rows = out.get("installed_trees")
+    if isinstance(rows, dict):          # a row of one slicer says nothing about the other's
+        out["installed_trees"] = {t: r for t, r in rows.items() if t not in sync_io.TREES or isinstance(r, dict)}
+    elif "installed_trees" in out:
+        out["installed_trees"] = None   # the key stays: a Hub with no `installed_trees` is an older one
+    build = out.get("build")
+    if build:
+        stamp = build.get("stamp") if isinstance(build, dict) else None
+        usable = isinstance(stamp, str) and stamp and stamp == hub_text(stamp)
+        out["build"] = {k: v for k, v in build.items()
+                        if k not in ("live_hash", "orca_live_hash") or text(v)} if usable else None
+    return out
+
+
+def _owed_seen(rec: dict) -> dict:
+    """What a further folder's record shows of its last install and last failure. An older version of the Sync changes
+    these when it installs there, or fails on another build."""
+    return {k: rec[k] for k in ("installed", "error_stamp") if rec.get(k) is not None}
+
+
+def _save_secondary(sd: store.AppDirs, rec: dict) -> None:
+    """Write a further folder's record. With the builds of its owed names goes what the record showed then: an older
+    version keeps the builds as they are, so they count only while that still holds."""
+    if rec.get("owed_build"):
+        rec["owed_seen"] = _owed_seen(rec)
+    else:
+        rec.pop("owed_seen", None)
+    sync_io.save_state(sd, rec)
+
+
+def _apply_commands(key: str, name: str) -> list[str]:
+    """The command that takes preset `name` in folder `key`, as typed on this PC. On Windows one quoting serves cmd and
+    PowerShell unless the name holds a character PowerShell reads inside double quotes; then each gets its own line.
+    Command Prompt replaces %VAR% inside quotes too, so such a name gets the PowerShell line only."""
+    head = f"spoolwarden-sync apply-updates --folder {key} --name="  # joined to the name, which may start with "-"
+    if os.name != "nt":
+        return [head + shlex.quote(name)]
+    expands = re.search("%[^%]+%", name) is not None  # Command Prompt would replace it
+    if not expands and not set(name) & set("$`\u201c\u201d\u201e"):
+        return [f'{head}"{name}"']
+    single = re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", name)  # PowerShell doubles each kind of single quote
+    return [f"(PowerShell) {head}'{single}'"] + ([] if expands else [f'(Command Prompt) {head}"{name}"'])
 
 
 class Run:
@@ -102,12 +162,14 @@ class Run:
         self.sec = self.others if (secondaries and folders is not None) else []
         self.role = role
         self.st = sync_io.load_state(dirs)
+        self.unsaved = False  # the first folder's record could not be written, and the log says so
         self.uploaded = False
         self.orca_failure: str | None = None  # why Orca Slicer's presets did not go up, to name beside Bambu Studio's
         self.change_reason = change_reason
         self.fresh_sent = False
         self.orca_on = False
         self.server: dict = {}              # the Hub's last answer to a state request
+        self.build_unread = False           # the log says that the Hub's build cannot be read
         self.old_hub = False                # the Hub keeps no install record per slicer (an older release)
         self._tree_cache: dict[Path, str] = {}
         self._orca_system_fp: str | None = None
@@ -133,7 +195,30 @@ class Run:
             self.echo(msg)
 
     def save(self) -> None:
-        sync_io.save_state(self.d, self.st)
+        try:
+            sync_io.save_state(self.d, self.st)
+        except OSError as e:
+            if not self.unsaved:
+                self.unsaved = True
+                where = f"{self.f.variant} user {self.f.user_id}" if self.f is not None else "Orca Slicer"
+                self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
+            e.first_folder = True  # logged as the first folder's: no further folder is blamed for it
+            raise
+
+    def _first_writable(self, stamp: str, accept: dict | None = None, give_others: bool = True) -> None:
+        """The first folder follows the further folders' rule: its record is written before anything is downloaded,
+        backed up or installed for it. When it cannot be, the further folders still get build `stamp`, except those
+        that need the first one's record: all of them while accepted updates wait to be noted in it, and any with
+        names still held there."""
+        try:
+            self.save()
+        except OSError:
+            if give_others and not (accept or {}).get("base"):
+                try:
+                    self.secondaries(stamp, skip=set(self.st.get("owed_secondaries") or {}))
+                except OSError:  # logged for its folder; the first folder's failure ends the run
+                    pass
+            raise
 
     def finish(self, outcome: str, detail: str, app: str = BAMBU, code: str | None = None) -> str:
         """Record final run outcome, update waiting/heartbeat state, and return `outcome`.
@@ -206,6 +291,15 @@ class Run:
                 self.st["heartbeat"].pop("recovery_retry_at", None)
                 self.save()
 
+    def _state(self) -> dict:
+        """The Hub's state as this run reads it (`_readable`)."""
+        sent = self.c.state()
+        server = _readable(sent)
+        if sent.get("build") and not server["build"] and not self.build_unread:
+            self.build_unread = True
+            self.log("the Hub names a build in a form PC Sync cannot read; it is not installed")
+        return server
+
     def _needs_upload(self, kind: str, here: str, server_hash) -> bool:
         if server_hash == here:
             return False
@@ -274,6 +368,7 @@ class Run:
         # key), not orca_live_hash / orca_system_hash; read the prefixed key first, then the route's.
         plain = "live_hash" if kind.endswith("live") else "system_hash"
         returned = (res.get(f"{kind}_hash") or res.get(plain)) if isinstance(res, dict) else None
+        returned = returned if isinstance(returned, str) else None
         prev = (self.st.get("uploaded") or {}).get(kind) or {}
         entry = {"local": here, "server": returned}
         if kind == "orca_system" and self._orca_system_fp is not None:
@@ -283,7 +378,7 @@ class Run:
         extra = f"{self.f.variant} user {self.f.user_id}" if kind == "live" else ""
         self.log(f"uploaded the {label} ({len(data)} bytes{', ' + extra if extra else ''})")
         if returned and returned != here and not (prev.get("local") == here and prev.get("server") == returned):
-            self.log(f"the server's hash of the {label} ({returned}) differs from this PC's ({here})")
+            self.log(f"the server's hash of the {label} differs from this PC's")
 
     def _send_orca(self, kind: str, data: bytes, here: str, unread: OSError | None) -> None:
         """_send for Orca Slicer. With Bambu Studio already failed, a failure here is kept to be named with that
@@ -735,6 +830,7 @@ class Run:
         return self.finish("installed", f"installed build {stamp} ({len(res.installed)} presets{orca_msg} written, {len(kept)} kept, backup {backup_name})")
 
     def install(self, stamp: str, accepted: set[str], accept: dict | None = None, orca_extra: set | None = None, updates_only: bool = False) -> str:
+        self._first_writable(stamp, accept)
         work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             build_dir, meta = self._download(stamp, work)
@@ -762,6 +858,7 @@ class Run:
 
     def resume(self, marker: dict) -> str | None:
         stamp = marker["stamp"]
+        self._first_writable(stamp, give_others=False)  # the others get the current build after this one
         work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             try:
@@ -818,12 +915,13 @@ class Run:
             return self.finish("studio_running", "Bambu Studio is open; trying again next run")
         if self.f is not None:
             self.check_folder()
-        server = self.server = self.c.state()
+        server = self.server = self._state()
         if self.role == "secondary":
             return self._run_secondary(server)
         owner, you = server.get("owner"), server.get("you")
         if owner not in (None, you):
-            return self._other_pc(f"the server's sync PC is device {owner}")
+            device = hub_text(owner) if isinstance(owner, str) else "that PC Sync cannot read"
+            return self._other_pc(f"the server's sync PC is device {device}")
         if self._orca_wanted(server) and self.orca_running():
             return self.finish("studio_running", "Orca Slicer is open; trying again next run", ORCA)
 
@@ -832,7 +930,7 @@ class Run:
             done = self.resume(marker)
             if done is not None:
                 return done
-            server = self.server = self.c.state()
+            server = self.server = self._state()
 
         self.old_hub = "installed_trees" not in server
         taken = self._retry_held()
@@ -840,11 +938,11 @@ class Run:
         if pending:
             self.report(*(self.st.get(key) for key in REPORT_KEYS))
         if taken or pending:
-            server = self.server = self.c.state()
+            server = self.server = self._state()
 
         here = self.uploads(server)
         if self.fresh_sent:
-            server = self.server = self.c.state()
+            server = self.server = self._state()
 
         build = server.get("build")
         if not build:
@@ -905,7 +1003,7 @@ class Run:
             done = self.resume(marker)
             if done is not None:
                 return done
-            server = self.c.state()
+            server = self._state()
 
         self.orca_on = self._orca_wanted(server)
         build = server.get("build")
@@ -927,6 +1025,9 @@ class Run:
         return self._install_secondary(stamp, server)
 
     def _install_secondary(self, stamp: str, server: dict, accept: dict | None = None) -> str:
+        if accept is None:
+            accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
+        self._first_writable(stamp, accept)
         work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
         try:
             build_dir, meta = self._download(stamp, work)
@@ -937,8 +1038,6 @@ class Run:
             with_orca = self.orca_on and self.o is not None and store.win_long_path(build_dir / "orca").is_dir()
             if not with_orca and self.o is not None and store.win_long_path(build_dir / "orca").is_dir() and self.f is None:
                 return self.finish("refused", f"build {stamp}: {(self.st.get('orca') or {}).get('note') or 'Orca Slicer is not synced this run'}")
-            if accept is None:
-                accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
             return self._install(stamp, build_dir, resuming=False, with_orca=with_orca, accept=accept)
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -957,10 +1056,25 @@ class Run:
         rec = sync_io.load_state(sd)
         before = dict(rec)
         rec.update(variant=f.variant, user_id=f.user_id, root=str(f.root))
+        if rec.get("owed_build"):
+            # an older version has installed since, or failed on another build: which build a name is for is unknown
+            seen, builds = rec.get("owed_seen") or {}, {}
+            if rec.get("installed") == seen.get("installed"):
+                builds = {n: b for n, b in rec["owed_build"].items()
+                          if rec.get("error_stamp") in (seen.get("error_stamp"), b)}
+            if builds:
+                rec["owed_build"] = builds
+            else:
+                rec.pop("owed_build")
+                rec.pop("owed_seen", None)
         owed = (self.st.get("owed_secondaries") or {}).get(studio.folder_key(f))
         if owed:
+            held = (self.st.get("owed_secondaries_build") or {}).get(studio.folder_key(f), {})
+            # noted without a build: stays so, unless the folder's last failure is on the very build the name is held for
+            unknown = {n for n in set(rec.get("owed_accept") or []) - set(rec.get("owed_build") or {})
+                       if held.get(n) != rec.get("error_stamp")}
             rec["owed_accept"] = sorted(set(rec.get("owed_accept") or []) | set(owed))
-            builds = {**(rec.get("owed_build") or {}), **(self.st.get("owed_secondaries_build") or {}).get(studio.folder_key(f), {})}
+            builds = {**(rec.get("owed_build") or {}), **{n: b for n, b in held.items() if n not in unknown}}
             if builds:
                 rec["owed_build"] = builds
         return sd, rec, before
@@ -983,7 +1097,7 @@ class Run:
         """The secondary folder's state on disk, with what this run's state holds for it moved there."""
         sd, rec, before = self._secondary_record(f)
         if rec != before:
-            sync_io.save_state(sd, rec)
+            _save_secondary(sd, rec)
         if (self.st.get("owed_secondaries") or {}).pop(studio.folder_key(f), None) is not None:
             (self.st.get("owed_secondaries_build") or {}).pop(studio.folder_key(f), None)
             self.save()
@@ -991,29 +1105,48 @@ class Run:
 
     def _drop_earlier_owed(self, f: StudioFolders, sd: store.AppDirs, rec: dict, stamp: str) -> None:
         """An update accepted for an earlier build is not written from build `stamp`: nobody accepted that build's value.
-        A name without a build (noted by an older Sync) stays owed."""
+        That holds for the names in an interrupted install's marker too. A name without a build (noted by an older
+        Sync) stays owed."""
         builds = rec.get("owed_build") or {}
-        old = sorted(n for n in rec.get("owed_accept") or [] if builds.get(n, stamp) != stamp)
-        if not old:
+        old = {n for n in rec.get("owed_accept") or [] if builds.get(n, stamp) != stamp}
+        marker = sync_io.read_marker(sd)
+        marked = set()  # accepted names of an install of another build that was interrupted here
+        if marker is not None:
+            named = set((marker.get("accept") or {}).get("base") or [])  # accepted names that install was to write
+            if marker.get("stamp") != stamp:
+                marked = named
+            elif named & old:  # an older Sync put them there; taken out before the record forgets them
+                sync_io.drop_marker_accept(sd, marker, old)
+        lost = sorted((old | marked) - (set(rec.get("owed_accept") or []) - old))
+        if old:
+            rec["owed_accept"] = [n for n in rec["owed_accept"] if n not in old]
+            rec["owed_build"] = {n: b for n, b in builds.items() if n not in old}
+            for key in ("owed_accept", "owed_build"):
+                if not rec[key]:
+                    del rec[key]
+            _save_secondary(sd, rec)
+        if marked:
+            sync_io.drop_marker_accept(sd, marker)
+        if not lost:
             return
-        rec["owed_accept"] = [n for n in rec["owed_accept"] if n not in old]
-        rec["owed_build"] = {n: b for n, b in builds.items() if n not in old}
-        for key in ("owed_accept", "owed_build"):
-            if not rec[key]:
-                del rec[key]
-        sync_io.save_state(sd, rec)
+        one = len(lost) == 1
+        lost = [_shown(n) for n in lost]    # names the Hub sent: printed from here on
+        commands = [c for n in lost for c in _apply_commands(studio.folder_key(f), n)]
         self.log(
-            f"{f.variant} user {f.user_id}: {len(old)} updates you accepted for an earlier build were not written there "
-            f"before build {stamp} came, and are not written from build {stamp}: {', '.join(old)}. Where they are listed "
-            f"as differing, take them with: spoolwarden-sync apply-updates --folder {studio.folder_key(f)} --name <preset>"
+            f"{f.variant} user {f.user_id}: {len(lost)} update{'' if one else 's'} you accepted for an earlier build "
+            f"{'was' if one else 'were'} not written there before build {stamp} came, and {'is' if one else 'are'} not "
+            f"written from build {stamp}: {', '.join(lost)}. Where {'it is' if one else 'one is'} listed as differing, "
+            f"take it with:" + (" " if len(commands) == 1 else "\n  ") + "\n  ".join(commands)
         )
 
-    def secondaries(self, stamp: str, build_dir: Path | None = None) -> None:
+    def secondaries(self, stamp: str, build_dir: Path | None = None, skip: set[str] = frozenset()) -> None:
         if not self.sec:
             return
         work, failed = None, None  # failed: the first folder that could not be written; raised at the end
         try:
             for f in self.sec:
+                if studio.folder_key(f) in skip:
+                    continue
                 where = f"{f.variant} user {f.user_id}"
                 try:
                     sd, rec = self._write_secondary(f)
@@ -1023,7 +1156,7 @@ class Run:
                         continue
                     if rec.get("error_stamp") == stamp and self.now - float(rec.get("error_at") or 0) < UPLOAD_BACKOFF:
                         continue
-                    sync_io.save_state(sd, rec)  # a state that cannot be written: nothing is installed or backed up
+                    _save_secondary(sd, rec)  # a state that cannot be written: nothing is installed or backed up
                     if build_dir is None:
                         work = Path(tempfile.mkdtemp(prefix=".download.", suffix=".tmp", dir=store.win_long_path(self.d.base, tree=True)))
                         try:
@@ -1034,7 +1167,7 @@ class Run:
                             self.log(f"{where}: {meta}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
                             rec.update(error=str(meta), error_stamp=stamp, error_at=self.now)
                             try:
-                                sync_io.save_state(sd, rec)
+                                _save_secondary(sd, rec)
                             except OSError as e:  # still no further download in this run
                                 failed = failed or e
                                 self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
@@ -1042,7 +1175,8 @@ class Run:
                     self._secondary(f, sd, rec, stamp, build_dir, marker)
                 except OSError as e:  # one folder's record does not hold up the ones after it
                     failed = failed or e
-                    self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
+                    if not getattr(e, "first_folder", False):
+                        self.log(f"{where}: its record could not be written: {store.plain_text(e)}")
         finally:
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
@@ -1071,7 +1205,7 @@ class Run:
                 self.log(f"install of build {stamp} into {where} waits: {err}; trying again next run")
                 return
             rec.update(error=err, error_stamp=stamp, error_at=self.now, last={"outcome": "failed", "at": self.now, "detail": err})
-            sync_io.save_state(sd, rec)
+            _save_secondary(sd, rec)
             self.log(f"install of build {stamp} into {where} failed: {err}; trying again in {UPLOAD_BACKOFF // 3600} h, or at the next build")
             return
         sync_io.clear_marker(sd)
@@ -1081,8 +1215,13 @@ class Run:
             rec.pop(key, None)
         detail = f"installed build {stamp} into {where} ({len(res.installed)} presets written, {len(getattr(res, 'kept', []) or [])} kept, backup {res.backup.name})"
         rec["last"] = {"outcome": "installed", "at": self.now, "detail": detail}
-        sync_io.keep_build_copies(sd, build_dir, differing)
-        sync_io.save_state(sd, rec)
+        try:
+            sync_io.keep_build_copies(sd, build_dir, differing)
+        except OSError as e:  # the install is in: it is recorded, and no copy of an older build is left listed
+            rec["differing"] = []
+            self.log(f"{where}: the build's copies for apply-updates could not be replaced: {store.plain_text(e)}; "
+                     "none is listed until the next build")
+        _save_secondary(sd, rec)
         self.log(detail)
         self._log_differing(f, stamp, differing)
         if rec["skipped"]:
@@ -1094,6 +1233,8 @@ class Run:
 
     def check_folder(self) -> None:
         cur = studio.folder_key(self.f)
+        if "moving" in self.st:  # a change of folder that an earlier run began is finished before anything else
+            self._finish_move()
         rec = self.st.get("folder")
         if isinstance(rec, dict) and rec.get("key"):
             if rec["key"] != cur:
@@ -1107,7 +1248,40 @@ class Run:
         else:
             self._primary_changed(studio.folder_key(old) if old else None, f"{old.variant} user {old.user_id}" if old else "an unknown folder", old)
 
+    def _finish_move(self) -> None:
+        self.save()
+        job = sync_io.read_note(self.d, self.st, self.now)
+        if job is None:
+            self.st.pop("moving")
+            self.save()
+            self.log("the note of an unfinished change of Bambu Studio folder does not name the new folder; dropped")
+            return
+        to = job["new"]  # the folder record of the new first folder
+        if not sync_io.move_still_holds(self.st):
+            self.st.pop("moving")
+            self.save()
+            self.log(
+                f"the unfinished change of Bambu Studio folder to {to.get('variant')} user {to.get('user_id')} is "
+                "dropped: the state names another first folder than it does (an older version ran)"
+            )
+            return
+        gone = sync_io.forget_gone_backups(self.d, self.st)
+        if gone:
+            self.save()
+            self.log(f"gone since the change of Bambu Studio folder began, so not moved: {', '.join(gone)}")
+        if not job["old_moved"] and not job["old_key"]:
+            left = sync_io._backup_names(self.d.backups)
+            if left:
+                self.log(f"the note of the change of Bambu Studio folder does not say for certain whose the kept backups "
+                         f"are; they stay in {store.plain_path(self.d.backups)}: {', '.join(left)}")
+        sync_io.migrate_primary_records(self.d, self.st, None, None, self.f, to, self.now)
+        self.log(
+            f"Bambu Studio folder changed to {to.get('variant')} user {to.get('user_id')} (begun by an earlier run): this "
+            "is that folder's first sync (its presets are uploaded as they are; nothing in it is replaced)"
+        )
+
     def _primary_changed(self, old_key: str | None, old_desc: str, old: StudioFolders | None) -> None:
+        self.save()  # before anything is moved; a record that cannot be written is named in the log
         sync_io.migrate_primary_records(self.d, self.st, old_key, old, self.f, self._folder_rec(self.f), self.now)
         why = f" because {self.change_reason}" if self.change_reason else ""
         self.log(
@@ -1210,3 +1384,8 @@ def run_once(
         if e.status == 409 and e.code == "other_pc":
             return r._other_pc(e.message)
         raise
+    finally:
+        # `r.st` alone misses a note whose last write failed
+        if r.st.get("moving") or sync_io.load_state(dirs).get("moving"):
+            r.log("a change of Bambu Studio folder is unfinished: PC Sync must run once more "
+                  "(let it finish before you go back to 0.8.2)")

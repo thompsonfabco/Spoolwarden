@@ -222,6 +222,8 @@ def systemd_on(monkeypatch):
 
 
 def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeypatch, systemd_on):
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
     root = tmp_path / "root"
     ent = config.paths().etc / "enterprise"
     ent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +267,8 @@ def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeyp
 def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_path, monkeypatch, systemd_on):
     """Remote: credentials whose source exists, the pinned address and no socket group. Local: the group and no remote
     drop-in. Off: nothing left. The inventory units are never restarted: nothing uses the credentials yet."""
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
     root, folder = tmp_path / "root", f"{hostlayout.ETC_DIR}/enterprise"
     ent = config.paths().etc / "enterprise"
     ent.mkdir(parents=True, exist_ok=True)

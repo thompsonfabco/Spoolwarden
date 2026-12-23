@@ -33,6 +33,9 @@ _MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")         # a month a usage entry 
 _CREDIT = re.compile(r"credit-(.+)\.json")              # a credit intent of one entry
 _PLAN = re.compile(r"settle-([0-9a-f]{32})\.json")      # a print's settlement plan
 
+_NOTE_ADVICE = "the printer's next print writes it anew, or move the file away"     # what mends a note that stops
+_STATE_LIMIT = 4194304                                  # longest body ops.hub_usage_state takes (0071)
+
 # column -> (kind, required): what a value must be for the column to take it
 _FIELD_COLUMNS = {
     "entity": ("text", True), "key": ("text", True), "name": ("text", True), "order": ("int", True),
@@ -108,7 +111,7 @@ def _object(text) -> dict | None:
 
 
 def _mtime(path: Path) -> datetime:
-    return datetime.fromtimestamp(os.lstat(path).st_mtime, timezone.utc)
+    return datetime.fromtimestamp(core.mtime(path), timezone.utc)
 
 
 # ---------------------------------------------------------------- SQLite stores
@@ -117,26 +120,25 @@ def _mtime(path: Path) -> datetime:
 def _database(path: Path):
     """A connection that cannot change the file or its folder; None when the file is not there."""
     try:
-        found = os.lstat(path)
-    except FileNotFoundError:
-        yield None
-        return
+        found = core.lstat(path)
     except OSError:
         raise core.Unreadable("cannot be opened") from None
+    if found is None:
+        yield None
+        return
     if not stat.S_ISREG(found.st_mode):
         raise core.Unreadable("not a regular file")
-    for suffix in ("-wal", "-journal"):     # immutable reading would miss what these hold
-        side = path.with_name(path.name + suffix)
-        if os.path.lexists(side) and os.lstat(side).st_size:
-            raise core.Unreadable("has an unfinished journal beside it")
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
-    db.text_factory = lambda raw: raw.decode("utf-8", "surrogateescape")    # bad text is refused by its record
-    try:
-        yield db
-    except sqlite3.Error:
-        raise core.Unreadable("damaged or not the expected database") from None
-    finally:
-        db.close()
+    if core.journal_beside(path, ("-wal", "-journal")):     # immutable reading would miss what these hold
+        raise core.Unreadable("has an unfinished journal beside it")
+    with core.database_file(path) as file:
+        db = sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)
+        db.text_factory = lambda raw: raw.decode("utf-8", "surrogateescape")    # bad text is refused by its record
+        try:
+            yield db
+        except sqlite3.Error:
+            raise core.Unreadable("damaged or not the expected database") from None
+        finally:
+            db.close()
 
 
 def _columns(db, table: str) -> tuple:
@@ -323,7 +325,7 @@ def _read_reports(source: core.Source):
         path = source.state / _REPORT
         found = _report(path)
         if found:
-            final, final_time = found[0], os.lstat(path).st_mtime
+            final, final_time = found[0], core.mtime(path)
             yield _report_row(*found)
     except core.Unreadable as exc:
         yield core.Refused("I16", _REPORT, str(exc))
@@ -336,16 +338,16 @@ def _read_reports(source: core.Source):
     for folder in folders:
         place = f"{folder.name}/{_PENDING_REPORT}"
         try:
-            if folder.is_symlink():
+            if core.is_link(folder):
                 raise core.Unreadable("a link instead of a folder")
             found = _report(folder / _PENDING_REPORT)
             if not found:
                 continue
-            if os.path.lexists(folder / _DATABASE):     # a finished import has moved the store out
+            if core.exists(folder / _DATABASE):     # a finished import has moved the store out
                 yield core.Refused("I15", place, "the import it belongs to was not finished")
             elif final is not None and found[0].canonical_json() == final.canonical_json():
                 yield core.Refused("I15", place, "the same import as the final report, which is imported")
-            elif final_time is not None and os.lstat(folder / _PENDING_REPORT).st_mtime <= final_time:
+            elif final_time is not None and core.mtime(folder / _PENDING_REPORT) <= final_time:
                 yield core.Refused("I15", place, "older than the final report")
             else:
                 yield _report_row(*found)
@@ -366,13 +368,13 @@ def _printers(source: core.Source):
         return
     for folder in folders:
         if not registry.SERIAL.fullmatch(folder.name):
-            if folder.is_dir():
+            if core.is_dir(folder) or core.is_link(folder):
                 yield None, core.Refused("I22", f"printers/{folder.name}",
                                          "a printer folder whose name the program does not read")
             continue
-        if folder.is_symlink():
+        if core.is_link(folder):
             yield None, core.Refused("I22", f"printers/{folder.name}", "a link instead of a folder")
-        elif folder.is_dir():
+        elif core.is_dir(folder):
             yield folder.name, folder
 
 
@@ -398,6 +400,7 @@ class _Log:
         self.plans = {}             # entry id -> (plan, plan row)
         self.credits = {}           # entry id -> (intent, place)
         self.refused = []           # what is not imported
+        self.kept = []              # rows of ops.hub_usage_state: the settlement plans and the last print's note
 
     def refuse(self, code: str, place: str, reason: str) -> None:
         self.refused.append(core.Refused(code, f"printers/{self.serial}/{place}", reason))
@@ -546,10 +549,42 @@ class _Log:
                     continue
                 self.refuse("I27", place, "a print that stopped before its amounts were known: finish it in the Hub")
             else:
+                self.carry("plan", plan["print_id"], _carried(plan), place)
                 for row in plan["rows"]:
                     self.plans[row["id"]] = (plan, row)
                     if row["id"] not in self.entries:
                         self.entries[row["id"]] = (row["entry"], None, "I27", f"{place} row {row['id']}", path)
+
+    def carry(self, kind: str, name: str, body: dict, place: str) -> None:
+        """A row of the Hub's own usage state (ops.hub_usage_state), its body in the text `hub_state.put` writes."""
+        try:
+            text = json.dumps(body, allow_nan=False, separators=(",", ":"))
+        except (ValueError, RecursionError):
+            text = None
+        if text is None or len(text) > _STATE_LIMIT:
+            self.refuse("I27", place, "a value the database cannot take")
+            return
+        self.kept.append(core.Row("ops.hub_usage_state", (kind, self.serial, name),
+                                  {"kind": kind, "printer": self.serial, "name": name, "body": text}))
+
+    def note_file(self) -> None:
+        """The note of the printer's last print: without it, that print reported again would be billed again."""
+        from ..bridge import last_print
+
+        place = f"usage/{last_print.FILE}"
+        try:
+            note = core.read_json(self.folder / "usage" / last_print.FILE)
+        except core.Unreadable as exc:
+            self.refused.append(core.Refused("I27", f"printers/{self.serial}/{place}",
+                                             f"{exc}; {_NOTE_ADVICE}", stops=True))
+            return
+        if note is None:
+            return
+        if not last_print._is_sound(note):
+            self.refused.append(core.Refused("I27", f"printers/{self.serial}/{place}",
+                                             f"a damaged note of the last print; {_NOTE_ADVICE}", stops=True))
+            return
+        self.carry("last_print", "", note, place)
 
     def credit_files(self, names: list) -> None:
         for path in names:
@@ -598,9 +633,15 @@ class _Log:
                 self.add(record, code, place, path)
         self.plan_files(names)
         self.credit_files(names)
+        self.note_file()
 
     def rows(self):
+        from ..bridge import settlement
+
         for key, (record, month, code, place, path) in self.entries.items():
+            row = self.plans.get(key, (None, None))[1]
+            if row is not None and row["state"] not in settlement.FINAL:
+                continue    # an open deduction has no ledger row until it ends: the carried plan holds it
             values, reason = self.values(key, record, month, path)
             if reason:
                 self.refuse(code, place, reason)
@@ -667,6 +708,16 @@ class _Log:
         return values, None
 
 
+def _carried(plan: dict) -> dict:
+    """The plan as the converted Hub takes it up. Nothing is sent by itself after a conversion: a deduction that was
+    due or on its way waits for the owner's answer, under the same entry id (so the same debit key) and attempt."""
+    from ..bridge import settlement
+
+    due = (settlement.PLANNED, settlement.SENDING)
+    return {**plan, "rows": [{**row, "state": settlement.UNCERTAIN} if row["state"] in due else row
+                             for row in plan["rows"]]}
+
+
 def _print_ids(value) -> bool:
     """None, or a list of print ids the database can take."""
     return value is None or isinstance(value, list) and all(isinstance(v, str) and _storable(v) for v in value)
@@ -710,6 +761,7 @@ def _read_bambu(source: core.Source):
         rows = list(log.rows())     # before the refusals: making a row may add one
         yield from log.refused
         yield from rows
+        yield from log.kept
 
 
 # ---------------------------------------------------------------- the Klipper usage log
@@ -787,5 +839,6 @@ ADAPTERS: tuple[core.Adapter, ...] = (      # parents before children
     core.Adapter(("I03",), 1, ("inventory.tare_v1", "inventory.rating_v1"), _read_observations),
     core.Adapter(("I05",), 1, ("ops.inventory_selection",), _read_identities, control=("ops.inventory_selection",)),
     core.Adapter(("I16", "I15"), 1, ("inventory.import_report",), _read_reports),
-    core.Adapter(("I22", "I23", "I24", "I25", "I26", "I27", "I28"), 1, ("inventory.usage_entry",), _read_usage),
+    core.Adapter(("I22", "I23", "I24", "I25", "I26", "I27", "I28"), 2,
+                 ("inventory.usage_entry", "ops.hub_usage_state"), _read_usage),
 )

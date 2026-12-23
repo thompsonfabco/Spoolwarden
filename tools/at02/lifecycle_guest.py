@@ -12,8 +12,9 @@ rules_sha256 and the three successful checks (active, lan_denied, verified_befor
 deliberate reboot. Use a separate disposable clone per case and install this script as
 /root/at02/lifecycle_guest.py. Supply the candidate release unpacked into /root/at02/release (install.sh,
 wheels and systemd units). The baseline for update-* is a prior installation in the named layout with no
-record. Boot cases and toggle start with the candidate in HOME. bound-off requires the real cutover fixture
-and a matching reachable PostgreSQL target. No guest may contain production settings, pairings or data.
+record. Boot cases, toggle and bound-off start with the candidate in HOME; call bound-off with prepare as third argument
+to switch Enterprise on where nothing is held, which activates the empty database, then without it to measure. No guest
+may contain production settings, pairings or data.
 
 After verifying the inventory and firewall, the controller writes a 0600 root-owned /root/at02/permit.json
 with guest (short hostname), case, host, folder, revision (full tested Git id), and isolated (true). Invoke
@@ -55,6 +56,8 @@ WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.se
            f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
+APPLY_LIMIT = 1200  # seconds for a command that may run a whole apply, such as a disable that is wrongly allowed
+OWNER_LOCATION = "AT02 shelf"  # the one record of an owner that keeps the toggle case's Hub split
 
 
 def require(ok, message):
@@ -230,9 +233,27 @@ def observed(expected):
     return {"expected_writers": sorted(required), "before_start": samples}
 
 
+# Two copies of the mode record, hex arguments. The product's reader refuses a wrong checksum; a serving Hub may raise the
+# database epoch, and every other field stays as it was.
+SAME_BINDING = """
+import dataclasses, sys
+from spoolwarden import datastore_mode as dm
+before, after = (dataclasses.asdict(dm.parse(bytes.fromhex(text))) for text in sys.argv[1:])
+raise SystemExit(0 if after.pop("epoch") >= before.pop("epoch") and after == before else 1)
+"""
+
+
+def bind():
+    """The bound-off fixture: Enterprise switched on where nothing is held, which activates the empty database."""
+    mode("HOME")
+    command(CLI, "modules", "enable", "enterprise", "--yes", timeout=1200)
+    mode("ENTERPRISE_PG")
+
+
 def toggles(case):
     if case == "toggle":
         mode("HOME")
+        command(CLI, "locations", "add", OWNER_LOCATION)     # data of an owner: this Hub stays split until converted
         writer_probe()
         command(CLI, "modules", "enable", "enterprise", "--yes", timeout=1200)
         mode("LEGACY_SPLIT")
@@ -242,15 +263,18 @@ def toggles(case):
     mode("ENTERPRISE_PG")
     require(installed("config.load()['modules']['enterprise']") == "True", "wrong bound fixture")
     before = [(ETC / f).read_bytes() for f in ("config.xml", "config.json")]
-    rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", success=False)
+    # A refusal answers at once. The limit is for a disable that is allowed: it must end, so that the next line judges it.
+    rc, output = command(CLI, "modules", "disable", "enterprise", "--yes", timeout=APPLY_LIMIT, success=False)
     require(rc == 1 and "uninstall flow" in " ".join(output.split()), "Enterprise disable did not report its refusal")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
     record = RECORD.read_bytes()
     rc, _output = command(CLI, "modules", "apply", "--no-pair", timeout=1200)
-    require(record == RECORD.read_bytes(), "the apply changed the mode record")
+    same, _output = command(PYTHON, "-I", "-c", SAME_BINDING, record.hex(), RECORD.read_bytes().hex(), success=False)
+    require(same == 0, "the apply changed the mode record")
     require(before == [(ETC / f).read_bytes() for f in ("config.xml", "config.json")], "settings changed")
+    require(hub("/api/ready")["ready"] is True, "the Hub is not ready")  # hub() accepts status 200 only
     return {"mode": mode("ENTERPRISE_PG"), "disable_refused": True, "settings_unchanged": True,
-            "apply_rc": rc, "full_apply": "PASSED", "binding_unchanged": True}
+            "apply_rc": rc, "full_apply": "PASSED", "binding_unchanged": True, "ready": 200}
 
 
 def boot(case, firewall, phase):
@@ -347,6 +371,8 @@ def main():
         require(firewall["boot"] == BOOT_ID.read_text().strip(), "firewall evidence from another boot")
     if case.startswith("boot-"):
         result = boot(case, firewall, *extra)
+    elif case == "bound-off" and extra == ["prepare"]:
+        result = bind()
     elif case in ("toggle", "bound-off"):
         result = toggles(case)
     else:

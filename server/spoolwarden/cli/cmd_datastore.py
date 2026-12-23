@@ -43,6 +43,7 @@ def _handle_check_start(args, **_kw) -> int:
         return 0
     if not _require_root():
         return 0
+    _follow_server_ca()    # a boot between an update's program install and its record step
     _status, line = datastore_mode.check_start()
     print(f"datastore check-start: {line}", flush=True)
     return 0
@@ -54,10 +55,25 @@ def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> No
     output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
 
 
+def _follow_server_ca() -> None:
+    """Make the copy of a remote server's CA before anything here connects: an update has none yet, and a changed CA
+    must be taken over where apply cannot run first (rebind). A failure is said here; apply refuses on it."""
+    if os.name == "nt":     # the Windows Hub has no database server settings
+        return
+    try:
+        from ..enterprise.store import cluster, server_ca
+        cfg = cluster.read_database_config()
+        if cfg is not None and cfg.get("mode") == "remote":
+            server_ca.sync(str(cfg.get("sslrootcert") or ""))
+    except (RuntimeError, OSError, ImportError) as e:
+        _err_line(f"warning: {e}")
+
+
 def establish_first(what: str) -> int:
     """The shared root record function, run first by a root entry (install.sh, `update-migrate run`, the
     restore entry): 0 when the record is in place; 1 after printing the refusal with its reason and action."""
     try:
+        _follow_server_ca()
         out = datastore_mode.establish()
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e, f"{what} was refused: ")
@@ -103,6 +119,7 @@ def _handle_rebind(args, **_kw) -> int:
     from ..enterprise.store import datastore_rebind
     from . import context
 
+    _follow_server_ca()    # features apply is refused while the record needs this rebind
     try:
         seen = datastore_rebind.inspect(args.database or "")
         print(f"Server: {seen.server}, port {seen.port}")
@@ -207,10 +224,10 @@ def _handle_discard_damaged(args, **_kw) -> int:
         print("No damaged record was found.")
         return 0
     for plan in plans:
-        print(f"{plan.path}:")
+        print(f"{plan.shown_path}:")
         for line in (*(r.line for r in plan.records), *plan.blocked):
-            print(f"  {line}")
-        if plan.blocked:
+            print(f"  {dd._safe(line)}")
+        if plan.blocked or plan.fix:
             print(f"  Not changed: {plan.advice}.")
     todo = [p for p in plans if p.records and not p.blocked]
     if not todo:
@@ -229,10 +246,10 @@ def _handle_discard_damaged(args, **_kw) -> int:
             _refusal_error(e)
             return 1
         except Exception as e:  # noqa: BLE001 - this file is as the text says; go on with the next
-            _err_line(f"{plan.path}: {e}")
+            _err_line(dd._clean(f"{plan.path}: {e}".replace(str(plan.path), plan.shown_path)))
             status = 1
             continue
-        print(f"Removed {len(plan.records)} damaged records from {plan.path}. The whole file as it was is kept in "
+        print(f"Removed {len(plan.records)} damaged records from {plan.shown_path}. The whole file as it was is kept in "
               f"{kept}; when you no longer need it: sudo rm -rf -- {kept}")
     return status
 
@@ -342,6 +359,9 @@ def _handle_migrate(args, **_kw) -> int:
             raise
         for r in done.refused:
             print(f"Left out: {r.code} {r.place}: {r.reason}")
+        if done.pruned:
+            print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
+                  f"{max(done.pruned)}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)

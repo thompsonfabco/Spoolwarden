@@ -302,6 +302,7 @@ test_w01_at04_8.py
 test_w01_at05_1.py
 test_w01_at06_5.py
 test_w01_at06_7.py
+test_w01_dump_speed.py
 test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
@@ -346,6 +347,7 @@ test_w01_t06_5.py
 test_w01_t06_5b.py
 test_w01_t06_6.py
 test_w01_t06_7.py
+test_w01_t06_8_usage.py
 test_w01_t07_2.py
 test_w01_t08_1_pg.py
 test_w01_t07_8.py
@@ -360,3 +362,9 @@ test_w01_linked_return_attempts.py
 test_w01_undo_commit_fault.py
 test_w01_t03_t04_gaps.py
 test_w01_t08_2_sql.py
+test_w01_inventory_access.py
+test_w01_t05_7.py
+test_w01_t06_8_chain.py
+test_w01_t06_8_abandon.py
+test_w01_conv_intake.py
+test_w01_pool_busy.py

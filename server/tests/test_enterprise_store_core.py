@@ -386,6 +386,8 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "require", lambda: "/etc/ca-copy.pem")    # no CA here
     calls: list[dict[str, Any]] = []
 
     def fake_validate(cfg, *, server_version_num=None, server_encoding=None, role_attrs=None):
@@ -961,8 +963,10 @@ def test_tx_event_validation_sanitization_and_commit_rules(monkeypatch: pytest.M
 # ---------------------------------------------------------------------------
 
 
-def test_live_read_only_roles_connect_to_primary(pg_cluster, pg_db) -> None:
+def test_live_read_only_roles_connect_to_primary(pg_cluster, pg_db, monkeypatch) -> None:
     """Use the fixture transport to test the remote session selector against real role defaults."""
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "require", lambda: "/etc/ca-copy.pem")    # no CA here
     psycopg, _ = pool._import_psycopg()
     cfg = conninfo.parse_database_xml(
         '<enterprise-database version="1">'

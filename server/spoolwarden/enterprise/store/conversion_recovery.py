@@ -3,6 +3,7 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -84,6 +85,23 @@ def stays_frozen(probe: Callable[[Path], tuple[str, str]] | None = None) -> bool
             return True
     conversion_seals.remove(run.cutover_id, core.Source.installed())
     return False
+
+
+def way_out(probe: Callable[[Path], tuple[str, str]] | None = None) -> str:
+    """Which command can end the run the boot check leaves frozen, for its advice: "resume" (activated), "abandon" (the
+    sources no longer match the snapshot), "database" (it must answer first) or "" (not known). Reads only."""
+    found = _cutover(probe)
+    if found == dm.DB_ROW:
+        return "resume"
+    if found != dm.DB_NO_ROW:
+        return "database"
+    run = freezer.load_run()
+    if run is None or not run.hashes_complete:
+        return ""
+    try:
+        return "abandon" if freezer.changed(run.source.state.parent, core.Source.installed()) else ""
+    except (OSError, ET.ParseError):
+        return "abandon"
 
 
 # ---------------------------------------------------------------- start, resume and resolve
@@ -218,8 +236,10 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
             from . import activation
 
             with _connections() as (owner, _helper):
-                activation.publish(owner, freezer.load_run())
-            return conversion_import.Imported()
+                unfinished = freezer.load_run()
+                pruned = [] if unfinished is None else conversion_import.journalled_pruned(owner, unfinished.run_id)
+                activation.publish(owner, unfinished)
+            return conversion_import.Imported(pruned=pruned)
         run = _unfinished_run()
         state = dm.read_mode()
         if state.mode == run.earlier:
@@ -320,6 +340,19 @@ def _why(exc: Exception) -> str:
     return type(exc).__name__
 
 
+def _refused_path(live: core.Source, folder: Path, exc: Exception, checked: Path | None = None) -> str | None:
+    """The source `exc` refused, by its full path, and `checked` when it names no file; None when none is known. A file
+    in the run's folder or elsewhere (a copy, a working file) and a bare name are not one."""
+    name = getattr(exc, "filename", None)
+    if isinstance(name, os.PathLike):
+        name = os.fspath(name)
+    if not isinstance(name, str):       # nothing, bytes, or the number of a descriptor: the error names no file
+        return None if checked is None else str(checked)
+    ours = os.path.isabs(name) and not safe_fs.below(name, folder.parent) \
+        and any(safe_fs.below(name, root) for root in files._roots(live))
+    return name if ours else None
+
+
 def _source_readable(folder: Path, live: core.Source, path: Path, database: bool) -> bool:
     """_readable of a source, on a private copy. A copy that cannot be made (a full disk) says nothing about the source
     and raises: a sound, newer file must not be taken for damaged. With sidecars the copy is opened by the rights of the
@@ -332,7 +365,8 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
             if info is None:
                 continue
             if not stat.S_ISREG(info.st_mode):      # judging the file without it could answer wrongly
-                raise safe_fs.Refused(1, f"{sidecar} is not a regular file. Remove it, then run the command again",
+                raise safe_fs.Refused(1, f"{sidecar} is not a regular file. Move it away and keep it, then run the "
+                                      "command again",
                                       str(sidecar))
             sidecars.append(sidecar)
     with conversion_replay.stage(live, path, [s.name for s in sidecars], folder) as own:
@@ -343,9 +377,11 @@ def _source_readable(folder: Path, live: core.Source, path: Path, database: bool
         return _readable(target, database) if own.who is None else _readable(target, database, own)
 
 
-def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str]) -> list[str]:
+def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str],
+          refused: list[str | None] | None = None) -> list[str]:
     """Of the changed sources, those abandon puts back: gone, or damaged while the copy is not. Any other is newer than
-    its copy, and the newer file wins. One that could not be checked is left as it is and added to `unchecked`."""
+    its copy, and the newer file wins. One that could not be checked is left as it is and added to `unchecked`, with the
+    refused path beside it in `refused`."""
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     lost = []
     for name in names:
@@ -353,18 +389,28 @@ def _lost(folder: Path, names: list[str], live: core.Source, unchecked: list[str
         if entry is None or entry.get("kind") == "other":
             continue
         path, database = Path(entry.get("source")), entry.get("kind") == "database"
+        copy = None     # set once the check is at the snapshot's copy: an error is then about that one
         try:
             info = files.stat_of(live, path)
             if info is None or (entry.get("kind") != "link" and stat.S_ISLNK(info.st_mode)):
                 lost.append(name)
-            elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode) \
-                    and (not info.st_size and (folder / name).stat().st_size      # emptied in a frozen Hub
-                         or not _source_readable(folder, live, path, database) and _readable(folder / name, database)):
-                lost.append(name)
+            elif entry.get("kind") in ("file", "database") and stat.S_ISREG(info.st_mode):
+                if not info.st_size and (folder / name).stat().st_size:     # emptied in a frozen Hub
+                    lost.append(name)
+                elif not _source_readable(folder, live, path, database):
+                    copy = folder / name
+                    if _readable(copy, database):
+                        lost.append(name)
         except safe_fs.Refused:
             raise               # a link: refused by name, nothing is restored through it
         except Exception as exc:  # noqa: BLE001 - whatever kept the check from ending, the source stays
-            unchecked.append(f"{path}: {_why(exc)}")
+            if copy is None:
+                unchecked.append(f"{path}: {_why(exc)}")
+            else:
+                why = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+                unchecked.append(f"{path}: the snapshot's copy {copy} could not be read ({why})")
+            if refused is not None:     # without the copy there is none to promise, so no file is named to move away
+                refused.append(_refused_path(live, folder, exc, path) if copy is None else None)
     return lost
 
 
@@ -384,13 +430,60 @@ def _unlike(folder: Path, live: core.Source) -> list[str]:
     return sorted(names)
 
 
-def _drop_pending(folder: Path, live: core.Source) -> None:
-    """Remove what a restore that was stopped left beside a source."""
-    for entry in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry"):
-        path = Path(entry.get("source"))
-        if os.path.isdir(path.parent):
-            with files.folder(live, path.parent) as dfd:
-                safe_fs.unlink_at(dfd, files.pending_name(path.name))
+def _source_folders_written(folder: Path, live: core.Source) -> list[Path]:
+    """Every folder of the sources a run writes in: the source folders, and the folders of what the snapshot lists."""
+    places = list(freezer.source_folders(live))
+    try:
+        places += [Path(e.get("source")).parent
+                   for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")]
+    except (OSError, ET.ParseError):        # no snapshot, or not a whole one: the walk below has to do
+        pass
+    return places
+
+
+def _drop_pending(folder: Path, live: core.Source) -> list[str]:
+    """Remove the pending copies a stopped checkpoint or restore left beside a source; a checkpoint is stopped before
+    there is a manifest, so the sources are walked. Answers what could not be removed."""
+    failed: list[str] = []
+    places = _source_folders_written(folder, live)
+    try:
+        places += [path.parent for _name, path, _info in freezer._walk(live)]
+    except OSError as exc:
+        failed.append(_why(exc))
+    for place in dict.fromkeys(places):
+        try:
+            if not os.path.isdir(place):
+                continue
+            names = [n for n in os.listdir(place) if n.endswith(files.PENDING_SUFFIX)]
+            if names:
+                with files.folder(live, place) as dfd:
+                    for name in names:
+                        safe_fs.unlink_at(dfd, name)
+        except OSError as exc:
+            failed.append(f"{place}: {_why(exc)}")
+    return failed
+
+
+def _flush(folders: list[Path]) -> None:
+    """Write out the file systems that hold `folders`, each once. Not os.sync(), which also waits for every disk the
+    run never wrote to."""
+    if os.name != "posix":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    done: set[int] = set()      # device numbers already written out
+    for folder in folders:
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            device = os.fstat(fd).st_dev
+            if device not in done:
+                if libc.syncfs(fd):
+                    raise OSError(ctypes.get_errno(), "the file system could not be written out", str(folder))
+                done.add(device)
+        finally:
+            os.close(fd)
 
 
 def _set_aside(live: core.Source, path: Path, target: Path) -> None:
@@ -399,11 +492,16 @@ def _set_aside(live: core.Source, path: Path, target: Path) -> None:
         if files.look(dfd, path.name, path) is None:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
-        with files.read(dfd, path.name, path) as source, open(target, "xb") as copy:
-            shutil.copyfileobj(source, copy)
-            copy.flush()
-            os.fsync(copy.fileno())
-        safe_fs.unlink_at(dfd, path.name)
+        try:
+            with files.read(dfd, path.name, path) as source, open(target, "xb") as copy:
+                shutil.copyfileobj(source, copy)
+                copy.flush()
+                os.fsync(copy.fileno())
+            safe_fs.unlink_at(dfd, path.name)
+        except OSError as exc:
+            if exc.filename == path.name:       # an error through the open folder names only the last part
+                exc.filename = str(path)
+            raise
 
 
 def _restored_line(folder: Path) -> str:
@@ -415,16 +513,37 @@ def _restored_line(folder: Path) -> str:
     return f"Restored from the snapshot, missing or damaged: {', '.join(sorted(set(names)))}."
 
 
-def _way_on(folder: Path, frozen: bool) -> str:
-    """How an abandon that was refused over a source goes on. Only a frozen Hub gets the snapshot's copy put back, so
-    only then is the owner told to move a file away."""
+def _held(folder: Path) -> set[str]:
+    """The sources abandon can put back from the snapshot. A database's log or journal is never one, nor is a file that
+    came after the snapshot."""
+    try:
+        entries = ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")
+    except (OSError, ET.ParseError):
+        return set()
+    return {str(Path(e.get("source"))) for e in entries if e.get("kind") != "other"}
+
+
+def _way_on(folder: Path, frozen: bool, refused: list[str | None]) -> str:
+    """How an abandon that was refused over a source goes on. `refused` are the paths of those sources, None where the
+    file is not known: then none is named. Only a frozen Hub gets the snapshot's copy put back, and only for a source
+    the snapshot holds, so each named file is promised a copy by itself."""
     again = "then `sudo spoolwarden datastore migrate --abandon` again."
-    if frozen:
-        return (f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again} If the "
-                "cause cannot be corrected, move the named file away first: --abandon then puts the snapshot's copy in "
-                "its place.")
-    return ("The Hub has run since, so what is there now is newer than the snapshot and is left alone: nothing needs to "
-            f"be moved. The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again}")
+    if not frozen:
+        return ("The Hub has run since, so what is there now is newer than the snapshot and is left alone: nothing needs "
+                f"to be moved. The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again}")
+    said = [f"The snapshot in {folder} is kept and the run is not abandoned: correct the cause, {again}"]
+    held = _held(folder)
+    for path in dict.fromkeys(filter(None, refused)):
+        if path in held:
+            other = f"move {path} away first: --abandon then puts the snapshot's copy in its place."
+        elif any(safe_fs.below(source, path) for source in held):    # a source folder: it has no entry of its own
+            other = (f"put a real folder at {path}, with the owner and mode it had (first move away and keep what stands "
+                     "there): the snapshot holds its content, and --abandon then puts back what is missing from it.")
+        else:
+            other = (f"move {path} away and keep it: the snapshot holds no copy of it, so none is put back, and changes "
+                     "written only there stay in the moved file.")
+        said.append(f"If the cause cannot be corrected, {other}")
+    return " ".join(said)
 
 
 def _note_restored(folder: Path, name: str) -> None:
@@ -440,8 +559,14 @@ def _restore(folder: Path, live: core.Source, names: list[str]) -> Path:
     entries = {e.get("name"): e for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")}
     for name in names:
         entry = entries.get(name)
-        if entry is not None and entry.get("copy_sha256") is not None \
-                and freezer._sha(folder / name) != entry.get("copy_sha256"):
+        if entry is None or entry.get("copy_sha256") is None:
+            continue
+        try:
+            found = freezer._sha(folder / name)
+        except OSError as exc:
+            exc.filename = str(folder / name)       # a read names no file
+            raise
+        if found != entry.get("copy_sha256"):
             raise freezer.FreezeRefused("copy", f"the copy of {name} is not the one taken: nothing was restored")
     evidence = folder.with_name(f"{folder.name}-changed-{uuid.uuid4().hex[:8]}")
     evidence.mkdir(mode=0o700)
@@ -502,13 +627,18 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 if still:
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
             conversion_import.drop(owner, helper, conversion.run_id)
+            written = [folder.parent, *_source_folders_written(folder, live)]    # listed before the copies go
+            # the pending copies of this run: root's own, whether or not the Hub has run since
+            if stuck := _drop_pending(folder, live):
+                told.append(f"Half-written copies ({files.PENDING_SUFFIX}) may be left: {'; '.join(stuck)}.")
+            conversion_replay.sweep()       # a replay that was killed left its copy outside the run's folder
             identical = True            # else the snapshot stays: it may hold the only good copy
             unchecked: list[str] = []   # sources that could not be checked: the run is then not abandoned
+            refused: list[str | None] = []      # the path of each of them, None where none is known
             if conversion.hashes_complete:
                 try:
                     if frozen:          # else the Hub has run: it may have used up what is missing
-                        _drop_pending(folder, live)
-                        lost = _lost(folder, freezer.changed(folder, live), live, unchecked)
+                        lost = _lost(folder, freezer.changed(folder, live), live, unchecked, refused)
                         if lost:
                             _restore(folder, live, lost)
                     unlike = _unlike(folder, live)
@@ -519,8 +649,10 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 except safe_fs.Refused as exc:
                     units = ("These services are still stopped, and stay so until the abandon or a resume ends: "
                              f"{', '.join(dm.freeze_units())}." if frozen else "This abandon stopped no service.")
+                    named = [_refused_path(live, folder, exc)]
                     refusal = freezer.FreezeRefused("link", " ".join(filter(None, (
-                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units, _way_on(folder, frozen)))))
+                        f"{str(exc).rstrip('.')}.", _restored_line(folder), units,
+                        _way_on(folder, frozen, named)))))
                     refusal.says_next = True    # its own next command: a resume is not offered beside it
                     raise refusal from exc
                 except freezer.FreezeRefused:
@@ -533,14 +665,14 @@ def abandon(live: core.Source | None = None, *, probe=None,
                                     "nothing further was restored, they are as they are now.")
                     else:
                         unchecked.append(f"the sources: {_why(exc)}")
+                        refused.append(_refused_path(live, folder, exc))
             if unchecked:
                 raise freezer.FreezeRefused("not_checked", " ".join(filter(None, (
                     _restored_line(folder), f"Not checked, so left as it is: {'; '.join(unchecked)}.",
-                    _way_on(folder, frozen)))))
+                    _way_on(folder, frozen, refused)))))
             if restored := _restored_line(folder):
                 told.append(restored)
-            if hasattr(os, "sync"):
-                os.sync()       # what was restored or moved is on the disk before the record and the copies go
+            _flush(written)     # what was restored or moved is on the disk before the record and the copies go
         conversion_seals.remove(conversion.cutover_id, live)
         from . import activation_archive
 
@@ -559,6 +691,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                         + ". When you no longer need them: sudo rm -rf -- " + " ".join(map(str, kept)))
         failed = freezer.Frozen(lock, conversion.active, run=run, is_active=is_active).start()
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
+        _flush([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
         if failed:
             told.append(f"These units did not start, start them by hand: {', '.join(failed)}.")
     told.append("The conversion was abandoned.")
