@@ -663,6 +663,24 @@ def zip_name(prefix: str = PREFIX, now: float | None = None, *, encrypted: bool 
     return f"{prefix}-{host()}-{stamp}-v{__version__}{ext}"
 
 
+def _reserve(dest: Path, name: str, suffix: str) -> tuple[Path, Path]:
+    """The first free final name in `dest` and its `.part` file, made empty here so that no other run takes the
+    name."""
+    out, n = dest / name, 1
+    while True:
+        part = out.with_name(out.name + ".part")
+        try:
+            bio.create_excl(part).close()
+        except FileExistsError:
+            pass
+        else:
+            if not bio.exists(out):      # looked at with the name held: a run that just ended has written it
+                return out, part
+            bio.unlink(part)
+        n += 1
+        out = dest / (name[:-len(suffix)] + f"-{n}{suffix}")
+
+
 def create(
     dest: Path | None = None,
     *,
@@ -690,18 +708,16 @@ def create(
         raise BackupError("a backup password is required for a backup that holds the database")
     encrypted = pwd is not None
     name = zip_name(prefix, now, encrypted=encrypted)
-    out, n = dest / name, 1
     suffix = f"-v{__version__}.zip.enc" if encrypted else f"-v{__version__}.zip"
-    while bio.exists(out):
-        n += 1
-        out = dest / (name[:-len(suffix)] + f"-{n}{suffix}")
-    part = out.with_name(out.name + ".part")
     bio.remove_dead_scratch(dest, _SCRATCH)      # may hold an unencrypted copy from before a power cut
+    bio.remove_dead_dumps(dest)
     try:
         with bio.owned_scratch_dir(dest, _SCRATCH) as scratch_dir:
-            zip_target = scratch_dir / "plain.zip" if encrypted else part
-            fh = bio.create_excl(zip_target)
+            out, part = _reserve(dest, name, suffix)
             try:
+                bio.note_reserved(scratch_dir, part.name)
+                zip_target = scratch_dir / "plain.zip" if encrypted else part
+                fh = bio.create_excl(zip_target) if encrypted else bio.open_trunc(part)
                 with fh, ExitStack() as stack:
                     w = _Writer(fh)
                     w.with_database = database
@@ -763,6 +779,7 @@ def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> 
     folder, where the leftovers of dead runs are removed."""
     if archive_path is not None:
         bio.remove_dead_scratch(Path(archive_path).parent, _SCRATCH)
+        bio.remove_dead_dumps(Path(archive_path).parent)
     with bio.open_trunc(dest) as fh:
         w = _TarWriter(fh, scratch)
         try:

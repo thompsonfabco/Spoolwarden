@@ -17,7 +17,9 @@ import getpass
 import gzip
 import hashlib
 import io
+import logging
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -36,6 +38,7 @@ from defusedxml import ElementTree as SafeET
 from . import backup_crypt, nofollow, safe_fs
 
 CHUNK = 2**20
+log = logging.getLogger(__name__)  # names what a dead backup run left and could not be removed
 BINARY = getattr(os, "O_BINARY", 0)
 StatResult = os.stat_result
 BytesIO = io.BytesIO
@@ -838,25 +841,82 @@ def scratch_dir(parent: Path | None, prefix: str) -> Iterator[Path]:
 
 
 _SCRATCH_LOCK = ".lock"  # ends the name of the file a run holds locked while its scratch folder is in use
+_DUMP_MARK = ".dump-run"  # ends the name of the file a dump's run holds locked until the dump is finished
+_DUMPS: dict = {}  # dump path -> its locked mark file, from mark_dump to finish_dump
+
+
+def _lock_new(path: Path):
+    """A new file `path` that this process holds locked until it closes it. None, and nothing left, where nothing can
+    be locked (Windows, a file system without locks)."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    while True:
+        held = create_excl(path)
+        try:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        except OSError:
+            held.close()
+            unlink(path)
+            return None
+        if os.fstat(held.fileno()).st_nlink:
+            return held
+        held.close()      # another run removed the name before the lock was on it
+
+
+@contextlib.contextmanager
+def _dead_lock(path: Path) -> Iterator[int | None]:
+    """A descriptor of the lock file `path` when it is this account's and no living run holds it (held here
+    meanwhile), else None."""
+    import fcntl
+
+    fd = open_read(path)
+    try:
+        free = os.fstat(fd).st_uid == os.geteuid()
+        if free:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                free = False
+        yield fd if free else None
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _clearing(path: Path) -> Iterator[None]:
+    """Whatever stops the removal of `path` is one log line, never the end of the caller's backup."""
+    try:
+        yield
+    except FileNotFoundError:      # another run removed it meanwhile
+        pass
+    except Exception as exc:  # noqa: BLE001 - a planted tree too deep to walk raises RecursionError
+        log.warning("what a dead backup run left was not removed: %s (%s)", path, type(exc).__name__)
+
+
+def _left(parent: Path, made: re.Pattern) -> list[str]:
+    """The files of `parent` whose whole name `made` matches; none where nothing can be locked."""
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        return []
+    with _clearing(parent):
+        return [name for name, _st in list_regular(Path(parent)) if made.fullmatch(name)]
+    return []
 
 
 @contextlib.contextmanager
 def owned_scratch_dir(parent: Path, prefix: str) -> Iterator[Path]:
     """Like scratch_dir, with a locked file beside the folder, by which remove_dead_scratch tells the folder a dead
-    run left from one still in use. The lock is taken before the folder is made and let go after it is removed."""
-    try:
-        import fcntl
-    except ImportError:      # Windows, a dev machine: nothing is locked and nothing left over is removed
+    run left from one still in use. The lock is taken before the folder is made and let go after it is removed.
+    Where nothing can be locked, this is scratch_dir."""
+    lock = Path(parent) / f"{prefix}{secrets.token_hex(6)}{_SCRATCH_LOCK}"
+    held = _lock_new(lock)
+    if held is None:
         with scratch_dir(parent, prefix) as folder:
             yield folder
         return
-    while True:
-        lock = Path(parent) / f"{prefix}{secrets.token_hex(6)}{_SCRATCH_LOCK}"
-        held = create_excl(lock)
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
-        if os.fstat(held.fileno()).st_nlink:
-            break
-        held.close()      # another run removed the name before the lock was on it
     folder = lock.with_name(lock.name.removesuffix(_SCRATCH_LOCK))
     with held:
         try:
@@ -866,37 +926,111 @@ def owned_scratch_dir(parent: Path, prefix: str) -> Iterator[Path]:
             _remove_scratch(folder, lock)
 
 
+def note_reserved(scratch: Path, name: str) -> None:
+    """Write `name`, a file reserved beside the owned_scratch_dir folder `scratch`, into that folder's lock file: a
+    later run removes it if this one dies."""
+    lock = scratch.with_name(scratch.name + _SCRATCH_LOCK)
+    if exists(lock):
+        with open_trunc(lock) as fh:
+            fh.write(name.encode("utf-8"))
+
+
 def remove_dead_scratch(parent: Path, prefix: str) -> None:
     """Remove the owned_scratch_dir folders in `parent` whose run is no longer alive (a power cut, a killed process).
-    One whose lock is held, or cannot be opened from this account, or that has none, is left alone. Never raises."""
-    try:
-        import fcntl
-    except ImportError:
-        return
-    try:
-        names = [name for name, _st in list_regular(Path(parent))]
-    except OSError:
-        return
-    for name in names:
-        if not (name.startswith(prefix) and name.endswith(_SCRATCH_LOCK)):
-            continue
+    Only the names that function makes, with folder and lock owned by this account. Never raises."""
+    made = re.compile(re.escape(prefix) + r"[0-9a-f]{12}" + re.escape(_SCRATCH_LOCK))
+    for name in _left(parent, made):
         lock = Path(parent) / name
-        with contextlib.suppress(OSError):
-            fd = open_read(lock)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # held by a living run: BlockingIOError
-                _remove_scratch(lock.with_name(name.removesuffix(_SCRATCH_LOCK)), lock)
-            finally:
-                os.close(fd)
+        folder = lock.with_name(name.removesuffix(_SCRATCH_LOCK))
+        with _clearing(folder), _dead_lock(lock) as fd:
+            if fd is None:
+                continue
+            st = lstat(folder)
+            if st is not None and (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()):
+                continue
+            _remove_reserved(Path(parent), os.read(fd, 1024).decode("utf-8", "replace"))
+            _remove_scratch(folder, lock)
+
+
+def _remove_reserved(parent: Path, name: str) -> None:
+    """The unfinished zip a dead run left under the name it reserved, and its encryption's temporary file."""
+    if os.path.basename(name) != name or not name.endswith(".part") or exists(parent / name.removesuffix(".part")):
+        return
+    for left, _st in list_regular(parent):
+        if left == name or left.startswith(f".{name}."):
+            unlink(parent / left)
 
 
 def _remove_scratch(folder: Path, lock: Path) -> None:
     """The scratch folder removed whole, then its lock file; the lock file stays while any of the folder does."""
-    st = lstat(folder)
-    if st is not None and stat.S_ISDIR(st.st_mode):
-        rmtree(folder)
-    if lstat(folder) is None:
-        unlink(lock)
+    with _clearing(folder):
+        st = lstat(folder)
+        if st is not None and stat.S_ISDIR(st.st_mode):
+            rmtree(folder)
+        if lstat(folder) is None:
+            unlink(lock)
+        else:
+            log.warning("what a dead backup run left was not removed: %s", folder)
+
+
+def mark_dump(dump: Path, *, seal: bool) -> None:
+    """A locked file beside `dump`, held until finish_dump: by it remove_dead_dumps tells what a killed dump, or a
+    killed sealing of it (`seal`: it is to be sealed with the backup password), left."""
+    mark = dump.with_name(f".{dump.name}{_DUMP_MARK}")
+    try:
+        held = _lock_new(mark)
+    except FileExistsError:      # a living run's
+        return
+    if held is None:
+        return
+    _DUMPS[os.path.abspath(dump)] = held
+    held.write(f"{'seal' if seal else 'plain'}\n{dump.name}".encode("utf-8"))
+    held.flush()
+    os.fsync(held.fileno())
+
+
+def finish_dump(dump: Path, *, keep: bool = False) -> None:
+    """Let go of `dump`'s mark and remove it; `keep`: it stays, for the next run to remove what is still there."""
+    held = _DUMPS.pop(os.path.abspath(dump), None)
+    if held is None:
+        return
+    mark = Path(dump).with_name(f".{Path(dump).name}{_DUMP_MARK}")
+    with held, _clearing(mark):
+        if not keep:
+            unlink(mark)
+
+
+def remove_dead_dumps(parent: Path) -> None:
+    """Remove what dumps in `parent` whose run is no longer alive left unfinished. Never raises."""
+    for name in _left(parent, re.compile(r"\..+" + re.escape(_DUMP_MARK))):
+        mark = Path(parent) / name
+        dump = name[1:-len(_DUMP_MARK)]
+        if os.path.abspath(Path(parent) / dump) in _DUMPS:
+            continue
+        with _clearing(mark), _dead_lock(mark) as fd:
+            if fd is None:
+                continue
+            how, _, told = os.read(fd, 1024).decode("utf-8", "replace").partition("\n")
+            if told == dump:      # else the run died before it wrote anything else
+                _remove_dead_dump(Path(parent), dump, seal=how == "seal")
+            unlink(mark)
+
+
+def _remove_dead_dump(parent: Path, dump: str, *, seal: bool) -> None:
+    """A dead run's dump: its temporary files go; a plain dump goes when it was to be sealed or its sealed copy is
+    whole (that one stays); a manifest without its dump goes."""
+    sealed = f"{dump}.enc"
+    names = {name for name, _st in list_regular(parent)}
+    temporary = re.compile(rf"\.{re.escape(dump)}(\.enc)?(\.manifest\.xml)?\..+")
+    gone = [name for name in names if temporary.fullmatch(name) and not name.endswith(_DUMP_MARK)]
+    if sealed in names:
+        gone += [dump, f"{dump}.manifest.xml"]
+    elif seal:
+        gone += [dump, f"{dump}.manifest.xml", f"{sealed}.manifest.xml"]
+    elif dump not in names:
+        gone.append(f"{dump}.manifest.xml")
+    for name in gone:
+        unlink(parent / name)
 
 
 def temp_file(parent: Path | None):

@@ -701,6 +701,48 @@ def _master_key_fingerprint() -> str:
         return ""
 
 
+_SEALED_NAMES = ("pre-migrate-", "pre-upgrade-")  # the kept dumps their callers seal (seal_dump_at_rest)
+
+
+def _seal_password() -> str | None:
+    """The backup password a kept dump is sealed with, None when none is set; a password file that is there and cannot
+    be read raises."""
+    from .... import backup
+    from ....backup.policy import password_path
+
+    password = backup.read_password()
+    if password is None:
+        try:
+            held = backup_io.read_bytes(password_path(), 64 * 1024)
+        except FileNotFoundError:
+            return None
+        if held.strip(b"\r\n"):
+            raise StoreError("the backup password file cannot be read")
+    return password
+
+
+def _to_be_sealed() -> bool:
+    try:
+        return _seal_password() is not None
+    except Exception:  # noqa: BLE001 - a password that cannot be read: the sealing fails, no plain dump is kept
+        return True
+
+
+def _remove_files(*paths: Path) -> list[Path]:
+    """Each of `paths` removed; those that could not be."""
+    left = []
+    for path in paths:
+        try:
+            _unlink_path(path)
+        except OSError:
+            left.append(path)
+    return left
+
+
+def _not_kept(left: list[Path]) -> str:
+    return f"these could not be removed: {', '.join(map(str, left))}" if left else "no dump was kept"
+
+
 def dump_to_file(out_path: Path, *, conn: Any | None = None,
                  holder: datastore_mode.TransitionLock | None = None) -> DumpManifest:
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
@@ -710,7 +752,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
     ranges from the exact same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
     --compress=zstd:1 --enable-row-security``
     (``--compress=6`` with a client without zstd), verifies the TOC with ``pg_restore --list``,
-    and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
+    and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``, before the dump gets its name.
     """
     datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql", holder=holder)
     psycopg, _sql, TransactionStatus = _psycopg()
@@ -742,8 +784,11 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             snap_conn = owned_conn
 
     tmp_path = out_path.with_name(f".{out_path.name}.{secrets.token_hex(6)}.tmp")
-    unfinished = False  # the dump stands under its name and its manifest is not yet written
+    unfinished = False  # the manifest is written and the dump may not be kept without what still follows
+    backup_io.remove_dead_dumps(out_path.parent)
+    to_seal = out_path.name.startswith(_SEALED_NAMES) and _to_be_sealed()
     try:
+        backup_io.mark_dump(out_path, seal=to_seal)
         if not datastore_mode.windows():
             _raise_before_snapshot(snap_conn, holder)
         with snap_conn.cursor() as cur:
@@ -821,18 +866,6 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             backup_io.sync_file(tmp_path)
         except OSError as exc:
             raise StoreError(f"{unsaved}: {exc}") from exc
-        if safe_fs.supported():
-            safe_fs.rename(tmp_path, out_path)
-            unfinished = True
-            try:
-                safe_fs.fsync_dir(out_path.parent)
-            except OSError as exc:
-                _unlink_path(out_path)
-                raise StoreError(f"{unsaved}: {exc}") from exc
-        else:
-            os.replace(tmp_path, out_path)
-            unfinished = True
-
         manifest = DumpManifest(
             sha256=sha256,
             pg_major=pg_major,
@@ -852,25 +885,42 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             table_digests=table_digests,
             key_fingerprint=_master_key_fingerprint(),
         )
+        if safe_fs.supported():
+            try:
+                safe_fs.fsync_dir(out_path.parent)      # a folder that cannot be synced is told as the dump not saved
+            except OSError as exc:
+                raise StoreError(f"{unsaved}: {exc}") from exc
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
-        unfinished = False
+        unfinished = True      # the manifest stands before the dump has its name: a kill leaves no dump without one
+        if safe_fs.supported():
+            safe_fs.rename(tmp_path, out_path)
+            try:
+                safe_fs.fsync_dir(out_path.parent)
+            except OSError as exc:
+                raise StoreError(f"{unsaved}: {exc}") from exc
+        else:
+            os.replace(tmp_path, out_path)
+        unfinished = to_seal      # a dump that is to be sealed is not kept when the epoch record fails
         if source is not None:
             datastore_epoch.record_epoch(source=source, backup=out_path)
-        return manifest
-    except BaseException:
+    except BaseException as exc:
         try:
             snap_conn.rollback()
         except Exception:  # noqa: BLE001
             pass
-        try:
-            _unlink_path(tmp_path)
-        except OSError:
-            pass
-        if unfinished:      # a dump without its manifest is not kept, whatever stopped the manifest
-            for left in (out_path, manifest_sidecar_path(out_path)):
-                with contextlib.suppress(OSError):
-                    _unlink_path(left)
+        left = _remove_files(tmp_path, *((out_path, manifest_sidecar_path(out_path)) if unfinished else ()))
+        backup_io.finish_dump(out_path, keep=bool(left))
+        if to_seal and isinstance(exc, Exception):
+            said = _not_kept(left)
+            if isinstance(exc, datastore_mode.DatastoreRefused):      # its callers go by its type and reason
+                exc.args = (f"{exc}; {said}",)
+                raise
+            raise StoreError(f"{exc}; {said}") from exc
         raise
+    else:
+        if not to_seal:      # else seal_dump_at_rest lets go of it
+            backup_io.finish_dump(out_path)
+        return manifest
     finally:
         if owned_conn is not None:
             owned_conn.close()
@@ -956,31 +1006,36 @@ def dump_sha256(dump_path: Path) -> str:
 def seal_dump_at_rest(dump_path: Path) -> Path:
     """Encrypt a dump kept in the backups folder (pre-migrate, pre-upgrade) with this Hub's backup password, as the
     nightly backups are (revision 5 §11.3), and remove the plain file. Returns the file now holding the dump: the
-    plain one, with a warning, when no backup password is set. ``run`` opens either."""
-    from .... import backup, backup_crypt
+    plain one, with a warning, when no backup password is set. ``run`` opens either. A dump that is to be sealed and
+    is not is removed with its manifests, and StoreError says so."""
+    from .... import backup_crypt
 
-    try:
-        password = backup.read_password()
-    except Exception:  # noqa: BLE001 - an unreadable password file leaves the dump as it was, owner only
-        log.warning("the backup password could not be read", exc_info=True)
-        password = None
-    if password is None:
-        log.warning("no backup password is set: %s stays unencrypted (owner only)", dump_path)
-        return dump_path
     sealed = dump_path.with_name(dump_path.name + ".enc")
-    # the manifest goes beside the sealed file under its name (`<name>.enc.manifest.xml`), where the drill and run
-    # look, before anything is removed: written (and synced) first, the old name removed last, so a crash at any
-    # point leaves a manifest by each dump file that exists
     plain_sidecar = manifest_sidecar_path(dump_path)
-    sidecar_bytes = (
-        (safe_fs.read_bytes(plain_sidecar) if safe_fs.supported() else plain_sidecar.read_bytes())
-        if plain_sidecar.is_file()
-        else None
-    )
-    if sidecar_bytes is not None:
-        _atomic_write_bytes(manifest_sidecar_path(sealed), sidecar_bytes, 0o600)
-    backup_crypt.encrypt_file(dump_path, sealed, password)
-    _unlink_path(dump_path)
-    if sidecar_bytes is not None:
-        _unlink_path(plain_sidecar)
+    try:
+        password = _seal_password()
+        if password is None:
+            log.warning("no backup password is set: %s stays unencrypted (owner only)", dump_path)
+            backup_io.finish_dump(dump_path)
+            return dump_path
+        # the manifest goes beside the sealed file under its name (`<name>.enc.manifest.xml`), where the drill and
+        # run look, before anything is removed: written (and synced) first, the old name removed last, so a crash at
+        # any point leaves a manifest by each dump file that exists
+        sidecar_bytes = (
+            (safe_fs.read_bytes(plain_sidecar) if safe_fs.supported() else plain_sidecar.read_bytes())
+            if plain_sidecar.is_file()
+            else None
+        )
+        if sidecar_bytes is not None:
+            _atomic_write_bytes(manifest_sidecar_path(sealed), sidecar_bytes, 0o600)
+        backup_crypt.encrypt_file(dump_path, sealed, password)
+        _unlink_path(dump_path)
+    except BaseException as exc:
+        left = _remove_files(dump_path, plain_sidecar, sealed, manifest_sidecar_path(sealed))
+        backup_io.finish_dump(dump_path, keep=bool(left))
+        if not isinstance(exc, Exception):
+            raise
+        raise StoreError(f"the dump could not be sealed with the backup password ({exc}); {_not_kept(left)}") from exc
+    left = _remove_files(plain_sidecar) if sidecar_bytes is not None else []
+    backup_io.finish_dump(dump_path, keep=bool(left))
     return sealed
