@@ -57,7 +57,8 @@ an installed.json written for another device than the owner is never read.
 Builds (Decision "build trigger and retention"): `run_build` holds build.lock, builds into builds/<stamp>.tmp,
 renames it, saves the lines, writes deleted.json and then current.json. The installed build (and the partial one,
 if any) is the in-app edit snapshot; its BUILD.json `inapp` is the record of edits that last. Any exception leaves current.json (the
-last good build) untouched. With no system presets uploaded yet it ends cleanly with `waiting: True`. So it does
+last good build) untouched. With no system presets uploaded yet (but see
+`_orca_only`) it ends cleanly with `waiting: True`. So it does
 (WAIT_LIVE) when the install the PC reported is newer than its last live upload: the live folder then
 predates the install and would read the old values as in-app edits. That wait leaves the rebuild request pending
 (build-state `wait_live`); the next live upload renews the request, so the build runs on fresh live data. It runs
@@ -1313,6 +1314,13 @@ def _build_orca_target(
     )
 
 
+def _orca_only(meta: dict) -> bool:
+    """The sync PC uploaded Orca's system presets and never anything of Bambu Studio's (PC Sync sends Bambu Studio's
+    folders first), so there is no Bambu Studio to wait for: the build is made from Orca Slicer's presets alone."""
+    return not meta.get("live_hash") and not meta.get("system_hash") \
+        and _system_hash(meta, "orca_system") is not None
+
+
 def _snapshot_live_inputs(
     root: Path, now: float, orca_printers: dict | None, live_copy: Path, orca_copy: Path,
 ) -> tuple[dict | None, dict]:
@@ -1320,7 +1328,7 @@ def _snapshot_live_inputs(
         meta = _meta()
         store = Store.load(_live() / "system")
         store.bases()
-        if not store.names():
+        if not store.names() and not _orca_only(meta):
             _set_state(last_attempt={"at": now, "ok": False, "error": NO_SYSTEM})
             return {"stamp": None, "ok": False, "error": NO_SYSTEM, "problems": [], "waiting": True}, {}
         user = _live() / "user"
@@ -2109,7 +2117,8 @@ def status() -> dict:
     m = m or {}
     meta = _meta()
     o = owner()
-    ups = [t for t in (meta.get("live_at"), meta.get("system_at")) if isinstance(t, (int, float))]
+    ups = [t for t in (meta.get("live_at"), meta.get("system_at"), meta.get("orca_live_at"),
+                       meta.get("orca_system_at")) if isinstance(t, (int, float))]
     rows = m.get("presets") if isinstance(m.get("presets"), list) else []
     # C-I5: the Orca count (None: the build has no Orca target) and the Orca presets to delete in Orca Slicer
     orca_presets = len([p for p in rows if isinstance(p, dict) and p.get("target") == generate.ORCA])         if "orca_live_hash" in m else None
