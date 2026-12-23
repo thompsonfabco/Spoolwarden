@@ -3,23 +3,28 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import tempfile
 import ipaddress
 import ssl
 import csv
+import functools
 from contextlib import asynccontextmanager, closing, nullcontext
 from datetime import datetime, timezone
 import io
 import json
 import logging
 import math
+import os
 import re
 import secrets
+import signal
 import time
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -316,6 +321,127 @@ def _backend():
 
 
 FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
+MOVED_CHECK = 5.0       # seconds between looks at whether the database mode now names the other store
+LOOK_LIMIT = 10.0       # seconds one such look may take before the log says that it has not answered
+_LOOK_THREADS = ("_look_at_mode", "_watch_looks")    # the functions that wait in threads of their own for the looks
+# Seconds a stopping service waits for its requests. Above what a write may take (lock 2 s, statement 5 s, a database
+# transaction left idle 15 s, 2 s for each event sent) and below systemd's own stop limit (90 s). A write that is past it
+# at a requested stop is not promised: it is stored whole or not at all, and its caller got no success.
+STOP_LIMIT = 30
+# Seconds more, after a mode change only, for a write thread that still hangs (a database or disk that does not answer):
+# then the process is ended hard, or it would stay and systemd would not start it again.
+END_LIMIT = 15
+STOPPING = "the inventory service is restarting; send the request again"    # to a request whose body was not all sent
+
+
+def _still_running() -> str:
+    """The product calls other threads are in now, the innermost of each, for the log line of a hard end."""
+    product = str(Path(__file__).parent)    # the product's folder
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    found = []    # one entry for each thread that is inside the product
+    for ident, frame in sys._current_frames().items():
+        while not str(names.get(ident)).startswith("hard-end") and frame is not None:    # not the hard end itself
+            code = frame.f_code
+            if code.co_name in _LOOK_THREADS:    # only waiting for the next look; a look that hangs is further in
+                break
+            if code.co_filename.startswith(product):
+                found.append(f"{names.get(ident, ident)} in {Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
+                break
+            frame = frame.f_back
+    return "; ".join(found) or "no call of the inventory service"
+
+
+def _tell_the_end(due: threading.Event, told: threading.Event, seconds: float) -> None:
+    """The log line of a hard end, in a thread of its own: whatever it waits for, the end does not wait for it."""
+    due.wait()
+    try:
+        logging.getLogger("uvicorn.error").error(
+            "The inventory service did not end within %s s of the mode change: it is ended now. Still running: %s",
+            seconds, _still_running())
+    finally:
+        told.set()
+
+
+def _end_hard(due: threading.Event, told: threading.Event) -> None:
+    """End the process with exit 1 although threads still run: the database rolls an unfinished write back."""
+    due.set()
+    told.wait(1)    # a log that does not take the line does not hold the end
+    os._exit(1)
+
+
+def _end_when_due(asked: threading.Event, seconds: float, end) -> None:
+    """Wait for the stop to be asked for, give it `seconds`, then `end` the process."""
+    asked.wait()
+    time.sleep(seconds)
+    end()
+
+
+def _arm_end(asked: threading.Event) -> None:
+    """Start, with the service, the two threads of the hard end, so that a mode change needs no new thread. Setting
+    `asked` begins the limits; the threads die with a process that ends by itself."""
+    seconds = STOP_LIMIT + END_LIMIT    # from the start of the stop
+    due, told = threading.Event(), threading.Event()    # the line is to be written; it is written
+    end, hard = functools.partial(_end_hard, due, told), {"daemon": True}    # `_end_hard` as it is now, at the start
+    threading.Thread(target=_tell_the_end, args=(due, told, seconds), name="hard-end-log", **hard).start()
+    threading.Thread(target=_end_when_due, args=(asked, seconds, end), name="hard-end", **hard).start()
+
+
+def _store_moved(in_database: bool) -> bool:
+    """True when the mode allows writes again and names the other store than the one the service started with. A
+    refusing mode names none: the service stays and answers 503."""
+    if not datastore_mode.read_mode().ok:
+        return False
+    try:
+        return moved_store.in_database("I01") != in_database
+    except datastore_mode.DatastoreRefused:
+        return False
+
+
+def _log_failure(log, failed: dict, error: Exception) -> None:
+    """The log of a look, or an ask for the stop, that raised: the first of its kind in full, then one line with the
+    count at the 2nd, 4th, 8th and so on. Its kind is its class and the line that raised it, not its message."""
+    at = error.__traceback__    # walked to the frame that raised
+    while at.tb_next is not None:
+        at = at.tb_next
+    kind = (type(error), at.tb_frame.f_code.co_filename, at.tb_lineno)    # what counts as the same failure
+    count = failed[kind] = failed.get(kind, 0) + 1
+    if count == 1:
+        log.error("The database mode could not be acted on; it is looked at again", exc_info=error)
+    elif not count & (count - 1):    # a power of two
+        log.error("The database mode could not be acted on %s times now; it is looked at again: %s: %s", count,
+                  type(error).__name__, " ".join(str(error).split()))
+
+
+def _look_at_mode(in_database: bool, act, stop: threading.Event, began: list, log) -> None:
+    """Look at the database mode until it names the other store, then `act` until that returns True. Runs in a thread
+    of its own, so requests that hold every thread of the pool do not hide the change. Once a change was seen the mode
+    is not read again: a disk that stops answering then does not hold the end. `began[0]`: the start of the look under
+    way, None between looks."""
+    seen = False    # a look found the other store
+    failed: dict = {}    # how often each kind of failure was met
+    while not stop.is_set():
+        try:
+            if not seen:
+                began[0] = time.monotonic()
+                seen = _store_moved(in_database)
+                began[0] = None
+            if seen and act():
+                return
+        except Exception as error:
+            began[0] = None
+            _log_failure(log, failed, error)
+        stop.wait(MOVED_CHECK)
+
+
+def _watch_looks(began: list, stop: threading.Event, log) -> None:
+    """Say in the log, once for each, that a look at the database mode has not answered within LOOK_LIMIT."""
+    told = None    # the start of the look that was last reported
+    while not stop.wait(MOVED_CHECK):
+        since = began[0]    # read once: the other thread changes it
+        if since is not None and since != told and time.monotonic() - since >= LOOK_LIMIT:
+            told = since
+            log.error("The look at the database mode has not answered for %s s: a mode change is not seen until it does",
+                      LOOK_LIMIT)
 
 
 def _seed_fields(store, log) -> bool:
@@ -330,7 +456,8 @@ def _seed_fields(store, log) -> bool:
                     db.add_field(entity, key, {"name": key, "order": 0, "unit": None, "field_type": kind,
                                                "default_value": None, "choices": None, "multi_choice": None})
     except (datastore_mode.DatastoreRefused, InventoryError, *store.unavailable) as exc:   # the service still starts
-        log.warning("the inventory's fields were not checked (%s)", type(exc).__name__)
+        why = f": mode {exc.mode}, reason {exc.reason}" if isinstance(exc, datastore_mode.DatastoreRefused) else ""
+        log.warning("the inventory's fields were not checked (%s%s)", type(exc).__name__, why)
         return False
     return True
 
@@ -382,7 +509,7 @@ def _opened(store, method: str):
 
 def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | None = None,
                nfc_read_only=False, writer_ca=None, meta: Path | None = None, printer_edits=False,
-               api_clients=None, provider: StoreProvider | None = None, generation: str = ""):
+               api_clients=None, provider: StoreProvider | None = None, generation: str = "", on_store_moved=None):
     if nfc_read_only and (moonraker_only or legacy_policy is not None):
         raise ValueError("NFC-only TLS service cannot share stock Moonraker routes")
     if legacy_policy is not None:
@@ -392,15 +519,38 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         while not await run_in_threadpool(_seed_fields, store, log):
             await asyncio.sleep(FIELDS_AGAIN)
 
+    ending = None if on_store_moved is None else asyncio.Event()    # set once the service ends for the other store
+
+    def watch_store(loop, stop):
+        """Start, with the service, the thread that looks at the mode and the one that reports a look that hangs."""
+        def act():
+            # asked from the look's own thread: an event loop that is held up does not hold the end
+            if on_store_moved():    # False: a stop is already under way, and stays as it is
+                with contextlib.suppress(RuntimeError):    # the loop is already closed
+                    loop.call_soon_threadsafe(ending.set)    # requests still waiting for their body are answered now
+                log.warning("The database mode names another inventory store: the service ends, to be started "
+                            "again on it")
+            return True
+
+        began = [None]    # the start of the look under way
+        threading.Thread(target=_watch_looks, args=(began, stop, log), name="mode-look-watch", daemon=True).start()
+        threading.Thread(target=_look_at_mode, args=(in_database, act, stop, began, log), name="mode-look",
+                         daemon=True).start()
+
     @asynccontextmanager
     async def lifespan(app):
         seeding = None      # the retry of the Hub's fields, while they cannot be written
-        if in_database and not nfc_read_only and not _seed_fields(store, log):
-            seeding = asyncio.create_task(seed_later())
+        # before the first question to the database, so that a start that hangs ends the same way
+        stop = threading.Event()    # set when the application ends: the two threads of the look leave
+        if on_store_moved is not None:
+            watch_store(asyncio.get_running_loop(), stop)
         try:
+            if in_database and not nfc_read_only and not await run_in_threadpool(_seed_fields, store, log):
+                seeding = asyncio.create_task(seed_later())
             async with held():
                 yield
         finally:
+            stop.set()
             if seeding is not None:
                 seeding.cancel()
 
@@ -987,11 +1137,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 if operation[:2] == ["setting", "currency"]:
                     try:
-                        body = json.loads(await http_body.read_bytes(request, CLIENT_WRITE_CAP))
+                        body = json.loads(await http_body.read_bytes(request, CLIENT_WRITE_CAP, stop=ending))
                     except ValueError:
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
-                    body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP)
+                    body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
             usage_claim = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
@@ -1005,6 +1155,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return answer if isinstance(answer, Response) else JSONResponse(answer)
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
+        except http_body.BodyStopped:
+            return JSONResponse({"message": STOPPING}, status_code=503)
         except (InventoryError, http_body.BodyTooLarge, http_body.BadBody, ValueError, TypeError, OverflowError,
                 *store.unavailable, *store.rejected) as exc:
             return client_failure(exc)
@@ -1053,7 +1205,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 cap = (PRINTER_PATCH_CAP if request.method == "PATCH" else 1024) if legacy else 1 << 20
-                body = await http_body.read_json_object(request, cap=cap)
+                body = await http_body.read_json_object(request, cap=cap, stop=ending)
             result = await run_in_threadpool(dispatch_admitted, request, body)
             if legacy and request.method in ("PUT", "PATCH"):
                 await publish([("spool", "updated", compat_record("spool", result))])
@@ -1067,6 +1219,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return refused(exc)
         except InventoryError as exc:
             return JSONResponse({**exc.body, "message": str(exc)}, status_code=exc.status or 503)
+        except http_body.BodyStopped:
+            return JSONResponse({"message": STOPPING}, status_code=503)
         except http_body.BodyTooLarge:
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
         except (http_body.BadBody, ValueError, TypeError, OverflowError, *store.rejected):
@@ -1193,7 +1347,34 @@ def main():
     parser.add_argument("--server-key", type=Path)
     parser.add_argument("--client-ca", type=Path, help="dedicated CA for authorized Moonraker clients")
     args = parser.parse_args()
-    backend = _backend()    # the service's store, chosen once: activation restarts it
+    # The store is chosen once per process. When the mode record names the other one, the service ends as a failure and
+    # systemd (Restart=on-failure) starts it on that store: requests in flight finish on the store they started with.
+    backend = _backend()
+    moved = []    # filled when the service ends for that
+    asked = threading.Event()    # set when the service is asked to end for that: the limits of the hard end begin
+
+    def leave() -> bool:
+        """Begin uvicorn's clean stop, which waits for the requests in flight; False when one is already under way."""
+        # uvicorn's own handler is on SIGINT while it serves. The stop is asked for on its server, not with a signal:
+        # a second SIGINT would force the end.
+        server = getattr(signal.getsignal(signal.SIGINT), "__self__", None)
+        if not isinstance(server, uvicorn.Server):
+            moved.append(True)
+            asked.set()
+            signal.raise_signal(signal.SIGINT)
+        elif server.should_exit:
+            return False
+        else:
+            moved.append(True)
+            asked.set()
+            server.should_exit = True
+        return True
+
+    def serve(app, **options):
+        _arm_end(asked)
+        uvicorn.run(app, timeout_graceful_shutdown=STOP_LIMIT, **options)
+        if moved:
+            sys.exit(1)     # not a clean end, or systemd would leave it stopped
 
     def provider(**options):
         return None if backend is None else backend(**options)
@@ -1224,23 +1405,23 @@ def main():
         bind = takeover.listener_bind(policy, clients)
         if bind is None:
             parser.error("the listener needs a printer address or a listed client")
-        uvicorn.run(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
-                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
-                               generation=takeover.started_generation(),
-                               provider=provider()),
-                    host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
-                    ws_max_size=4096)
+        serve(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
+                         printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
+                         generation=takeover.started_generation(),
+                         on_store_moved=leave, provider=provider()),
+              host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
+              ws_max_size=4096)
         return
     if args.moonraker_bind is not None:
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
         if args.nfc_read_only:
-            uvicorn.run(create_app(args.database, moonraker_only=False, nfc_read_only=True,
-                                   provider=provider(read_only=True)),
-                        host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
-                        ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
-                        ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
-                        proxy_headers=False, access_log=False)
+            serve(create_app(args.database, moonraker_only=False, nfc_read_only=True,
+                             on_store_moved=leave, provider=provider(read_only=True)),
+                  host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
+                  ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
+                  ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
+                  proxy_headers=False, access_log=False)
             return
         # Pin the single reviewed CA to the very bytes loaded by the TLS listener.
         pem = args.client_ca.read_bytes()
@@ -1250,8 +1431,9 @@ def main():
             fingerprint = hashlib.sha256(pem).hexdigest()
             if pem.count(b"-----BEGIN CERTIFICATE-----") == 1:
                 fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
-            uvicorn.run(
-                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta, provider=provider()),
+            serve(
+                create_app(args.database, moonraker_only=True, writer_ca=fingerprint, meta=args.meta,
+                           on_store_moved=leave, provider=provider()),
                 host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
                 ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
                 ssl_ca_certs=str(frozen_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
@@ -1259,8 +1441,9 @@ def main():
         return
     if any(credentials):
         parser.error("TLS files require --moonraker-bind")
-    uvicorn.run(create_app(args.database, meta=args.meta, provider=provider()), host="127.0.0.1", port=args.port,
-                proxy_headers=False, access_log=False)
+    serve(create_app(args.database, meta=args.meta, on_store_moved=leave, provider=provider()),
+          host="127.0.0.1", port=args.port,
+          proxy_headers=False, access_log=False)
 
 
 if __name__ == "__main__":
