@@ -7536,6 +7536,8 @@
     <string name="event_audit_rejected">A security event was refused by the event store: %1$s.</string>
     <!-- 1=waiting -->
     <string name="check_siem_ok">SIEM forwarding working (%1$s events waiting)</string>
+    <!-- 1=error 2=waiting -->
+    <string name="check_siem_last_failed">SIEM forwarding: the last delivery failed (%1$s); %2$s events waiting, they are kept and sent again</string>
     <!-- 1=count 2=waiting -->
     <string name="check_siem_failing">SIEM forwarding failing (%1$d attempts in a row, %2$s events waiting; they are kept and sent again)</string>
     <string name="check_siem_fix">check the SIEM target under Enterprise, SIEM Forwarding</string>
