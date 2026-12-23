@@ -642,7 +642,9 @@ def _remove_failed(code: str, message: str, found: dict[str, str]) -> int:
     problems = _remove_put_back(found)
     if not problems:
         return _remove_enterprise_refusal(code, f"{message}. Everything was put back as it was found.")
-    again = " Fix that, then run `sudo spoolwarden datastore check-start`." if os.path.lexists(_remove_journal_path()) else ""
+    journal = _remove_journal_path()
+    again = (f" Fix that, then run `sudo spoolwarden datastore check-start`. "
+             f"{enterprise_removal.delete_when(journal, found)}") if os.path.lexists(journal) else ""
     return _remove_enterprise_refusal(code, f"{message}. Not put back: {'; '.join(problems)}.{again}")
 
 
@@ -694,7 +696,7 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
         enabled, active = enterprise_removal.unit_state()
         found["units_enabled"], found["units_active"] = " ".join(enabled), " ".join(active)
         backups_dir = backup.backups_dir()
-        backup_path = backup.create(dest=backups_dir, database=True, actor="root", password=password)
+        backup_path = backup.create(dest=backups_dir, database=True, actor="cli", password=password)
         backup_sha = _verify_encrypted_db_backup(backup_path, password)
     except Exception as exc:  # noqa: BLE001
         return _remove_failed("backup_failed", f"Backup creation or verification failed ({exc}); "
@@ -757,18 +759,13 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
     if mode != datastore_mode.HOME:
         return _remove_failed("recompute_failed", f"The database mode recompute resulted in {mode}", found)
 
-    try:    # the event first, then the journal: a stop in between is completed, with one event, at the next start
-        _enterprise_audit(
-            enterprise_removal.EVENT_KIND,
-            {"backup": backup_path.name, "moved_database_xml": dest_xml.name, "mode": mode},
-        )
-    except Exception as exc:  # noqa: BLE001 - the removal is done; the journal stays for its event
-        _err_line(f"Enterprise was removed, but its audit event could not be written ({type(exc).__name__}: {exc}). "
-                  "Fix that, then run `sudo spoolwarden datastore check-start`.")
-    else:
+    # the event first, then the journal: a stop in between is completed, with one event, at the next start
+    failed = enterprise_removal.record_removed(backup_path.name, dest_xml.name, _enterprise_audit)
+    if not failed:
         _clear_remove_journal()
     output.emit({
         "removed": True,
+        "record_open": bool(failed),
         "mode": mode,
         "backup": str(backup_path),
         "backup_sha256": backup_sha,
@@ -778,6 +775,9 @@ def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, star
         f"Enterprise removed. Mode is now HOME. Verified backup: {backup_path}. "
         f"Moved database configuration: {dest_xml}."
     )
+    if failed:
+        _err_line(enterprise_removal.open_record(_remove_journal_path(), failed))
+        return 1
     return 0
 
 
