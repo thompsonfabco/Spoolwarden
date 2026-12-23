@@ -461,7 +461,7 @@ def _in_audit_spool(moved_name: str) -> bool:
     return False
 
 
-def _in_store(store, moved_name: str) -> bool:
+def _audited(store, moved_name: str) -> bool:
     """Every page of the store's removal events; a security event: read as the command line (root) reads it."""
     cursor = 0
     while True:
@@ -475,7 +475,7 @@ def _in_store(store, moved_name: str) -> bool:
 
 def _in_selected_store(moved_name: str) -> bool:
     store = events.store()
-    return not isinstance(store, events.PgEventStore) and _in_store(store, moved_name)
+    return not isinstance(store, events.PgEventStore) and _audited(store, moved_name)
 
 
 def _in_database(moved_name: str) -> bool:
@@ -484,7 +484,7 @@ def _in_database(moved_name: str) -> bool:
     if not (os.path.lexists(cluster.database_xml_path())
             or datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG):
         return False    # no database is configured, so none can hold it
-    return _in_store(events.PgEventStore(), moved_name)
+    return _audited(events.PgEventStore(), moved_name)
 
 
 def _stored(moved_name: str) -> tuple[bool, str]:
