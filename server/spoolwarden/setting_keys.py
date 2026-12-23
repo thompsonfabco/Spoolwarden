@@ -131,10 +131,12 @@ def _tare_hints(value, _cfg) -> None:
         'an object of brand and empty-spool grams, such as {"Sunlu": 137}')
 
 
-def _policy_saved() -> bool:
-    """Whether the database holds an Enterprise policy, which then sets how long records are kept."""
-    from . import datastore_mode
-    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+def _policy_decides(cfg: dict) -> bool:
+    """Whether a saved Enterprise policy sets how long records are kept: one is saved, and the settings are in the
+    database, or in files beside it with the Enterprise module on."""
+    from . import datastore_mode, enterprise
+    mode = datastore_mode.read_mode().mode
+    if mode != datastore_mode.ENTERPRISE_PG and not (mode == datastore_mode.LEGACY_SPLIT and enterprise.is_enabled(cfg)):
         return False
     from .enterprise import policy
     from .enterprise.store.errors import StoreUnavailable
@@ -146,9 +148,9 @@ def _policy_saved() -> bool:
         raise
 
 
-def _keep_days(value, _cfg) -> None:
+def _keep_days(value, cfg) -> None:
     from . import config
-    if _policy_saved():
+    if _policy_decides(cfg):
         raise Refused(POLICY_DECIDES)
     low, high = config.KEEP_DAYS_MIN, config.KEEP_DAYS_MAX
     _need(type(value) is int and low <= value <= high, f"a whole number of days from {low} to {high}")
@@ -247,7 +249,8 @@ OTHER_WAYS: dict[str, str] = {        # database keys `config set` does not take
     "printers": "sudo spoolwarden printer",
     "web.lan": "the Hub page under Settings > Security",
     "intake.model": "sudo spoolwarden config set model NAME",              # nothing reads it: `model` is the label model
-    "print_management.draining": "sudo spoolwarden print-management drain",   # the command also closes intake
+    "print_management.draining": ("sudo spoolwarden print-management drain\n"   # the command also closes intake
+                                  "     sudo spoolwarden print-management end-drain"),   # indented as the line above is printed
 }
 READ_ONLY = ("print_management.draining",)   # keys of OTHER_WAYS that `config get` still shows
 

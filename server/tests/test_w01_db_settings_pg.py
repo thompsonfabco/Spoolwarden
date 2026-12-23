@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from spoolwarden import audit_read, config, events, modules, setting_keys, status
+from spoolwarden import audit_read, config, datastore_mode, enterprise, events, modules, setting_keys, status
 from spoolwarden.cli import cmd_config, context
 from spoolwarden.enterprise import policy
 from spoolwarden.enterprise.store.errors import StoreUnavailable
@@ -69,6 +69,17 @@ def test_the_days_to_keep_are_refused_once_a_policy_is_saved(capsys):
     assert cmd_config.cmd_config_set("events.keep_days", "600") == 2
     assert "Enterprise > SIEM Forwarding" in " ".join(capsys.readouterr().err.split())
     assert config.load() == before
+
+
+@pytest.mark.parametrize("on, code", [(True, 2), (False, 0)])
+def test_the_days_to_keep_with_a_saved_policy_and_the_settings_in_files(on, code, monkeypatch, capsys):
+    policy.save_policy(policy.load_policy(apply_break_glass=False, allow_empty=True))
+    split = datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT)   # the record of an Enterprise database, settings in files
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: split)
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg=None: on)
+    assert cmd_config.cmd_config_set("events.keep_days", "600") == code
+    assert ("Enterprise > SIEM Forwarding" in " ".join(capsys.readouterr().err.split())) is on
+    assert (config.load()["events"]["keep_days"] == 600) is not on
 
 
 def test_the_days_to_keep_are_saved_where_no_policy_was(monkeypatch, capsys):
