@@ -29,7 +29,7 @@ OUTCOMES = (
 # RTA-X0236: why a preset stops being generated, so the user knows deleting it is safe.
 STALE_WHY = (" (the Hub no longer builds them: their product line or printer was removed, or the presets now go to "
              "the other slicer only)")  # appended to the stale-preset log lines
-# names the Hub's name rule refuses (treehash.hub_refuses); they stay on this PC
+# names the Hub does not take (treehash.left_out); they stay on this PC
 LEFT_OUT = "left out of the upload, the Hub does not accept these names (the files stay on this PC)"
 REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it, go on
 MAX_HELD_REPORTS = 10                # refused install reports kept for later runs, the newest ones

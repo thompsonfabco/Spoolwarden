@@ -1,7 +1,7 @@
 """Tree hash of a preset folder. Must match the server's builds.tree_hash byte for byte.
 
 Contract: every file under root whose suffix casefolds to .json or .info and whose name the Hub
-accepts (hub_refuses), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
+accepts (hub_refuses; of names equal when casefolded, the first), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
 sha256(content).digest()); result h.hexdigest(). A missing root gives sha256(b"").hexdigest().
 """
 import hashlib
@@ -44,15 +44,31 @@ def _all_files(root: Path) -> list[tuple[str, Path]]:
     return sorted(out, key=lambda t: t[0])
 
 
+def _split(root: Path, prefix: str) -> tuple[list[tuple[str, Path]], list[str]]:
+    """(files that are sent, names that are left out). The Hub refuses a whole zip for a name _safe_rel does not
+    take, and for two names equal when casefolded: of those the first in sorted order is sent."""
+    sent: list[tuple[str, Path]] = []
+    out: list[str] = []
+    seen: set[str] = set()  # casefolded entry names already sent, the Hub's own comparison
+    for rel, p in _all_files(root):
+        key = (prefix + rel).casefold()
+        if key in seen or hub_refuses(prefix + rel):
+            out.append(rel)
+        else:
+            seen.add(key)
+            sent.append((rel, p))
+    return sent, out
+
+
 def preset_files(root: Path, prefix: str = "") -> list[tuple[str, Path]]:
-    """The files that are uploaded and hashed: _all_files without the names the Hub refuses.
+    """The files that are uploaded and hashed: _all_files without the names the Hub does not accept.
     `prefix`: the folder the names get inside the upload zip, which counts towards the Hub's limit."""
-    return [(rel, p) for rel, p in _all_files(root) if not hub_refuses(prefix + rel)]
+    return _split(root, prefix)[0]
 
 
 def left_out(root: Path, prefix: str = "") -> list[str]:
     """The names under root that preset_files leaves out; the files stay on this PC."""
-    return [rel for rel, _ in _all_files(root) if hub_refuses(prefix + rel)]
+    return _split(root, prefix)[1]
 
 
 def tree_hash(root: Path) -> str:

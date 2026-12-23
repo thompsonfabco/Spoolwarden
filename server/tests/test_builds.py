@@ -153,6 +153,22 @@ def test_pc_sync_hashes_only_the_names_the_hub_accepts(tmp_path):
     assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
 
 
+def test_pc_sync_sends_one_of_two_names_the_hub_takes_for_the_same(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tmp_path / "t"
+    root.mkdir()
+    for name in ("Stra\u00dfe.json", "Strasse.json"):
+        (root / name).write_bytes(b"{}")
+    zpath = tmp_path / "up.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root):
+            zf.write(path, rel)
+    builds._extract(zpath, tmp_path / "hub")  # refuses the zip when both are in it
+    assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
+
+
 # ---------- uploads ----------
 
 def test_upload_live_stores_and_hashes(env):

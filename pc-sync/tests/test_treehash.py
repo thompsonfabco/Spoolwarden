@@ -1,6 +1,9 @@
 import hashlib
+import io
+import zipfile
 
-from sw_sync.treehash import tree_hash
+from sw_sync import zips
+from sw_sync.treehash import left_out, preset_files, tree_hash
 
 FILES = {"a.json": b"{}", "base/b.info": b"x", "c.txt": b"y"}
 # sha256 of the contract formula over {"a.json": b"{}", "base/b.info": b"x"} (c.txt is not .json/.info)
@@ -48,3 +51,12 @@ def test_tree_hash_changes_with_content(tmp_path):
     before = tree_hash(root)
     (root / "a.json").write_bytes(b"{ }")
     assert tree_hash(root) != before
+
+
+def test_of_two_names_equal_when_casefolded_the_first_is_sent(tmp_path):
+    root = tmp_path / "tree"
+    _write(root, {"base/Stra\u00dfe.json": b"1", "base/Strasse.json": b"2", "base/other.json": b"3"})
+    assert [rel for rel, _ in preset_files(root)] == ["base/Strasse.json", "base/other.json"]
+    assert left_out(root) == ["base/Stra\u00dfe.json"]
+    assert tree_hash(root) == _formula({"base/Strasse.json": b"2", "base/other.json": b"3"})
+    assert zipfile.ZipFile(io.BytesIO(zips.pack(root))).namelist() == ["base/Strasse.json", "base/other.json"]
