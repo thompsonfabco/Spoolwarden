@@ -716,10 +716,13 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             if render_check is not None:
                 remote_dropins = {**remote_dropins, **render_check(eff_cfg)}
             remote_dropins = {**remote_dropins, **inventory_remote_dropins(ex, eff_cfg)}
+            _server_ca(db_cfg)     # before the first connection: every one trusts this copy
             cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off,
                                               run_self_check=after_recompute is None, **migration)
             dropins = dict(local=False, remote_dropins=remote_dropins)
         else:
+            from ..enterprise.store import server_ca
+            server_ca.remove()
             info, _changed = cluster.provision_local_cluster(
                 root=ex.root,
                 run=ex._run,
@@ -751,6 +754,13 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         raise
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
+
+
+def _server_ca(db_cfg: dict | None) -> None:
+    """A remote database's CA file, copied where every account that connects may read it (store/server_ca.py)."""
+    if db_cfg is not None and db_cfg.get("mode") == "remote":
+        from ..enterprise.store import server_ca
+        server_ca.sync(str(db_cfg.get("sslrootcert") or ""))
 
 
 def _ensure_service_spool_parent() -> None:
@@ -1236,6 +1246,14 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
             actions = bound_actions(actions)
             _archive_left_run(ex, lock)
         fresh_eligible = current.mode == datastore_mode.HOME or current.reason == "record_missing"
+    # A Hub without the copy of a remote server's CA (an update) gets it before any action connects; a file that
+    # cannot be used is refused by enterprise_db itself, so the rest of the apply is not held up here.
+    if not ex.dry and any(a.kind == "enterprise_db" and a.arg in ("on", True) for a in actions):
+        from ..enterprise.store import cluster
+        try:
+            _server_ca(cluster.read_database_config())
+        except RuntimeError:
+            pass
     after_recompute: list[Callable[[], None]] = []
     i = 0
     while i < len(actions):

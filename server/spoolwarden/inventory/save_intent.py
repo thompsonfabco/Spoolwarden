@@ -100,6 +100,30 @@ def give_up(number: str, sm=None) -> bool | str:
     return LINKED if linked else True
 
 
+def before_the_move(sm, items: list[dict], uid: str | None, *, save_id: str, scope: str, keep_sealed: bool,
+                    history: dict) -> AddResult | None:
+    """The answer to a save that was finished before the move to PostgreSQL and has no intent `save` could answer it
+    from (a save without a tag, or the page's): its spools carry its mark, and nothing is written. None for every other
+    save."""
+    key = records.key_of(scope, save_identity.save_id(save_id))
+    save_replay._require_marks(sm)
+    inventory = inventory_provider(sm)
+    try:
+        if inventory.save_intent(producer=scope, save_id=save_identity.save_id(save_id)) is not None:
+            return None                 # made after the move
+        if scope.startswith("station:") and inventory.save_intent(producer=records.IMPORTED, save_id=key) is not None:
+            return None                 # `save` answers it with what became of its tag
+        marks = inventory.saved_spools(records.digest(["mark", client_authority(sm), key]))
+    except InventoryError as e:
+        raise save_replay.SaveUnavailable(reason=save_replay._reason(e)) from e
+    if not marks:
+        return None
+    mutations.drop_half_characters(items)
+    uid = None if uid is None else tags.normalize_uid(uid)
+    digest = records.digest([items, uid, keep_sealed, *(history.get(k) for k in ("read_id", "weight"))])
+    return save_replay._by_marks(marks, digest, items)
+
+
 def save(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,
          history: dict, tag_check=None) -> AddResult:
     """Add the station's spool and link its tag, at most once for this id of this station. 409 `TagReserved` while another

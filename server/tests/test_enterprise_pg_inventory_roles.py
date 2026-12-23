@@ -243,6 +243,7 @@ def test_an_update_that_fails_in_the_gate_leaves_schema_39_and_the_next_one_fini
 def _remote_layout(pg_cluster, tmp_path, monkeypatch, script, roles=_REMOTE_ROLES, named=tuple(_REMOTE_ROLES)):
     """A TLS cluster set up by `script` alone, reached as a remote database with a certificate for every login.
     `roles`: the role names; `named`: the role keys that database.xml names (the others take their defaults)."""
+    from spoolwarden.enterprise.store import server_ca
     bins = Path(pg_cluster.bin_dir)
     root = sw_pg.pg_data_root("inv", tmp_path)
     data = root / "pgdata"
@@ -290,6 +291,7 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script, roles=_REMOTE_ROLE
             f'client_cidr="127.0.0.1/32" credentials_dir="{creds}"/><roles '
             + " ".join(f'{key}="{roles[key]}"' for key in named) + "/></enterprise-database>\n",
             encoding="utf-8")
+        server_ca.sync(str(pki["ca"]))    # apply's copy of the CA file (D676)
         hub_store.reset_for_tests()
         health._reset_health_state_for_tests()
 
