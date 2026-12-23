@@ -8,20 +8,15 @@ const ENT_PERM_LEVELS = ["NA", "RO", "RW"];
 
 const entNormLevel = (v) => (v === 0 || v === "0" || v === "NA" ? "NA" : v === 1 || v === "1" || v === "RO" ? "RO" : v === 2 || v === "2" || v === "RW" ? "RW" : null);
 
-const ENT_DEFAULT_SECTIONS = [
-  { id: "overview", labelKey: "nav_overview", functions: ["view"] },
-  { id: "printers", labelKey: "nav_printers", functions: ["view", "manage", "test"] },
-  { id: "spools", labelKey: "nav_spools", functions: ["view", "edit", "load"] },
-  { id: "analytics", labelKey: "nav_analytics", functions: ["view", "export"] },
-  { id: "recent", labelKey: "nav_recently_added", functions: ["view", "edit"] },
-  { id: "devices", labelKey: "nav_devices", functions: ["view", "pair", "revoke"] },
-  { id: "pre" + "sets", labelKey: "nav_slicer_presets", functions: ["view", "build"] },
-  { id: "features", labelKey: "nav_features", functions: ["view", "toggle"] },
-  { id: "settings", labelKey: "nav_settings", functions: ["view", "edit"] },
-  { id: "flash", labelKey: "nav_flash_device", functions: ["flash"] },
-  { id: "updates", labelKey: "nav_updates", functions: ["view", "apply"] },
-  { id: "logs", labelKey: "nav_logs", functions: ["view", "export"] },
-  { id: "enterprise", labelKey: "nav_enterprise", functions: ["view", "manage"] },
+const ENT_DEFAULT_SECTIONS = [   // rows shown when the reply names no sections; matches rbac.SECTIONS without production
+  { id: "spools", labelKey: "nav_spools", functions: ["spools.inventory", "spools.storage", "spools.import_export", "spools.labels"] },
+  { id: "printers", labelKey: "nav_printers", functions: ["printers.manage", "printers.slots", "printers.control", "printers.camera"] },
+  { id: "pre" + "sets", labelKey: "nav_slicer_presets", functions: ["pre" + "sets.manage", "pre" + "sets.sync"] },
+  { id: "analytics", labelKey: "nav_analytics", functions: ["analytics.view", "analytics.undo"] },
+  { id: "recent", labelKey: "nav_recently_added", functions: ["recent.intake", "recent.corrections"] },
+  { id: "devices", labelKey: "nav_devices", functions: ["devices.paired", "devices.stations", "devices.readers", "devices.flash", "devices.alerts"] },
+  { id: "system", labelKey: "nav_system", functions: ["system.features", "system.settings", "system.backups", "system.updates", "system.logs"] },
+  { id: "enterprise", labelKey: "nav_enterprise", functions: ["enterprise.toggles", "enterprise.users", "enterprise.roles", "enterprise.sso", "enterprise.certs", "enterprise.audit"] },
 ];
 
 function entUserDialog(roles, existing, box) {
@@ -54,7 +49,10 @@ function entPermSegment(name, value, labelText, onChange) {
   return seg;
 }
 
-function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms) {
+// A built-in role cannot be changed, so each function's level is read in words rather than offered as a control.
+const entPermText = (value) => h("span", { class: "ent__func-level", textContent: SW.t("ent_perm_" + (ENT_PERM_LEVELS.includes(value) ? value : "NA").toLowerCase() + "_title") });
+
+function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, builtin) {
   const fnKey = (secId, fn) => (fn.includes(".") ? fn : `${secId}.${fn}`);
   const secLabel = sec.labelKey ? SW.t(sec.labelKey) : (sec.label || sec.id);
   const funcs = Array.isArray(sec.functions) && sec.functions.length ? sec.functions : ["view"];
@@ -63,20 +61,20 @@ function buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms) {
   const masterVal = secLevels[sec.id] || (currentVals.every((v) => v === currentVals[0]) ? currentVals[0] : "NA");
   secLevels[sec.id] = ENT_PERM_LEVELS.includes(masterVal) ? masterVal : "NA";
   const funcSegs = {};
-  const masterSeg = entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
+  const masterSeg = builtin || sec.id === "production" ? null : entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
     secLevels[sec.id] = lvl;
     for (const fn of funcs) { funcLevels[fnKey(sec.id, fn)] = lvl; const fSeg = funcSegs[fn]; if (fSeg) for (const inp of fSeg.querySelectorAll("input[type=radio]")) inp.checked = inp.value === lvl; }
   });
   const funcEls = funcs.map((fn, idx) => {
     const k = fnKey(sec.id, fn);
     funcLevels[k] = ENT_PERM_LEVELS.includes(currentVals[idx]) ? currentVals[idx] : "NA";
-    const fSeg = entPermSegment(`fn-${roleId}-${sec.id}-${fn}`, funcLevels[k], `${secLabel} ${fn}`, (lvl) => {
+    const fSeg = builtin ? entPermText(funcLevels[k]) : entPermSegment(`fn-${roleId}-${sec.id}-${fn}`, funcLevels[k], `${secLabel} ${fn}`, (lvl) => {
       funcLevels[k] = lvl; if (funcs.every((f) => funcLevels[fnKey(sec.id, f)] === lvl)) secLevels[sec.id] = lvl;
     });
     funcSegs[fn] = fSeg;
     return h("div", { class: "ent__func-row" }, h("span", { class: "ent__func-name", textContent: fn }), fSeg);
   });
-  return h("div", { class: "ent__section" }, h("div", { class: "ent__section-head" }, h("h4", { class: "ent__section-title", textContent: secLabel }), sec.id === "production" ? null : masterSeg), h("div", { class: "ent__funcs" }, ...funcEls));
+  return h("div", { class: "ent__section" }, h("div", { class: "ent__section-head" }, h("h4", { class: "ent__section-title", textContent: secLabel }), masterSeg), h("div", { class: "ent__funcs" }, ...funcEls));
 }
 
 function entRoleCard(role, sections, box) {
@@ -84,11 +82,13 @@ function entRoleCard(role, sections, box) {
   for (const [k, v] of Object.entries(role.sections || {})) { const norm = entNormLevel(v); if (norm) secLevels[k] = norm; }
   for (const [k, v] of Object.entries(role.functions || role.overrides || {})) { const norm = entNormLevel(v); if (norm) funcLevels[k] = norm; }
   const legacyPerms = role.permissions || {};
-  const sectionRows = (sections || ENT_DEFAULT_SECTIONS).map((sec) => buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms));
-  const saveBtn = SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, baseline: role.baseline || null, name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
+  const sectionRows = (sections || ENT_DEFAULT_SECTIONS).map((sec) => buildRoleSectionRow(roleId, sec, secLevels, funcLevels, legacyPerms, !!role.builtin));
+  const saveBtn = role.builtin ? null : SW.btn(SW.t("ent_role_save"), { cls: "btn--primary", run: () => change(box, "enterprise/roles", { id: roleId, ...(role.baseline ? { baseline: role.baseline } : {}), name: role.name, sections: secLevels, functions: funcLevels, overrides: funcLevels }, () => say(box, SW.t("ent_role_saved"), true)) });
   const delBtn = role.builtin ? null : SW.btn(SW.t("ent_role_delete"), { cls: "danger", run: () => asking(box, `enterprise/roles/${encodeURIComponent(roleId)}/delete`,
     destroy("ent_role_delete_title", "ent_role_delete_text", "ent_role_delete", { role: role.name }), () => ({}), () => say(box, SW.t("ent_role_deleted"), true)) });
-  return h("div", { class: "ent__role-card" }, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), ...sectionRows);
+  const hintId = `ent-role-${roleId}-hint`, nameId = `ent-role-${roleId}-name`;   // tie a built-in card's name and hint to the card
+  const cardProps = { class: "ent__role-card", ...(role.builtin ? { role: "group", "aria-labelledby": nameId, "aria-describedby": hintId } : {}) };
+  return h("div", cardProps, h("div", { class: "ent__role-head" }, h("h3", { class: "ent__role-name", ...(role.builtin ? { id: nameId } : {}), textContent: role.name }), h("div", { class: "ent__actions" }, saveBtn, delBtn)), role.builtin ? h("p", { class: "field__hint", id: hintId, textContent: SW.t("ent_role_builtin_hint") }) : null, ...sectionRows);
 }
 
 async function openUserPasskeysDialog(u, userBox) {

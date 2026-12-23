@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import copy
+import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +13,23 @@ from spoolwarden import config, demo
 from spoolwarden.enterprise import rbac
 from spoolwarden.plugins.print_management import service
 from spoolwarden.setup_console.enterprise.context import _rbac_schema
+
+SERVER = Path(__file__).resolve().parents[1]   # where the page script's relative path starts
+# Renders the roles page from the list reply, then presses every Save: prints the control names, each card as the
+# element tree the page built, and the posts. A control appears in the tree as {"control": <name>}.
+PAGE = r"""
+const fs=require("fs");
+const data=JSON.parse(fs.readFileSync(0,"utf8"));
+const src=fs.readFileSync("spoolwarden/setup_static/setup_enterprise_users.js","utf8");
+const names=[], saves=[], posts=[], cards=[];
+globalThis.SW={t:k=>k,empty:()=>({}),btn:(k,b)=>{if(k==="ent_role_save")saves.push(b.run);return b;},
+  segmented:({name})=>{names.push(name);return {control:name,addEventListener:()=>{}};}};
+const run=new Function("h","boxFor","secretSlot","change",src.replace(/^import .*;$/gm,"").replace("export function entUsersPanel","function entUsersPanel")+"\nreturn entUsersPanel;");
+const h=(tag,props,...kids)=>{const el={tag,props:props||{},kids:kids.flat()};if(el.props.class==="ent__role-card")cards.push(el);return el;};
+run(h,()=>({}),()=>({}),(_,path,body)=>posts.push({path,body}))(data,{replaceChildren(){}});
+saves.forEach(save=>save());
+console.log(JSON.stringify({names,cards,posts}));
+"""
 
 
 @pytest.fixture
@@ -89,3 +110,89 @@ def test_profile_changes_do_not_mutate_grants_or_route_checks(profile):
     assert "production.meters.view" in _rbac_schema()["sections"]["production"]
     assert rbac.SECTIONS == all_sections and rbac.BUILTIN_ROLES == original
     assert rbac.route_permission("GET", "/api/production/v1/fleet") == ("production.fleet.view", rbac.RO)
+
+
+def _page(data):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    out = subprocess.run([node, "-e", PAGE], input=json.dumps(data), text=True, cwd=SERVER,
+                         stdout=subprocess.PIPE, timeout=15, check=True)
+    return json.loads(out.stdout)
+
+
+def _functions(names, role_id):
+    """The function ids of one role card, from its control names (`fn-<role>-<section>-<function>`)."""
+    return {n.rsplit("-", 1)[1] for n in names if n.startswith(f"fn-{role_id}-")}
+
+
+def _walk(el):
+    """Every element of a card, the card itself first."""
+    if isinstance(el, dict):
+        yield el
+        for kid in el.get("kids", []):
+            yield from _walk(kid)
+
+
+def _by_class(el, name):
+    return [e for e in _walk(el) if e.get("props", {}).get("class") == name]
+
+
+def _level_words(role, functions):
+    """The wording a built-in card owes each function: the level the stored role gives it."""
+    levels = rbac.permission_levels(role["sections"], role["functions"])
+    words = {rbac.NA: "ent_perm_na_title", rbac.RO: "ent_perm_ro_title", rbac.RW: "ent_perm_rw_title"}
+    return {fn: words[levels[fn]] for fn in functions}
+
+
+def test_builtin_cards_are_plain_text_and_custom_cards_save(profile):
+    schema = _rbac_schema()
+    devices = [{**role, "baseline": "0" * 64} for role in rbac.DEVICE_ROLES.values()]     # listed as seeded rows
+    crew = {"id": "crew", "name": "Crew", "builtin": False, "baseline": "1" * 64}
+    page = _page({"roles": [*devices, crew], "builtin_roles": schema["builtin_roles"], "sections": schema["sections"]})
+    expected = [fn for fns in schema["sections"].values() for fn in fns]
+    assert "production.fleet.view" in expected
+    stored = {role["name"]: role for role in (*schema["builtin_roles"].values(), *devices)}
+    assert len(stored) == 11
+    assert {n.split("-")[1] for n in page["names"]} == {"crew"}     # no control at all on a built-in card
+    assert _functions(page["names"], "crew") == set(expected)
+    cards = {_by_class(card, "ent__role-name")[0]["props"]["textContent"]: card for card in page["cards"]}
+    assert set(cards) == {*stored, "Crew"}
+    for name, card in cards.items():
+        actions = _by_class(card, "ent__actions")[0]["kids"]
+        if name == "Crew":
+            assert [button["cls"] for button in actions] == ["btn--primary", "danger"]     # Save, Delete
+            assert not {"role", "aria-labelledby", "aria-describedby"} & set(card["props"])
+            continue
+        assert actions == [None, None], name     # neither Save nor Delete
+        title, hints = _by_class(card, "ent__role-name")[0], _by_class(card, "field__hint")
+        assert card["props"]["role"] == "group"
+        assert card["props"]["aria-labelledby"] == title["props"]["id"]
+        assert [h["props"]["textContent"] for h in hints] == ["ent_role_builtin_hint"]     # once per card
+        assert card["props"]["aria-describedby"] == hints[0]["props"]["id"]
+        for head in _by_class(card, "ent__section-head"):     # the section's name alone, no level
+            assert [kid["props"]["class"] for kid in head["kids"] if kid] == ["ent__section-title"], name
+        rows = _by_class(card, "ent__func-row")
+        assert [_by_class(row, "ent__func-name")[0]["props"]["textContent"] for row in rows] == expected
+        levels = {_by_class(row, "ent__func-name")[0]["props"]["textContent"]:
+                  _by_class(row, "ent__func-level")[0]["props"]["textContent"] for row in rows}
+        assert levels == _level_words(stored[name], expected), name
+        assert len(_by_class(card, "ent__func-level")) == len(expected)
+    ids = [e["props"]["id"] for card in page["cards"] for e in _walk(card) if "id" in e.get("props", {})]
+    assert len(ids) == len(set(ids)) == 2 * len(stored)
+    assert [post["body"]["id"] for post in page["posts"]] == ["crew"]     # the only Save on the page
+    assert page["posts"][0]["body"]["baseline"] == crew["baseline"]
+
+
+def test_the_level_words_have_their_style_rule():
+    css = (SERVER / "spoolwarden/setup_static/setup_enterprise.css").read_text(encoding="utf-8")
+    rule = ".ent__func-level { font-size: var(--fs-s); line-height: var(--lh-body); font-weight: var(--fw-label); }"
+    assert rule in css.splitlines()
+
+
+def test_the_page_fallback_sections_match_the_role_schema():
+    role = {"id": "crew", "name": "Crew", "sections": {}, "functions": {}}   # one custom card to read the rows from
+    page = _page({"roles": [role], "sections": {}})
+    assert _functions(page["names"], "crew") == {
+        fn for sec, fns in rbac.SECTIONS.items() if sec != "production" for fn in fns}
+    assert {n.split("-", 2)[2] for n in page["names"] if n.startswith("master-crew-")} == set(rbac.SECTIONS) - {"production"}

@@ -9,6 +9,7 @@ from typing import Mapping
 
 from . import installer, prusa, superslicer, zips
 from .export_install import NativeAdapter
+from .store import win_long_path
 from .studio import OrcaFolders
 
 BAMBU = installer.BAMBU
@@ -188,7 +189,7 @@ def orca_system_fingerprint(orca: OrcaFolders) -> str:
     if orca.library_opc is not None:
         entries.append((f"{zips.LIBRARY_INDEX}:{orca.library_opc.name}", orca.library_opc))
     for rel, path in sorted(entries, key=lambda t: t[0]):
-        st = path.stat()
+        st = win_long_path(path).stat()
         h.update(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}\n".encode("utf-8"))
     return h.hexdigest()
 
