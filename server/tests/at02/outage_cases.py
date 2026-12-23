@@ -15,13 +15,15 @@ import sys
 import threading
 import time
 from collections import Counter
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
 import psycopg
 import pytest
 
-from spoolwarden import config, datastore_mode as dm, event_sink, modules, pairing, report, status, watch
+from spoolwarden import config, database_ask, datastore_mode as dm, event_sink, modules, pairing, report, status, watch
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import audit_spool, conninfo
 
@@ -215,6 +217,8 @@ def test_the_watcher_round_ends_and_writes_one_event(hub, how):
     loop.tick()  # the pool is open and warm
     raised, before = _raised(loop), hub.events()
     hub.hang(how)
+    if how == "hole":   # the pool's connections go to the real server still; a black hole takes those too
+        store.reset_for_tests()
     for round_ in (1, 2):
         began = time.monotonic()
         loop.tick()
@@ -636,7 +640,8 @@ def test_a_database_that_answers_raises_what_it_can_read(hub, state):
 _IN_NAMESPACE = "AT02_OWN_MOUNTS"  # set for the run that may mount a disk of its own
 
 
-def test_a_full_database_disk_is_no_outage(request, tmp_path):
+@pytest.mark.parametrize("disk", ["rounds", "no_init_file"])
+def test_a_full_database_disk_is_no_outage(request, tmp_path, disk):
     """The database's own disk is really full while the Hub's is not: the server goes on answering."""
     if not os.environ.get(_IN_NAMESPACE):
         done = subprocess.run(["unshare", "--user", "--mount", "--map-current-user", "--keep-caps", sys.executable,
@@ -655,7 +660,7 @@ def test_a_full_database_disk_is_no_outage(request, tmp_path):
         shutil.copytree(aside, hub.data, symlinks=True, dirs_exist_ok=True)
         hub.start()
         store.reset_for_tests()
-        _full_disk_rounds(hub)
+        _no_init_file_rounds(hub) if disk == "no_init_file" else _full_disk_rounds(hub)
     finally:
         store.reset_for_tests()
         with contextlib.suppress(Exception):
@@ -695,6 +700,283 @@ def _full_disk_rounds(hub):
     new = hub.events() - before
     assert not new["enterprise.db_state"] and not new["audit.spool_broken"], new
     assert "check:hub.certificate" in _raised(loop) - raised
+
+
+def _refused_but_there(loop, words):
+    """Rounds while a new connection is refused and the pool's one answers: no outage, the refusal is a fault of its
+    own with the server's words, and an unrelated failing check is raised."""
+    for _ in range(3):
+        loop.tick()
+    assert "check:test.other" in _raised(loop)
+    with database_ask.once():
+        database_ask.ask()
+        said = [row.text for row in status.waiting_rows() if row.key == "hub.database-refuses"]
+    assert said and words in said[0], said
+    assert not watch._outage_mark().exists()
+
+
+def _other_rows(failing):
+    """The Checks, and one unrelated row that fails once `failing` says so."""
+    def rows():
+        other = status.Row(status.FAIL if failing else status.OK, "other", key="test.other", group="Hub")
+        return [other, *status.collect()]
+    return rows
+
+
+def _no_init_file_rounds(hub):
+    failing: list = []  # one entry once the unrelated check is to fail
+    loop = _loop(_other_rows(failing))
+    loop.tick()
+    loop.tick()
+    before = hub.events()
+    for cached in [*hub.data.glob("global/pg_internal.init"), *hub.data.glob("base/*/pg_internal.init")]:
+        cached.unlink()     # first: what they free must be filled too, or the server writes them again
+    filler = hub.data / "filler"
+    with open(filler, "wb", buffering=0) as out, contextlib.suppress(OSError):
+        while True:
+            out.write(b"x" * 4096)
+    failing.append(1)
+    _refused_but_there(loop, "could not write init file")
+    filler.unlink()
+    loop.tick()
+    assert not (hub.events() - before)["enterprise.db_state"]
+
+
+def _refuse_logins(hub):
+    """From now every new login of anyone but postgres is refused; the returned call undoes it."""
+    path = hub.data / "pg_hba.conf"
+    was = path.read_text()
+    path.write_text("host all postgres 127.0.0.1/32 trust\nhost all all 127.0.0.1/32 reject\n" + was)
+    _sql(hub, "SELECT pg_reload_conf()")
+    time.sleep(1)
+
+    def back():
+        path.write_text(was)
+        _sql(hub, "SELECT pg_reload_conf()")
+        time.sleep(1)
+    return back
+
+
+def _take_every_slot(hub):
+    """Other clients take every ordinary connection slot; the returned call gives them back."""
+    path = hub.data / "pg_hba.conf"
+    path.write_text("host all rvfill 127.0.0.1/32 trust\n" + path.read_text())
+    _sql(hub, "CREATE ROLE rvfill LOGIN")
+    _sql(hub, "GRANT CONNECT ON DATABASE spoolwarden TO rvfill")
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres",
+                         autocommit=True) as conn:     # not inside a transaction
+        conn.execute("ALTER SYSTEM SET max_connections=40")
+    hub.stop()
+    hub.start()
+    store.reset_for_tests()
+
+    def take():
+        held = []
+        with contextlib.suppress(psycopg.OperationalError):
+            while True:
+                held.append(psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="rvfill"))
+        return lambda: ([one.close() for one in held], time.sleep(0.5))
+    return take
+
+
+@pytest.mark.parametrize("how, words", [("login", "pg_hba.conf"), ("slots", "connection slots")])
+def test_a_refusal_with_a_living_connection_is_no_outage(hub, how, words):
+    take = _take_every_slot(hub) if how == "slots" else lambda: _refuse_logins(hub)
+    failing: list = []  # one entry once the unrelated check is to fail
+    loop = _loop(_other_rows(failing))
+    loop.tick()
+    loop.tick()
+    before = hub.events()
+    back = take()
+    try:
+        failing.append(1)
+        _refused_but_there(loop, words)
+    finally:
+        back()
+    loop.tick()
+    assert not (hub.events() - before)["enterprise.db_state"]
+
+
+def test_a_refused_login_with_no_connection_is_an_outage(hub):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    before = hub.events()
+    store.reset_for_tests()
+    back = _refuse_logins(hub)
+    try:
+        loop.tick()
+        loop.tick()
+    finally:
+        back()
+    loop.tick()
+    assert (hub.events() - before)["enterprise.db_state"] == 2
+
+
+def test_a_server_that_is_starting_is_away(hub):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    before = hub.events()
+    hub.stop()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(50)
+    body = b"SFATAL\0VFATAL\0C57P03\0Mthe database system is starting up\0\0"
+
+    def answer():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with contextlib.suppress(OSError):
+                if conn.recv(4096)[4:8] == b"\x04\xd2\x16\x2f":
+                    conn.sendall(b"N")
+                    conn.recv(4096)
+                conn.sendall(b"E" + (len(body) + 4).to_bytes(4, "big") + body)
+                conn.close()
+    threading.Thread(target=answer, daemon=True).start()
+    point_at(hub.root, listener.getsockname()[1])
+    try:
+        loop.tick()
+        loop.tick()
+        assert watch._outage_mark().exists()
+    finally:
+        listener.close()
+        point_at(hub.root, hub.port)
+        hub.start()
+    loop.tick()
+    assert (hub.events() - before)["enterprise.db_state"] == 2
+
+
+class _Reader(BaseHTTPRequestHandler):
+    """A healthy Label Reader."""
+
+    def do_GET(self):
+        body = json.dumps({"status": "ok", "version": "1.0", "api_version": 1, "tiers": {"cpu": {"usable": True}},
+                           "revise": False, "auth_required": False}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@pytest.mark.parametrize("how", ["lock", "pool"])
+def test_unreadable_settings_raise_no_alert_about_a_healthy_label_reader(hub, how, monkeypatch):
+    served = ThreadingHTTPServer(("127.0.0.1", 0), _Reader)
+    threading.Thread(target=served.serve_forever, daemon=True).start()
+    cfg = config.load()
+    cfg["modules"]["local_intake"] = True
+    cfg["local_intake"] = {"url": f"http://127.0.0.1:{served.server_port}", "tier": "auto"}
+    config.save(cfg)
+    real, on = config.load, []
+
+    def load(*args, **kwargs):  # the pool is full only while the settings are read
+        if not on:
+            return real(*args, **kwargs)
+        on.clear()
+        with _pool_full():
+            return real(*args, **kwargs)
+
+    def rows():
+        if how == "pool":
+            on.append(1)
+        return status.collect()
+    loop = _loop(rows)
+    loop.tick()
+    loop.tick()
+    raised, before = _raised(loop), hub.events()
+    try:
+        if how == "pool":
+            monkeypatch.setattr(config, "load", load)
+            loop.tick()
+            assert _raised(loop) == raised
+            monkeypatch.setattr(config, "load", real)
+            on.clear()
+        else:
+            with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+                conn.execute("LOCK TABLE ops.hub_document IN ACCESS EXCLUSIVE MODE")
+                loop.tick()
+                loop.tick()
+        assert _raised(loop) == raised
+        how_now = hub.events() - before
+        assert not [kind for kind in how_now if kind.startswith(("check.", "condition."))], how_now
+    finally:
+        served.shutdown()
+        served.server_close()
+
+
+def test_a_lock_on_the_singleton_row_is_not_called_unreachable(hub):
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+        conn.execute("LOCK TABLE sw_meta.datastore_singleton IN ACCESS EXCLUSIVE MODE")
+        found = status.collect()
+    said = [row.text for row in found if row.key == "hub.enterprise-db"]
+    assert said and "could not be read" in said[0] and "unreachable" not in said[0], said
+
+
+_WRONG = {"1970": datetime(1970, 1, 2, tzinfo=timezone.utc), "1999": datetime(1999, 6, 1, tzinfo=timezone.utc),
+          "+3": timedelta(days=3), "+400": timedelta(days=400)}  # a wrong clock: a date, or how far ahead
+
+
+def _clock(monkeypatch):
+    """`watch`'s clock, set wrong by name and right again by None."""
+    shift = [timedelta()]  # how far this machine's clock is off
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + shift[0]
+
+    monkeypatch.setattr(watch, "datetime", Clock)
+
+    def set_to(wrong):
+        value = _WRONG.get(wrong, timedelta())
+        shift[0] = value - datetime.now(timezone.utc) if isinstance(value, datetime) else value
+    return set_to
+
+
+# S the server stops, U it is up, T a round, w the clock goes wrong, r it is right, R the Hub restarts
+_CLOCKS = {"start_away": "wSTTrTUTT", "start_up": "SwTUTrTT", "end": "STUwTTrTT", "end_restart": "STUwTRTrRTT",
+           "both_restart": "SwTRTUTRrTT", "throughout": "wSTUTrTT"}
+
+
+@pytest.mark.parametrize("wrong", list(_WRONG))
+@pytest.mark.parametrize("steps", list(_CLOCKS))
+def test_a_time_that_cannot_be_true_is_never_stored(hub, monkeypatch, steps, wrong):
+    set_to = _clock(monkeypatch)
+    loop = _loop()
+    loop.tick()
+    loop.tick()
+    before, began = hub.events(), datetime.now(timezone.utc)
+    for step in _CLOCKS[steps]:
+        if step == "S":
+            hub.stop()
+        elif step == "U":
+            hub.start()
+            store.reset_for_tests()
+        elif step == "T":
+            loop.tick()
+        elif step == "R":
+            store.reset_for_tests()
+            loop = _loop()
+        else:
+            set_to(wrong if step == "w" else None)
+    new = hub.events() - before
+    assert new["enterprise.db_state"] == 2 and not new["audit.spool_broken"], new
+    with psycopg.connect(host="127.0.0.1", port=hub.port, dbname="spoolwarden", user="postgres") as conn:
+        times = [at for (at,) in conn.execute("SELECT at FROM audit.event "
+                                              "WHERE kind = 'enterprise.db_state' ORDER BY at")]
+    assert all(began - timedelta(minutes=1) < at < datetime.now(timezone.utc) + timedelta(minutes=1)
+               for at in times), times
+    assert not watch._outage_mark().exists()
 
 
 class _Killed(BaseException):
