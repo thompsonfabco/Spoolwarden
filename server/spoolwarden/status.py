@@ -279,7 +279,8 @@ def rename_rows() -> Iterator[Row]:
 
 def _not_changed(plans) -> str:
     """Each store of `plans` with what keeps it from being looked into or used."""
-    return "; ".join(f"{p.shown_path}: {' '.join([*p.blocked, p.advice])}" for p in plans)
+    from .enterprise.store.damaged_discard import _safe
+    return "; ".join(f"{p.shown_path}: {' '.join([*map(_safe, p.blocked), p.advice])}" for p in plans)
 
 
 def damaged_rows() -> Iterator[Row]:
@@ -293,7 +294,8 @@ def damaged_rows() -> Iterator[Row]:
         return
     except Exception as e:  # noqa: BLE001 - the check says it could not look
         yield Row(FAIL, catalogue_text("check_damaged_unread", "Damaged records could not be looked for ({reason})",
-                                       reason=f"{type(e).__name__}: {e}"), group="Hub", key="hub.damaged-records")
+                                       reason=damaged_discard._safe(f"{type(e).__name__}: {e}")), group="Hub",
+                  key="hub.damaged-records")
         return
     plans = plans or []
     unread = [p for p in plans if p.unread]                 # stores that could not be looked into
@@ -325,7 +327,7 @@ def damaged_rows() -> Iterator[Row]:
                              "stays. Otherwise {fix}", path=", ".join(waiting), fix=fix)
     yield Row(FAIL, catalogue_text("check_damaged_records", "{count} damaged records would stop a conversion to "
                                    "PostgreSQL", count=str(count)), fix, group="Hub", key="hub.damaged-records")
-    lines = [f"{p.shown_path}: {line}" for p in plans
+    lines = [f"{p.shown_path}: {damaged_discard._safe(line)}" for p in plans
              for line in (*(r.line for r in p.records), *p.blocked, *([p.fix] if p.fix else []))]
     for number, line in enumerate(lines[:20]):
         yield Row(DETAIL, line, group="Hub", key=f"hub.damaged-records.{number}")
