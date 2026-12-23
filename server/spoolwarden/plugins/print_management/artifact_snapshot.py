@@ -18,8 +18,10 @@ _SNAPSHOT_LOCK = threading.RLock()  # Process-local reentrant lock for artifact 
 
 
 @contextmanager
-def snapshot_lock(state_dir: Path):
-    """Hold across backup capture or artifact publish/reap under ``state_dir / 'production'``."""
+def snapshot_lock(state_dir: Path, *, wait: bool = True):
+    """Hold across backup capture or artifact publish/reap under ``state_dir / 'production'``.
+
+    Yields True when held. With ``wait`` False a lock that is in use is not waited for: False is yielded."""
     from ... import pairing
     from ...events.sqlite_backend import _FileLock
 
@@ -41,8 +43,22 @@ def snapshot_lock(state_dir: Path):
             os.fchown(fd, owner.st_uid, owner.st_gid)
 
     lock = prod_dir / ".artifact-snapshot.lock"
-    with _SNAPSHOT_LOCK, _FileLock(lock, needed=True, give=_give):
-        yield
+    if not _SNAPSHOT_LOCK.acquire(blocking=wait):
+        yield False
+        return
+    try:
+        held = _FileLock(lock, needed=True, give=_give, wait=wait)
+        try:
+            held.__enter__()
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            held.__exit__()
+    finally:
+        _SNAPSHOT_LOCK.release()
 
 
 def query_db_artifacts(cur) -> list[tuple[str, int | None]]:

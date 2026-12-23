@@ -70,7 +70,9 @@ def _beside(e: Exception) -> str:
 
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
-        print(store.plain_text(msg), end=end, flush=True)
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        text = store.plain_text(msg).encode(encoding, "replace").decode(encoding)  # what it cannot show becomes "?"
+        print(text, end=end, flush=True)
 
 
 def _ask(prompt: str) -> str:
@@ -1039,6 +1041,12 @@ def cmd_submit_enroll(
     return 0
 
 
+def _hub_words(rec) -> str:
+    """The Hub's words for a queued item's last refusal, ready to follow its status line."""
+    words = client.hub_text(str(rec.last_error or "").partition(": ")[2])  # an older journal may hold it as sent
+    return f" - {words}" if words else ""
+
+
 def cmd_submit(
     dirs: store.AppDirs,
     *,
@@ -1060,7 +1068,7 @@ def cmd_submit(
         if queue_offline:
             rec = submit_queue.enqueue(sdirs, sc, path, project_id=project, pool_id=pool, printer_id=printer)
             rec = submit_queue.process_item(sdirs, sc, rec.queue_id)
-            _out(f"{rec.queue_id}: {rec.status}")
+            _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
             return 0 if rec.status in ("submitted", "pending", "uploaded") else 1
         fin = sc.upload_file(path, project=project)
         artifact_id = str(fin.get("artifact_id") or "")
@@ -1074,7 +1082,7 @@ def cmd_submit(
             pool_id=pool,
             printer_id=printer,
         )
-        _out(f"Submitted job {res.get('job_id', '')} ({res.get('outcome', 'ok')}).")
+        _out(f"Submitted job {client.hub_text(res.get('job_id', ''))} ({client.hub_text(res.get('outcome', 'ok'))}).")
         return 0
     except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
             client.Offline, client.CertChanged) as exc:
@@ -1090,7 +1098,7 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     if args.queue_cmd == "list":
         records = submit_store.list_records(sdirs)
         for rec in records:
-            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}")
+            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}{_hub_words(rec)}")
         if not records:
             _out("Submit queue is empty.")
         return 0
@@ -1102,7 +1110,7 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     if args.queue_cmd == "retry":
         results = submit_queue.retry_all(sdirs, sc)
         for rec in results:
-            _out(f"{rec.queue_id}: {rec.status}")
+            _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
         return 0
     if args.queue_cmd == "reconcile":
         try:
