@@ -66,7 +66,14 @@ LISTENER_OPERATIONS = [
 METHODS = ("GET", "POST", "PATCH", "PUT", "DELETE")     # what the services' catch-all routes take
 # the functions of the service that choose a route from the path of a request: of the 7913 app, then of the listener
 DISPATCHERS = ("dispatch", "route", "usage_route", "meta_operation", "observation")
-LISTENER_DISPATCHERS = ("client_route", "client_dispatch", "client_meta")     # the listener's own route choosers
+LISTENER_DISPATCHERS = ("endpoint", "client_endpoint", "client_route", "client_dispatch", "client_meta")     # the listener's
+# what a printer address may ask of the listener, the printer-edits switch on: every other request is refused
+PRINTER_OPERATIONS = {
+    ("GET", "health"), ("GET", "info"), ("GET", "spool"), ("GET", "filament"), ("GET", "vendor"),
+    ("GET", "field/spool"), ("GET", "setting/currency"), ("GET", "spool/1"), ("PUT", "spool/1/use"),
+    PRINTER_EDIT := ("PATCH", "spool/1"),
+}
+BAD_ID = "the id must be a whole number"       # how a word in the place of a record's id is refused (422)
 NEW_ROUTE = "add the route to {} with the answer it gives in an outage"    # what a failing route test asks for
 PRINTER, WRITER = "192.168.1.10", "192.168.1.20"    # a printer (and tag reader) and a listed client of the listener
 RUN = "3" * 32                                # the conversion run of the validation test
@@ -95,13 +102,15 @@ def _route_words(dispatchers):
     """What these functions compare a request's path with: (whole paths, single words, the functions found)."""
     paths, words, seen = set(), set(), set()     # "usage/marker" from `operation == [...]`; "tare" from another one
     for function in ast.walk(ast.parse(inspect.getsource(nis))):
-        if not (isinstance(function, ast.FunctionDef) and function.name in dispatchers):
+        if not (isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name in dispatchers):
             continue
         seen.add(function.name)
         for node in ast.walk(function):
             if isinstance(node, ast.Dict) and function.name == "observation":       # kind -> handler
                 words.update(key.value for key in node.keys)
             if not isinstance(node, ast.Compare):
+                continue
+            if ast.unparse(node.left).startswith("client_route("):    # compares its answer, not the request's path
                 continue
             names = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
             if not {"operation", "kind", "first"} & names:
@@ -142,6 +151,31 @@ def test_at03_6_the_list_of_operations_covers_the_services_own_routes(tmp_path, 
     assert methods - {"HEAD"} == set(METHODS) == {method for method, _ in OPERATIONS}
     paths, words = _unlisted(OPERATIONS, DISPATCHERS, "OPERATIONS")
     assert {"usage/marker", "spool/save"} <= paths and {"tare", "currency"} <= words    # the reading still finds them
+
+
+def _seed_records(client, inventory_api):
+    """One vendor, filament and spool, each with id 1: a route that looks its record up first then finds it, and
+    cannot pass for unknown by answering 404 for a missing one."""
+    for kind, body in (("vendor", {"name": "v"}),
+                       ("filament", {"name": "f", "vendor_id": 1, "material": "PLA", "density": 1.24,
+                                     "diameter": 1.75, "weight": 1000}),
+                       ("spool", {"filament_id": 1})):
+        made = client.post(inventory_api + kind, json=body)
+        assert made.status_code == 200 and made.json()["id"] == 1, (kind, made.status_code, made.text[:90])
+        assert [row["id"] for row in client.get(inventory_api + kind).json()] == [1], kind
+
+
+def _refused(answer):
+    """Whether the answer is that of a request no route takes."""
+    return answer.status_code in (403, 404, 405) or (answer.status_code == 422 and BAD_ID in answer.text)
+
+
+def _stopped_at_the_gate(method, path, answer):
+    """Whether a printer address was turned away before any route saw its request: a read is answered as an unknown
+    path (403 for the tag route), a write is not allowed from there. A 405 means the request went past the gate."""
+    if method == "GET" and not path.startswith("nfc/"):    # the tag route's 404 is an unknown tag: it was looked up
+        return _refused(answer) and answer.status_code != 405
+    return answer.status_code == 403
 
 
 def test_at03_6_no_method_is_served_that_the_list_does_not_have(moved_pg, tmp_path, inventory_api):
@@ -185,6 +219,44 @@ def test_at03_6_the_list_covers_the_printer_listeners_routes(tmp_path, inventory
     served = {(method, path) for _, path in listed for method in METHODS
               if nis.client_route(method, path.split("/")) == "ok"}
     assert served == listed, NEW_ROUTE.format("LISTENER_OPERATIONS")
+
+
+@pytest.mark.parametrize("edits", [True, False], ids=["printer-edits-on", "printer-edits-off"])
+def test_at03_6_the_listener_answers_no_request_outside_its_lists(moved_pg, tmp_path, inventory_api, edits):
+    """Asked over HTTP, so that what `printer_allows` opens and what is answered before `client_route` show too."""
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps({"bind": "0.0.0.0", "clients": [PRINTER], "armed": True}), encoding="utf-8")
+    clients = inventory_api_clients.ClientList(
+        "0.0.0.0", (inventory_api_clients.Client(WRITER, "Label tool", "read-write"),))
+    asked = {path.split("?")[0]: path for _, path in OPERATIONS + LISTENER_OPERATIONS}    # each path, with its query
+    listed = set(LISTENER_OPERATIONS)     # what the listed client may ask
+    provider = PostgresStoreProvider()
+    extra = []      # what the listed client was answered outside its list
+    served = set()      # what the printer address got past the gate with
+    try:
+        app = nis.create_app(tmp_path / "inventory.db", provider=provider, legacy_policy=policy_file,
+                             api_clients=lambda: clients, printer_edits=lambda: edits)
+        writer, printer = (TestClient(app, base_url="http://192.168.1.1", client=(peer, 4000),
+                                      raise_server_exceptions=False) for peer in (WRITER, PRINTER))
+        _seed_records(writer, inventory_api)
+        for bare, path in asked.items():     # the client first: no request of its refused ones changes a record
+            for method in METHODS:
+                if (method, bare) in listed:
+                    continue
+                body = None if method in ("GET", "DELETE") else {}
+                answer = writer.request(method, inventory_api + path, json=body)
+                if not _refused(answer):
+                    extra.append((method, path, answer.status_code, answer.text[:90]))
+        for bare, path in asked.items():
+            for method in METHODS:
+                body = None if method in ("GET", "DELETE") else {}
+                if not _stopped_at_the_gate(method, bare, printer.request(method, inventory_api + path, json=body)):
+                    served.add((method, bare))
+    finally:
+        provider.close()
+    assert extra == [], NEW_ROUTE.format("LISTENER_OPERATIONS")
+    assert served == (PRINTER_OPERATIONS if edits else PRINTER_OPERATIONS - {PRINTER_EDIT}), \
+        NEW_ROUTE.format("PRINTER_OPERATIONS")
 
 
 @pytest.mark.parametrize("mode,reason", [

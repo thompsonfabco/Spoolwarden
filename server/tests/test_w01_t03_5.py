@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 
 import httpx
 import pytest
@@ -941,6 +942,70 @@ def create(*args, on_store_moved, **kwargs):
 nis.create_app = create
 """)
 
+_STUCK_POOL = (    # hook: a request that opens the store never returns, and holds its thread
+"""
+import threading
+def never(store, method):
+    def hang(*args, **kwargs):
+        (flags / f"held-{threading.get_ident()}").touch()
+        time.sleep(3600)
+    return hang
+nis._opened = never
+""")
+
+_STUCK_LOOP = (    # hook: a write holds up the event loop itself
+"""
+pooled = nis.run_in_threadpool
+async def block(function, *args):
+    if function.__name__ == "dispatch_admitted":
+        (flags / "entered").touch()
+        time.sleep(3600)
+    return await pooled(function, *args)
+nis.run_in_threadpool = block
+""")
+
+_FROZEN_AFTER_SEEN = (    # hook: once a look has found the change, the disk under the mode file answers nobody
+"""
+from spoolwarden import datastore_mode
+look = nis._store_moved
+def seen(in_database):
+    moved = look(in_database)
+    if moved:
+        datastore_mode._record_bytes = lambda path: time.sleep(3600)
+    return moved
+nis._store_moved = seen
+""")
+
+_LOOK_HANGS = (    # hook: once the test makes `freeze`, a look does not answer
+"""
+nis.LOOK_LIMIT = 0.3
+look = nis._store_moved
+def hang(in_database):
+    if (flags / "freeze").exists():
+        time.sleep(3600)
+    return look(in_database)
+nis._store_moved = hang
+""")
+
+_LOOK_KEEPS_FAILING = (    # hook: every look raises until the test makes `release`
+"""
+look = nis._store_moved
+def fail(in_database):
+    if not (flags / "release").exists():
+        raise RuntimeError("the look failed")
+    return look(in_database)
+nis._store_moved = fail
+""")
+
+_PATIENT_OPEN = (    # hook: the first connection to the database is not given up within the test
+"""
+import psycopg
+connect = psycopg.connect
+def patient(*args, **kwargs):
+    return connect(*args, **{**kwargs, "connect_timeout": 60})
+psycopg.connect = patient
+""")
+
 _BLOCKED_LOG = (    # hook: the line of the hard end is never taken
 """
 import logging
@@ -1057,7 +1122,9 @@ def test_a_start_that_hangs_on_the_database_ends_within_both_limits(  # noqa: F8
         data = Path(connection.execute("SHOW data_directory").fetchone()[0])
     original = datastore_mode.read_mode().record
     frozen: list[int] = []    # the stopped processes, woken again whatever happens
-    with _service(tmp_path, hooks=_LATE_SEED + _SHORT_LIMITS, listens=False) as (process, port, flags, log):
+    # the connection's own 5 s limit would end a start on a busy box before the hard end: it is put out of the way
+    hooks = _LATE_SEED + _SHORT_LIMITS + _PATIENT_OPEN
+    with _service(tmp_path, hooks=hooks, listens=False) as (process, port, flags, log):
         _until((flags / "seeding").exists, "the start did not reach the database", 60)
         try:
             for pid in _server_processes(data):
@@ -1072,3 +1139,189 @@ def test_a_start_that_hangs_on_the_database_ends_within_both_limits(  # noqa: F8
         finally:
             for pid in frozen:
                 os.kill(pid, signal.SIGCONT)
+
+
+def test_requests_that_hold_the_whole_thread_pool_do_not_hide_a_mode_change(moved_pg, tmp_path,  # noqa: F811
+                                                                            inventory_api):
+    original = datastore_mode.read_mode().record
+    callers: list[socket.socket] = []    # one connection for each request, kept open
+    with _service(tmp_path, hooks=_STUCK_POOL + _SHORT_LIMITS) as (process, port, flags, log):
+        try:
+            for _ in range(45):    # more than the 40 threads of the pool
+                callers.append(socket.create_connection(("127.0.0.1", port)))
+                callers[-1].sendall(f"GET {inventory_api}vendor HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+            _until(lambda: len(list(flags.glob("held-*"))) >= 40, "the pool was not filled", 60)
+            started = time.monotonic()    # when the mode changed
+            _write_mode(original, datastore_mode.HOME)
+            assert process.wait(20) == 1, log.read_text(errors="replace")
+            assert time.monotonic() - started < 9, log.read_text(errors="replace")
+        finally:
+            for caller in callers:
+                caller.close()
+    assert "names another inventory store" in log.read_text(errors="replace")
+
+
+def test_a_held_up_event_loop_does_not_hide_a_mode_change(moved_pg, tmp_path, inventory_api):  # noqa: F811
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_STUCK_LOOP + _SHORT_LIMITS) as (process, port, flags, log), \
+            _client(port) as client, ThreadPoolExecutor(1) as pool:
+        pool.submit(client.post, inventory_api + "vendor", json={"name": "blocks"})
+        _until((flags / "entered").exists, "the write did not begin")
+        started = time.monotonic()    # when the mode changed
+        _write_mode(original, datastore_mode.HOME)
+        _ended_hard(process, log, started)
+
+
+def test_a_mode_file_that_stops_answering_after_the_change_was_seen_does_not_hold_the_end(  # noqa: F811
+        moved_pg, tmp_path, inventory_api):
+    original = datastore_mode.read_mode().record
+    _on_the_file_store(original, tmp_path)
+    # the first ask for the stop raises: the watcher comes round again with the mode file frozen
+    hooks = _FROZEN_DISK + _SHORT_LIMITS + _LEAVE_FAILS_ONCE + _FROZEN_AFTER_SEEN
+    with _service(tmp_path, hooks=hooks) as (process, port, flags, log), _client(port) as client, \
+            ThreadPoolExecutor(1) as pool:
+        pool.submit(client.post, inventory_api + "vendor", json={"name": "half"})
+        _until((flags / "entered").exists, "the write did not begin")
+        started = time.monotonic()    # when the mode changed
+        _write_mode(original, None)
+        _ended_hard(process, log, started)
+
+
+def test_a_look_that_hangs_is_logged_once(moved_pg, tmp_path, inventory_api):  # noqa: F811
+    with _service(tmp_path, hooks=_LOOK_HANGS) as (process, port, flags, log), _client(port) as client:
+        time.sleep(1.0)     # several looks that answer
+        assert "has not answered" not in log.read_text(errors="replace")
+        (flags / "freeze").touch()
+        _until(lambda: "has not answered" in log.read_text(errors="replace"), "the hanging look was not logged")
+        time.sleep(1.0)     # several more checks of the same look
+        assert log.read_text(errors="replace").count("has not answered") == 1
+        assert client.get(inventory_api + "field/spool").status_code == 200
+        assert process.poll() is None
+
+
+def test_a_look_that_keeps_failing_is_logged_in_full_once_and_then_counted(moved_pg, tmp_path):  # noqa: F811
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_LOOK_KEEPS_FAILING) as (process, _, flags, log):
+        _until(lambda: " 64 times now" in log.read_text(errors="replace"), "the looks were not counted", 60)
+        (flags / "release").touch()
+        _write_mode(original, datastore_mode.HOME)
+        assert process.wait(20) == 1, log.read_text(errors="replace")
+    text = log.read_text(errors="replace")
+    assert text.count("Traceback (most recent call last)") == 1, text
+    counts = [int(line.split(" times now")[0].split()[-1]) for line in text.splitlines() if " times now" in line]
+    assert counts == [2 ** n for n in range(1, len(counts) + 1)], text    # the gaps double
+
+
+_LOOK_NAMES = ("mode-look", "mode-look-watch")    # the two threads of the look
+
+
+def _look_threads() -> set[threading.Thread]:
+    return {thread for thread in threading.enumerate() if thread.name in _LOOK_NAMES}
+
+
+def _assert_left(before: set[threading.Thread]) -> None:
+    """Fail when a look thread started since `before` does not leave."""
+    for thread in _look_threads() - before:
+        thread.join(5)
+        assert not thread.is_alive(), f"{thread.name} is still there"
+
+
+def test_a_look_that_ends_after_its_application_asks_for_no_stop(monkeypatch, tmp_path):
+    entered, release = threading.Event(), threading.Event()    # the first look is under way; it may answer
+
+    def look(in_database):
+        if entered.is_set():
+            return False
+        entered.set()
+        release.wait(20)
+        return True    # the late answer: the mode names the other store
+
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.02)
+    monkeypatch.setattr(nis, "_store_moved", look)
+    asked: list[str] = []    # which application was asked to stop
+    before = _look_threads()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: asked.append("first"))):
+        assert entered.wait(10)
+    first = _look_threads() - before    # still in its look
+    with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: asked.append("second"))):
+        release.set()
+        for thread in first:
+            thread.join(5)
+            assert not thread.is_alive(), f"{thread.name} is still there"
+    assert asked == []
+
+
+def test_no_look_thread_is_left_after_the_application_ends(monkeypatch, tmp_path):
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.02)
+    monkeypatch.setattr(nis, "_store_moved", lambda in_database: False)
+    before = _look_threads()
+    with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: True)):
+        assert len(_look_threads() - before) == 2
+    _assert_left(before)
+
+
+def test_a_second_look_thread_that_cannot_start_takes_the_first_with_it(monkeypatch, tmp_path):
+    start = threading.Thread.start
+
+    def refuse_the_look(thread):
+        if thread.name == "mode-look":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0.02)
+    monkeypatch.setattr(threading.Thread, "start", refuse_the_look)
+    before = _look_threads()
+    with pytest.raises(RuntimeError, match="new thread"):
+        with TestClient(nis.create_app(tmp_path / "inventory.db", on_store_moved=lambda: True)):
+            pass
+    _assert_left(before)
+
+
+def _looks(monkeypatch, answers) -> mock.Mock:
+    """Run the look's own loop over `answers`, one for each look (an exception is raised), and then one that finds the
+    change; the log it wrote."""
+    left = list(answers)    # the answers not yet given
+
+    def look(in_database):
+        if not left:
+            return True
+        answer = left.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(nis, "MOVED_CHECK", 0)
+    monkeypatch.setattr(nis, "_store_moved", look)
+    log, acted = mock.Mock(), []    # the look's log; one entry for each ask for the stop
+    nis._look_at_mode(True, lambda: acted.append(True) or True, threading.Event(), [None], log)
+    assert acted == [True]
+    return log
+
+
+@pytest.mark.parametrize("stretch,full,counts", [(3, 2, [2, 2]), (4, 1, [2, 4])],
+                         ids=["a-long-good-time", "a-short-good-time"])
+def test_the_failure_count_starts_again_after_a_long_good_time(monkeypatch, stretch, full, counts):
+    monkeypatch.setattr(nis, "GOOD_STRETCH", stretch)
+    failure = RuntimeError("the look failed")
+    log = _looks(monkeypatch, [failure] * 3 + [False] * 3 + [failure] * 2)
+    assert sum("exc_info" in call.kwargs for call in log.error.call_args_list) == full, log.error.call_args_list
+    assert [call.args[1] for call in log.error.call_args_list if "exc_info" not in call.kwargs] == counts
+
+
+def test_good_looks_between_failures_do_not_add_up_to_a_long_good_time(monkeypatch):
+    monkeypatch.setattr(nis, "GOOD_STRETCH", 3)
+    failure = RuntimeError("the look failed")
+    log = _looks(monkeypatch, [failure, False, False] * 2 + [failure])
+    assert sum("exc_info" in call.kwargs for call in log.error.call_args_list) == 1, log.error.call_args_list
+
+
+class _Unprintable(Exception):
+    """An exception whose text cannot be made."""
+
+    def __str__(self):
+        raise ValueError("no text")
+
+
+def test_an_exception_whose_text_cannot_be_made_does_not_end_the_look(monkeypatch):
+    log = _looks(monkeypatch, [_Unprintable()] * 3)    # _looks fails unless the change is then acted on
+    assert log.error.called
