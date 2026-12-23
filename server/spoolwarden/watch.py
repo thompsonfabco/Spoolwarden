@@ -781,6 +781,12 @@ class Loop:
         if away == self._database_away:
             return
         self._database_away = away
+        if not away:    # what waited in the spool goes in first, so the rows of this round find it empty
+            try:
+                from .enterprise.store import audit_spool
+                audit_spool.drain_service_spool()
+            except Exception:  # noqa: BLE001 - it stays due, and the rows of this round say that events wait
+                log.warning("the events spooled during the outage are not written yet", exc_info=True)
         self.sink.write("enterprise.db_state", {"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
                         HUB, {"state": "unreachable" if away else "reachable"}, severity="bad" if away else "ok")
 
