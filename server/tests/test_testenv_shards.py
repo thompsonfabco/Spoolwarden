@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parents[2]
 TESTS = REPO / "server/tests"
 sys.path.insert(0, str(REPO / "tools/testenv_plugin"))
 import sw_shard  # noqa: E402
+import sw_timings  # noqa: E402,F401
 
 FLOW = (REPO / ".github/workflows/server.yml").read_text(encoding="utf-8")
 
@@ -138,7 +139,7 @@ def test_a_job_that_fails_is_not_allowed_to_pass():
 
 
 def test_the_four_shards_are_balanced_and_exact():
-    shards = sw_shard.shards(TESTS, 4)
+    shards = sw_shard.shards(TESTS, 4, timings={})      # by line count: the table of measured times has its own tests
     whole = sw_shard.all_files(TESTS)
     flat = [f for s in shards for f in s]
     assert sorted(flat) == whole and len(flat) == len(set(flat)) == len(whole)
@@ -163,3 +164,87 @@ def test_audit_recipe_lists_exact_partition():
         r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/4", "--list"], capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
         assert r.stdout.split() == [f"tests/{f}" for f in group]
+
+
+def _make_files(tmp_path, sizes):
+    for name, lines in sizes.items():
+        (tmp_path / name).write_text("def test_x():\n    pass\n" * (lines // 2))
+
+
+def test_measured_times_balance_the_shards_better_than_line_counts(tmp_path):
+    # a long file that runs fast and a short one that runs slow: by lines the slow file shares a shard with the long one
+    _make_files(tmp_path, {"test_long_fast.py": 400, "test_short_slow.py": 20, "test_b.py": 100, "test_c.py": 100})
+    times = {"server": {"test_long_fast.py": 5, "test_short_slow.py": 60, "test_b.py": 20, "test_c.py": 20}}
+    by_lines = sw_shard.shards(tmp_path, 2, timings={})
+    timed = sw_shard.shards(tmp_path, 2, timings=times)
+    assert sorted(f for s in timed for f in s) == sorted(f for s in by_lines for f in s) == sw_shard.all_files(tmp_path)
+    load = lambda groups: sorted(sum(times["server"][f] for f in g) for g in groups)
+    assert max(load(timed)) < max(load(by_lines))
+
+
+def test_a_file_with_no_measured_time_is_estimated_from_its_lines(tmp_path):
+    _make_files(tmp_path, {"test_a.py": 100, "test_b.py": 100, "test_new.py": 400})
+    times = {"server": {"test_a.py": 10, "test_b.py": 10}}          # 0.1 s a line, so the new file counts for about 40 s
+    shards = sw_shard.shards(tmp_path, 2, timings=times)
+    assert sorted(f for s in shards for f in s) == sw_shard.all_files(tmp_path)
+    assert ["test_new.py"] in shards, shards
+
+
+def test_the_audit_groups_follow_measured_times_and_still_cover_every_file_once(tmp_path):
+    for name in ("test_hub_a.py", "test_hub_b.py", "test_hub_c.py"):
+        (tmp_path / name).write_text("def test_x():\n    pass\n" * 10)
+    (tmp_path / "test_plain.py").write_text("def test_x():\n    pass\n")
+    groups = sw_shard.audit_shards(tmp_path, 2, timings={"audit": {"test_hub_a.py": 90, "test_hub_b.py": 40, "test_hub_c.py": 45}})
+    assert sorted(f for g in groups for f in g) == sw_shard.all_files(tmp_path)
+    assert any(g for g in groups if "test_hub_a.py" in g and "test_hub_b.py" not in g and "test_hub_c.py" not in g)
+
+
+def test_a_missing_or_broken_timing_table_means_line_counts(tmp_path):
+    assert sw_shard.load_timings(tmp_path / "nope.json") == {}
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert sw_shard.load_timings(bad) == {}
+    bad.write_text("[1, 2]")
+    assert sw_shard.load_timings(bad) == {}
+
+
+def test_the_demo_file_still_keeps_the_browser_files_out_of_its_shard_with_timings():
+    times = {"server": {f: 10.0 for f in sw_shard.all_files(TESTS)}}
+    shards = sw_shard.shards(TESTS, 6, timings=times)
+    assert sorted(f for s in shards for f in s) == sw_shard.all_files(TESTS)
+    demo = next(s for s in shards if "test_demo_sealed.py" in s)
+    assert not any(sw_shard._is_browser(f) for f in demo)
+
+
+def test_the_junit_to_timings_script_sums_per_file_and_averages_runs(tmp_path):
+    for run, secs in (("r1", 4), ("r2", 8)):
+        d = tmp_path / run / "junit-shard-1"
+        d.mkdir(parents=True)
+        (d / "server.xml").write_text(
+            f'<testsuites><testsuite><testcase classname="tests.test_a" name="t1" time="{secs}"/>'
+            f'<testcase classname="tests.test_a.TestX" name="t2" time="{secs}"/></testsuite></testsuites>')
+        a = tmp_path / run / "junit-audit-1"
+        a.mkdir()
+        (a / "server-audit.xml").write_text('<testsuites><testsuite><testcase classname="tests.test_hub_v" name="t" time="3"/></testsuite></testsuites>')
+        (d / "server-again.xml").write_text('<testsuites><testsuite><testcase classname="tests.test_a" name="t1" time="999"/></testsuite></testsuites>')
+    table = sw_timings.build([tmp_path / "r1", tmp_path / "r2"])
+    assert table == {"server": {"test_a.py": 12.0}, "audit": {"test_hub_v.py": 3.0}}
+
+
+def test_the_workflow_does_not_run_the_suite_twice_for_one_commit():
+    head = FLOW.split("\njobs:\n", 1)[0]
+    assert "branches: ['**']" not in head, "a pull request branch would run on push and on pull_request, the whole suite twice"
+    assert "pull_request:" in head and "workflow_call:" in head
+    assert "'!v*'" in head, "a v* tag is tested through release.yml's workflow_call; the direct tag run would be a second copy"
+
+
+def test_each_test_job_keeps_its_junit_for_the_timing_table():
+    for job in ("server-shard", "server-audit"):
+        text = _jobs()[job]
+        assert "SPOOLWARDEN_TESTENV_RESULTS: ${{ runner.temp }}/sw-results" in text, job
+        assert "upload-artifact@" in text and "sw-results/*.xml" in text, job
+
+
+def test_the_timing_table_names_no_guarded_old_name():
+    """tests/test_old_names.py counts old names in tools/, the table's own folder: a file named for one stays out of it."""
+    assert ("spool" + "man") not in (REPO / "tools/testenv_plugin/sw_timings.json").read_text(encoding="utf-8").lower()

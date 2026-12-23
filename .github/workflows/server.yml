@@ -1,9 +1,12 @@
 name: server
 
+# A branch with a pull request is tested by the pull_request run alone (its merge result); the push run is for the branches that
+# have no pull request of their own and for main. Before this, every commit pushed to a pull request's branch ran the whole suite twice,
+# and so did every v* tag (once here, once through release.yml's workflow_call below). Add a long-lived branch to the list to test its pushes.
 on:
   push:
-    branches: ['**']
-    tags: ['**']
+    branches: [main, unstable, unstable-crowpanel-p4]
+    tags: ['**', '!v*']
   pull_request:
   # release.yml runs these same jobs before it builds or signs anything (F-119)
   workflow_call:
@@ -16,7 +19,7 @@ env:
   SPOOLWARDEN_TEST_RAMDIR: /srv/fk-ramdisk/sw-ci-work
   # Each test worker can start a PostgreSQL cluster on the shared runner disk.
   SPOOLWARDEN_TESTENV_WORKERS: "4"
-  SPOOLWARDEN_TESTENV_AUDIT_WORKERS: "3"
+  SPOOLWARDEN_TESTENV_AUDIT_WORKERS: ${{ vars.SW_CI_AUDIT_WORKERS || '3' }}
   # Fail explicitly on an exhausted runner instead of retrying incomplete tests.
   SPOOLWARDEN_TESTENV_MIN_FREE_MIB: "2048"
   SPOOLWARDEN_TESTENV_MIN_FREE_INODES: "10000"
@@ -39,7 +42,8 @@ jobs:
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     strategy:
-      max-parallel: 2
+      # SW_CI_MAX_PARALLEL (repository variable, Settings > Variables) tunes this without a commit; set it to 2 to get the old cap back
+      max-parallel: ${{ fromJSON(vars.SW_CI_MAX_PARALLEL || '4') }}
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
@@ -73,13 +77,25 @@ jobs:
           fi
 
       - name: Server tests, shard ${{ matrix.shard }} of 6
+        env:
+          SPOOLWARDEN_TESTENV_RESULTS: ${{ runner.temp }}/sw-results
         run: bash tools/testenv.sh --shard ${{ matrix.shard }}/6
+
+      # The junit XML is what tools/testenv_plugin/sw_timings.py turns into the per-file timings the shards are balanced by
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: junit-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/sw-results/*.xml
+          retention-days: 14
+          if-no-files-found: ignore
 
   server-audit:
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     strategy:
-      max-parallel: 2
+      # SW_CI_MAX_PARALLEL (repository variable, Settings > Variables) tunes this without a commit; set it to 2 to get the old cap back
+      max-parallel: ${{ fromJSON(vars.SW_CI_MAX_PARALLEL || '4') }}
       fail-fast: false
       matrix:
         audit: [1, 2, 3, 4]
@@ -112,7 +128,17 @@ jobs:
           fi
 
       - name: Server tests, the browser audits
+        env:
+          SPOOLWARDEN_TESTENV_RESULTS: ${{ runner.temp }}/sw-results
         run: bash tools/testenv.sh --shard audit:${{ matrix.audit }}/4
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: junit-audit-${{ matrix.audit }}
+          path: ${{ runner.temp }}/sw-results/*.xml
+          retention-days: 14
+          if-no-files-found: ignore
 
   other-suites:
     runs-on: [self-hosted, Linux, X64, testbox-linux]
