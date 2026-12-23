@@ -1,6 +1,7 @@
 """Prove F1 shared bounded body reader refuses oversized bodies without reading them whole and allows <= cap."""
 from __future__ import annotations
 
+import asyncio
 import json
 import anyio
 import pytest
@@ -165,3 +166,15 @@ def test_setup_page_and_voice_and_reader_and_intake_app_caps(env, monkeypatch):
     ia_app = Starlette(routes=ia.routes())
     st_ia, js_ia = _asgi_call(ia_app, "POST", "/intake/api/add", cap=http_body.DEFAULT_JSON_CAP, headers={"content-type": "application/json", "origin": "https://testserver"})
     assert st_ia == 413 and js_ia["error"] == "too_large"
+
+
+def test_a_body_over_the_cap_with_a_stop_given_raises_body_too_large():
+    async def run():
+        async def receive():
+            return {"type": "http.request", "body": b"x" * 200, "more_body": False}
+
+        request = Request({"type": "http", "method": "POST", "headers": []}, receive)
+        return await http_body.read_json_object(request, 128, stop=asyncio.Event())
+
+    with pytest.raises(http_body.BodyTooLarge):    # itself, not wrapped in a group
+        asyncio.run(run())
