@@ -259,23 +259,38 @@ The conversion publishes its last durable checkpoint in `/etc/spoolwarden-author
 | `phase` | Empty, `freeze`, `snapshot`, `import`, `check`, `seal`, `activate`, `archive`, `finished`, `abandoning` or `abandoned`. |
 | `done`, `total` | Imported domains of all domains during `import`, else null. |
 | `observed` | When the checkpoint was written, UTC. |
-| `mode`, `generation`, `reason`, `action` | The mode record at that time; it follows every later record write. |
+| `mode`, `generation`, `reason`, `action` | The mode record at that time; it follows the next record write. |
+| `cutover` | The first 16 hex digits of the SHA-256 of the record's cutover ID, or empty without one. |
 | `backup_at` | When the backup the conversion verified was made, in epoch seconds, or null. |
 | `components` | `inventory`, `listener`, `schema`, `privileges`; all `unchecked` in the file. |
 
-`finished` and `abandoned` are written only by the step that ends the run and are never inferred from the mode. A checkpoint that cannot be written is logged and does not stop the conversion. A damaged file, one of another format, or one whose generation is not the record's gives `"progress": "unavailable"`.
+`finished` and `abandoned` are written only by the step that ends the run and are never inferred from the mode. A checkpoint that cannot be written, or that no reader would take, is logged, leaves the file as it was and does not stop the conversion. `snapshot` is written when the copying starts, `check` covers the whole check of the import, and `abandoned` is written before the run file goes. A `migrate --resume` or `--abandon` that finds nothing left writes the end the file lacks. A damaged file, one of another format, one with `done` above `total`, or one whose generation or cutover is not the record's gives `"progress": "unavailable"`. A record write takes along only the file of the record just before it.
+
+**A run that ended without finishing or abandoning.** The process carrying a run on holds a lock on the record's folder, which the kernel drops with the process. When the run file or an unfinished checkpoint is there and nobody holds the lock, the reason is `conversion_stopped` and the action names the word that goes on. A recovery record, and a readiness reason that says the database does not answer or is not the bound one, stay as they are.
 
 A reader overlays the live record, and in `ENTERPRISE_PG` the answer of `/api/ready`, on the checkpoint:
 
 | Field | Content |
 |---|---|
-| `format`, `available`, `mode`, `generation` | `available` is false for a caller without the right to see the Checks, or when that right cannot be read; only `format`, `mode` and `available` are then sent. |
+| `format`, `available`, `mode`, `generation` | See below for `"available": false`. |
 | `reason`, `message`, `action`, `action_id` | All empty when healthy. |
-| `progress` | `none`, `available` or `unavailable`. `run`, `phase`, `done`, `total` and `observed` come with `available` only. |
+| `progress` | `none`, `available` or `unavailable`. `run`, `phase`, `done`, `total`, `observed` and `observed_age_s` come with `available` only. |
+| `observed_age_s` | Seconds since the checkpoint was written, never below 0. Clients show this, not `observed`. |
 | `backup_age_s` | Age of the last backup in seconds, or null. |
-| `components` | `ok`, `failed` or `unchecked`, following the order of the readiness check. |
+| `components` | `ok`, `failed` or `unchecked`, following the order of the readiness check. An external inventory is `unchecked`. |
 
-A client translates with the catalogue keys `datastore_status_reason_<reason>`, `datastore_status_action_<action_id, with . as _>`, `datastore_status_phase_<phase>` and `datastore_status_unavailable`. The `action_id` is the reason code, except `migration_interrupted.resume`, `.abandon` and `.database` for the advice that names one command, and `record.sealed_source` and `record.stale_dataset` for an installation-wide recovery record. The texts carry `{command}` (the command name), `{product}` (the product name) and `{unit}` (the inventory service's unit), which the client fills.
+**The public answer.** A caller without the right to see the Checks, and any caller with a token when no sign-in can be read (the record is not healthy, or the database does not answer or is not the bound one), gets exactly `format`, `available` (false), `mode`, `reason`, `action` and `action_id`: what `/api/ready` tells anyone, and nothing more. All three routes send it, the setup console to the home network only. A request without a token stays 401. No request waits for the database longer than the readiness check does. A role without the right stays 403 while its rights can be read. The web unit sends the Hub's public answer without its own sign-in.
+
+A client translates with the catalogue keys `datastore_status_reason_<reason>`, `datastore_status_action_<action_id, with . as _>`, `datastore_status_phase_<phase>` and `datastore_status_unavailable`. The `action_id` is the reason code, except `migration_interrupted.resume`, `.abandon` and `.database` for the advice that names one command, and `record.sealed_source` and `record.stale_dataset` for an installation-wide recovery record. The texts carry `{command}` (the command name) and, for `inventory_unavailable`, `{unit}`: the client fills the first with the product's command and the second with the answer's `unit` field, which only that reason has (the public answer too).
+
+The status alone adds these:
+
+| Action id | Operator message | Action |
+|---|---|---|
+| `hub_unanswered` | The Hub did not answer. | run `sudo spoolwarden status` on the Hub, start the Hub if it is stopped, then look again |
+| `conversion_stopped` | The move to PostgreSQL stopped before it ended. | go on with `sudo spoolwarden datastore migrate --resume`, or end it with `--abandon` |
+| `conversion_stopped.resume` | The move to PostgreSQL stopped before it ended. | go on with `sudo spoolwarden datastore migrate --resume` |
+| `conversion_stopped.abandon` | The move to PostgreSQL stopped before it ended. | end it with `sudo spoolwarden datastore migrate --abandon`, then start a new one |
 
 The readiness check adds these reasons to the ones above:
 
