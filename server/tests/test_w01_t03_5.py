@@ -7,11 +7,14 @@ import _thread
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import dataclasses
+import json
 import logging
+import os
 from pathlib import Path
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -21,7 +24,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg, moved_unreachable  # noqa: F401  (fixtures)
-from spoolwarden import datastore_mode, inventory_identity, inventory_meta, moved_store, update_preflight
+from spoolwarden import datastore_mode, inventory_identity, inventory_meta, moved_store, pairing, update_preflight
 from spoolwarden import native_inventory_service as nis
 from spoolwarden.apply.plan import Action, bound_actions
 from spoolwarden.enterprise.store.errors import StoreUnavailable
@@ -524,3 +527,238 @@ def test_the_refusal_log_names_the_mode_and_the_reason(moved_pg, caplog):  # noq
     log = logging.getLogger("test_refusal_log")    # a logger of the test's own
     assert nis._seed_fields(PostgresStoreProvider(), log) is False
     assert "DatastoreRefused: mode MIGRATING, reason migrating" in caplog.text
+
+
+# --------------------------------------------------------------------------------- the stop, in a service process
+
+_SERVER = Path(__file__).resolve().parent.parent    # the folder the child imports the product from
+
+# The service as systemd runs it, in a process of its own: main() under uvicorn, its signals its own. Only the period of
+# the look is shortened; `hooks` is what a test adds before main().
+_CHILD = """
+import asyncio, signal, sys, time
+from pathlib import Path
+from spoolwarden import native_inventory_service as nis
+nis.MOVED_CHECK = 0.05
+signal.signal(signal.SIGINT, signal.default_int_handler)    # as systemd starts it: not ignored
+flags = Path(sys.argv.pop(1))
+exec(sys.argv.pop(1))
+nis.main()
+"""
+
+_HELD_WRITE = (    # hook: a vendor is not written until the test makes `release`
+"""
+from spoolwarden.inventory_database import NativeInventory
+made = NativeInventory.create_vendor
+def held(self, body):
+    (flags / "entered").touch()
+    while not (flags / "release").exists():
+        time.sleep(0.02)
+    return made(self, body)
+NativeInventory.create_vendor = held
+""")
+
+_NEVER_ANSWERED = (    # hook: a write is made and its answer never comes
+"""
+pooled = nis.run_in_threadpool
+async def stuck(function, *args):
+    result = await pooled(function, *args)
+    if function.__name__ == "dispatch_admitted":
+        (flags / "entered").touch()
+        await asyncio.sleep(3600)
+    return result
+nis.run_in_threadpool = stuck
+""")
+
+_LOOK_FAILS_ONCE = (    # hook: the first look at the mode raises
+"""
+look = nis._store_moved
+def once(in_database):
+    if not (flags / "raised").exists():
+        (flags / "raised").touch()
+        raise RuntimeError("can't start new thread")
+    return look(in_database)
+nis._store_moved = once
+""")
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _until(what, told: str, seconds: float = 20):
+    end = time.monotonic() + seconds    # deadline of the wait
+    while not what():
+        assert time.monotonic() < end, told
+        time.sleep(0.02)
+
+
+def _listening(port: int) -> bool:
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+@contextlib.contextmanager
+def _service(tmp_path, *arguments, hooks: str = "", port: int | None = None):
+    """A service process listening on `port`: (the process, the port, the folder of its flags, its log)."""
+    flags, log = tmp_path / "flags", tmp_path / "service.log"
+    flags.mkdir(exist_ok=True)
+    if port is None:
+        port = _free_port()
+        arguments = (*arguments, "--port", str(port))
+    path = os.pathsep.join(str(p) for p in (_SERVER / "tests" / "datastore_harness", _SERVER,
+                                            _SERVER.parent / "tools" / "testenv_plugin"))
+    with log.open("wb") as out:
+        process = subprocess.Popen(
+            [sys.executable, "-c", _CHILD, str(flags), hooks, str(tmp_path / "inventory.db"), *arguments],
+            env={**os.environ, "PYTHONPATH": path}, cwd=tmp_path, stdout=out, stderr=subprocess.STDOUT)
+    try:
+        _until(lambda: process.poll() is not None or _listening(port), "the service did not start", 60)
+        assert process.poll() is None, log.read_text(errors="replace")
+        yield process, port, flags, log
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(10)
+
+
+def _client(port: int):
+    return httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"host": "localhost"}, timeout=30)
+
+
+def _vendors(pg, original) -> list[str]:
+    """The vendors in the database, read with the mode naming it again."""
+    _write_mode(original, None)
+    with pg.open() as repo:
+        return sorted(vendor["name"] for vendor in NativeInventory(repo).list_vendors())
+
+
+def test_an_unfinished_request_is_answered_and_the_service_ends(moved_pg, pg, tmp_path,  # noqa: F811
+                                                                inventory_api):
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path) as (process, port, _, log), socket.create_connection(("127.0.0.1", port)) as caller:
+        caller.sendall(f"POST {inventory_api}vendor HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                       "Content-Length: 100\r\n\r\n{\"na".encode())
+        time.sleep(0.5)
+        started = time.monotonic()    # when the mode changed
+        _write_mode(original, datastore_mode.HOME)
+        assert process.wait(15) == 1, log.read_text(errors="replace")
+        assert time.monotonic() - started < 10      # far below STOP_LIMIT: the body was ended, not waited for
+        caller.settimeout(5)
+        answer = caller.recv(65536)
+        assert answer.startswith(b"HTTP/1.1 503") and b"send the request again" in answer, answer
+    assert _vendors(pg, original) == []
+
+
+def test_a_long_write_in_flight_finishes_and_is_answered(moved_pg, pg, tmp_path, inventory_api):  # noqa: F811
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_HELD_WRITE) as (process, port, flags, log), _client(port) as client, \
+            ThreadPoolExecutor(1) as pool:
+        request = pool.submit(client.post, inventory_api + "vendor", json={"name": "long"})
+        _until((flags / "entered").exists, "the write did not begin")
+        _write_mode(original, datastore_mode.HOME)
+        time.sleep(2.0)
+        assert not request.done() and process.poll() is None
+        (flags / "release").touch()
+        assert request.result(20).status_code == 200
+        assert process.wait(20) == 1, log.read_text(errors="replace")
+    assert "Application shutdown complete" in log.read_text(errors="replace")     # waited for, not forced
+    assert _vendors(pg, original) == ["long"]
+
+
+def test_a_write_over_the_limit_loses_its_answer_and_is_still_whole(moved_pg, pg, tmp_path,  # noqa: F811
+                                                                    inventory_api):
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_HELD_WRITE + "nis.STOP_LIMIT = 1") as (process, port, flags, log), \
+            _client(port) as client, ThreadPoolExecutor(1) as pool:
+        request = pool.submit(client.post, inventory_api + "vendor", json={"name": "slow"})
+        _until((flags / "entered").exists, "the write did not begin")
+        _write_mode(original, datastore_mode.HOME)
+        time.sleep(2.5)     # past the limit
+        (flags / "release").touch()
+        assert request.result(20).status_code == 500
+        assert process.wait(20) == 1, log.read_text(errors="replace")
+    assert _vendors(pg, original) == ["slow"]
+
+
+def test_a_request_never_answered_holds_the_end_no_longer_than_the_limit(moved_pg, pg, tmp_path,  # noqa: F811
+                                                                         inventory_api):
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_NEVER_ANSWERED + "nis.STOP_LIMIT = 1") as (process, port, flags, log), \
+            _client(port) as client, ThreadPoolExecutor(1) as pool:
+        request = pool.submit(client.post, inventory_api + "vendor", json={"name": "made"})
+        _until((flags / "entered").exists, "the write did not end")
+        _write_mode(original, datastore_mode.HOME)
+        assert process.wait(15) == 1, log.read_text(errors="replace")
+        assert request.result(20).status_code == 500
+    assert _vendors(pg, original) == ["made"]
+
+
+def test_a_look_that_raises_is_logged_and_made_again(moved_pg, tmp_path):  # noqa: F811
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_LOOK_FAILS_ONCE) as (process, _, flags, log):
+        _until((flags / "raised").exists, "no look was made")
+        _write_mode(original, datastore_mode.HOME)
+        assert process.wait(20) == 1, log.read_text(errors="replace")
+    text = log.read_text(errors="replace")
+    assert "it is looked at again" in text and "can't start new thread" in text
+
+
+def test_a_stop_asked_for_is_not_forced_by_a_change_of_mode(moved_pg, pg, tmp_path,  # noqa: F811
+                                                            inventory_api):
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path, hooks=_HELD_WRITE) as (process, port, flags, log), _client(port) as client, \
+            ThreadPoolExecutor(1) as pool:
+        request = pool.submit(client.post, inventory_api + "vendor", json={"name": "kept"})
+        _until((flags / "entered").exists, "the write did not begin")
+        process.send_signal(signal.SIGTERM)     # as `systemctl stop`
+        _until(lambda: not _listening(port), "the stop did not begin")
+        _write_mode(original, datastore_mode.HOME)
+        time.sleep(1.0)     # several looks
+        assert not request.done() and process.poll() is None
+        (flags / "release").touch()
+        assert request.result(20).status_code == 200
+        assert process.wait(20) == -signal.SIGTERM, log.read_text(errors="replace")     # a clean stop to systemd
+    assert "Application shutdown complete" in log.read_text(errors="replace")
+    assert _vendors(pg, original) == ["kept"]
+
+
+@pytest.mark.parametrize("mode", [datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED])
+def test_a_service_on_postgresql_stays_in_a_refusing_mode(moved_pg, tmp_path, inventory_api, mode):  # noqa: F811
+    original = datastore_mode.read_mode().record
+    with _service(tmp_path) as (process, port, _, log), _client(port) as client:
+        _write_mode(original, mode)
+        time.sleep(1.0)     # several looks
+        assert process.poll() is None, log.read_text(errors="replace")
+        answer = client.get(inventory_api + "field/spool")
+        assert (answer.status_code, answer.json()["mode"]) == (503, mode), answer.text
+        _write_mode(original, None)
+        assert client.get(inventory_api + "field/spool").status_code == 200
+        assert process.poll() is None
+
+
+@pytest.mark.parametrize("listener", ["local", "legacy", "tls", "nfc"])
+def test_each_listener_ends_when_the_mode_names_the_other_store(moved_pg, tmp_path, listener):  # noqa: F811
+    original = datastore_mode.read_mode().record
+    arguments, hooks, port = [], f"nis.RUNTIME_FOLDER = Path({str(tmp_path)!r})\n", None
+    if listener == "legacy":
+        port = _free_port()
+        policy = tmp_path / "policy.json"
+        policy.write_text(json.dumps({"bind": "127.0.0.1", "clients": ["127.0.0.1"], "armed": True}), encoding="utf-8")
+        arguments = ["--legacy-policy", str(policy)]
+        hooks += f"nis.takeover.PORT = {port}"
+    elif listener != "local":
+        pairing.make_cert("inventory", [], tmp_path / "server")
+        pairing.make_cert("printer", [], tmp_path / "client")
+        arguments = ["--moonraker-bind", "127.0.0.1", "--server-cert", str(tmp_path / "server" / "cert.pem"),
+                     "--server-key", str(tmp_path / "server" / "key.pem"),
+                     "--client-ca", str(tmp_path / "client" / "cert.pem")]
+        if listener == "nfc":
+            arguments.append("--nfc-read-only")
+    with _service(tmp_path, *arguments, hooks=hooks, port=port) as (process, _, _, log):
+        time.sleep(0.5)     # several looks at an unchanged mode
+        assert process.poll() is None, log.read_text(errors="replace")
+        _write_mode(original, datastore_mode.HOME)
+        assert process.wait(20) == 1, log.read_text(errors="replace")

@@ -318,6 +318,10 @@ def _backend():
 
 FIELDS_AGAIN = 15.0     # seconds before the Hub's fields are tried again
 MOVED_CHECK = 5.0       # seconds between looks at whether the database mode now names the other store
+# Seconds a stopping service waits for its requests. Above what a write may take (lock 2 s, statement 5 s, a database
+# transaction left idle 15 s, 2 s for each event sent) and below systemd's own stop limit (90 s).
+STOP_LIMIT = 30
+STOPPING = "the inventory service is restarting; send the request again"    # to a request whose body was not all sent
 
 
 def _store_moved(in_database: bool) -> bool:
@@ -406,11 +410,19 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         while not await run_in_threadpool(_seed_fields, store, log):
             await asyncio.sleep(FIELDS_AGAIN)
 
+    ending = None if on_store_moved is None else asyncio.Event()    # set once the service ends for the other store
+
     async def watch_store():
-        while not await run_in_threadpool(_store_moved, in_database):
+        while True:
+            try:
+                if await run_in_threadpool(_store_moved, in_database):
+                    break
+            except Exception:
+                log.exception("The database mode could not be looked at; it is looked at again")
             await asyncio.sleep(MOVED_CHECK)
-        log.warning("The database mode names another inventory store: the service ends, to be started again on it")
-        on_store_moved()
+        if on_store_moved():    # False: a stop is already under way, and stays as it is
+            log.warning("The database mode names another inventory store: the service ends, to be started again on it")
+            ending.set()        # requests still waiting for their body are answered now
 
     @asynccontextmanager
     async def lifespan(app):
@@ -1009,11 +1021,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 if operation[:2] == ["setting", "currency"]:
                     try:
-                        body = json.loads(await http_body.read_bytes(request, CLIENT_WRITE_CAP))
+                        body = json.loads(await http_body.read_bytes(request, CLIENT_WRITE_CAP, stop=ending))
                     except ValueError:
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
-                    body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP)
+                    body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
             usage_claim = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
@@ -1027,6 +1039,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return answer if isinstance(answer, Response) else JSONResponse(answer)
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
+        except http_body.BodyStopped:
+            return JSONResponse({"message": STOPPING}, status_code=503)
         except (InventoryError, http_body.BodyTooLarge, http_body.BadBody, ValueError, TypeError, OverflowError,
                 *store.unavailable, *store.rejected) as exc:
             return client_failure(exc)
@@ -1075,7 +1089,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 if request.headers.get("origin") or request.headers.get("content-type", "").split(";")[0] != "application/json":
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 cap = (PRINTER_PATCH_CAP if request.method == "PATCH" else 1024) if legacy else 1 << 20
-                body = await http_body.read_json_object(request, cap=cap)
+                body = await http_body.read_json_object(request, cap=cap, stop=ending)
             result = await run_in_threadpool(dispatch_admitted, request, body)
             if legacy and request.method in ("PUT", "PATCH"):
                 await publish([("spool", "updated", compat_record("spool", result))])
@@ -1089,6 +1103,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return refused(exc)
         except InventoryError as exc:
             return JSONResponse({**exc.body, "message": str(exc)}, status_code=exc.status or 503)
+        except http_body.BodyStopped:
+            return JSONResponse({"message": STOPPING}, status_code=503)
         except http_body.BodyTooLarge:
             return JSONResponse({"message": "inventory request too large"}, status_code=413)
         except (http_body.BadBody, ValueError, TypeError, OverflowError, *store.rejected):
@@ -1220,12 +1236,23 @@ def main():
     backend = _backend()
     moved = []    # filled when the service ends for that
 
-    def leave():
-        moved.append(True)
-        signal.raise_signal(signal.SIGINT)    # uvicorn's clean stop: it waits for the requests in flight
+    def leave() -> bool:
+        """Begin uvicorn's clean stop, which waits for the requests in flight; False when one is already under way."""
+        # uvicorn's own handler is on SIGINT while it serves. The stop is asked for on its server, not with a signal:
+        # a second SIGINT would force the end.
+        server = getattr(signal.getsignal(signal.SIGINT), "__self__", None)
+        if not isinstance(server, uvicorn.Server):
+            moved.append(True)
+            signal.raise_signal(signal.SIGINT)
+        elif server.should_exit:
+            return False
+        else:
+            moved.append(True)
+            server.should_exit = True
+        return True
 
     def serve(app, **options):
-        uvicorn.run(app, **options)
+        uvicorn.run(app, timeout_graceful_shutdown=STOP_LIMIT, **options)
         if moved:
             sys.exit(1)     # not a clean end, or systemd would leave it stopped
 
@@ -1259,22 +1286,22 @@ def main():
         if bind is None:
             parser.error("the listener needs a printer address or a listed client")
         serve(create_app(args.database, legacy_policy=args.legacy_policy, meta=args.meta,
-                               printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
-                               generation=takeover.started_generation(),
-                               on_store_moved=leave, provider=provider()),
-                    host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
-                    ws_max_size=4096)
+                         printer_edits=printer_edits_from_policy(args.legacy_policy), api_clients=clients_file,
+                         generation=takeover.started_generation(),
+                         on_store_moved=leave, provider=provider()),
+              host=bind, port=takeover.PORT, proxy_headers=False, access_log=False, limit_concurrency=128,
+              ws_max_size=4096)
         return
     if args.moonraker_bind is not None:
         if not all(credentials) or args.moonraker_bind.is_unspecified or args.moonraker_bind.is_multicast:
             parser.error("Moonraker requires a specific bind address and all three TLS files")
         if args.nfc_read_only:
             serve(create_app(args.database, moonraker_only=False, nfc_read_only=True,
-                                   on_store_moved=leave, provider=provider(read_only=True)),
-                        host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
-                        ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
-                        ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
-                        proxy_headers=False, access_log=False)
+                             on_store_moved=leave, provider=provider(read_only=True)),
+                  host=str(args.moonraker_bind), port=args.port, limit_concurrency=64,
+                  ssl_certfile=str(args.server_cert), ssl_keyfile=str(args.server_key),
+                  ssl_ca_certs=str(args.client_ca), ssl_cert_reqs=ssl.CERT_REQUIRED,
+                  proxy_headers=False, access_log=False)
             return
         # Pin the single reviewed CA to the very bytes loaded by the TLS listener.
         pem = args.client_ca.read_bytes()
@@ -1296,7 +1323,7 @@ def main():
         parser.error("TLS files require --moonraker-bind")
     serve(create_app(args.database, meta=args.meta, on_store_moved=leave, provider=provider()),
           host="127.0.0.1", port=args.port,
-                proxy_headers=False, access_log=False)
+          proxy_headers=False, access_log=False)
 
 
 if __name__ == "__main__":

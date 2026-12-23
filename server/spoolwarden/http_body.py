@@ -1,6 +1,7 @@
 """Shared bounded HTTP request-body readers so no JSON/body route buffers an unbounded payload."""
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -12,8 +13,8 @@ DEFAULT_JSON_CAP = 65536     # 64 KiB: covers all Kit API, Setup Page, and Web A
 VOICE_JSON_CAP = 16384       # 16 KiB: voice settings PATCH / test payloads
 SMALL_JSON_CAP = 4096        # 4 KiB: reader /reader/scan and /api/alerts/test tiny control payloads
 
-_STRINGS_PATH = Path(__file__).resolve().parents[2] / "strings" / "en.json"
-_TOO_LARGE_CACHE: str | None = None
+_STRINGS_PATH = Path(__file__).resolve().parents[2] / "strings" / "en.json"    # the English catalogue
+_TOO_LARGE_CACHE: str | None = None    # the 413 sentence, read once
 
 
 class BodyTooLarge(Exception):
@@ -30,6 +31,10 @@ class BodyIdle(Exception):
     def __init__(self, seconds: float):
         self.seconds = seconds
         super().__init__(f"no body bytes for {seconds:.0f} s")
+
+
+class BodyStopped(Exception):
+    """Raised when the service began to stop before the client had sent the whole body."""
 
 
 class BadBody(Exception):
@@ -49,8 +54,9 @@ def too_large_text() -> str:
     return _TOO_LARGE_CACHE
 
 
-async def read_bytes(request: Request, cap: int) -> bytes:
-    """Stream `request` up to `cap` bytes; raise `BodyTooLarge` as soon as `cap` is exceeded."""
+async def read_bytes(request: Request, cap: int, *, stop: asyncio.Event | None = None) -> bytes:
+    """Stream `request` up to `cap` bytes; raise `BodyTooLarge` as soon as `cap` is exceeded, `BodyStopped` when `stop`
+    is set before the whole body came."""
     cl = request.headers.get("content-length")
     if cl is not None:
         try:
@@ -58,14 +64,27 @@ async def read_bytes(request: Request, cap: int) -> bytes:
                 raise BodyTooLarge(cap)
         except ValueError:
             pass
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > cap:
-            raise BodyTooLarge(cap)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    async def whole() -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > cap:
+                raise BodyTooLarge(cap)
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    if stop is None:
+        return await whole()
+    reading, stopping = asyncio.ensure_future(whole()), asyncio.ensure_future(stop.wait())
+    try:
+        await asyncio.wait((reading, stopping), return_when=asyncio.FIRST_COMPLETED)
+        if reading.done():
+            return reading.result()
+        raise BodyStopped()
+    finally:
+        reading.cancel()
+        stopping.cancel()
 
 
 async def iter_bytes(request: Request, cap: int, *, idle_seconds: float | None = None) -> AsyncIterator[bytes]:
@@ -90,9 +109,10 @@ async def iter_bytes(request: Request, cap: int, *, idle_seconds: float | None =
         yield chunk
 
 
-async def read_json_object(request: Request, cap: int = DEFAULT_JSON_CAP, *, allow_empty: bool = False) -> dict:
-    """Stream a JSON object up to `cap` bytes; raise `BodyTooLarge` or `BadBody`."""
-    raw = await read_bytes(request, cap)
+async def read_json_object(request: Request, cap: int = DEFAULT_JSON_CAP, *, allow_empty: bool = False,
+                           stop: asyncio.Event | None = None) -> dict:
+    """Stream a JSON object up to `cap` bytes; raise `BodyTooLarge`, `BadBody` or, with `stop`, `BodyStopped`."""
+    raw = await read_bytes(request, cap, stop=stop)
     if not raw and allow_empty:
         return {}
     try:
