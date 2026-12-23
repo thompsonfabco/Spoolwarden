@@ -840,6 +840,88 @@ def test_a_hub_whose_first_switch_off_left_no_head_is_named_not_stopped(history,
     assert any("starts at the imported file-store history" in n for n in _verdict(history).notes)
 
 
+def _old_break(history: History) -> tuple[int, int]:
+    """A switch off of the version before the heads: file events on both sides of the database's time, so the chain
+    breaks in the middle. Answers the ids of the file events (before, after) the break."""
+    _keep(3650)
+    _first_on(history)
+    before = history.filed(now=_ago(300))
+    history.on()
+    _stored(history, _ago(250))
+    _db_high(history)
+    history.off()
+    _strip_heads(history)
+    return before, history.filed(now=_ago(200))
+
+
+@pytest.mark.parametrize("route", ["on", "convert"])
+@pytest.mark.parametrize("head", ["no head yet", "a later head"])
+def test_a_break_older_than_the_first_head_is_named_not_stopped(history, superuser, route, head):
+    before, after = _old_break(history)
+    if head == "a later head":
+        history.on()
+        _stored(history, _ago(30))
+        _db_high(history)
+        history.off()
+        history.filed(now=_ago(5))
+        assert "<database " in (history.folder / "pruned.xml").read_text(encoding="utf-8")
+    _new_database(superuser)
+    event_import.check_switch_on(history.connection, events_dir=history.folder)
+    gap = f"events {before + 1} to {after - 1} "
+    if route == "convert":
+        _done, report = history.convert()
+        assert report.ok and any(gap in line and "look" in line for line in report.holes), (report.holes, cv.describe(report))
+        _activate(history)
+    else:
+        history.on()
+    found = _verdict(history)
+    assert found.ok and any(gap in note and "a removal looks the same here" in note for note in found.notes), found
+    assert "events-old" in [r["partition"] for r in _holes(history)]
+
+
+@pytest.mark.parametrize("database_note", ["marked", "none"])
+def test_a_middle_break_without_a_head_stops_on_a_hub_that_never_ran_the_older_version(history, superuser, database_note):
+    _before, after = _old_break(history)
+    note = history.folder / "db-high.xml"
+    if database_note == "none":
+        note.unlink()
+    else:
+        note.write_text(note.read_text(encoding="utf-8").replace("<db-high ", '<db-high heads="1" '), encoding="utf-8")
+    _new_database(superuser)
+    with pytest.raises(event_import.SwitchOnStopped, match=f"File event {after} "):
+        event_import.check_switch_on(history.connection, events_dir=history.folder)
+    _done, report = history.convert()
+    assert f"audit.event chain [{after}]" in chain_findings(report), report.findings
+
+
+def test_the_older_break_rule_reaches_only_breaks_inside_the_files_up_to_the_first_head():
+    one, two, three = "1" * 64, "2" * 64, "3" * 64
+    chain = [(5, "0" * 64, one), (9, two, three)]
+    records, broken = imports.chain_gaps(chain, frozenset(), old_until=9)
+    assert not broken and [r["partition"] for r in records] == ["events-old"]
+    assert imports.chain_gaps(chain, frozenset(), old_until=8) == ([], 9)
+    assert imports.chain_gaps(chain[1:], frozenset(), before=(5, one), old_until=9) == ([], 9)
+
+
+def test_the_first_head_is_the_smallest_id_in_the_note(tmp_path):
+    (tmp_path / "pruned.xml").write_text(
+        f'<pruned version="1"><database id="40" hash="{"a" * 64}" /><database id="12" hash="{"b" * 64}" /></pruned>',
+        encoding="utf-8")
+    assert imports.old_break_until(tmp_path) == 12
+    (tmp_path / "pruned.xml").write_text("<pruned", encoding="utf-8")
+    (tmp_path / "db-high.xml").write_text('<db-high version="1" id="3" />', encoding="utf-8")
+    assert imports.old_break_until(tmp_path) == 0
+    (tmp_path / "pruned.xml").unlink()
+    assert imports.old_break_until(tmp_path) == imports.MAX_BIGINT
+
+
+@pytest.mark.parametrize("kept", ["", "7"])
+def test_the_alert_of_an_older_break_says_that_a_removal_looks_the_same(kept):
+    data = {"partition": "events-old", "first_id": "6", "below_id": "8", "removed": "2", "unchained": kept}
+    title = alerts_api.words({"kind": "audit.pruned", "data": data})[0]
+    assert "a removal looks the same here" in title and ("ids 7 " in title) == bool(kept)
+
+
 def test_a_database_note_older_than_the_heads_stays_marked_so(history):
     history.off()
     history.on()

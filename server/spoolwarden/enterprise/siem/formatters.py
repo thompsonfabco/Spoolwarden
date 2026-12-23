@@ -436,12 +436,14 @@ def _partition_end(part: str) -> datetime:
     return datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
 
 
-def hole_note(first: int, last: int, record: int, kept: str = "") -> str:
-    """How a recorded gap is named to the owner. `kept`: the ids inside it that are there without a chain hash."""
+def hole_note(first: int, last: int, record: int, kept: str = "", old: bool = False) -> str:
+    """How a recorded gap is named to the owner. `kept`: the ids inside it that are there without a chain hash. `old`:
+    a break older than the database heads (partition `events-old`)."""
     spans = _spans(kept) or []
     count = last - first + 1 - sum(b - a + 1 for a, b in spans)
-    text = (f"events {first} to {last} ({count} ids) are missing; the file store's record accounts for them, "
-            f"recorded at event {record}")
+    why = ("an earlier version's switch off of Enterprise leaves such a gap, and a removal looks the same here"
+           if old else "the file store's record accounts for them")
+    text = f"events {first} to {last} ({count} ids) are missing; {why}, recorded at event {record}"
     return text + (f"; not missing, kept without a chain hash: ids {kept}" if kept else "")
 
 
@@ -534,10 +536,11 @@ _HASH_RE = re.compile(r"[0-9a-f]{64}")   # a chain hash as text
 HOLE_PARTITION = "events-hole"  # partition of the audit.pruned record of a gap the file store's retention left
 HOLE_KEEP_FLOOR_DAYS = 30       # the file store never removes a month that ended less than this long ago
 HEAD_PARTITION = "events-head"  # partition of the record of a file chain break at a database head (no retention rule)
+OLD_PARTITION = "events-old"    # partition of the record of a file chain break older than the heads (no retention rule)
 
 
 def _hole(body: dict) -> tuple[int, int, str, str, str] | None:
-    """The gap an `events-hole` or `events-head` record names as (first id, last id, hash before, hash after, the ids inside it kept
+    """The gap an `events-hole`, `events-head` or `events-old` record names as (first id, last id, hash before, hash after, the ids inside it kept
     without a hash), None when it names none."""
     data = body.get("data") or {}
     first, last = _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), 0) or 0
@@ -589,7 +592,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     holes: dict[int, tuple[int, int, str, str, str]] = {}    # record id -> the gap it names
     for rid, body in sorted(verified_bodies.items()):
         if (body.get("kind") != "audit.pruned"
-                or str((body.get("data") or {}).get("partition")) not in (HOLE_PARTITION, HEAD_PARTITION)):
+                or str((body.get("data") or {}).get("partition")) not in (HOLE_PARTITION, HEAD_PARTITION, OLD_PARTITION)):
             continue
         found = _hole(body) if _is_db_row(rows_by_id[rid]) else None
         if (found is None or rid <= found[1] or any(found[0] <= i <= found[1] for i in verified_bodies)
@@ -698,7 +701,9 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         if holes[rid][1] >= first:
             return _broken_at(broken, rows_by_id[rid])
     if notes is not None:
-        notes.extend(hole_note(holes[rid][0], holes[rid][1], rid, holes[rid][4]) for rid in sorted(holes))
+        notes.extend(hole_note(holes[rid][0], holes[rid][1], rid, holes[rid][4],
+                               (verified_bodies[rid].get("data") or {}).get("partition") == OLD_PARTITION)
+                     for rid in sorted(holes))
 
     last = int(rows[-1]["id"])
     for a in anchor_list:

@@ -8081,6 +8081,10 @@
     <string name="event_audit_hole">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them</string>
     <!-- 1=first 2=last 3=count 4=ids -->
     <string name="event_audit_hole_kept">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them; ids %4$s are there without a chain hash</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole_old">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_old_kept">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here; ids %4$s are there without a chain hash</string>
     <!-- 1=partition -->
     <string name="event_audit_pruned">Audit partition pruned: %1$s</string>
     <string name="event_audit_pruned_anon">Audit partition pruned</string>

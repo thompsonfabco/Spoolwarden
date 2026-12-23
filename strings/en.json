@@ -6484,6 +6484,8 @@
   "event_auth_step_up_anon": "Step-up verification",
   "event_audit_hole": "Events {first} to {last} ({count} ids) are missing; the file store's record accounts for them",
   "event_audit_hole_kept": "Events {first} to {last} ({count} ids) are missing; the file store's record accounts for them; ids {ids} are there without a chain hash",
+  "event_audit_hole_old": "Events {first} to {last} ({count} ids) are missing; an earlier version's switch off of Enterprise leaves such a gap, and a removal looks the same here",
+  "event_audit_hole_old_kept": "Events {first} to {last} ({count} ids) are missing; an earlier version's switch off of Enterprise leaves such a gap, and a removal looks the same here; ids {ids} are there without a chain hash",
   "event_audit_pruned": "Audit partition pruned: {partition}",
   "event_audit_pruned_anon": "Audit partition pruned",
   "event_audit_restored": "Enterprise database restored ({mode})",

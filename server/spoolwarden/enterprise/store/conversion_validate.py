@@ -368,7 +368,8 @@ def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | No
             last_id = int(row[0])
             if int(row[1]) and (hole is None or hole["partition"] != "events-hole"):     # else that record links them
                 before = (int(row[1]), bytes(row[2]).hex())
-    gaps, _broken = chain_gaps((e for e in trail.chain if e[0] > last_id), trail.heads, trail.unchained, before)
+    gaps, _broken = chain_gaps((e for e in trail.chain if e[0] > last_id), trail.heads, trail.unchained, before,
+                               trail.old_until)
     return (([hole] if hole else []) + gaps) or None
 
 
@@ -409,7 +410,8 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         from . import event_import
 
         way_on = event_import.stop_words(broken or 0, way)
-    holes = [note for note in getattr(verdict, "notes", ()) if "the file store's record accounts for them" in note]
+    holes = [note for note in getattr(verdict, "notes", ()) if "the file store's record accounts for them" in note
+             or "look the same here" in note]
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
         "SELECT choices FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()[0]}
     findings = [f for f in check.findings

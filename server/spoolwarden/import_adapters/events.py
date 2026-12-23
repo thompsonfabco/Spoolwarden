@@ -186,6 +186,7 @@ class FileTrail:
     heads: frozenset[str] = frozenset()         # the database heads the switch off added to the note
     headless: bool = False                      # whether `db-high.xml` here is older than those heads
     chain: tuple[tuple[int, str, str], ...] = ()    # the chained events as (id, hash it follows, own hash)
+    old_until: int = 0                          # a break in the files before an event up to this id is named
 
     def unexplained_start(self) -> bool:
         """For a database that holds no trail: the note has removals below the kept files, and neither one of them nor
@@ -196,27 +197,31 @@ class FileTrail:
 
 
 def chain_gaps(chain: Iterable[tuple[int, str, str]], heads: Container[str], unchained: Iterable[int] = (),
-               before: tuple[int, str] | None = None) -> tuple[list[dict[str, str]], int]:
-    """Which breaks in the file chain over `chain` (ascending, as `FileTrail.chain`) are explained: the event follows a
-    database head in the note. Returns the values of an `audit.pruned` record (partition `events-head`) for each, and
-    the id of the first event after a break nothing explains (0: none). `before`: (id, hash) of the database's newest
-    chained event, where `chain` goes on from it."""
+               before: tuple[int, str] | None = None, old_until: int = 0) -> tuple[list[dict[str, str]], int]:
+    """Which breaks in the file chain over `chain` (ascending, as `FileTrail.chain`) pass: the event follows a
+    database head in the note (partition `events-head`), or it is an event up to `old_until` (`old_break_until`) that
+    follows a break inside `chain` (partition `events-old`). Returns the values of an `audit.pruned` record for each,
+    and the id of the first event after a break that does not pass (0: none). `before`: (id, hash) of the database's
+    newest chained event, where `chain` goes on from it; the step from it is no break inside the files."""
     records: list[dict[str, str]] = []
     kept_ids = sorted(unchained)
     prev = before
+    in_files = False    # whether `prev` is an event of `chain`, not `before`
     for ident, after, entry_hash in chain:
         if prev is not None and after != prev[1]:
             first, last = prev[0] + 1, ident - 1
             kept = [i for i in kept_ids if first <= i <= last]
             removed = last - first + 1 - len(kept)
-            if after not in heads or removed <= 0:
+            old = in_files and ident <= old_until
+            if removed <= 0 or (after not in heads and not old):
                 return records, ident
             values = {"anchor_hash": after, "before_hash": prev[1], "below_id": str(last), "first_id": str(first),
-                      "keep_days": "0", "partition": "events-head", "removed": str(removed)}
+                      "keep_days": "0", "partition": "events-head" if after in heads else "events-old",
+                      "removed": str(removed)}
             if kept:
                 values["unchained"] = id_ranges(kept)
             records.append(values)
-        prev = (ident, entry_hash)
+        prev, in_files = (ident, entry_hash), True
     return records, 0
 
 
@@ -280,6 +285,31 @@ def note_heads(folder: Path) -> frozenset[str]:
         return frozenset()
 
 
+def _headless(folder: Path) -> bool:
+    """Whether `db-high.xml` is older than the database heads: it was first written without the `heads` mark."""
+    try:
+        data = core.read_bytes(folder / "db-high.xml", SMALL_FILE)
+        return data is not None and not _xml(data, "db-high").get("heads")
+    except (core.Unreadable, _Bad):
+        return False    # what cannot be read accounts for nothing
+
+
+def old_break_until(folder: Path) -> int:
+    """Up to which event id a break inside the files is older than the database heads, so that a switch off of an
+    earlier version may have left it: the smallest id of a head in the note (ids only grow; no clock is asked). With
+    no head in the note: every id on a Hub whose `db-high.xml` is older than heads, else none. A note that cannot be
+    read gives none."""
+    try:
+        database_heads(folder)     # refuses a note with an entry that is none
+        data = core.read_bytes(folder / schema.PRUNE_FILE)
+        ids = [] if data is None else [_digits(el.get("id", "")) for el in _xml(data, "pruned").findall("database")]
+    except (core.Unreadable, _Bad):
+        return 0
+    if ids:
+        return min(ids)
+    return MAX_BIGINT if _headless(folder) else 0
+
+
 def file_trail(folder: Path) -> FileTrail | None:
     """The kept files' start beside the high-water mark and the prune's note. None without a chained event, or when
     anything of the month files or the note is refused: what could not be read may be older."""
@@ -296,14 +326,9 @@ def file_trail(folder: Path) -> FileTrail | None:
     except (core.Unreadable, _Bad):
         return None     # a note that is there and cannot be read accounts for nothing
     first = chained[0]
-    try:
-        data = core.read_bytes(folder / "db-high.xml", SMALL_FILE)
-        headless = data is not None and not _xml(data, "db-high").get("heads")
-    except (core.Unreadable, _Bad):
-        headless = False    # what cannot be read accounts for nothing
     return FileTrail(events[0]["id"], first["id"], first["prev_hash"], first["at"], high, note,
-                     tuple(ev["id"] for ev in events if "entry_hash" not in ev), heads, headless,
-                     tuple((ev["id"], ev["prev_hash"], ev["entry_hash"]) for ev in chained))
+                     tuple(ev["id"] for ev in events if "entry_hash" not in ev), heads, _headless(folder),
+                     tuple((ev["id"], ev["prev_hash"], ev["entry_hash"]) for ev in chained), old_break_until(folder))
 
 
 def _scan_folder(folder: Path) -> tuple[list[dict], list[tuple[str, str]], int]:

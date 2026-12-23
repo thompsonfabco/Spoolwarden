@@ -69,9 +69,11 @@ def _verify_file_events(
     file_events: list[dict[str, Any]],
     chain_starts: dict[str, int],
     heads: frozenset[str] = frozenset(),
+    old_until: int = 0,
 ) -> list[dict[str, str]]:
     """Verify the v1 hash chain over `file_events`; raises ValueError on tampering or broken links. Returns the records
-    of the breaks that the database `heads` in the note explain (`import_adapters.events.chain_gaps`)."""
+    of the breaks that pass: at a database head in the note, or older than the heads (`old_until`), both as
+    `import_adapters.events.chain_gaps` says."""
     from ...import_adapters.events import chain_gaps
 
     chain: list[tuple[int, str, str]] = []  # the chained events as (id, hash it follows, own hash)
@@ -95,7 +97,7 @@ def _verify_file_events(
         if expected != entry_hash:
             raise ValueError(f"File event {ev['id']} failed v1 hash-chain verification")
         chain.append((int(ev["id"]), ev_prev, entry_hash))
-    records, broken = chain_gaps(chain, heads, unchained)
+    records, broken = chain_gaps(chain, heads, unchained, old_until=old_until)
     if broken:
         raise ValueError(f"File event {broken} prev_hash does not match preceding chained file event")
     return records
@@ -396,10 +398,10 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             db_chain_hash_hex = db_chain_hash.hex()
 
             to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
-            from ...import_adapters.events import chain_gaps, file_trail, mark_covers, note_heads
+            from ...import_adapters.events import chain_gaps, file_trail, mark_covers, note_heads, old_break_until
 
             heads = note_heads(file_store.root)
-            gaps = _verify_file_events(to_import, chain_starts, heads)
+            gaps = _verify_file_events(to_import, chain_starts, heads, old_break_until(file_store.root))
             _refuse_owner_kinds(cur, to_import)
 
             from .conversion_validate import _database_trail, _verdict
@@ -578,7 +580,7 @@ def append_pruned(
     cur: Any, values_map: dict[str, str], ensured_months: set, backup_role: str | None
 ) -> None:
     """Append the chained `audit.pruned` event with these values (what is not in the trail: partition `events-files` or
-    `events-hole` for what the file store's retention removed, `events-head` for a break at a database head) on the
+    `events-hole` for what the file store's retention removed, `events-head` for a break at a database head, `events-old` for one older than the heads) on the
     chain head, as the owner's retention job does for a dropped partition."""
     # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
     cur.execute("SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) FROM audit.chain_head "
