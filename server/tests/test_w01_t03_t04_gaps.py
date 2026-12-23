@@ -150,6 +150,12 @@ def test_at03_6_no_method_is_served_that_the_list_does_not_have(moved_pg, tmp_pa
     try:
         app = nis.create_app(tmp_path / "inventory.db", provider=provider)
         with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as client:
+            # the listed paths name record 1: it exists, so a handler that looks it up first cannot answer "unknown"
+            for kind, record in (("vendor", {"name": "V"}),
+                                 ("filament", {"vendor_id": 1, "density": 1.24, "diameter": 1.75}),
+                                 ("spool", {"filament_id": 1})):
+                made = client.post(inventory_api + kind, json=record)
+                assert made.status_code == 200 and made.json()["id"] == 1, made.text
             for bare, path in asked.items():
                 for method in METHODS:
                     if (method, bare) in listed:
