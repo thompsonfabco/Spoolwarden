@@ -95,6 +95,7 @@ def test_a_heartbeat_that_fails_names_no_python_class(tmp_path, raised, said):
 def test_an_orca_folder_that_fails_is_named_without_the_long_path_prefix(env, monkeypatch, step, error):  # noqa: F811
     folders, orca, dirs = env
     long = "\\\\?\\C:\\orca\\a.json"
+    st = _orca_state(folders, orca)  # before anything fails
 
     def fail(*a, **k):
         raise error(long)
@@ -104,7 +105,6 @@ def test_an_orca_folder_that_fails_is_named_without_the_long_path_prefix(env, mo
         real = sync.Run._tree_hash
         monkeypatch.setattr(sync.Run, "_tree_hash",
                             lambda self, p: fail() if p == orca.user_filament else real(self, p))
-    st = _orca_state(folders, orca)
     st.update(orca_live_hash=None, orca_system_hash=None)
     _orca_run(OrcaClient(st), folders, orca, dirs)
     kept = [row["error"] for row in sync_io.load_state(dirs)["rejected"].values()]
