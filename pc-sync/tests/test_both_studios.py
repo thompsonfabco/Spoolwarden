@@ -209,6 +209,31 @@ def test_accepted_updates_are_owed_to_a_secondary_that_failed(two):
 
 # --- a secondary never blocks the primary ----------------------------------------------------
 
+@pytest.mark.parametrize("fails", ["installed", "upload"])
+def test_accepted_updates_are_owed_to_a_secondary_when_the_run_fails_after_the_install(two, fails):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _build2(c, stable, [NEW])
+    real = c.installed
+
+    def installed(*a, **k):  # the connection breaks during the report, or during the upload that follows it
+        c.fail[fails] = client.Offline("gone")
+        return real(*a, **k)
+
+    c.installed = installed
+    with pytest.raises(client.Offline):
+        _run(c, stable, dirs, [beta], now=T0 + 600)
+    assert _bs(beta, NEW)["nozzle_temperature"] != ["240"]
+    c.fail.clear()
+    c.installed = real
+    _run(c, stable, dirs, [beta], now=T0 + 1200)
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]
+    assert not sync_io.load_state(_sec(dirs)).get("owed_accept")
+    backups = sorted(p.name for p in _sec(dirs).backups.iterdir())
+    _run(c, stable, dirs, [beta], now=T0 + 1800)  # nothing is done twice
+    assert sorted(p.name for p in _sec(dirs).backups.iterdir()) == backups
+
+
 def test_a_failed_secondary_does_not_block_the_primary(two):
     stable, beta, dirs = two
 
@@ -751,3 +776,161 @@ def test_apply_updates_waits_while_studio_runs(two, monkeypatch, capsys):
     assert _cli(two, "apply-updates", "--folder", BETA_KEY, "--all") == 1
     assert "close Bambu Studio" in capsys.readouterr().out
     assert _bs(beta, A)["nozzle_temperature"] == ["230"]
+
+
+class Stop(BaseException):
+    """The process ends here."""
+
+
+FAULTS = ("none", "state locked once", "state locked in 7 runs", "killed at the report", "report refused",  # where the run fails
+          "offline after the report", "killed in the second folder", "killed after the second folder")
+
+
+@pytest.mark.parametrize("more", [1, 2])
+@pytest.mark.parametrize("accepted", ["after the install", "before the build"])
+@pytest.mark.parametrize("fault", FAULTS)
+def test_accepted_updates_survive_a_fault_at_each_step(two, tmp_path, monkeypatch, fault, accepted, more):
+    """One install, one backup and one report in the primary, and every other folder gets the update."""
+    stable, beta, dirs = two
+    others = [beta]
+    if more == 2:
+        others.append(studio_fixture.make(tmp_path / "appdata", variant="BambuStudioBeta", user_id="2222222222",
+                                          base={A: (_p(A), INFO)}))
+    folders = [stable, *others]
+    secs = [_sec(dirs, studio.folder_key(f)) for f in others]
+    installs, armed = [], set()  # folders installed into, by position; the fault still to happen
+
+    def install(build_dir, f, d, **kw):
+        i = folders.index(f)
+        installs.append(i)
+        if i == 1 and "killed in the second folder" in armed:
+            armed.clear()
+            before = kw["before_write"]
+
+            def stop(backup):
+                before(backup)
+                raise Stop()
+            kw["before_write"] = stop
+        result = installer.install(build_dir, f, d, **kw)
+        if i == 1 and "killed after the second folder" in armed:
+            armed.clear()
+            raise Stop()
+        return result
+
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs, others, install=install) == "installed"
+    if accepted == "before the build":
+        _build2(c, stable, [NEW])
+    else:
+        c.st["live_hash"] = _live(stable)
+        c.zip = _zip(presets={A: _p(A, nozzle_temperature=["220"]), NEW: _p(NEW, nozzle_temperature=["240"])})
+        c.st["accepted_updates"] = {"stamp": STAMP, "base": [NEW]}
+    installs.clear()
+    c.calls.clear()
+    backups = len(list(dirs.backups.iterdir()))
+    armed.add(fault)
+    locked = {"runs": 7 if fault == "state locked in 7 runs" else 0}  # runs the second folder's state stays locked
+    once = {"left": 1 if fault == "state locked once" else 0}
+    real_save, real_installed = sync_io.save_state, c.installed
+
+    def save_state(d, st):
+        if d.base == secs[0].base and (locked["runs"] or once["left"]):
+            once["left"] = 0
+            raise PermissionError(13, "Permission denied", str(d.state))
+        return real_save(d, st)
+
+    def installed(*args, **kwargs):
+        if "killed at the report" in armed:
+            armed.clear()
+            raise Stop()
+        if "report refused" in armed:
+            armed.clear()
+            raise client.ApiError(400, "x", "bad")
+        result = real_installed(*args, **kwargs)
+        if "offline after the report" in armed:
+            armed.clear()
+            c.fail["upload"] = client.Offline("gone")
+        return result
+
+    monkeypatch.setattr(sync_io, "save_state", save_state)
+    c.installed = installed
+    for i in range(10):
+        try:
+            _run(c, stable, dirs, others, now=T0 + (i + 1) * 7 * 3600, install=install)
+        except (Stop, PermissionError, client.Offline):
+            pass
+        c.fail.clear()
+        if locked["runs"]:
+            locked["runs"] -= 1
+            assert installs.count(0) == 1 and sync_io.load_state(dirs)["owed_secondaries"][BETA_KEY] == [NEW]
+    assert installs.count(0) == 1
+    assert len(list(dirs.backups.iterdir())) == backups + 1
+    reports = [x for x in c.calls if x[0] == "installed"]
+    assert len(reports) == 1  # the refused or killed try never reached the Hub
+    for f, d in zip(folders, [dirs, *secs]):
+        assert _bs(f, NEW)["nozzle_temperature"] == ["240"]
+        assert not sync_io.load_state(d).get("owed_accept")
+    assert not sync_io.load_state(dirs).get("owed_secondaries")
+
+
+def test_a_locked_folder_does_not_hold_up_the_ones_after_it(two, tmp_path, monkeypatch):
+    from sw_sync import __main__ as cli
+    stable, beta, dirs = two
+    third = studio_fixture.make(tmp_path / "appdata", variant="BambuStudioBeta", user_id="2222222222",
+                                base={A: (_p(A), INFO)})
+    others, folders = [beta, third], [stable, beta, third]  # beta's state is the locked one
+    secs = [_sec(dirs, studio.folder_key(f)) for f in others]
+    c = Client2(_state(stable, build=_build(STAMP, stable)), _zip(live_hash=_live(stable)))
+    assert _run(c, stable, dirs, others) == "installed"
+    _build2(c, stable, [NEW])
+    c.calls.clear()
+    before = [len(list(d.backups.iterdir())) for d in [dirs, *secs]]
+    store.save_config(dirs, {"host": "127.0.0.1", "port": 9, "fp": "ab" * 32})
+    store.save_token(dirs, "dummy")
+    monkeypatch.setattr(cli, "_settle_pair", lambda d, cfg, tok, echo: (cfg, tok))
+    monkeypatch.setattr(cli.studio, "primary", lambda *a, **kw: (stable, None))
+    monkeypatch.setattr(cli, "_secondaries", lambda *a, **kw: (others, True))
+    monkeypatch.setattr(cli, "_locate_orca", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "_sync_client", lambda *a, **kw: c)
+    monkeypatch.setattr(cli.studio, "running", lambda: False)
+    monkeypatch.setattr(cli.studio, "orca_running", lambda: False)
+    real_save, locked = sync_io.save_state, [True]
+
+    def save_state(d, st):
+        if locked and d.base == secs[0].base:
+            raise PermissionError(13, "Permission denied", str(d.state))
+        return real_save(d, st)
+    monkeypatch.setattr(sync_io, "save_state", save_state)
+    assert cli.cmd_run(dirs, stable.root.parent, quiet=True) == 1
+    assert str(secs[0].base) in sync_io.load_state(dirs)["last_error"]["detail"]
+    assert [_bs(f, NEW)["nozzle_temperature"] for f in folders] == [["240"], _p(NEW)["nozzle_temperature"], ["240"]]
+    locked.clear()
+    assert cli.cmd_run(dirs, stable.root.parent, quiet=True) == 0
+    assert cli.cmd_run(dirs, stable.root.parent, quiet=True) == 0
+    assert [_bs(f, NEW)["nozzle_temperature"] for f in folders] == [["240"]] * 3
+    assert [len(list(d.backups.iterdir())) - n for d, n in zip([dirs, *secs], before)] == [1, 1, 1]
+    assert len([x for x in c.calls if x[0] == "installed"]) == 1
+    assert not sync_io.load_state(dirs).get("owed_secondaries")
+
+
+def test_an_owed_update_of_an_older_state_file_is_written(two):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    _build2(c, stable, [])
+    rec = sync_io.load_state(_sec(dirs))
+    sync_io.save_state(_sec(dirs), dict(rec, owed_accept=[NEW]))  # written by a Sync without owed_secondaries
+    assert "owed_secondaries" not in sync_io.load_state(dirs)
+    assert _run(c, stable, dirs, [beta], now=T0 + 600) == "installed"
+    assert _bs(beta, NEW)["nozzle_temperature"] == ["240"]
+    assert not sync_io.load_state(_sec(dirs)).get("owed_accept")
+
+
+def test_a_folder_that_becomes_the_primary_is_owed_nothing(two):
+    stable, beta, dirs = two
+    c = _both_have_build1(two)
+    st = sync_io.load_state(dirs)
+    st["owed_secondaries"] = {BETA_KEY: [NEW], "other": [A]}
+    sync_io.save_state(dirs, st)
+    c.st["live_hash"] = None
+    _run(c, beta, dirs, [stable], now=T0 + 600)
+    assert sync_io.load_state(dirs).get("owed_secondaries") == {"other": [A]}

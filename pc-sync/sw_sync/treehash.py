@@ -1,11 +1,12 @@
 """Tree hash of a preset folder. Must match the server's builds.tree_hash byte for byte.
 
 Contract: every file under root whose suffix casefolds to .json or .info and whose name the Hub
-accepts (hub_refuses), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
+accepts (hub_refuses; of files whose names are equal when casefolded, one: see _split), as a relative POSIX path; paths sorted as strings; for each, h.update(path.encode("utf-8") + b"\\0" +
 sha256(content).digest()); result h.hexdigest(). A missing root gives sha256(b"").hexdigest().
 """
 import hashlib
 import re
+from collections import Counter
 from pathlib import Path
 
 if __package__:
@@ -44,19 +45,49 @@ def _all_files(root: Path) -> list[tuple[str, Path]]:
     return sorted(out, key=lambda t: t[0])
 
 
-def preset_files(root: Path, prefix: str = "") -> list[tuple[str, Path]]:
-    """The files that are uploaded and hashed: _all_files without the names the Hub refuses.
-    `prefix`: the folder the names get inside the upload zip, which counts towards the Hub's limit."""
-    return [(rel, p) for rel, p in _all_files(root) if not hub_refuses(prefix + rel)]
+def _stem(rel: str) -> str:
+    """The preset a file belongs to: its name without the suffix (its json and its info share it)."""
+    return rel.rsplit(".", 1)[0]
 
 
-def left_out(root: Path, prefix: str = "") -> list[str]:
+def _split(root: Path, prefix: str, generated) -> tuple[list[tuple[str, Path]], list[tuple[str, str | None]]]:
+    """(files that are sent, (name left out, name sent in its place or None)). The Hub refuses a whole zip for a
+    name _safe_rel does not take, and for two entry names, suffix included, equal when casefolded. Of two such
+    files the one of a preset in `generated` (names without suffix) is sent; if neither or both are, the first in
+    sorted order. Where the json and the info both have such a rival, both are taken from the same preset."""
+    files = _all_files(root)
+    keys = {rel: (prefix + rel).casefold() for rel, _ in files}  # path -> the name the Hub compares
+    taken = [rel for rel in keys if not hub_refuses(prefix + rel)]
+    count = Counter(keys[rel] for rel in taken)
+    rivalled = Counter(stem for stem, _ in {(_stem(r), keys[r]) for r in taken if count[keys[r]] > 1})  # 2: json and info
+    names: dict[str, str] = {}  # casefolded entry name -> the file sent under it
+    for rel in sorted(taken, key=lambda r: (_stem(r) not in generated, rivalled[_stem(r)] < 2, _stem(r), r)):
+        names.setdefault(keys[rel], rel)
+    sent = [(rel, p) for rel, p in files if names.get(keys[rel]) == rel]
+    out = [(rel, None if hub_refuses(prefix + rel) else names[keys[rel]])
+           for rel, _ in files if names.get(keys[rel]) != rel]
+    return sent, out
+
+
+def preset_files(root: Path, prefix: str = "", generated=frozenset()) -> list[tuple[str, Path]]:
+    """The files that are uploaded and hashed: _all_files without the names the Hub does not accept.
+    `prefix`: the folder the names get inside the upload zip, which counts towards the Hub's limit.
+    `generated`: the preset names (no suffix) the installed build lists, which win over a name like theirs."""
+    return _split(root, prefix, generated)[0]
+
+
+def left_out(root: Path, prefix: str = "", generated=frozenset()) -> list[str]:
     """The names under root that preset_files leaves out; the files stay on this PC."""
-    return [rel for rel, _ in _all_files(root) if hub_refuses(prefix + rel)]
+    return [rel for rel, _ in _split(root, prefix, generated)[1]]
 
 
-def tree_hash(root: Path) -> str:
+def left_out_for(root: Path, prefix: str = "", generated=frozenset()) -> list[tuple[str, str | None]]:
+    """left_out, each with the file sent in its place (None: the Hub does not take the name at all)."""
+    return _split(root, prefix, generated)[1]
+
+
+def tree_hash(root: Path, generated=frozenset()) -> str:
     h = hashlib.sha256()
-    for rel, path in preset_files(root):
+    for rel, path in preset_files(root, generated=generated):
         h.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     return h.hexdigest()
