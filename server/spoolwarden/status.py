@@ -29,6 +29,9 @@ BACKUP_FIRST_DAY = timedelta(days=1)  # after the database is bound, no backup r
 _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks other than the state words
 
 
+BUILD_UNIT = "filament-kit-build.service"  # the preset build's unit, asked how its last run ended
+
+
 @dataclass(frozen=True)
 class Row:
     state: str              # ok, fail, info (a note, not a check), detail (a line under the row before)
@@ -521,6 +524,15 @@ def _library_safe() -> Iterator[Row]:
                   key="filament-catalog.unreadable")
 
 
+def _unit_failed(unit: str) -> bool:
+    """systemd holds `unit` as failed: its last run ended with an error."""
+    try:
+        r = subprocess.run(["systemctl", "is-failed", unit], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return str(r.stdout).strip() == "failed"
+
+
 def profile_rows() -> Iterator[Row]:
     yield from _in("Slicer presets", _profile_rows())
 
@@ -542,6 +554,8 @@ def _profile_rows() -> Iterator[Row]:
         return
     b = st.get("build")
     error = cli._attempt_failed(st)
+    if error is None and not cli._no_systemd() and _unit_failed(BUILD_UNIT):
+        error = "the build service stopped with an error"     # it could not record the failure itself (F100)
     if error is not None:
         yield Row(FAIL, f"Slicer presets: last build failed: {error}; "
                         + (f"using build {b['stamp']}" if b else "no good build yet"),
