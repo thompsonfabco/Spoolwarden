@@ -74,10 +74,9 @@ def check_key_opens(scratch_conn, manifest: DumpManifest) -> None:
         if not values:
             return
         try:
-            kek = secrets_store._load_or_create_kek(create=False)
+            closed = secrets_store.count_unopened(values, sealed)
         except secrets_store.SecretsError:
             raise Refused("key", f"This Hub has no enterprise master key; the Hub was not changed. {_IMPORT}") from None
-        closed = sum(not secrets_store._opens_with(kek, value, sealed) for value in values)
         if closed:
             raise Refused("key", f"{closed} of the backup's {len(values)} stored secrets do not open with this Hub's "
                           f"enterprise master key; the Hub was not changed. {_IMPORT}")
