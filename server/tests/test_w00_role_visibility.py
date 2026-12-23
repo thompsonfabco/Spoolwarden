@@ -195,7 +195,7 @@ def test_the_level_words_have_their_style_rule():
     assert rule in css.splitlines()
     # a level that wraps below its function's name sits closer to that name than to the next row
     row = (".ent__func-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; "
-           "gap: 0 var(--s2); }")
+           "gap: var(--s1) var(--s2); }")
     between = ".ent__funcs { display: grid; gap: var(--s2); padding-left: var(--s4); }"
     assert row in css.splitlines() and between in css.splitlines()
 
