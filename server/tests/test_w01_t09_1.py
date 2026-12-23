@@ -927,7 +927,7 @@ def three(bound_database, app, monkeypatch):  # noqa: F811
 @posix_only
 @pytest.mark.datastore_record      # it has a record of its own
 @pytest.mark.parametrize("how", ["healthy", "stopped", "frozen", "refusing"])
-def test_the_three_routes_with_a_real_database_and_pairing(three, pg_cluster, how):
+def test_the_three_routes_with_a_real_database_and_pairing(three, pg_cluster, monkeypatch, how):
     assert three.hub(three.phone).json()["available"] is True
     with contextlib.nullcontext() if how == "healthy" else _away(how, pg_cluster, three.name):
         for name, ask in three.routes.items():
@@ -945,6 +945,7 @@ def test_the_three_routes_with_a_real_database_and_pairing(three, pg_cluster, ho
         start = time.monotonic()
         assert three.hub(None).status_code == 401 and time.monotonic() - start < 3.0
     if how == "healthy":
+        monkeypatch.setattr(ds, "WAIT_SECONDS", 30)     # none is refused; the limit has its own test
         with ThreadPoolExecutor(60) as pool:
             replies = list(pool.map(lambda _n: three.hub(three.phone), range(60)))
         assert [r.json()["available"] for r in replies] == [True] * 60
@@ -1276,6 +1277,9 @@ def test_a_status_request_never_waits_longer_than_one_limit(app, rec, monkeypatc
         reply = c.get("/setup/api/datastore-status" if route == "setup" else "/api/datastore-status", headers=PAIRED)
         took = time.monotonic() - start
     assert (reply.status_code, reply.json()) == (200, _public_unheard()) and took < 2.7, (took, reply.json())
+    if route == "hub":          # past the limit, a request without a token is refused as ever
+        with c:
+            assert c.get("/api/datastore-status").status_code == 401
 
 
 def _public_unheard():

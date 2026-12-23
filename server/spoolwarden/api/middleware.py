@@ -1565,8 +1565,13 @@ async def _status_answer(request: Request, sign_in):
             _status_lookups.failed = time.monotonic()
         return await public()
 
-    return await datastore_status.limited(request, answer(), lambda: told(
-        datastore_status.withheld(functools.partial(datastore_status.silent, wait=False))))
+    def late():
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if isinstance(get_providers().auth, DefaultAuthProvider) and not (scheme.lower() == "bearer" and token.strip()):
+            return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
+        return told(datastore_status.withheld(functools.partial(datastore_status.silent, wait=False)))
+
+    return await datastore_status.limited(request, answer(), late)
 
 
 def _authed(handler):
