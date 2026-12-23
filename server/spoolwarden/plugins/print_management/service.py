@@ -25,6 +25,7 @@ _PROFILES = {
 }
 
 _OPTIONAL_EXTENSIONS = frozenset({"webhooks"})  # Opt-in extension capabilities disabled by default in all profiles.
+END_DRAIN_COMMAND = "sudo spoolwarden print-management end-drain"  # What every DRAINING message names as the way out.
 
 
 def _options(cfg):
@@ -207,6 +208,37 @@ def capability_enabled(capability, cfg=None, *, during_drain=False) -> bool:
         return True
     except modules.ModuleError:
         return False
+
+
+def end_drain(*, from_helper: bool = False) -> bool:
+    """Clear the saved drain; False when none is set. The save checks, as for a switch-off, that intake is closed, no
+    recovery hold is set and no run, command or reservation is open. Intake stays closed."""
+    from ... import modules
+
+    with config._save_lock(config.paths().etc):
+        cfg = config.load_raw()
+        if demo.is_on():
+            raise modules.ModuleError("print management is unavailable")
+        if not _enabled(cfg):
+            raise modules.ModuleError("print management is switched off; switch it on first: "
+                                      "sudo spoolwarden features on print_management")
+        if config.print_management_activation() in (None, b"release-approved\n"):
+            raise modules.ModuleError("print management has no active local policy")
+        if not _options(cfg)[1]:
+            return False
+        cfg["print_management"]["draining"] = False
+        try:
+            config.save(cfg, from_helper=from_helper)
+        except modules.DrainError as exc:
+            if exc.stage == "unknown":
+                raise modules.DrainError("the drain cannot be ended: the database could not be asked about open work",
+                                         "unknown") from exc
+            raise modules.DrainError(
+                "the drain cannot be ended yet: a run, command or material reservation is open, a recovery hold is set, "
+                "or closing job intake is not confirmed. Finish or reconcile the open work under Production; clear a "
+                "recovery hold with: sudo spoolwarden print-management admission-anchor --clear-recovery-hold "
+                "--evidence TEXT; otherwise run sudo spoolwarden print-management drain again", "pending") from exc
+    return True
 
 
 def status():
