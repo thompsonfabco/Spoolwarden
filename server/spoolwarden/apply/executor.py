@@ -759,7 +759,17 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
     except ApplyError:
         raise
     except RuntimeError as e:
-        raise ApplyError(str(e)) from e
+        from ..enterprise.store import errors as store_errors, refused
+        rights = store_errors.role_refusal(e)
+        said = f"{refused.what_of(str(rights))}. {refused.fix_of(rights.check)}" if rights else str(e)
+        raise ApplyError(said) from e
+    except Exception as e:     # the driver's own errors: no answer, no password, a CA that is not trusted
+        from ..enterprise.store.errors import translate_db_error
+        if translate_db_error(e) is None:
+            raise
+        from ..locations_cli import text as say
+        raise ApplyError(say("cli_ent_db_apply_failed", why=" ".join(str(e).split()).rstrip("."),
+                             command="spoolwarden")) from e
 
 
 def _server_ca(db_cfg: dict | None) -> None:

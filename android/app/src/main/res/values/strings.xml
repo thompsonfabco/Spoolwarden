@@ -4053,6 +4053,7 @@
     <string name="cli_access_code_saved">Saved the Access Code of %1$s.</string>
     <string name="cli_database_unreachable">database unreachable: what the Hub keeps in it was not read</string>
     <string name="cli_database_unreachable_fix">start PostgreSQL, then run the command again</string>
+    <string name="cli_database_unreachable_fix_remote">check that the database server is running and can be reached from this Hub, then run the command again</string>
     <!-- 1=count 2=reason -->
     <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
     <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
@@ -7995,17 +7996,18 @@
     <!-- 1=actual 2=compatible_from -->
     <string name="ent_db_check_schema_new">Enterprise database schema (%1$s) is newer than this Hub supports (compatible from %2$s)</string>
     <string name="ent_db_check_schema_new_fix">Update the Hub to match the database schema</string>
-    <!-- 1=check -->
-    <string name="ent_db_check_role_failed">Enterprise database role check failed (%1$s)</string>
-    <string name="ent_db_check_role_failed_fix">Re-apply database roles and permissions: sudo spoolwarden modules apply</string>
-    <!-- 1=why 2=fix -->
-    <string name="cli_ent_db_rights_refused">The Enterprise database answers, but a rights check refused: %1$s. %2$s</string>
     <string name="cli_ent_db_fix_privileges">Ask the database administrator to take that right away (ALTER ROLE &lt;role> NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS), then try again.</string>
+    <!-- 1=why -->
+    <string name="ent_db_rights_refused">The Enterprise database answers, but a rights check refused: %1$s</string>
+    <string name="ent_db_rights_banner">Sign-in and changes are paused: the administrator must look at the database\'s rights.</string>
     <string name="cli_ent_db_fix_membership">Ask the database administrator to take that membership away (REVOKE &lt;other role> FROM &lt;role>), then try again.</string>
     <string name="cli_ent_db_fix_owns">Ask the database administrator to give those objects to the owner role (REASSIGN OWNED BY &lt;role> TO &lt;owner role>), then try again.</string>
-    <string name="cli_ent_db_fix_login">Check that each role in etc/enterprise/database.xml has its own certificate or password file, then try again.</string>
-    <string name="cli_ent_db_fix_role_names">Check the role names in etc/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate</string>
-    <string name="cli_ent_db_fix_other">Correct what it names, in etc/enterprise/database.xml or on the database server, then try again.</string>
+    <string name="cli_ent_db_fix_login">Check that each role in /etc/filament-kit/enterprise/database.xml has its own certificate or password file, then try again.</string>
+    <string name="cli_ent_db_fix_login_off">Ask the database administrator to let it log in (ALTER ROLE &lt;role> LOGIN), then try again.</string>
+    <!-- 1=why -->
+    <string name="cli_ent_db_apply_failed">The Enterprise database did not take the change: %1$s. Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply</string>
+    <string name="cli_ent_db_fix_role_names">Check the role names in /etc/filament-kit/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate</string>
+    <string name="cli_ent_db_fix_other">Correct what it names, in /etc/filament-kit/enterprise/database.xml or on the database server, then try again.</string>
     <!-- 1=why -->
     <string name="cli_ent_db_schema_refused">The Enterprise database answers, but its schema does not fit this release: %1$s. See: sudo spoolwarden enterprise db status</string>
     <string name="cli_ent_db_busy">Every database connection is taken. Try again in a moment.</string>
@@ -8026,6 +8028,11 @@
     <string name="ent_secrets_set_aside_fix">Enter sign-in and integration secrets, printer codes and tokens again. If the old key is found: sudo spoolwarden enterprise key-import FILE</string>
     <string name="ent_db_check_server_ca_differs">The database server\'s CA file differs from the copy the Hub connects with</string>
     <string name="ent_db_check_server_ca_differs_fix">Take the file over: sudo spoolwarden features apply</string>
+    <!-- 1=units -->
+    <string name="ent_db_check_stale_credential">Still running with an older database password or certificate than the file holds: %1$s</string>
+    <string name="ent_db_check_stale_credential_fix">Restart with the current one: sudo spoolwarden features apply</string>
+    <string name="ent_db_check_not_switched_on">The Enterprise database is not in use: this Hub still keeps its data in files</string>
+    <string name="ent_db_check_not_switched_on_fix">If you switched Enterprise on, the switch on did not finish: run sudo spoolwarden features apply and read what it says.</string>
     <!-- 1=gap -->
     <string name="ent_db_restore_id_gap">The ids the database had given out could not all be read, so new ids start %1$s higher than the highest known.</string>
     <string name="ent_db_check_break_glass">The legacy break-glass file is ignored. Sign-in is unchanged.</string>

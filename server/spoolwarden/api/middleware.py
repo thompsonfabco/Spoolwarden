@@ -78,19 +78,33 @@ def _http_error(e: HTTPException) -> JSONResponse:
     return _err(e.status_code, code, str(e.detail))
 
 
-def _db_unavailable_message() -> str:
+def _db_unavailable_message(exc: BaseException | None = None) -> str:
     from ..station.page import catalogue_text
 
+    if _rights_refused(exc):
+        from ..enterprise.store import refused
+        return refused.sign_in_words()
     return catalogue_text(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     )
 
 
-def _db_unavailable_response() -> JSONResponse:
+def _rights_refused(exc: BaseException | None) -> bool:
+    try:
+        from ..enterprise.store.errors import rights_refused
+    except ImportError:
+        return False
+    return rights_refused(exc)
+
+
+def _db_unavailable_response(exc: BaseException | None = None) -> JSONResponse:
     """503 `ent_db_unavailable`, with the reason, the mode and the action when the Hub settings are lost too."""
-    return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable",
-                **datastore_mode.db_unavailable_fields())
+    fields = datastore_mode.db_unavailable_fields()
+    if _rights_refused(exc):    # the web unit's approval page tells the rights apart by it
+        from ..enterprise.store.errors import RIGHTS_REASON
+        fields = {**fields, "reason": RIGHTS_REASON}
+    return _err(503, "ent_db_unavailable", _db_unavailable_message(exc), code="ent_db_unavailable", **fields)
 
 
 def _db_busy_response(reason: str) -> JSONResponse:
@@ -138,7 +152,7 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
     if TransactionConflict and isinstance(e, TransactionConflict):
         return _db_busy_response("conflict")
     if (StoreUnavailable and isinstance(e, StoreUnavailable)) or (RoleCheckError and isinstance(e, RoleCheckError)):
-        resp = _db_unavailable_response()
+        resp = _db_unavailable_response(e)
         resp.headers["Retry-After"] = "30"
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -159,7 +173,7 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
             code = e.code or "ent_db_unavailable"
             if code == "ent_db_unavailable":
                 reason = busy_reason(e)
-                return _db_busy_response(reason) if reason else _db_unavailable_response()
+                return _db_busy_response(reason) if reason else _db_unavailable_response(e)
             return _err(503, code, e.error or "service unavailable", code=code)
         extra = dict(e.extra)
         code = e.code or ("rate_limited" if e.status == 429 else "forbidden")

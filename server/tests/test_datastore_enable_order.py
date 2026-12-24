@@ -102,3 +102,31 @@ def test_enable_checks_helper_after_recompute_before_publishing_dropins(tmp_path
             assert calls == ["import", "open", "close"]
     finally:
         dm.forget_cache()
+
+
+@pytest.mark.parametrize(("error", "words"), [
+    ("outage", "did not take the change: connection refused."),
+    ("rights", "rights check refused: role sw_owner is not permitted to log in. Ask the database administrator")])
+def test_a_database_that_refuses_at_apply_is_told_in_a_sentence(monkeypatch, error, words):
+    import psycopg
+    from spoolwarden.enterprise.store.errors import RoleCheckError
+
+    def refuse(**_kwargs):
+        if error == "outage":
+            raise psycopg.OperationalError("connection refused")
+        raise RoleCheckError("role sw_owner is not permitted to log in", check="login_off")
+
+    monkeypatch.setattr(executor, "_ensure_service_spool_parent", lambda: None)
+    monkeypatch.setattr(executor, "_ensure_root_audit_spool", lambda: None)
+    monkeypatch.setattr(executor, "_enterprise_db_was_off", lambda ex: False)
+    monkeypatch.setattr(executor, "inventory_remote_dropins", lambda ex, cfg: {})
+    monkeypatch.setattr(executor, "_server_ca", lambda cfg: None)
+    monkeypatch.setattr(cluster, "read_database_config", lambda: {"mode": "remote", "hostaddr": "192.0.2.1"})
+    monkeypatch.setattr(remote, "render_remote_dropins", lambda cfg: {})
+    monkeypatch.setattr(remote, "render_check_remote_dropin", lambda cfg: {})
+    monkeypatch.setattr(cluster, "migrate_and_import_events", refuse)
+    monkeypatch.setattr(dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT))
+    ex = SimpleNamespace(dry=False, root="/", pg_prep={})
+    with pytest.raises(executor.ApplyError) as told:
+        executor._enterprise_db(ex, True)
+    assert words in str(told.value)

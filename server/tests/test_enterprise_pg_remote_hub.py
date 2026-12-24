@@ -229,7 +229,7 @@ def test_a_refused_rights_check_names_the_role_and_the_right(switched_on):
     said: list[str] = []    # what the command says on stderr
     rc = db_cli._cmd_db_migrate(SimpleNamespace(), err_line=said.append, audit_fn=lambda *args: None)
     assert rc == 1
-    assert service in said[-1] and "bypasses RLS" in said[-1] and "Correct what it names" in said[-1], said
+    assert f"role {service} has forbidden privilege(s): BYPASSRLS" in said[-1] and "NOBYPASSRLS" in said[-1], said
     assert "restore" not in said[-1] and "unavailable" not in said[-1], said
 
 
@@ -242,6 +242,30 @@ def test_an_audit_check_refused_for_a_right_too_many_says_what_to_take_away(swit
     assert rc == 1
     assert "has forbidden privilege(s): CREATEROLE" in said[-1] and "NOCREATEROLE" in said[-1], said
     assert any(role in said[-1] for role in switched_on.roles.values()), said
+
+
+@pytest.mark.parametrize(("key", "right", "words"), [
+    ("helper_w", "BYPASSRLS", "has forbidden privilege(s): BYPASSRLS"),
+    ("owner", "NOLOGIN", "is not permitted to log in")])
+def test_the_status_row_tells_a_refused_role_it_does_not_log_in_with(switched_on, key, right, words):
+    from spoolwarden.enterprise.store import health
+    role = switched_on.roles[key]
+    switched_on.psql(f"ALTER ROLE {role} {right};")
+    health._reset_health_state_for_tests()
+    row = health.status_row()
+    assert row["state"] == "fail" and f"role {role} {words}" in row["text"], row
+    assert "unavailable" not in row["text"] and "modules apply" not in row["fix"], row
+
+
+@pytest.mark.parametrize(("right", "words"), [("CREATEROLE", "has forbidden privilege(s): CREATEROLE"),
+                                              ("NOLOGIN", "is not permitted to log in")])
+def test_a_migrate_refused_for_the_owners_rights_names_them_alone(switched_on, right, words):
+    from spoolwarden.enterprise import db_cli
+    owner = switched_on.roles["owner"]    # the role the migrate logs in with
+    switched_on.psql(f"ALTER ROLE {owner} {right};")
+    said: list[str] = []    # what the command says on stderr
+    assert db_cli._cmd_db_migrate(SimpleNamespace(), err_line=said.append, audit_fn=lambda *args: None) == 1
+    assert f"role {owner} {words}" in said[-1] and "RLS gate failed" not in said[-1], said
 
 
 def test_the_owner_counts_as_a_helper_writer_under_its_own_name(switched_on):

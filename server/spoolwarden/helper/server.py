@@ -202,7 +202,10 @@ def _translate_store_error(exc: Exception) -> Refused | None:
     if reason:
         log.warning("setup helper: enterprise store busy: %s", reason)
         return Refused(503, "database busy", code="ent_db_unavailable", reason=reason)
-    if isinstance(exc, (mod.StoreUnavailable, mod.RoleCheckError)):
+    if isinstance(exc, mod.RoleCheckError):
+        log.warning("setup helper: enterprise store rights refused: %s", exc)
+        return Refused(503, "database rights refused", code="ent_db_unavailable", reason=mod.RIGHTS_REASON)
+    if isinstance(exc, mod.StoreUnavailable):
         log.warning("setup helper: enterprise store unavailable: %s", exc)
         return Refused(503, "database unavailable", code="ent_db_unavailable")
     if isinstance(exc, mod.PermissionDenied):

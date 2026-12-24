@@ -18,7 +18,7 @@ from defusedxml import DefusedXmlException
 
 from ... import database_ask
 from ... import datastore_mode as dm
-from . import conninfo
+from . import conninfo, refused
 from .datastore_identity import check_binding
 from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
 from .errors import (
@@ -394,22 +394,10 @@ def run_self_check(
                     check="current_user",
                 )
 
-            bad_flags: list[str] = []
-            if rolsuper:
-                bad_flags.append("SUPERUSER")
-            if rolcreaterole:
-                bad_flags.append("CREATEROLE")
-            if rolcreatedb:
-                bad_flags.append("CREATEDB")
-            if rolreplication:
-                bad_flags.append("REPLICATION")
-            if rolbypassrls:
-                bad_flags.append("BYPASSRLS")
-            if bad_flags:
-                raise RoleCheckError(
-                    f"role {cur_user} has forbidden privilege(s): {', '.join(bad_flags)}",
-                    check="role_privileges",
-                )
+            refusal = refused.flags_refused(cur_user, (rolsuper, rolcreaterole, rolcreatedb, rolreplication,
+                                                       rolbypassrls))
+            if refusal is not None:
+                raise refusal
 
             if server_version_num < MIN_SERVER_VERSION_NUM:
                 raise RoleCheckError(
@@ -434,31 +422,9 @@ def run_self_check(
                 "  AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')"
             )
             members = [str(r[0]) for r in cur.fetchall()]
-            allowed_pg_roles = (
-                {"pg_use_reserved_connections"}
-                if role_key in ("helper_w", "owner")
-                else set()
-            )
-            if role_key == "owner":
-                forbidden_configured = {
-                    cfg.roles[k] for k in conninfo.LOGIN_ROLE_KEYS if k in cfg.roles and k != "owner"
-                }
-            else:
-                forbidden_configured = {
-                    rname for rname in cfg.roles.values() if rname != cur_user
-                }
-            for mem in members:
-                if mem in forbidden_configured:
-                    member_of_configured = mem
-                    raise RoleCheckError(
-                        f"role {cur_user} is a member of configured role {mem}",
-                        check="role_membership",
-                    )
-                if mem.startswith("pg_") and mem not in allowed_pg_roles:
-                    raise RoleCheckError(
-                        f"role {cur_user} is a member of disallowed predefined role {mem}",
-                        check="role_membership",
-                    )
+            refusal = refused.membership_refused(role_key, cur_user, members, cfg.roles)
+            if refusal is not None:
+                raise refusal
 
             if role_key != "owner":
                 # 3. Runtime roles must own nothing (pg_class.relowner, pg_proc.proowner).
@@ -1054,7 +1020,8 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, RestorePendingError):
         return {"reason": exc.reason, "restore_incomplete": True, "restore_step": exc.step or "unknown"}
     if isinstance(exc, RoleCheckError):
-        return {"reason": exc.reason, "role_check_failed": exc.check or str(exc) or "unknown"}
+        return {"reason": exc.reason, "role_check_failed": exc.check or str(exc) or "unknown",
+                "role_check_detail": str(exc)}
     if isinstance(exc, SchemaIncompatibleError):
         return {"reason": exc.reason, "schema_incompatible": {
             "actual": exc.actual, "required": exc.required, "compatible_from": exc.compatible_from}}
