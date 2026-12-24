@@ -1298,7 +1298,7 @@ def _token_from_hub() -> str | None:
         reply = hub_jobs.ask({"op": hub_jobs.TOKEN})
     except hub_jobs.Unreachable:
         raise LibraryError(catalogue_text(
-            "library_token_hub_unreachable",
+            "catalog_token_hub_unreachable",
             "the stored GitHub token was not used: the Hub, which opens it, could not be reached")) from None
     if reply.get("ok") is True:
         return _usable_token(reply.get("token"))
@@ -1307,9 +1307,9 @@ def _token_from_hub() -> str | None:
         raise LibraryError(TOKEN_CANNOT_OPEN)
     if why == "no_key":
         raise LibraryError(catalogue_text(
-            "library_token_hub_no_key", "the stored GitHub token was not used: the Hub has no key to open it"))
+            "catalog_token_hub_no_key", "the stored GitHub token was not used: the Hub has no key to open it"))
     raise LibraryError(catalogue_text(
-        "library_token_hub_no_database", "the stored GitHub token was not used: the Hub could not read it from the database"))
+        "catalog_token_hub_no_database", "the stored GitHub token was not used: the Hub could not read it from the database"))
 
 
 def _check_url(url: str) -> str:

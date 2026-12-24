@@ -1,6 +1,6 @@
 """What the Hub does for the catalog job, which has no master key (ENTERPRISE_PG).
 
-The daily catalog update (filament-kit-library.service) is open to the internet, so systemd does not give it the master
+The daily catalog update's unit is open to the internet, so systemd does not give it the master
 key. Two things of it need the key, and the Hub, which holds it, does them for it and for nothing else:
 
 - open the stored GitHub token (and no other secret);

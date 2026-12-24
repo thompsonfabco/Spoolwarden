@@ -1319,6 +1319,7 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
+    "hub_jobs.py": "only the Hub, as the service user, makes, chmods and removes its own socket in its RuntimeDirectory; root only connects",
     "inventory_api_clients.py": "the API client list: root replaces it atomically in the settings folder (a temporary file beside it, then os.replace); readers only open it",
     'backup_source.py': "root's copy of a database set: copyfileobj between files it holds open (read through a folder descriptor, never through a link) and new files in its own scratch",
     'backup/archive.py': GROUP_F,
