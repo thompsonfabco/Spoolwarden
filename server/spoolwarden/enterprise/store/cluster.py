@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
-from ... import config, nofollow, perms, safe_fs
+from ... import config, nofollow, perms, pg_release, safe_fs
 from .types import ClusterInfo
 
 CLUSTER_NAME = "spoolwarden"
@@ -37,9 +37,7 @@ START_CONF_TEXT = ("# Automatic startup configuration, set by Spoolwarden: auto 
                    "# See pg_createcluster(1).\n\n{mode}\n")
 BOOTSTRAP_SQL = Path(__file__).with_name("bootstrap.sql")
 
-SUPPORTED_MAJORS: tuple[int, ...] = (16, 17, 18)
-DEFAULT_MAJOR = 16
-PG_APT_PACKAGES: tuple[str, ...] = ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
+SUPPORTED_MAJORS = pg_release.SUPPORTED_MAJORS  # the versions a Hub runs on
 
 DEFAULT_ROLES: dict[str, str] = {    # role key -> role name of the local cluster
     "service_r": "sw_service_r",
@@ -157,22 +155,21 @@ def _under(root: Path, path: Path | str) -> Path:
 
 def _require_local_pg_prereqs() -> None:
     """Verify postgres user and PostgreSQL tools exist before mutating host groups or tmpfiles."""
+    def wanted() -> str:    # what the sentences below ask for
+        return ", ".join(pg_release.packages(pg_release.package_major()))
+
     try:
         import pwd
 
         pwd.getpwnam("postgres")
     except (ImportError, KeyError) as exc:
         raise ClusterError(
-            "system user 'postgres' is missing; install required packages: "
-            "postgresql-common, postgresql-16 (or postgresql-18), "
-            "postgresql-client-16 (or postgresql-client-18), libpq5"
+            f"system user 'postgres' is missing; install required packages: {wanted()}"
         ) from exc
     missing = [tool for tool in ("pg_createcluster", "pg_lsclusters", "psql") if shutil.which(tool) is None]
     if missing:
         raise ClusterError(
-            f"missing PostgreSQL tool(s) {', '.join(missing)}; install required packages: "
-            "postgresql-common, postgresql-16 (or postgresql-18), "
-            "postgresql-client-16 (or postgresql-client-18), libpq5"
+            f"missing PostgreSQL tool(s) {', '.join(missing)}; install required packages: {wanted()}"
         )
 
 
@@ -387,18 +384,9 @@ def write_local_database_xml(
     return True
 
 
-def distro_default_major(*, os_release: Path = Path("/etc/os-release")) -> int:
-    """Ubuntu default PostgreSQL major: 16 on 24.04 LTS, 18 on 26.04+ (design §7.6)."""
-    try:
-        text = os_release.read_text(encoding="utf-8")
-    except OSError:
-        return DEFAULT_MAJOR
-    m = re.search(r'^VERSION_ID="?([0-9]+)', text, re.M)
-    if m:
-        ubuntu_major = int(m.group(1))
-        if ubuntu_major >= 26:
-            return 18
-    return DEFAULT_MAJOR
+def distro_default_major(*, os_release: Path = Path("/etc/os-release")) -> int | None:
+    """This system's default PostgreSQL major (design §7.6, pg_release); None when it cannot be told."""
+    return pg_release.distro_major(os_release=os_release)
 
 
 def installed_majors(*, root: Path = Path("/")) -> list[int]:
@@ -423,6 +411,8 @@ def choose_major(*, root: Path = Path("/"), os_release: Path = Path("/etc/os-rel
         return default
     if have:
         return max(have)
+    if default is None:
+        raise ClusterError(pg_release.refusal(None))
     return default
 
 
@@ -492,11 +482,15 @@ def _pg_package_present(pkg: str, *, run: Callable[..., Any] | None = None) -> b
     )
 
 
-def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[str, Any]:
+def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None, root: Path = Path("/")) -> dict[str, Any]:
     """Record pre-existing PostgreSQL packages and `main` clusters (every major) before apt installs PostgreSQL.
     `preexisting_main_clusters` is None when the listing failed or the command was missing: nothing can then be
-    said about what is new. ClusterError when dpkg cannot tell whether a package is there."""
-    pre_pkgs = [pkg for pkg in PG_APT_PACKAGES if _pg_package_present(pkg, run=run)]  # the owner's, never ours
+    said about what is new. ClusterError when dpkg cannot tell whether a package is there, and when this system's
+    PostgreSQL is unknown or one the Hub does not run on."""
+    major = pg_release.package_major(root=root)  # whose packages the apt step installs
+    if pg_release.cluster_major(root=root) is None and (why := pg_release.refusal(major)):
+        raise ClusterError(why)
+    pre_pkgs = [pkg for pkg in pg_release.packages(major) if _pg_package_present(pkg, run=run)]  # the owner's, never ours
     listed = list_clusters_checked(run=run, missing_is_empty=False)
     pre_mains = None if listed is None else sorted({(c["major"], c["name"]) for c in listed if c["name"] == "main"})
     return {
@@ -1058,7 +1052,7 @@ def provision_local_cluster(
             ],
             check=True,
         )
-        installed_by_kit = [p for p in PG_APT_PACKAGES if p not in set(preexisting_packages)]
+        installed_by_kit = [p for p in pg_release.packages(major) if p not in set(preexisting_packages)]
         write_marker(
             major,
             installed_packages=installed_by_kit,
