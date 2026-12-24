@@ -11,7 +11,7 @@ import pytest
 
 from spoolwarden import config, profiles_api
 from spoolwarden.bridge import loading
-from spoolwarden.cli import cmd_catalog_presets
+from spoolwarden.cli import cmd_catalog_presets, cmd_config, common, context
 from spoolwarden.enterprise.store import import_registry
 from spoolwarden.profiles import builds
 from spoolwarden.setup_console import presets_tab
@@ -31,6 +31,7 @@ sys.path[:0] = [str(PC_ROOT / "pc-sync"), str(PC_ROOT / "pc-sync" / "tests")]
 
 import orca_fixture  # noqa: E402
 from sw_sync import client, store, sync  # noqa: E402
+from sw_sync.studio import StudioFolders  # noqa: E402
 
 H2D = "Bambu Lab H2D"  # the Bambu printer of the test Hub
 T_PC = 1_800_000_000.0  # the PC's clock at its first run
@@ -52,8 +53,19 @@ def _rows(stamp: str, tree: str) -> list[dict]:
     return [r for r in builds.manifest(stamp)["presets"] if (r.get("target") == "orca") == (tree == "orca")]
 
 
-def test_a_pc_with_only_orca_slicer_gets_presets(hub):
+def _asks(orca_hash: str | None = None, device: str = "a") -> None:
+    """The rebuild request of a sync PC that found no Bambu Studio."""
+    builds.request_rebuild("pc sync", orca_live_hash=orca_hash, device_id=device)
+
+
+def _orca_pc() -> None:
+    """What a PC with only Orca Slicer sends: Orca's presets, then the request for a build."""
     TBO.orca_synced()
+    _asks(builds.meta()["orca_live_hash"])
+
+
+def test_a_pc_with_only_orca_slicer_gets_presets(hub):
+    _orca_pc()
     result = builds.run_build(hub, now=TG.NOW)
     assert result["ok"] is True, result
     stamp = result["stamp"]
@@ -71,7 +83,7 @@ def test_a_pc_with_only_orca_slicer_gets_presets(hub):
 
 
 def test_last_reported_takes_the_later_orca_upload(hub):
-    TBO.orca_synced()
+    _orca_pc()
     TB.tick()
     builds.store_upload("orca_live", io.BytesIO(TB.zip_of({"other.json": "{}"})), device_id="a", user_id=TBO.OUSER)
     assert builds.status()["pc"]["last_upload"] == builds.meta()["orca_live_at"] > builds.meta()["orca_system_at"]
@@ -79,7 +91,7 @@ def test_last_reported_takes_the_later_orca_upload(hub):
 
 def test_without_orca_presets_asked_for_the_build_says_it_has_none(hub):
     config.save({"slicer_printers": [], "presets_orca": False})
-    TBO.orca_synced()
+    _orca_pc()
     result = builds.run_build(hub, now=TG.NOW)
     assert result["ok"] is True, result
     assert builds.status()["pc"]["failure"]["class"] == "empty_build"
@@ -95,7 +107,8 @@ def test_a_pc_that_sent_bambu_studio_presets_still_waits_for_its_system_presets(
 def test_orca_live_presets_alone_are_not_enough(hub):
     builds.store_upload("orca_live", io.BytesIO(TB.zip_of({"keep.json": "{}"})), device_id="a", user_id=TBO.OUSER)
     result = builds.run_build(hub, now=TG.NOW)
-    assert result["waiting"] is True and result["error"] == builds.NO_SYSTEM, result
+    assert result["waiting"] is True and builds.state_view("a")["last_attempt"]["wait"] == "presets_wait_sync", result
+    assert "install and pair" not in result["error"]
 
 
 class PcHub(client.Client):
@@ -161,7 +174,7 @@ def test_orca_only_pc_is_told_that_orca_presets_are_off(hub, tmp_path, capsys):
     dirs = store.data_dirs(tmp_path / "local")
     dirs.ensure()
     sync.run_once(PcHub(), None, dirs, running=lambda: False, now=T_PC, orca=orca, orca_running=lambda: False)
-    off, on = builds.ORCA_WAITS
+    off, on = (builds._words(key) for key in builds.WAIT_KEYS[:2])
     result = builds.run_build(hub, now=TG.NOW)
     assert result["waiting"] is True and result["error"] == off and "presets_orca" in off, result
     assert builds.state_view("a")["last_attempt"]["error"] == off
@@ -224,3 +237,129 @@ def test_the_phone_keeps_the_hubs_own_reason_for_a_refused_load(why):
 
     reply = asyncio.run(printers_app.PrintersApp.guard(App(), refuse)(None))
     assert json.loads(reply.body)["error"] == (said if why else printers_app.REFUSALS["no_preset"])
+
+
+@pytest.mark.parametrize("command", ["presets_orca", "slicer_printers"])
+def test_the_command_the_wait_names_gets_the_presets(hub, tmp_path, monkeypatch, command):
+    _orca_off()
+    monkeypatch.setattr(context, "_no_systemd", lambda: True)    # no root, no units
+    system = {f"{n}.json": cfg for n, cfg in TGO.orca_bbl().items()}
+    orca = orca_fixture.make(tmp_path / "appdata", system=system, install=tmp_path / "pf" / "OrcaSlicer",
+                             opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
+    dirs = store.data_dirs(tmp_path / "local")
+    dirs.ensure()
+    pc = PcHub()
+
+    def run(at: float) -> str:
+        return sync.run_once(pc, None, dirs, running=lambda: False, now=at, orca=orca, orca_running=lambda: False)
+
+    run(T_PC)
+    said = builds.run_build(hub, now=TG.NOW)["error"]
+    if command == "presets_orca":
+        assert "sudo spoolwarden config set presets_orca on" in said
+        assert cmd_config.cmd_config_set("presets_orca", "on") == 0
+    else:
+        assert "sudo spoolwarden config set slicer_printers --file printers.json" in said
+        printers = tmp_path / "printers.json"
+        printers.write_text(json.dumps([{"name": TGO.SV08, "slicer": "orca", "nozzles": ["0.4"]}]), encoding="utf-8")
+        assert cmd_config.cmd_config_set("slicer_printers", None, str(printers)) == 0
+    run(T_PC + 600)
+    built = builds.run_build(hub, now=TG.NOW)
+    assert built["ok"] is True and _rows(built["stamp"], "orca"), built
+
+
+def _bambu(tmp_path: Path) -> StudioFolders:
+    """A PC's Bambu Studio folders, holding one preset of the user's and one of the system's."""
+    root = tmp_path / "BambuStudio"
+    user, system = root / "user" / "1" / "filament", root / "system" / "BBL" / "filament"
+    for folder in (user, system):
+        folder.mkdir(parents=True)
+        (folder / "keep.json").write_text("{}", encoding="utf-8")
+    return StudioFolders(root=root, variant="BambuStudio", user_id="1", user_filament=user, system_filament=system)
+
+
+def test_a_bambu_studio_folder_that_cannot_be_read_is_not_a_missing_bambu_studio(hub, tmp_path, monkeypatch):
+    system = {f"{n}.json": cfg for n, cfg in TGO.orca_bbl().items()}
+    orca = orca_fixture.make(tmp_path / "appdata", system=system, install=tmp_path / "pf" / "OrcaSlicer",
+                             opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
+    bambu = _bambu(tmp_path)
+    dirs = store.data_dirs(tmp_path / "local")
+    dirs.ensure()
+    tree_hash = sync.Run._tree_hash
+
+    def refused(self, folder):
+        if folder == bambu.user_filament:
+            raise PermissionError(13, "Permission denied", str(folder))
+        return tree_hash(self, folder)
+
+    monkeypatch.setattr(sync.Run, "_tree_hash", refused)
+    with pytest.raises(PermissionError):
+        sync.run_once(PcHub(), bambu, dirs, running=lambda: False, now=T_PC, orca=orca, orca_running=lambda: False)
+    assert builds.meta()["orca_system_hash"]                 # Orca Slicer's presets did arrive
+    result = builds.run_build(hub, now=TG.NOW)
+    assert result["waiting"] is True, result
+    assert builds.state_view("a")["last_attempt"]["wait"] == "presets_wait_sync"
+    assert not builds.without_studio()
+
+
+def test_an_orca_upload_cut_off_does_not_say_to_pair(hub, tmp_path):
+    system = {f"{n}.json": cfg for n, cfg in TGO.orca_bbl().items()}
+    orca = orca_fixture.make(tmp_path / "appdata", system=system, install=tmp_path / "pf" / "OrcaSlicer",
+                             opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
+    dirs = store.data_dirs(tmp_path / "local")
+    dirs.ensure()
+
+    class CutOff(PcHub):
+        def upload(self, kind, data, **kw):
+            if kind == "orca_system":
+                raise client.Offline("cut off")
+            return super().upload(kind, data, **kw)
+
+    with pytest.raises(client.Offline):
+        sync.run_once(CutOff(), None, dirs, running=lambda: False, now=T_PC, orca=orca, orca_running=lambda: False)
+    result = builds.run_build(hub, now=TG.NOW)
+    assert result["waiting"] is True, result
+    assert builds.state_view("a")["last_attempt"]["wait"] == "presets_wait_sync"
+    assert "install and pair" not in result["error"]
+
+
+def test_a_further_pc_with_bambu_studio_is_told_that_the_sync_pc_has_none(hub, tmp_path):
+    _orca_pc()
+    assert builds.run_build(hub, now=TG.NOW)["ok"] is True
+    dirs = store.data_dirs(tmp_path / "local")
+    dirs.ensure()
+    said: list = []  # what the run printed
+
+    class Second(PcHub):
+        def build(self, stamp):
+            raise AssertionError("nothing in this build is for this PC")
+
+    outcome = sync.run_once(Second(), _bambu(tmp_path), dirs, running=lambda: False, now=T_PC, echo=said.append,
+                            role="secondary")
+    assert outcome == "no_build", said
+    assert any(sync.NO_BAMBU_BUILD in line for line in said), said
+
+
+def test_a_stored_wait_is_known_by_its_key_not_its_words(hub):
+    _orca_off()
+    _asks()
+    builds.run_build(hub, now=TG.NOW)
+    old = {"at": 1.0, "ok": False, "error": "an older wording", "wait": "presets_wait_orca_off"}
+    builds._set_state(last_attempt=old)
+    view = builds.state_view("a")["last_attempt"]
+    assert view["error"] == builds._words("presets_wait_orca_off")
+    assert web_presets.status(_Spools())["build_wait"] == "presets_wait_orca_off"
+    assert common._attempt_failed({"last_attempt": old}) is None
+    assert import_registry._waiting_build({"last_attempt": old, "handled": {"started": 1.0}})
+    failed = {"at": 1.0, "ok": False, "error": "OSError: disk full"}
+    assert not import_registry._waiting_build({"last_attempt": failed, "handled": {"started": 1.0}})
+
+
+@pytest.mark.datastore_legacy_split
+@pytest.mark.parametrize("hub", ["database"], indirect=True)
+def test_a_request_of_an_unpaired_pc_leaves_nothing(hub):
+    with pytest.raises(builds.NotPaired):
+        _asks(device="gone")
+    assert "no_studio" not in builds.meta()
+    _asks()
+    assert builds.meta()["no_studio"] is True

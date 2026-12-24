@@ -199,8 +199,8 @@ def _waiting_build(body) -> bool:
     if not isinstance(body, dict) or set(body) != {"last_attempt", "handled"}:
         return False
     last, handled = body["last_attempt"], body["handled"]
-    return (isinstance(last, dict) and set(last) == {"at", "ok", "error"} and type(last["at"]) is float
-            and last["ok"] is False and last["error"] in builds.WAITING_ERRORS
+    return (isinstance(last, dict) and set(last) - {"wait"} == {"at", "ok", "error"} and type(last["at"]) is float
+            and last["ok"] is False and isinstance(last["error"], str) and builds.is_waiting(last)
             and isinstance(handled, dict) and set(handled) == {"started"} and type(handled["started"]) is float)
 
 
