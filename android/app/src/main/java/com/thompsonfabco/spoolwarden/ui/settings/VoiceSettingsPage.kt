@@ -39,6 +39,7 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.ui.components.LocalToast
 import com.thompsonfabco.spoolwarden.ui.components.NeedsHubReason
+import com.thompsonfabco.spoolwarden.ui.components.offlineTitle
 import com.thompsonfabco.spoolwarden.ui.components.SwButton
 import com.thompsonfabco.spoolwarden.ui.printers.Say
 import com.thompsonfabco.spoolwarden.ui.printers.resolve
@@ -77,7 +78,7 @@ internal fun VoiceSettingsPage(ui: VoiceUi, actions: VoiceActions, modifier: Mod
         SettingsPage(modifier) {
             SettingsPanel {
                 if (ui.offline) {
-                    Text(stringResource(R.string.common_offline_title), style = MaterialTheme.typography.bodyLarge)
+                    Text(offlineTitle(), style = MaterialTheme.typography.bodyLarge)
                     NeedsHubReason()
                 } else {
                     Text(

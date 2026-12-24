@@ -11,6 +11,7 @@ import asyncio
 import calendar
 import contextlib
 import hashlib
+import html
 import json
 import logging
 import os
@@ -40,7 +41,7 @@ _PASSED = {                                 # readiness reason -> the components
     "schema_mismatch": ((), "schema"),
     "write_unavailable": (("schema",), ""),
     "privilege_missing": (("schema",), "privileges"),
-    "listener_pending": (("schema", "privileges"), "listener"),
+    "listener_pending": (("schema", "privileges"), ""),    # the listener is waiting, not failed
     "inventory_unavailable": (("schema", "privileges", "listener"), "inventory"),
 }
 _KEYS = frozenset({"format", "run", "phase", "done", "total", "observed", "mode", "generation", "cutover", "reason",
@@ -49,6 +50,7 @@ _RUN = re.compile(r"[0-9a-f-]{0,36}")       # a run id
 _CODE = re.compile(r"[a-z_.]{0,64}")        # a reason code or an action id
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")    # when a checkpoint was written
 _CUTOVER = re.compile(r"[0-9a-f]{0,16}")    # the digest of a record's cutover id
+_BARE = re.compile(r"sudo spoolwarden(?: (?:--)?[a-z][a-z-]*)+")    # a command a text writes without backticks
 UNANSWERED = "hub_unanswered"               # a reason of the status alone: the Hub was asked and did not say
 STOPPED = "conversion_stopped"              # a reason of the status alone: a run ended without finishing or abandoning
 REASONS = {             # the reasons only this status gives -> one plain sentence
@@ -101,6 +103,18 @@ def told(record: Path | None = None) -> dm.ModeState:
         return dm.ModeState(dm.RECOVERY_REQUIRED, "sealed_source", record=state.record,
                             record_action=dm.RECORD_ACTIONS["sealed_source"])
     return state
+
+
+def code_html(text: str) -> str:
+    """A reason or an action as HTML of a page without scripts: each command in its own <code>, to select and copy, and
+    no backtick on the page."""
+    out = []
+    for index, piece in enumerate(text.split("`")):
+        if index % 2:
+            out.append(f"<code>{html.escape(piece)}</code>")
+        else:
+            out.append(_BARE.sub(r"<code>\g<0></code>", html.escape(piece)))
+    return "".join(out)
 
 
 # ---- the file ----
@@ -568,5 +582,6 @@ def detail_lines(data: dict) -> list[str]:
     if asked or data["reason"] in readiness.READY_REASONS or data["reason"] in REASONS:    # over the record's own
         out += [f"not ready: {data['reason']}: {data['message']}", f"fix: {data['action']}"]
     if set(data["components"].values()) != {"unchecked"}:
-        out.append("readiness: " + ", ".join(f"{name} {state}" for name, state in data["components"].items()))
+        waiting = {"listener": "waiting"} if data["reason"] == "listener_pending" else {}
+        out.append("readiness: " + ", ".join(f"{name} {state}" for name, state in {**data["components"], **waiting}.items()))
     return out
