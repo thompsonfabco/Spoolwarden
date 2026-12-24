@@ -11,7 +11,6 @@ import shutil
 from dataclasses import dataclass, replace
 from typing import Any
 
-from psycopg import sql
 
 from .... import datastore_mode as dm
 from ...auth import helper_client
@@ -19,6 +18,7 @@ from .. import conninfo
 from . import files, marks, swap
 from . import journal as restore_journal
 from .journal import Journal, Refused
+from .models import _psycopg
 
 RESUME, ABANDON = "resume", "abandon"    # the two words
 _LOADING = ("verified", "scratch-created", "loaded")    # phases in which a load is never continued
@@ -76,6 +76,7 @@ def _names_of(live: str) -> tuple[str, str, str]:
 def row(connect, admin, name: str, *, open_closed: bool = True) -> Row | None:
     """The cutover row of `name`; a database that a stop left closed is opened for the look and closed again. Only a
     caller that holds the transition lock may open one."""
+    _psycopg_mod, sql, _ts = _psycopg()
     there = admin.execute("SELECT datallowconn FROM pg_database WHERE datname = %s", (name,)).fetchone()
     if there is None:
         return None

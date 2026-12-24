@@ -7,12 +7,12 @@ import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from psycopg import sql
 
 from .... import datastore_mode as dm, output
 from .. import conninfo, datastore_rebind
 from . import bound_run, files, swap
 from .journal import Refused
+from .models import _psycopg
 
 _WORD = "remove"    # typed before the kept database is dropped, as for the other removals
 
@@ -54,6 +54,7 @@ def _live(connect: bound_run.Connect, record) -> int:
 def _kept_row(connect: bound_run.Connect, admin, name: str) -> tuple[str, int] | None:
     """(cutover id, epoch) of the kept database; None for one of Spoolwarden's that was never bound. A rename left it
     closed to connections: it is opened for the look and closed again."""
+    _psycopg_mod, sql, _ts = _psycopg()
     closed = not admin.execute("SELECT datallowconn FROM pg_database WHERE datname = %s", (name,)).fetchone()[0]
     if closed:
         swap.open_database(admin, name)

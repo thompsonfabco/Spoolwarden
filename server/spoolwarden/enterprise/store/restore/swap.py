@@ -5,11 +5,11 @@ CREATEDB. The order of the renames and what may be undone come from the journal 
 far a stopped swap got. Only a database marked by this restore (marks.py) is renamed or dropped."""
 from __future__ import annotations
 
-from psycopg import sql
 
 from .. import remote
 from . import journal as restore_journal
 from . import marks
+from .models import _psycopg
 
 
 def database_names(admin) -> set[str]:
@@ -17,6 +17,7 @@ def database_names(admin) -> set[str]:
 
 
 def _named(statement: str, *names: str):
+    _psycopg_mod, sql, _ts = _psycopg()
     return sql.SQL(statement).format(*map(sql.Identifier, names))
 
 
@@ -49,6 +50,7 @@ def _rename(admin, old: str, new: str, mark: marks.Mark) -> None:
 def create_scratch(admin, name: str, restore: str = "") -> None:
     """A new, empty database as bootstrap.sql makes the Hub's own, marked for `restore`. One of this name that the same
     restore made is dropped first, so a load that was stopped is never continued."""
+    _psycopg_mod, sql, _ts = _psycopg()
     roles = remote.DEFAULT_ROLES
     if marks.mine(admin, name, restore):
         _drop(admin, name)

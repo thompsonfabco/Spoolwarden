@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from psycopg import sql
 
 from .journal import Refused
+from .models import _psycopg
 
 _PREFIX = "spoolwarden-restore 1"    # begins every mark; any other comment is no mark
 SCRATCH, KEPT, LIVE = "scratch", "kept", "live"    # where the archive is loaded; from before; the restored one
@@ -27,6 +27,7 @@ class Mark:
 
 def statement(name: str, mark: Mark | None):
     """The statement that sets `mark` on the database `name`; None takes it off."""
+    _psycopg_mod, sql, _ts = _psycopg()
     value = sql.SQL("NULL") if mark is None else sql.Literal(f"{_PREFIX} {mark.restore} {mark.role} {mark.state}")
     return sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(name), value)
 

@@ -46,15 +46,13 @@ def load(conn, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
             migrate.run_migrations(conn, to_version=manifest.schema_version, render=False, pre_dump=False)
             steps._ensure_restore_partitions(cur, tables, manifest)
             builtin_roles = steps._read_builtin_roles(cur)
-            steps._delete_migration_seeded_rows(cur, tables)
-        steps._load_data(conn, pg_restore, dump_file, tables_list, tables, manifest.schema_version, bound=True)
+        steps._load_data(conn, pg_restore, dump_file, tables_list, tables, bound=True)
     target.prove(conn, manifest, _parents(tables))      # before anything is changed
     with conn.transaction():
         with conn.cursor() as cur:
             _as_owner(cur)
-            steps._reset_builtin_roles(cur, builtin_roles)
-            cur.execute("ALTER TABLE policy.role ENABLE TRIGGER USER")
-            cur.execute("ALTER TABLE policy.role_grant ENABLE TRIGGER USER")
+            with steps._triggers_off(cur, steps._ROLE_TABLES):     # the built-in rows refuse every change
+                steps._reset_builtin_roles(cur, builtin_roles)
             steps._refuse_schema_only_rows(cur)
             steps._clear_gateway_reviews(cur)
             migrate.run_migrations(conn, pre_dump=False)

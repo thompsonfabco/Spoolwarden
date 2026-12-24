@@ -386,3 +386,4 @@ test_w01_scoped_import.py
 test_w01_restore_ends.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
+test_w01_restore_load_pg.py
