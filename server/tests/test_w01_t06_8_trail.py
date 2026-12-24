@@ -976,7 +976,7 @@ def test_a_database_older_than_the_last_switch_off_takes_the_file_events(history
 
 def test_a_note_held_back_is_written_when_the_interval_ends(history, monkeypatch):
     repo.reset_high_note_throttle()
-    monkeypatch.setattr(repo, "_HIGH_NOTE_INTERVAL_S", 0.3)
+    monkeypatch.setattr(repo, "_HIGH_NOTE_INTERVAL_S", 3.0)    # longer than a forced write takes on a busy disk
     monkeypatch.setattr(repo, "flush_db_high_note", FLUSH)
     note = history.folder / "db-high.xml"
     assert write_db_high_note(700, force=True)
