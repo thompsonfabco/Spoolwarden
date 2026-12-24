@@ -317,7 +317,7 @@ COUNT | N2 | android/ | 26
 COUNT | N4 | android/ | 6
 COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
-COUNT | N7 | android/ | 68
+COUNT | N7 | android/ | 69
 COUNT | N7 | android/app/src/main/ | 36
 COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
 COUNT | N1 | docs/ | 156
@@ -354,7 +354,7 @@ COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
 # +9: F100: the installed job units' names (drop-ins, db upgrade stop list, the status rows)
 # +1: F107: the Hub's job socket is in the Hub unit's runtime directory
-COUNT | N1 | server/spoolwarden/ | 341
+COUNT | N1 | server/spoolwarden/ | 342
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 97
@@ -386,7 +386,7 @@ COUNT | N1 | server/tests/ | 869
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
 # +4: F100: test_w01_unit_rights.py names the units and their folders
-COUNT | N4 | server/tests/ | 1020
+COUNT | N4 | server/tests/ | 1022
 COUNT | N5 | server/tests/ | 49
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
