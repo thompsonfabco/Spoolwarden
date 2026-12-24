@@ -179,8 +179,7 @@ _UNREAD = {
     "restore_incomplete": ("a database restore did not finish",
                            "Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)"),
     "schema_incompatible": ("the database schema does not fit this Hub",
-                            "Check it: sudo spoolwarden enterprise db status, then update the Hub or run: "
-                            "sudo spoolwarden enterprise db migrate"),
+                            "Update this Hub, or finish the database update: sudo spoolwarden update"),
     "pool_exhausted": ("the database is busy: no connection is free",
                        "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
     **dict.fromkeys(("55P03", "LockNotAvailable"), ("another database session holds what was to be read",

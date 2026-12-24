@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, output, progress, secret_input
+from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, moved_store, output, progress, secret_input
 from .. import status as status_rows
 from . import cmd_features, context
 from .common import GroupMissing, _err_line, _input_ended
@@ -346,10 +346,32 @@ def _handle_status(args, *, client_factory=None, **_kw) -> int:
                       master_key=args.master_key)
 
 
+def _schema_older(exc: BaseException) -> bool:
+    """The settings were not read because the database's schema is older than this program needs."""
+    cause = exc.__cause__
+    actual, required = getattr(cause, "actual", None), getattr(cause, "required", None)    # the two schema versions
+    return actual is not None and required is not None and actual < required
+
+
+def _finish_update() -> int:
+    from .. import updates
+
+    with progress.while_working():
+        return updates.finish(lambda: context._run_apply(pairing=False))
+
+
 def _handle_update(args, **_kw) -> int:
     from .. import release, updates
 
-    cfg = config.load()
+    by_hand = not (args.check or args.feed or args.rollback or args.scheduled)    # a plain `update`, which can finish one
+    try:
+        cfg = config.load()
+    except moved_store.Unreachable as exc:    # an update cut in the migrations: the schema is older than this program
+        if not (by_hand and _schema_older(exc)):
+            raise
+        return _finish_update()
+    if by_hand and updates.cut_short():       # cut after the migrations
+        return _finish_update()
     if args.check:
         if output.json_mode():
             try:

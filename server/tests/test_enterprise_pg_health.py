@@ -101,7 +101,7 @@ def test_all_12_enterprise_db_check_states_match_contract_strings(
     assert r_old == {
         "state": "fail",
         "text": "Enterprise database schema (3) is older than this Hub requires (4)",
-        "fix": "Run migrations: sudo spoolwarden enterprise db migrate",
+        "fix": "Finish the database update: sudo spoolwarden update",
         "key": "hub.enterprise-db",
     }
 

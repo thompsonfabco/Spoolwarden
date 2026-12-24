@@ -48,7 +48,7 @@ before you start:
 - Activation cannot be undone: an activated Hub stays on PostgreSQL. Its data can be
   [written out as local files](#exporting-a-postgresql-hub-as-local-files) for another installation.
 - This release cannot restore the backup of a Hub on PostgreSQL with `sudo spoolwarden restore`: it answers that this
-  is not finished.
+  is not finished, and the setup page and the settings menu offer no restore on such a Hub.
 
 Prepare the Hub first:
 
@@ -547,7 +547,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 |---|---|---|
 | Connected (`ok`) | PostgreSQL major version, schema version and pool utilisation (`used/max`) | None |
 | Unreachable (`fail`) | Database unreachable since timestamp; Enterprise sign-in paused (`503`) | `sudo spoolwarden enterprise db status` |
-| Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden enterprise db migrate` |
+| Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden update` |
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
 | Rights refused (`fail`) | The database answers, but a role, ownership, encoding or TLS rule is not met; the row names the cause | Do what the row says, on the database server or in `database.xml` |
 | Older credential in use (`warn`, its own row) | A unit started before a password or certificate file was changed | `sudo spoolwarden features apply` |
@@ -718,6 +718,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 
 - **PostgreSQL minor versions:** arrive through normal Ubuntu `apt` security updates. Sign-in and Enterprise changes pause briefly (returning `503 ent_db_unavailable`) while the cluster restarts, then resume automatically.
 - **PostgreSQL major versions (before upgrading Ubuntu):** run `sudo spoolwarden enterprise db upgrade`. It stops Hub units, the preset build's path unit and the Filament Catalog timer, takes a pre-upgrade dump, runs `pg_upgradecluster` to the target major, re-verifies configuration, grants, policies and start-up self-checks, and restarts the units while keeping the old cluster stopped until you run `sudo spoolwarden enterprise db upgrade --drop-old`. If the upgrade fails, the path unit and the timer are started again. The Checks row warns whenever the local cluster major is below the system default.
+- **An update that was cut** (power, a closed session) while or after the database was migrated is finished by one command: `sudo spoolwarden update`. It migrates what is left, sets the Hub up and starts it, without asking the release server and without a reboot.
 - **Schema migrations:** `modules apply` and updates run `sudo spoolwarden enterprise db migrate` as `sw_owner` in a single transaction (taking a pre-migrate dump to `/var/backups/filament-kit/pre-migrate-<from>-<to>-<date>.dump` when migrations are pending). If a migration fails, the entire transaction rolls back and the updater restores the previous release.
 - **Rolling back a Hub release:** schema changes follow an expand-and-contract discipline (`compatible_from` only advances one release after an expansion). When an older release runs `db migrate` over a newer compatible schema (`compatible_from <= required`), it applies nothing, never drops or revokes anything, and renders only its own manifest entries additively. If the target release is older than `compatible_from`, `spoolwarden update --rollback` refuses before installing anything, and the Hub keeps Enterprise closed with a Checks row directing you to update or restore the pre-migrate dump.
 

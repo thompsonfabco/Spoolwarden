@@ -441,7 +441,8 @@ export function backupsGroup() {
   body.append(warn, stalled,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
-    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), restoreSteps()));
+    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"),
+      S.restore_closed ? h("p", { class: "settings__restore-closed", textContent: SW.t("settings_restore_closed") }) : restoreSteps()));
   queueMicrotask(() => openScreen(el));       // #backup/restore (an app's hand-off) lands here
   return el;
 }

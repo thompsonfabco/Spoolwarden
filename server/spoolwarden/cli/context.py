@@ -495,8 +495,9 @@ def _plan_after_migration() -> tuple[dict, list]:
         if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
             raise
     print("The database could not be read: it is started and brought up to this version first.")
-    apply.execute([apply.Action("datastore_record"), apply.Action("enterprise_db_prep"),
-                   apply.Action("enterprise_db", "on")])
+    with datastore_mode.keeping_handed_lock():    # the whole apply that follows takes the updater's lock again
+        apply.execute([apply.Action("datastore_record"), apply.Action("enterprise_db_prep"),
+                       apply.Action("enterprise_db", "on")])
     cfg = config.load()
     return cfg, apply.plan(cfg)
 

@@ -388,6 +388,32 @@ def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, 
     return ok
 
 
+def cut_short() -> bool:
+    """The install of the version in place never ended (the updater was stopped in it): `failed` is written before
+    anything changes and cleared on success, and a failed install puts the earlier version back."""
+    return _read_state().get("failed") == current_version()
+
+
+def finish(apply: Callable[[], int]) -> int:
+    """`update` after an update that was cut once this program was in place: `apply` (`modules apply`) migrates the
+    database, sets up and starts the Hub. No release server is asked."""
+    demo.stop()
+    if not _require_root():
+        return output.NEEDS_SUDO
+    held = datastore_mode.restore_held_text()
+    if held:
+        print(f"error: {held}", file=sys.stderr)
+        return 1
+    output.out(f"The update to {current_version()} did not finish: finishing it now.")
+    rc = apply()
+    if rc != 0:
+        return rc
+    if cut_short():
+        _write_state(failed=None, last_ok_at=time.time())
+    output.out_lines(output.status_row("done", f"Installed {current_version()}. The Hub is back."))
+    return 0
+
+
 def _require_root() -> bool:
     if envnames.env_for_old("FK_NO_SYSTEMD") != "1" and hasattr(os, "geteuid") and os.geteuid() != 0:
         from .cli import _sudo_command

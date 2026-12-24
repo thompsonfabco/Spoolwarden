@@ -1398,8 +1398,24 @@ class TransitionLock:
 
     def release(self) -> None:
         if self.fd >= 0:
-            os.close(self.fd)
+            if not (self.inherited and _KEEP_HANDED):
+                os.close(self.fd)
             self.fd = -1
+
+
+_KEEP_HANDED = False    # True inside keeping_handed_lock: letting a handed-down lock go leaves its descriptor open
+
+
+@contextlib.contextmanager
+def keeping_handed_lock() -> Iterator[None]:
+    """For a step of a run that another step follows (`modules apply` migrates, then applies): a lock the parent handed
+    down can be taken again afterwards. A lock this process took itself is released as always."""
+    global _KEEP_HANDED
+    before, _KEEP_HANDED = _KEEP_HANDED, True
+    try:
+        yield
+    finally:
+        _KEEP_HANDED = before
 
 
 def _inherited_lock() -> TransitionLock | None:

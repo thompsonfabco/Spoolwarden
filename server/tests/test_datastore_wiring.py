@@ -220,6 +220,49 @@ except dm.TransitionBusy:
 """    # a root child that takes the transition lock the way `modules apply` does
 
 
+TWICE_CHILD = r"""
+import json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from spoolwarden import apply, config, datastore_mode as dm, moved_store
+from spoolwarden.cli import context
+d = Path(sys.argv[2])
+dm.record_path = lambda: d / dm.RECORD_NAME
+dm.read_mode = lambda path=None: dm.ModeState(dm.ENTERPRISE_PG)
+reads = []    # the settings reads: the first finds the schema behind
+def load():
+    reads.append(1)
+    if len(reads) == 1:
+        raise moved_store.Unreachable("older than required")
+    return {}
+got = []    # per apply: whether it ran under the handed-down lock
+def execute(actions, **_kw):    # takes and lets go of the lock as the executor does
+    lock = dm.apply_transition_lock(dm.record_path())
+    got.append(lock.inherited)
+    lock.release()
+config.load, apply.execute, apply.plan = load, execute, lambda cfg: []
+context._plan_after_migration()
+execute([])
+other = subprocess.run([sys.executable, "-c", sys.argv[3], sys.argv[1], sys.argv[2]], capture_output=True, text=True,
+                       env={k: v for k, v in os.environ.items() if k != dm.TRANSITION_FD_ENV})
+print(json.dumps({"got": got, "other": json.loads(other.stdout)}))
+"""    # `modules apply` behind a migration as a root child, then a process that was handed nothing
+
+
+@posix_only
+def test_both_applies_behind_a_migration_run_under_the_handed_down_lock(rec_dir):
+    import json
+    held = dm.take_transition_lock()    # the updater's
+    try:
+        env, passed = held.child_args()
+        out = subprocess.run([sys.executable, "-c", TWICE_CHILD, str(SERVER), str(rec_dir), CHECK_CHILD],
+                             capture_output=True, text=True, env=env, pass_fds=passed, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout.splitlines()[-1]) == {"got": [True, True], "other": {"got": False}}
+    finally:
+        held.release()
+
+
 def _make_release_tarball(path: Path, version: str = "9.9.9") -> Path:
     """Write a minimal readable release tarball declaring ENTERPRISE_PG support for updates._mode_unfit_text."""
     import io

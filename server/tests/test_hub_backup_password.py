@@ -245,6 +245,18 @@ out.calls = calls().filter((c) => c === "restore/password" || c === "job");
     assert page["fields"] == 1 and page["calls"] == ["job"]
 
 
+def test_a_hub_on_postgresql_shows_the_words_in_place_of_the_restore_steps(hub, tmp_path, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    monkeypatch.setattr(command, "closed_here", lambda: True)    # the Hub's own answer, as on PostgreSQL today
+    page = _drive_backups(hub, tmp_path, r"""
+const box = $('[data-screen="restore"]');
+out.words = text($("p", box));
+out.controls = box.querySelectorAll("input, button").length;
+out.shown = shown($("p", box));
+""")
+    assert page["words"] == T("settings_restore_closed") and page["controls"] == 0 and page["shown"] is True
+
+
 def test_locked_the_group_shows_no_password_and_a_refusal_for_the_code_locks_again(hub, tmp_path):
     page = _drive_backups(hub, tmp_path, r"""
 setPw("backup_password", "long enough pw"); setPw("backup_password_again", "long enough pw");

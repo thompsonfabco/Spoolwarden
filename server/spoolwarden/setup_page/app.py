@@ -1112,8 +1112,10 @@ class SetupPage:
             except datastore_mode.DatastoreRefused as exc:
                 cloud_reads = {"used": None, "limit": cfg["reads_per_day"], "available": False,
                                **datastore_mode.refusal_fields(exc)}
+        from ..enterprise.store.restore import command as restore_command
         return {
             "server_name": cfg["server_name"],
+            "restore_closed": restore_command.closed_here(),     # the Backups group offers no restore then
             "address": setup_code.page_url(cfg),
             "code_set": setup_code.is_set(),
             "job_unit": helper.job_unit("*"),       # the unit of a background job; its name goes where the star is
