@@ -42,14 +42,23 @@ const CSV_SAMPLES = {
   locations: "name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\nShelf A,bulk,20,,,any,,no,no,no\nBins,containers,,6,Bin ,materials,PLA;PETG,yes,no,no\n",
 };
 
-async function postCsvImport(kind, dry, rawText) {
+// Says that the Hub is to add this file's spools once, however often it is asked: it knows the file by its content.
+// Not crypto.randomUUID: a Hub page over http has none.
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const x = [...b].map((n) => n.toString(16).padStart(2, "0")).join("");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+async function postCsvImport(kind, dry, rawText, importId, again) {
   let d;
   await needCode(async () => {
     const ctrl = new AbortController(), sent = SW.heldGrant();
-    const timer = setTimeout(() => ctrl.abort("timeout"), 30000);
+    const timer = setTimeout(() => ctrl.abort("timeout"), dry || kind !== "spools" ? 30000 : 600000);  // a large spool list takes minutes
     let r;
     try {
-      r = await fetch(`/setup/api/import/${kind}?dry_run=${dry ? "1" : "0"}`, {
+      r = await fetch(`/setup/api/import/${kind}?dry_run=${dry ? "1" : "0"}${importId ? `&import_id=${importId}` : ""}${again ? "&again=1" : ""}`, {
         method: "POST",
         credentials: "same-origin",
         signal: ctrl.signal,
@@ -71,7 +80,7 @@ async function postCsvImport(kind, dry, rawText) {
   return d;
 }
 
-function renderCsvPreview(d, isSpools, table, note, commitBtn) {
+function renderCsvPreview(d, isSpools, table, note, commitBtn, againBtn) {
   const rows = d.rows || [];
   table.querySelector("tbody").replaceChildren(...rows.map((row) => h("tr", {},
     h("td", { textContent: String(row.n) }),
@@ -83,16 +92,19 @@ function renderCsvPreview(d, isSpools, table, note, commitBtn) {
     note.textContent = stT("csv_import_empty");
     note.hidden = false;
   } else {
-    note.textContent = bad ? SW.t("csv_import_left_out", { count: bad }) : "";
-    note.hidden = !bad;
+    note.textContent = [bad ? SW.t("csv_import_left_out", { count: bad }) : "", d.message ? hubText(d.message) : ""]
+      .filter(Boolean).join(" ");
+    note.hidden = !note.textContent;
   }
   if (isSpools) commitBtn.textContent = SW.t("csv_import_add_spools", { count: d.add || 0 });
+  if (d.imported) againBtn.textContent = SW.t("csv_import_again_button", { count: d.total });
+  againBtn.hidden = !d.imported;
 }
 
 // `onLost`: the answer to the import itself is lost, so nobody knows here whether it was saved.
 export function stOpenCsvImport({ kind, opener, onDone, onLost }) {
   const isSpools = kind === "spools", title = SW.t(isSpools ? "csv_import_spools_title" : "csv_import_locations_title");
-  let lastPreview = null, rawText = "", region = null, inFlight = false;
+  let lastPreview = null, rawText = "", region = null, inFlight = false, importId = "";
   const fileField = SW.field({ label: SW.t("csv_import_file_label"), type: "file", accept: ".csv,text/csv" });
   const fileIn = fileField.querySelector(".field__control");
   const sampleLink = SW.btn(SW.t("csv_import_sample"), { cls: "btn--ghost", icon: "download", run: () => {
@@ -110,46 +122,58 @@ export function stOpenCsvImport({ kind, opener, onDone, onLost }) {
   const checkBtn = SW.btn(SW.t("csv_import_check"), { disabled: true, run: () => runImport(true) });
   const commitBtn = SW.btn(SW.t(isSpools ? "csv_import_add_spools" : "csv_import_commit_locations", { count: 0 }),
     { cls: "btn--primary", disabled: true, run: () => runImport(false) });
+  // the named way to add a file a second time: only a preview that says it was imported before shows it
+  const againBtn = SW.btn("", { run: () => runImport(false, true) });
+  againBtn.hidden = true;
+  againBtn.dataset.action = "import-again";
   const cancelBtn = SW.btn(SW.t("common_cancel"), { cls: "btn--ghost", run: () => SW.closeDetail(region) });
   const canCommit = (d, bad) => (d ? (isSpools ? d.add > 0 : ((d.add || 0) + (d.change || 0) > 0) && bad === 0) : false);
-  async function runImport(dry) {
+  const showPreview = async () => {
+    const d = await postCsvImport(kind, true, rawText, importId);
+    if (!d) return;
+    lastPreview = d;
+    renderCsvPreview(d, isSpools, table, note, commitBtn, againBtn);
+  };
+  async function runImport(dry, again) {
     if (!rawText || inFlight) return;
     inFlight = true;
-    const activeBtn = dry ? checkBtn : commitBtn;
+    const activeBtn = dry ? checkBtn : again ? againBtn : commitBtn;
     SW.fieldError(fileField, ""); SW.busy(activeBtn, SW.t("common_working"));
-    checkBtn.disabled = true; commitBtn.disabled = true;
+    checkBtn.disabled = true; commitBtn.disabled = true; againBtn.disabled = true;
     try {
-      const d = await postCsvImport(kind, dry, rawText);
+      if (dry) { await showPreview(); return; }
+      const d = await postCsvImport(kind, false, rawText, importId, again);
       if (!d) return;
-      if (!dry) {
-        SW.closeDetail(region);
-        SW.toast(isSpools ? SW.t("csv_import_added_spools", { count: d.add || 0 })
-          : SW.t("csv_import_imported_locations", { add: d.add || 0, change: d.change || 0 }), "ok");
-        if (onDone) await onDone(d);
-        return;
-      }
-      lastPreview = d;
-      renderCsvPreview(d, isSpools, table, note, commitBtn);
+      SW.closeDetail(region);
+      SW.toast(isSpools ? [SW.t("csv_import_added_spools", { count: d.add || 0 }), d.message ? hubText(d.message) : ""]
+        .filter(Boolean).join(" ")
+        : SW.t("csv_import_imported_locations", { add: d.add || 0, change: d.change || 0 }), "ok");
+      if (onDone) await onDone(d);
     } catch (e) {
       if (e.locked) throw e;
       if (!dry && onLost && lostAnswer(e)) { SW.closeDetail(region); onLost(); return; }
-      SW.fieldError(fileField, hubText(e.message));
+      if (!dry && importId) {
+        try { await showPreview(); } catch { lastPreview = null; againBtn.hidden = true; }  // the preview says what is there
+      }
+      SW.fieldError(fileField, !dry && importId && lostAnswer(e) ? SW.t("csv_import_lost") : hubText(e.message));
     } finally {
       inFlight = false; SW.idle(activeBtn); checkBtn.disabled = !rawText;
       const badCount = lastPreview ? (lastPreview.rows || []).filter((row) => !row.ok).length : 0;
       commitBtn.disabled = !canCommit(lastPreview, badCount);
+      againBtn.disabled = false;
     }
   }
   fileIn.addEventListener("change", async () => {
     const f = fileIn.files && fileIn.files[0];
-    lastPreview = null; rawText = ""; table.hidden = true; note.hidden = true;
+    lastPreview = null; rawText = ""; table.hidden = true; note.hidden = true; againBtn.hidden = true;
     commitBtn.disabled = true; checkBtn.disabled = !f; SW.fieldError(fileField, "");
     if (!f) return;
     if (f.size > 5 * 1024 * 1024) { checkBtn.disabled = true; SW.fieldError(fileField, SW.t("hub_csv_too_large")); return; }
     rawText = await f.text();
+    importId = isSpools ? newId() : "";
     await runImport(true);
   });
-  const body = h("div", { class: "csv-import" }, fileField, sampleLink, table, note, h("div", { class: "actions" }, cancelBtn, checkBtn, commitBtn));
+  const body = h("div", { class: "csv-import" }, fileField, sampleLink, table, note, h("div", { class: "actions" }, cancelBtn, checkBtn, againBtn, commitBtn));
   const id = `csv-import-${kind}`, prev = document.getElementById(id);
   if (prev) prev.remove();
   region = h("section", { class: "detail", id, "aria-labelledby": id + "-title", hidden: true },

@@ -53,6 +53,7 @@ class SaveError(Exception):
 
     def __init__(self, spool_ids=(), total: int = 0, **values):
         from ..station.page import say
+        self.values = values  # what the sentence was filled with, e.g. the reason
         self.spool_ids = list(spool_ids)  # the spools of this save that are in the inventory
         self.total = total  # how many it was to make
         super().__init__(say(self.code, made=len(self.spool_ids), total=total, **values))
@@ -121,15 +122,17 @@ class SaveGivenUp(SaveError):
 # ---------------------------------------------------------------- one save
 
 def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: str, scope: str, keep_sealed: bool = False,
-              history: dict | None = None, tag_check=None) -> AddResult:
+              history: dict | None = None, tag_check=None, part_of: str = "",
+              made_now: list | None = None) -> AddResult:
     """Add the spools and link the tag, as `add_and_link` does, at most once for this id of this sender (`save_identity`).
     The answer has `finishing` when the Hub still writes the history or the activity, and `tag_refused` when the spool is
     there without its tag. `history`: `intake_history.record_save`'s source, device, read_id, tag and weight. `tag_check`:
-    called under the lock before a new save writes anything; it raises when the tag may not be used."""
+    called under the lock before a new save writes anything; it raises when the tag may not be used. `part_of`: what
+    this save is one part of (`import_once`); the same id as part of something else is another request. `made_now`: gets the ids of the spools
+    that this call made, none for a repeat of a save that is made."""
     key = records.key_of(scope, save_identity.save_id(save_id))
     uid = None if uid is None else tags.normalize_uid(uid)
-    mutations.drop_half_characters(items)
-    digest = records.digest([items, uid, keep_sealed, *((history or {}).get(k) for k in ("read_id", "weight"))])
+    digest = _digest(items, uid, keep_sealed, history, part_of)
     _require_marks(sm)
     try:
         new = key not in records.keys()
@@ -148,6 +151,11 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
             _make(sm, rec, [], known)
         elif rec["phase"] == records.PLANNED:
             _make(sm, rec, marks)
+        else:
+            marks = rec["rows"]             # made before: this call made none of them
+        if made_now is not None:
+            before = {m["id"] for m in marks} if not fresh else set()
+            made_now += [r["id"] for r in rec["rows"] if r["id"] not in before]
     try:
         done = finish(key, fresh=fresh)
     except (OSError, ValueError) as e:      # the spools are there; only the rest has to wait
@@ -155,6 +163,40 @@ def save_once(sm, items: list[dict], rules: dict, uid: str | None, *, save_id: s
         done = None
         look_again()
     return _answer(done or rec)
+
+
+def _digest(items: list[dict], uid: str | None, keep_sealed: bool, history: dict | None, part_of: str) -> str:
+    """What tells one request of an id from another."""
+    mutations.drop_half_characters(items)
+    return records.digest([items, uid, keep_sealed, *((history or {}).get(k) for k in ("read_id", "weight")),
+                           *([part_of] if part_of else [])])
+
+
+def trace(sm, *, save_id: str, scope: str) -> tuple[dict | None, bool, list[dict], bool]:
+    """What is left of one save: (its record, whether it was finished and its record removed, the spools with its mark,
+    whether the record is of an inventory that was replaced). Nothing is made."""
+    key = records.key_of(scope, save_identity.save_id(save_id))
+    authority = client_authority(sm)
+    try:
+        rec = _load(key)
+        finished = rec is None and records.is_finished(key)
+    except OSError as e:
+        raise SaveUnavailable(reason=_reason(e)) from e
+    try:        # the spools carry the mark of the inventory the save began in, which may have been replaced since
+        marks = inventory_provider(sm).saved_spools(_mark(rec["authority"] if rec else authority, key))
+    except InventoryError as e:
+        raise SaveUnavailable(reason=_reason(e)) from e
+    return rec, finished, marks, rec is not None and rec["authority"] != authority
+
+
+def require_marks(sm) -> None:
+    """SaveUnsupported when a save of this inventory cannot be told from its repeat."""
+    _require_marks(sm)
+
+
+def gone(rec: dict, marks: list[dict]) -> bool:
+    """A recorded spool of this save is no longer in the inventory."""
+    return bool(_gone(rec, marks))
 
 
 def _require_marks(sm) -> None:
