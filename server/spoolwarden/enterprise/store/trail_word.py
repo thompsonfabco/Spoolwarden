@@ -16,6 +16,7 @@ from ... import datastore_mode as dm, iso_time
 
 WORD_FILE = "trail-word.json"       # the given word and who gave it, root's alone, beside the mode record
 WORD_AGE_S = 3600                   # a word nothing used is dropped after this
+STOPPED_FILE = "switch-on-stopped"  # beside the word file: a switch on stopped here and Enterprise was saved as off again
 UNEXPLAINED = "events-unexplained"  # record partition: a break the word let pass
 PASSED = "events-passed"            # record partition: file events that were not taken into the trail
 LOST = "events-lost"                # record partition: events a note or a head names and the trail does not hold
@@ -96,6 +97,26 @@ def given() -> tuple[str, str]:
 
 def clear() -> None:
     _path().unlink(missing_ok=True)
+
+
+def _stopped_path() -> Path:
+    return _path().with_name(STOPPED_FILE)
+
+
+def mark_stopped() -> None:
+    """A switch on stopped at a break: the next word is for switching Enterprise on."""
+    path = _stopped_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)
+
+
+def unmark_stopped() -> None:
+    _stopped_path().unlink(missing_ok=True)
+
+
+def switch_on_asked() -> bool:
+    """A word was given and a switch on stopped before: it asks for that switch on."""
+    return _stopped_path().exists() and bool(given()[0])
 
 
 def records(breaks: Iterable[dict], word: str, who: str) -> list[dict[str, str]]:

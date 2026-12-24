@@ -232,7 +232,7 @@ def map_refusal_to_outcome(exc: HelperRefused) -> SignInOutcome:
 
     status = int(exc.status)
     if status == 503:
-        from ..store.errors import busy_reason
+        from ..store.errors import busy_reason, rights_refused
 
         return SignInOutcome(
             state="REFUSED",
@@ -240,6 +240,7 @@ def map_refusal_to_outcome(exc: HelperRefused) -> SignInOutcome:
             error_code=exc.code or "ent_db_unavailable",
             datastore_refusal=exc.datastore_fields(),
             busy_reason=busy_reason(exc) or "",
+            rights_refused=rights_refused(exc),
         )
     if status == 429:
         raw_wait = exc.extra.get("wait_s")

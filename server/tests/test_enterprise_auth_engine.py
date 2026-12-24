@@ -283,6 +283,7 @@ class _InMemoryHarness:
         # the real lost-transaction type and busy reading: a sign-in step catches the one and answers with the other
         errors_mod.TransactionConflict = real_store_errors.TransactionConflict  # type: ignore[attr-defined]
         errors_mod.busy_reason = real_store_errors.busy_reason  # type: ignore[attr-defined]
+        errors_mod.rights_refused = real_store_errors.rights_refused  # type: ignore[attr-defined]
 
         users_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.users")
         users_repo.get_by_id = lambda _tx, uid: harness.users.get(uid)  # type: ignore[attr-defined]

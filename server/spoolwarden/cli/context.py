@@ -511,6 +511,9 @@ def _run_apply(*, pairing: bool = True) -> int:
     if unsettled:
         _err_line(unsettled)
         return 1
+    from ..enterprise.store import trail_word
+    if trail_word.switch_on_asked():    # the word for a switch on that stopped, from the page or the command line
+        modules.save_enterprise(True)
     try:
         cfg, actions = _plan_after_migration()
     except (modules.ModuleError, apply.ApplyError) as e:

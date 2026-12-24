@@ -428,7 +428,7 @@ export function modulesCard() {
 }
 
 // ----- breaks in the event trail: the list the last apply stopped with, and the word to go on past exactly it -----
-// the lines `trail_word.listing` writes into the apply log
+// the lines `trail_word.listing` writes into the apply log; the log wraps them, so it is read with single spaces
 const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to ([^\s;]+); ([a-z_]+):/g;    // one listed entry: ids, dates, kind
 const TRAIL_CODE = /--trail-word ([0-9A-F]{5}-[0-9A-F]{5})/;    // the line that gives the word
 
@@ -446,7 +446,8 @@ async function applyLog() {
 async function showTrail(place, box) {
   let text = "";
   try { text = await applyLog(); } catch { return; }      // no log to read: nothing to show
-  const last = text.slice(text.lastIndexOf("Nothing was changed. Not explained:"));
+  const flat = text.replace(/\s+/g, " ");
+  const last = flat.slice(flat.lastIndexOf("Nothing was changed. Not explained:"));
   const word = TRAIL_CODE.exec(last);
   const items = [...last.matchAll(TRAIL_BREAK)].map(([, first, end, before, from, to, kind]) => {
     const values = { first: first || before, last: end, from: from === "start" ? SW.t("features_trail_start") : from, to };
@@ -459,6 +460,7 @@ async function showTrail(place, box) {
     h("p", { textContent: SW.t("features_trail_title") }),
     h("ul", { class: "features__trail" }, ...items),
     h("p", { textContent: SW.t("features_trail_meaning") }),
+    h("p", { textContent: SW.t("features_trail_leave") }),
     field,
     h("div", { class: "actions" }, SW.btn(SW.t("features_trail_button"), { cls: "btn--danger", run: async () => {
       const typed = field._control.value.trim().toUpperCase();

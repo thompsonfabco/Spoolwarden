@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from psycopg import sql
 
@@ -40,15 +40,17 @@ def rows(data: Data, table: str, names: tuple[str, ...]) -> Iterator[str]:
             yield text
 
 
+def digest(rows: Iterable[str]) -> str:
+    """One digest of a table's rows. The export and whoever compares with it both join them here."""
+    found = hashlib.sha256()
+    for text in rows:
+        found.update(text.encode("utf-8") + b"\n")
+    return found.hexdigest()
+
+
 def table_digests(data: Data) -> dict[str, str]:
     """A digest of each table's rows: what `check` compares to tell whether the database was written since."""
-    found = {}
-    for table, names in columns(data).items():
-        digest = hashlib.sha256()
-        for text in rows(data, table, names):
-            digest.update(text.encode("utf-8") + b"\n")
-        found[table] = digest.hexdigest()
-    return found
+    return {table: digest(rows(data, table, names)) for table, names in columns(data).items()}
 
 
 def native(data: Data, out: Out) -> dict[str, int]:

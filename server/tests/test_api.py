@@ -535,6 +535,17 @@ def test_find_results_carry_the_filament_colour(sm):
     assert spools[0]["filament"]["color_hex"] == "8A8C8E"
 
 
+def test_a_search_for_its_number_finds_an_emptied_spool_and_no_list_shows_it(sm):
+    c = client(sm)
+    tok = token()
+    a, b = sealed_spool(sm), sealed_spool(sm)
+    sm.patch(f"spool/{a}", {"remaining_weight": 0, "archived": True})
+    ids = lambda q: [s["id"] for s in c.get("/api/spools", params=q, headers=auth(tok)).json()["spools"]]  # noqa: E731
+    assert ids({"q": str(a)}) == [a] == ids({"q": f" #{a} "})
+    assert ids({}) == [b] == ids({"q": "petg"}) and ids({"q": f"petg {a}"}) == []
+    assert ids({"q": str(a), "filter": "sealed"}) == []
+
+
 def test_searches_page_with_offset(sm):
     c = client(sm)
     tok = token()

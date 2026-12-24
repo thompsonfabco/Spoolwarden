@@ -156,7 +156,7 @@ def test_each_reason_of_the_mode(rec, monkeypatch, code):
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.RECOVERY_REQUIRED, code))
     data = ds.view()
     assert (data["reason"], data["message"], data["action"], data["action_id"]) == (
-        code, dm.REASONS[code], dm.ACTIONS[code], code)
+        code, dm.REASONS[code], dm.action_text(code), code)      # a held restore names only the word that goes on
 
 
 @pytest.mark.parametrize("way", sorted(dm.WAY_OUT_ACTIONS))

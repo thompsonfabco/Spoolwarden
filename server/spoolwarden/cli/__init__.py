@@ -22,6 +22,7 @@ from .. import (
     __version__,
     address_cli,
     alerts_cli,
+    cli_credentials,
     config,
     database_ask,
     datastore_mode,
@@ -478,12 +479,36 @@ def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
     return output.FAILED
 
 
+def _remote_database() -> bool:
+    try:
+        from ..enterprise.store import conninfo
+        return conninfo.load_config().mode == "remote"
+    except Exception:  # noqa: BLE001 - no configured database: the Hub's own
+        return False
+
+
 def _database_unreachable(exc: BaseException) -> int:
     """A command needed something the Hub keeps in its database, and it was not read (D465). "Start PostgreSQL" is
     said only of a database that does not answer; a restore, a schema or a full pool is named with its own advice."""
     message = catalogue_text("cli_database_unreachable", "database unreachable: what the Hub keeps in it was not read")
     fix = catalogue_text("cli_database_unreachable_fix", "start PostgreSQL, then run the command again")
+    if _remote_database():      # a server elsewhere is not one to start here
+        fix = catalogue_text("cli_database_unreachable_fix_remote",
+                             "check that the database server is running and can be reached from this Hub, then run "
+                             "the command again")
+    try:
+        from ..enterprise.store import errors as store_errors, refused
+        rights = store_errors.role_refusal(exc)
+    except ImportError:
+        rights = None
+    if rights is not None:      # it answers: the role and the right, and what helps
+        message, fix = refused.what_of(str(rights)), refused.fix_of(rights.check)
+        output.error(message, fix)
+        output.emit({"ok": False, "error": message, "fix": fix})
+        return output.FAILED
     reason = str(getattr(exc, "reason", "") or "")
+    if os.environ.get(cli_credentials.FILE_MISSING_ENV):     # the server may well be running
+        reason = "credential_unreadable"
     if reason not in ("", "connect_failed", "no_answer"):
         why, fix = database_ask.say_unread(reason)
         message = f"{why}: what the Hub keeps in the database was not read"

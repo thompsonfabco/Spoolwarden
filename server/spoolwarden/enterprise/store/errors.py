@@ -90,6 +90,25 @@ class RoleCheckError(StoreUnavailable):
         self.check = check
 
 
+RIGHTS_REASON = "role_rights"    # the setup helper's reason for a refused rights check: the database answers
+
+
+def role_refusal(exc: object) -> RoleCheckError | None:
+    """The refused rights check that `exc` is, or was made from (a moved store raises `Unreachable` from it)."""
+    for one in (exc, getattr(exc, "__cause__", None)):
+        if isinstance(one, RoleCheckError):
+            return one
+    return None
+
+
+def rights_refused(exc: object) -> bool:
+    """A rights check refused, here or in the setup helper: the database answers, its rights have to be looked at."""
+    extra = getattr(exc, "extra", None)
+    if isinstance(extra, dict) and extra.get("reason") == RIGHTS_REASON:
+        return True
+    return role_refusal(exc) is not None or getattr(exc, "rights_refused", False) is True
+
+
 class ConstraintViolation(StoreError):
     """Database integrity constraint or data validation violation (SQLSTATE 22xxx/23xxx)."""
 
@@ -230,4 +249,7 @@ __all__ = [
     "is_lock_or_operational_error",
     "is_transient_refusal",
     "translate_db_error",
+    "RIGHTS_REASON",
+    "rights_refused",
+    "role_refusal",
 ]

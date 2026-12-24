@@ -33,15 +33,39 @@ def _left(parent, name, *, mark=True, mode=0o700):
 
 def test_only_a_dead_run_of_this_program_is_removed(parent):
     dead = _left(parent, ".restore-db-dead")
-    kept = [_left(parent, ".restore-db-unmarked", mark=False), _left(parent, ".restore-db-open", mode=0o755),
-            _left(parent, "other-name")]
+    unmarked = _left(parent, ".restore-db-unmarked", mark=False)
+    cut_short = _left(parent, ".restore-db-cut", mark=False)      # what a reset leaves of a mark not yet on the disk
+    (cut_short / leftovers.MARK).write_bytes(b"")
+    kept = [_left(parent, ".restore-db-open", mode=0o755), _left(parent, "other-name")]
     target = _left(parent / "other-name", "inner")
     (parent / ".restore-db-link").symlink_to(target)
     with leftovers.work_folder() as running:
         leftovers.remove()
         assert not dead.exists() and running.is_dir()
+        assert not unmarked.exists() and not cut_short.exists()
         assert all((folder / "database.dump").is_file() for folder in [*kept, target])
     assert not running.exists()
+
+
+@pytest.mark.parametrize("mark", [None, b"", b"spoolwarden data"])
+def test_a_folder_without_a_sound_mark_is_named(parent, mark):
+    left = _left(parent, ".restore-db-dead", mark=False)
+    if mark is not None:
+        (left / leftovers.MARK).write_bytes(mark)
+    assert str(left) in leftovers.notice()
+
+
+def test_the_mark_is_on_the_disk_before_the_folder_is_used(parent, monkeypatch):
+    synced = []
+    real = os.fsync
+
+    def fsync(fd):
+        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+        real(fd)
+
+    monkeypatch.setattr(leftovers.os, "fsync", fsync)
+    with leftovers.work_folder() as work:
+        assert synced == [str(work / leftovers.MARK), str(work), str(work.parent)]
 
 
 def test_a_resumable_restore_keeps_its_folder_and_check_start_names_it(parent, monkeypatch):

@@ -345,6 +345,7 @@ class DumpManifest:
     database_name: str = ""  # Database the dump was taken from.
     system_identifier_sha256: str = ""  # Hash of its cluster's system identifier; "" when not readable.
     table_digests: dict[str, str] = field(default_factory=dict)  # schema.table -> canonical digest of its rows.
+    last_stored_at: str = ""  # When the chain head's last event, of any kind, was stored; "" in an older archive.
     key_fingerprint: str = ""  # secrets_store.key_fingerprint of the source Hub; "" when it had none or in an older archive.
 
 

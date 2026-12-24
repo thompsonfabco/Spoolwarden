@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import contextlib
+import importlib
 import json
 import os
 import re
@@ -655,7 +656,7 @@ def _regrant_web_access() -> None:
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
-    from ..enterprise.store import cluster
+    from ..enterprise.store import cluster, event_import, trail_word
 
     on = state == "on" or state is True
     if ex.dry:
@@ -747,6 +748,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None,
                                               **migration)
             dropins = dict(major=info.major, local=True)
+        trail_word.unmark_stopped()
 
         deferred = after_recompute is not None
 
@@ -767,8 +769,33 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             after_recompute.append(finish_enable)
     except ApplyError:
         raise
-    except RuntimeError as e:
+    except event_import.SwitchOnStopped as e:
+        if was_off:
+            # no unit has the database's group yet: saved as on, every page would ask a database it cannot reach
+            trail_word.mark_stopped()
+            modules.save_enterprise(False)
+            print("Enterprise is off again in the settings until the word is given. The Hub goes on as before.")
         raise ApplyError(str(e)) from e
+    except RuntimeError as e:
+        from ..enterprise.store.errors import role_refusal
+        raise (database_failed(e) if role_refusal(e) else ApplyError(str(e))) from e
+    except Exception as e:     # the driver's own errors: no answer, no password, a CA that is not trusted
+        from ..enterprise.store.errors import translate_db_error
+        if translate_db_error(e) is None:
+            raise
+        raise database_failed(e) from e
+
+
+def database_failed(e: Exception) -> ApplyError:
+    """What the database refused or did not do, with the one remedy for it; the installer says the same."""
+    from ..enterprise.store import errors as store_errors, refused
+    from ..locations_cli import text as say
+
+    rights = store_errors.role_refusal(e)
+    if rights:
+        return ApplyError(f"{refused.what_of(str(rights))}.", fix=refused.fix_of(rights.check))
+    return ApplyError(say("cli_ent_db_apply_failed", why=" ".join(str(e).split()).rstrip(".")),
+                      fix=say("cli_ent_db_apply_failed_fix", command="spoolwarden"))
 
 
 def _server_ca(db_cfg: dict | None) -> None:
@@ -861,12 +888,16 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
     return moved or changed
 
 
-def _require_key_or_none(ex: _Exec) -> None:
-    """Before anything is changed: ApplyError when the master key is missing and would have to be made again."""
+def _require_key_or_none(ex: _Exec, client_follows: bool = False) -> None:
+    """Before anything is changed: ApplyError when the master key is missing and would have to be made again.
+    `client_follows`: this apply installs the database client later and asks again then, so a database that cannot be
+    asked only for want of it is not an answer yet."""
     from ..enterprise import secrets_store
     try:
         secrets_store.check_may_make_key(root=ex.root)
     except (secrets_store.SecretsError, OSError) as e:
+        if client_follows and isinstance(e.__cause__, ImportError):
+            return
         raise ApplyError(str(e)) from e
 
 
@@ -878,7 +909,9 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
-        ex.cmd(["systemctl", "try-restart", "filament-kit.service", "filament-kit-web.service"])
+        # a server without the web feature has no web unit, and systemctl fails on a unit it does not know
+        web = [WEB_UNIT] if _under(ex.root, f"/etc/systemd/system/{WEB_UNIT}").exists() else []
+        ex.cmd(["systemctl", "try-restart", "filament-kit.service", *web])
     except (subprocess.CalledProcessError, OSError) as e:
         raise ApplyError(f"enterprise master key: {e}") from e
     return changed
@@ -1160,6 +1193,9 @@ def _step(ex: _Exec, a: Action) -> None:
     elif k == "enterprise_egress_dropin":
         _enterprise_egress_dropin(ex, arg)
     elif k == "enterprise_key_mode":
+        if not ex.dry:
+            importlib.invalidate_caches()   # enterprise_deps may only now have installed the database client
+            _require_key_or_none(ex)
         _enterprise_key_mode(ex)
     elif k == "enterprise_db_prep":
         _enterprise_db_prep(ex)
@@ -1183,7 +1219,8 @@ def _label(a: Action) -> str:
 def _fail(a: Action, e: Exception) -> None:
     print(f"FAIL {_label(a)}")
     arg = a.arg if isinstance(a.arg, str) else ""
-    print(f"     fix: {_HINTS.get(a.kind, f'see the messages above, then {_AGAIN}').replace('<arg>', arg)}")
+    hint = _HINTS.get(a.kind, f"see the messages above, then {_AGAIN}").replace("<arg>", arg)  # the step's own
+    print(f"     fix: {getattr(e, 'fix', '') or hint}")
     raise ApplyError(f"{_label(a)}: {e}") from e
 
 
@@ -1225,7 +1262,7 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     check = _Exec(run, Path("."), Path(root))
     if not check.dry and any(a.kind == "enterprise_key_mode" for a in actions):
         try:
-            _require_key_or_none(check)
+            _require_key_or_none(check, client_follows=any(a.kind == "enterprise_deps" for a in actions))
         except ApplyError as e:
             print(e)
             _fail(Action("enterprise_key_mode"), e)

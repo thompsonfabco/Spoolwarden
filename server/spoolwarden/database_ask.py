@@ -40,6 +40,7 @@ class Ask:
         self.asked = False  # the up-front question has been put
         self.failed = False  # the database did not answer: nothing asks it again
         self.why = ""  # the reason of the first thing that could not be read, "" when all was read
+        self.rights: BaseException | None = None  # the first refused rights check met, with the role and the right
         self.whole = ""  # the first reason that concerns the whole database, "" when only single reads failed
         self.misses = 0  # how many reads have failed
         self.since = 0  # `misses` when the watcher's present step began
@@ -195,8 +196,8 @@ _UNREAD = {
     "login_refused": ("the database refuses the Hub's login",
                       "Check the database: sudo spoolwarden enterprise db status"),
     "credential_unreadable": ("this command was not given the database certificate or password file",
-                              "Run sudo spoolwarden modules apply, which writes the list of files the Hub is given, "
-                              "then run the command again"),
+                              "Put a good copy of the file back at its path, readable by root only, then run the "
+                              "command again. If the Hub no longer uses that file: sudo spoolwarden modules apply"),
     "one_connection": ("one connection to the database failed",
                        "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
 }
@@ -206,6 +207,10 @@ def say_unread(reason: str = "") -> tuple[str, str]:
     """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
     failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""
     reason = reason or unread() or "away"
+    held = _ASK.get()
+    if held is not None and held.rights is not None and reason == getattr(held.rights, "reason", None):
+        from .enterprise.store import refused
+        return refused.what_of(str(held.rights)), refused.fix_of(getattr(held.rights, "check", ""))
     if reason in ("connect_failed", "no_answer"):
         reason = "one_connection" if answers() else "away"
     return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
@@ -238,6 +243,8 @@ def missed(exc: BaseException) -> None:
     reason = getattr(exc, "reason", "")
     held.why = held.why or reason or "refused"
     held.misses += 1
+    if isinstance(exc, RoleCheckError):
+        held.rights = held.rights or exc
     if isinstance(exc, RoleCheckError) or reason in _WHOLE or reason in datastore_mode.REASONS:
         held.whole = held.whole or reason or "refused"
     elif reason in _TIMEOUTS:

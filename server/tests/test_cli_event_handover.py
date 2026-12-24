@@ -9,7 +9,7 @@ import types
 import pytest
 from test_alerts_api import env, hub, phone, sm, store, web, _redeem_quietly  # noqa: F401 - the Hub, its stores and its pairings
 
-from spoolwarden import cli, event_kinds, event_sink, pairing
+from spoolwarden import audit_read, cli, event_kinds, event_sink, pairing
 from spoolwarden.cli import context, event_handover
 from spoolwarden.web.slots import CLI_DEVICE, SlotError
 
@@ -251,3 +251,22 @@ def test_root_and_a_run_without_systemd_still_write_the_store_themselves(monkeyp
     monkeypatch.setattr(cli.registry, "dispatch_spec", dispatch)
     monkeypatch.setattr(context, "_server_api", lambda: pytest.fail("the Hub was asked"))
     assert cli.main(["printer", "list"]) == 0 and seen == ["StoreSink"]
+
+
+SERVER_API = context._server_api      # the real one: conftest stands in "no Hub runs" for every test
+
+
+def test_the_command_line_s_own_pairing_is_recorded_by_the_hub_and_not_called_missing(hub, store, monkeypatch):  # noqa: F811
+    before = event_sink.sink()
+    sink = event_handover.HandoverSink()
+    event_sink.set_sink(sink)
+    try:
+        monkeypatch.setattr(context, "_api_answers", lambda port: (True, None))     # the Hub is up
+        token = SERVER_API()._token()                     # the first command on a new Hub: it pairs itself
+    finally:
+        event_sink.set_sink(before)
+    assert sink.unlisted == [] and sink.items == []
+    hub.get("/api/printers", headers={"Authorization": f"Bearer {token}"})      # its first call claims the device
+    events = store.read(audit=audit_read.decide({"role": "administrator"}))["events"]     # device.paired is a security event
+    paired = [e for e in events if e["kind"] == "device.paired"]
+    assert [e["subject"]["name"] for e in paired] == [CLI_DEVICE]

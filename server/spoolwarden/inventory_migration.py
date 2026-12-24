@@ -1770,10 +1770,14 @@ def _follow_records():
 
 def queue_follow(pid: str, change: str) -> None:
     """Add one change (`add` or `remove`, and the printer's id: never an address) to the queue the follow job drains
-    (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry."""
+    (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry. A removal
+    while one already waits adds nothing (the job reads no id of a removal), so removals cannot fill the queue."""
     if moved_store.in_database("I18"):
         with moved_store.transaction("I18", "helper") as tx:
-            if len(_follow_records().rows(tx)) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
+            rows = _follow_records().rows(tx)
+            if change == "remove" and any(row["change"] == change and row["batch_id"] is None for row in rows):
+                return
+            if len(rows) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
                 raise MigrationError(_FOLLOW_FULL)
             _follow_records().add(tx, {"change": change, "printer_id": pid})
         return
@@ -1785,6 +1789,8 @@ def queue_follow(pid: str, change: str) -> None:
             old = fh.read(FOLLOW_QUEUE_MAX)
     except FileNotFoundError:
         old = b""
+    if change == "remove" and any(line.startswith(b"remove ") for line in old.split(bytes([10]))):
+        return
     if old.count(bytes([10])) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
         raise MigrationError(_FOLLOW_FULL)
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)

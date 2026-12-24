@@ -51,6 +51,7 @@ class SignInOutcome:
     error_ref: str = ""  # a refused federated step: the log line with the provider's detail carries this reference
     datastore_refusal: dict[str, str] | None = None  # public reason and recovery fields from the helper
     busy_reason: str = ""  # why a busy database refused (errors.BUSY_REASONS): answered as busy, not as down
+    rights_refused: bool = False  # the database answers and a rights check refused: answered as that, not as down
 
 
 def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:
@@ -88,7 +89,8 @@ def _store_refusal(exc: BaseException) -> SignInOutcome:
     from ...store import errors as store_errors
 
     return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503,
-                         busy_reason=store_errors.busy_reason(exc) or "")
+                         busy_reason=store_errors.busy_reason(exc) or "",
+                         rights_refused=store_errors.rights_refused(exc))
 
 
 def _permission_denied_exc():

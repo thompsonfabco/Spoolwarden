@@ -128,7 +128,7 @@ async def sessions_list(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         if break_glass.is_active() and (
             _is_store_unavailable(exc) or (isinstance(exc, Refused) and exc.status == 401)
         ):
-            raise Refused(503, _db_unavailable_banner(), code="ent_db_unavailable") from exc
+            raise Refused(503, _db_unavailable_banner(exc), code="ent_db_unavailable") from exc
         raise
     return {"sessions": sess_list}
 

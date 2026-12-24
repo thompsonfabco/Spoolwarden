@@ -12,13 +12,15 @@ from __future__ import annotations
 import ssl
 
 import pytest
+from types import SimpleNamespace
 
 from spoolwarden import __main__ as kit_main
-from spoolwarden import apply, config, datastore_mode, events, helper as setup_helper
+from spoolwarden import apply, config, datastore_mode, enterprise_removal, events, helper as setup_helper, modules
+from spoolwarden.cli import context
 from spoolwarden.events import sink as events_sink
 from spoolwarden.helper import tx as helper_tx
 from spoolwarden.enterprise import policy
-from spoolwarden.enterprise.store import cluster
+from spoolwarden.enterprise.store import cluster, event_import, trail_word
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
@@ -223,3 +225,45 @@ def test_the_kit_server_starts_against_a_real_store_that_cannot_be_reached(dirs,
     finally:
         store.reset_for_tests()
     assert "ssl_cert_reqs" not in opts
+
+
+@pytest.fixture
+def stopped_switch_on(dirs, monkeypatch):
+    """A switch on, saved as on, that stops at a break in the event history before any unit got the database."""
+    monkeypatch.setattr(trail_word, "_path", lambda: dirs / "authority" / trail_word.WORD_FILE)
+    monkeypatch.setattr(cluster, "read_database_config", lambda: None)
+    monkeypatch.setattr(cluster, "provision_local_cluster", lambda **kw: (SimpleNamespace(major=18), False))
+    monkeypatch.setattr(apply_executor, "_ensure_service_spool_parent", lambda: None)
+
+    def stop(**kw):
+        raise event_import.SwitchOnStopped("the list")
+
+    monkeypatch.setattr(cluster, "migrate_and_import_events", stop)
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+    with pytest.raises(apply.ApplyError, match="the list"):
+        apply_executor._enterprise_db(_exec(dirs), "on")
+
+
+def _enterprise_saved_on() -> bool:
+    return "enterprise" in modules.enabled(config.load())
+
+
+def test_a_switch_on_stopped_at_a_break_is_saved_as_off_again(stopped_switch_on):
+    assert not _enterprise_saved_on()
+
+
+@pytest.mark.parametrize("word", ["", "0A1B2-C3D4E"], ids=["no-word", "word"])
+def test_only_an_apply_with_the_word_takes_the_stopped_switch_on_up_again(stopped_switch_on, monkeypatch, word):
+    planned = []
+
+    def plan():
+        planned.append(_enterprise_saved_on())
+        raise apply.ApplyError("the test ends here")
+
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(enterprise_removal, "settle", lambda: "")
+    monkeypatch.setattr(context, "_plan_after_migration", plan)
+    if word:
+        trail_word.give(word, "owner")
+    assert context._run_apply(pairing=False) == 1
+    assert planned == [bool(word)]

@@ -55,6 +55,10 @@ def test_pg_follow_changes_are_kept_until_their_batch_is_dropped(moved_pg):
     assert inventory_migration.take_follow_queue() == [("p1", True), ("p2", False)]
     inventory_migration.drop_follow_batch()
     assert inventory_migration.take_follow_queue() == [("p3", True)]
+    inventory_migration.drop_follow_batch()
+    for pid in ("p4", "p5"):
+        inventory_migration.queue_follow(pid, "remove")     # one waiting removal stands for every later one
+    assert inventory_migration.take_follow_queue() == [("p4", False)]
 
 
 def test_pg_client_list_is_read_by_the_listener(moved_pg):

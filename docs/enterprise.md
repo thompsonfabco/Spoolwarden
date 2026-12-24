@@ -316,8 +316,8 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **Root MFA key** (`/etc/filament-kit/root-mfa/mfa.key`, root `0600`) encrypts TOTP seeds (`identity.credential_totp`, `enc:v2:` with per-row AAD). The Hub service never has access to this key or to `identity.credential_totp`.
 - **Web key.** `filament-kit-web.service` never gets the master key. The secrets it reads are sealed with a key derived from the master key, and the unit receives only that key as a systemd credential (in file mode from `/etc/filament-kit/enterprise/web.key`, `root` `0600`). A master-key change renews it and restarts the unit. It is in no backup.
 - **Keep a copy of the master key off the Hub** using `sudo spoolwarden enterprise key-export --out FILE` (see "Backup and restore"). Neither key is ever placed inside a backup archive.
-- **A lost master key is never replaced.** A key is made only on a Hub that never had one. When the key is missing and the Hub's unit settings, its web key, an unfinished rotation or a sealed value in the database show that there was one, `features apply` (and so an install or update), `key-mode` and `rotate-master-key` stop before they change it and name `key-import`. When the database does not answer, this cannot be told, and no key is made either. Without the old key, what was sealed with it cannot be opened: the sign-in and integration secrets, the certificate authority account, printer access codes and other stored tokens, and unused pairing codes. If the key is lost for good, `key-start-anew` (below) is the way on.
-- **Starting anew without a lost key.** `sudo spoolwarden enterprise key-start-anew` gives the Hub a new master key. It first lists, by kind and count, what cannot be opened any more and what to do about each, then goes on only after you type `new-key`. It refuses while the Hub has a key, while the database does not answer, and while an unfinished rotation can still be ended. The unreadable values are kept, marked as set aside: the Hub treats them as not stored, `status` and the Hub page say how many wait to be entered again, and ways to sign in that need one are switched off with their settings kept. Accounts, passwords, second factors (they hang on the root MFA key), passkeys, paired devices, spools, history, the event chain and backups are not touched; unused pairing codes and web push subscriptions stop working. Local administrators sign in as before; if there is none with a password, make one with `enterprise create-admin` and `enterprise enable-local-accounts`. Should the old key be found later, `key-import` opens the set-aside values again and keeps what you have entered since. If a run is cut off, run it again; if it says the Hub has a key, run `features apply`.
+- **A lost master key is never replaced.** A key is made only on a Hub that never had one. When the key is missing and the Hub's unit settings, its web key, an unfinished rotation or a sealed value in the database show that there was one, `features apply` (and so an install or update), `key-mode` and `rotate-master-key` stop before they change it and name `key-import`. When the database does not answer, this cannot be told, and no key is made either. Without the old key, what was sealed with it cannot be opened: the sign-in and integration secrets, the certificate authority account, printer access codes and other stored tokens, and unused pairing codes. If the key is lost for good, `key-start-anew` (below) is the way on. A key that is there but cannot be used (a damaged key file, a credential that is empty or does not decrypt) is treated like a lost one: `key-import` and `key-start-anew` move the file aside as `NAME.unusable` (never removed) and go on. `datastore migrate` checks for the key before it changes anything. `status` says when the key is missing or cannot be used, and how many stored secrets it does not open.
+- **Starting anew without a lost key.** `sudo spoolwarden enterprise key-start-anew` gives the Hub a new master key. It first lists, by kind and count, what cannot be opened any more and what to do about each, then goes on only after you type `new-key`. While the Hub has a key that opens everything stored it refuses; with a key that does not open all of it, it sets aside only those and keeps the key. It also refuses while the database does not answer, and while an unfinished rotation can still be ended. The unreadable values are kept, marked as set aside: the Hub treats them as not stored, `status` and the Hub page say how many wait to be entered again, and ways to sign in that need one are switched off with their settings kept. Accounts, passwords, second factors (they hang on the root MFA key), passkeys, paired devices, spools, history, the event chain and backups are not touched; unused pairing codes and web push subscriptions stop working. Local administrators sign in as before; if there is none with a password, make one with `enterprise create-admin` and `enterprise enable-local-accounts`. Should the old key be found later, `key-import` opens the set-aside values again and keeps what you have entered since. If a run is cut off, run it again; if it says the Hub has a key, run `features apply`.
 - **A missing key file and the command line.** A command run as the service account gets the key, certificate and password files that are there. Each one that is not is named on the screen with what helps: put the file back, `key-import`, or `features apply`. Only a command that needs that file fails; `status`, `help` and `port` do not.
 
 ---
@@ -331,7 +331,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
   - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).
   - `unix_socket_directories = '/run/spoolwarden-db'` and `unix_socket_permissions = 0770`.
-  - `max_locks_per_transaction = 256` (a restore rebuilds every table in one transaction; an installed cluster takes it at its next restart, and an external server needs the same setting).
+  - `max_locks_per_transaction = 256` (a restore rebuilds every table in one transaction; an installed cluster takes it at its next restart, a restore into an external server is its operator's, so the Hub asks nothing of it).
   - `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4` (`pg_use_reserved_connections` granted `WITH INHERIT TRUE` to `sw_helper_w` and `sw_owner`).
   - `password_encryption = 'scram-sha-256'`, `wal_level = replica`, `max_wal_senders = 0`, `max_replication_slots = 0`, `archive_mode = off`, `shared_preload_libraries = ''`, `jit = off`.
   - `timezone = 'UTC'`, `log_timezone = 'UTC'`, `log_connections = on`, `log_disconnections = on`, `log_statement = 'none'`, `log_min_duration_statement = -1`, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`.
@@ -339,7 +339,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **`/etc/postgresql/<major>/spoolwarden/pg_hba.conf`** (`root:postgres` `0640`): allows only local `peer map=spoolwarden` for the nine login roles and `local all postgres peer`, followed by explicit `local all all reject`, `host all all 0.0.0.0/0 reject`, and `host all all ::/0 reject`.
 - **`/etc/postgresql/<major>/spoolwarden/pg_ident.conf`**: maps `filament-kit` to `sw_service_r`/`sw_service_w`, `filament-kit-web` to `sw_web_r`, `spoolwarden-inventory` to `sw_inventory_r`/`sw_inventory_w`, and `root` to `sw_helper_r`/`sw_helper_w`/`sw_owner`/`sw_backup`.
 - **No password or remote login for `postgres`:** do not set a password on the local `postgres` account or expose TCP.
-- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service`, `filament-kit-setup@.service` and the two inventory services.
+- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service`, `filament-kit-setup@.service` and the two inventory services. This stops the kernel's core files only. Ubuntu's apport does not follow it: a crash report it writes under `/var/crash` holds the process's memory, database passwords included, readable by the service account and root.
 - **Full-disk encryption:** PostgreSQL does not encrypt its data directory on disk; enable full-disk encryption (LUKS) on the Hub host.
 
 ### Hardening checklist
@@ -514,14 +514,16 @@ roles to the `hostssl` line and reloads PostgreSQL. Put the credentials of the n
 - `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
 - Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
 - `sslrootcert` may name a file only root can read. Each `sudo spoolwarden features apply` checks it and copies its certificates to `/etc/filament-kit/enterprise/db-ca.pem`, which every Spoolwarden service trusts instead; run it again after you change the CA file. The connection is refused while that copy is missing or damaged.
+- The units read their credentials when they start. After you change a password or renew a client certificate, replace the file and run `sudo spoolwarden features apply`. Until then `sudo spoolwarden status` names the units still running with the older one.
 - Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r`, `backup` and `inventory_r` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w`, `inventory_w` and `owner` use `target_session_attrs=read-write`.
-- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The preset build and Filament Catalog update jobs receive the same as `filament-kit.service`, whose account they run as. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
+- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. A `<process>.pass` file is one `.pgpass` line, `host:port:database:role:password` (write a `:` or `\` inside a field as `\:` or `\\`). `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The preset build and Filament Catalog update jobs receive the same as `filament-kit.service`, whose account they run as. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
   - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;
   - authentication would allow `password` or `md5`;
   - any configured role is a superuser or has `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`;
   - any runtime role is a member of another configured role or owns any database object;
   - two processes share the same login role, or `current_user` differs from the configured role;
+  - a configured login role may not log in, or may not connect to the database (`GRANT CONNECT ON DATABASE <database> TO <role>`);
   - the server is older than PostgreSQL 16 or the database encoding is not `UTF8`.
 
 ### Confinement and trust change for remote mode
@@ -547,7 +549,8 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Unreachable (`fail`) | Database unreachable since timestamp; Enterprise sign-in paused (`503`) | `sudo spoolwarden enterprise db status` |
 | Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden enterprise db migrate` |
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
-| Role check failed (`fail`) | Start-up self-check failed a role, ownership, encoding or TLS rule | `sudo spoolwarden modules apply` |
+| Rights refused (`fail`) | The database answers, but a role, ownership, encoding or TLS rule is not met; the row names the cause | Do what the row says, on the database server or in `database.xml` |
+| Older credential in use (`warn`, its own row) | A unit started before a password or certificate file was changed | `sudo spoolwarden features apply` |
 | Ignored recovery files (`fail`) | Legacy files cannot disable sign-in or network policy | See the break-glass runbook below |
 | Database mode refused (`fail`) | The database mode does not allow the store to be opened; the reason code is shown | Follow the action in the row |
 | Restore incomplete (`fail`) | A restore stopped mid-way; store stays closed | `sudo spoolwarden enterprise db restore --resume` (or `--abandon`) |
@@ -562,7 +565,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 Beside that row, a note (`hub.enterprise-db-roles`, `info`) says when a remote database lacks roles that this version adds,
 until its administrator runs the new role script (`sudo spoolwarden enterprise db dba-script`). The note never replaces the
 row above: the state shown is still the worst one. A second note (`hub.enterprise-db-locks`) says when a restore of the
-database would be refused because `max_locks_per_transaction` is too low, and what to change.
+database would be refused because `max_locks_per_transaction` is too low, and what to change (local database only).
 
 ### Other database rows in Checks
 
@@ -773,7 +776,8 @@ change is still waiting, or the database kept from an earlier restore is still t
 it).
 
 **Same machine.** Run `sudo spoolwarden backup create` first: the files the restore replaces are not kept. Then run
-`sudo spoolwarden restore ZIP` and type `restore`. `-y` skips that word. Everything written since the backup leaves the
+`sudo spoolwarden restore ZIP` and type `restore`. `-y` skips that word. The command reads the backup password saved
+on the Hub and the master key the Hub has; the password is typed only if the saved one does not open the zip. Everything written since the backup leaves the
 Hub's database. Accounts, devices, tokens and roles that you have since removed or narrowed are not brought back (see
 "Never-wider rules"). `--disaster`, on the same machine only, skips those rules and always asks.
 
@@ -785,7 +789,13 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
 
 - Do not set Enterprise up first with `features on enterprise`: on an empty Hub that activates an empty database of its
   own, and the backup is then refused as another installation's. The refusal names `install.sh --restore`.
-- The installer does not ask for the typed word, and without `--password-file` it cannot open the backup.
+- The installer does not ask for the typed word, and without `--password-file` it cannot open the backup. It reads the
+  backup, the password file and the key file; the one thing typed is the key file's passphrase.
+- The backup password is in no backup. The one that opened the zip becomes the new machine's backup password, so the
+  nightly backup goes on; `sudo spoolwarden backup password` changes it.
+- Nothing is sent outward from a new machine until you turn it on again: webhook rules, project subscriptions, queued
+  deliveries, library pointers, forwarding the audit trail to a log server and automatic certificate renewal. Inventory
+  changes still waiting to be sent are not sent.
 - `--key-file` asks for the passphrase at the terminal. If the installer stops after setting Enterprise up, import the
   key with `sudo spoolwarden enterprise key-import KEYFILE` if that is still to do, then run
   `sudo spoolwarden restore ZIP`.
@@ -797,6 +807,11 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
   accounts whose codes cannot work, when it ends and in the system log (`journalctl -t spoolwarden-restore`). Run
   `sudo spoolwarden enterprise reset-mfa USERNAME` for each; if sign-in then asks for an enrolment code,
   `sudo spoolwarden enterprise mfa-enrol-code USERNAME`.
+
+**A home backup** (of a Hub not on PostgreSQL). On a Hub already set up, `sudo spoolwarden restore ZIP`; type
+`restore`, and the backup password if the zip is encrypted and the saved one does not open it. On a new machine,
+`sudo ./install.sh --restore ZIP --password-file FILE`: nothing is typed, and the password is read from the file. No
+master key is involved.
 
 **With or without the Hub's own files.** The certificate and its key, the setup code and lockout, the trusted
 computers, the certificate request keys and the mTLS files stay as this machine has them. `--with-host-files` replaces
@@ -909,8 +924,10 @@ Drop the old database when you are satisfied; the Hub does not use it any more.
 
 ### An interrupted restore
 
-While a restore is unfinished the Hub is held: its services stay stopped, a restart does not change that, and updates
-and removal refuse. The reason is `restore_interrupted`. The message names the word that can go on; when it names both,
+Once an unfinished restore has begun to replace the database, the Hub is held: its services stay stopped, a restart
+does not change that, and updates and removal refuse. A restore that stopped earlier has replaced nothing: after a
+restart the Hub runs as it was, and `status` and `datastore verify` do not mention the restore. End it with
+`restore --abandon`, or with `--resume` if the command names only that, then run the restore again. The reason is `restore_interrupted`. The message names the word that can go on; when it names both,
 choose:
 
 | Command | Result | Data |
@@ -962,7 +979,7 @@ the restore:
 ### Disaster recovery and moving to another host
 
 1. Verify this is the intended fresh recovery host, then install Spoolwarden and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
-2. Import the master key: `sudo spoolwarden enterprise key-import FILE`. Do this before anyone saves a secret: the apply in step 1 made a new key, and what is sealed with it cannot be read after the import.
+2. Import the master key: `sudo spoolwarden enterprise key-import FILE`. The apply in step 1 made a new key; what was saved with it in between is kept, the import puts it under the imported key.
 3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`.
 
 The flag is required for disaster mode. A restore with or without `--allow-wider` refuses a principal-bearing dump
@@ -1086,7 +1103,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `enterprise rotate-master-key [-y]` | Generates a new master key and re-encrypts `policy.config_secret` and `ops.acme_account` in one transaction |
 | `enterprise key-mode [auto\|credential\|file]` | Shows or changes where the master key is stored |
 | `enterprise key-export --out FILE`, `key-import FILE [-y]` | Exports or imports the master key wrapped under a passphrase |
-| `enterprise key-start-anew` | A new master key when the old one is lost for good; lists what is lost and asks for a typed word |
+| `enterprise key-start-anew` | Goes on without a lost master key (a new one, or the present one where it opens only part); lists what is lost and asks for a typed word |
 | `enterprise clear-allowlist [-y]` | Empties the admin IP allow-list |
 | `enterprise devices [--legacy allow\|block] [--role KIND=ROLE]` | Shows or sets paired-device role mappings |
 | `enterprise egress [--proxy host:port \| --no-proxy \| --scheduled]` | Rewrites the outbound allow-list or configures the HTTP CONNECT proxy; `--scheduled` is the hourly timer's run |
@@ -1117,8 +1134,46 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 ## Uninstall behaviour
 
 - **Default (`uninstall.sh`):** stops and disables `postgresql@<major>-spoolwarden`, keeping the cluster, its data directory and its configuration intact.
-- **`--purge`:** runs `pg_dropcluster --stop <major> spoolwarden` only if `.fk-installed` is present, then removes its own `.fk-installed` and `conf.d/50-spoolwarden.conf` and the folders that are then empty (other files stay and are listed), removes only PostgreSQL packages installed by Spoolwarden, removes `/etc/tmpfiles.d/spoolwarden-db.conf`, the `spoolwarden-db` group, all `filament-kit*.service.d` drop-ins and `/etc/credstore.encrypted/spoolwarden-enterprise-master-key`. Before the drop it reads the cluster's data folder from its settings, and after it checks that the data is gone. If it is not, the two files and the PostgreSQL packages stay, the output names the folder, the closing message names the cluster, and the command ends with status 1. Data behind a link (the data folder, a folder above it, `pg_wal` or a tablespace) is not deleted: the cluster stays and the output names the real place. The same holds when the data folder is, contains or lies inside the data folder of another cluster, or when the other clusters cannot be read: nothing is dropped, and the output names both clusters and the folder. The first purge deletes only when the folder is proven to be this cluster's: `PG_VERSION` holds the version of the settings, and `global/pg_control` can be read. It then notes in `.fk-installed` what tells that folder from others (file system, disk, the folder's number and time of birth, the cluster's own identifier). A later purge deletes only in that folder: if another disk, a copy, a restored snapshot or a new folder is in its place, or if the note says too little (file systems without an identifier or a time of birth, such as NFS), it deletes nothing there, keeps the note and says what to check by hand. If `global/pg_control` is gone by then, only PostgreSQL's own files and folders are deleted; anything else stays and is named. Data counts as deleted, and "including all data" is said, only after a purge deleted it itself and noted that. A purge that finds neither settings nor a cluster, such as a second one, does not say it: an earlier purge may have left data that it did not find. A data folder or disk that is not there, or is empty, is "not found": the purge stops with status 1, keeps the note and the settings, and names the folder and the disk it looks for. Nothing is deleted while another disk is mounted inside the data folder, or when `.fk-installed` is empty, is a link or is reached through one. If such a record cannot be put right, check the data by hand and drop the settings with the command that the output names: the next purge then finishes, and the PostgreSQL packages stay, unless another cluster's record names them: an empty record names none, and what is behind a link is not trusted. If a disk is mounted at the data folder itself, the empty mount stays after the drop, and the output says so. An empty mount where no data was seen must be unmounted before the purge is run again: what lies under it is then checked like any data folder. Two things cannot be noticed: a block copy on a disk that reports no number of its own, and a disk that is mounted over the folder while the purge runs. If the packages could not be removed, they are named, with status 1. `.fk-installed` goes last, so after a failure or an interruption run `sudo ./uninstall.sh --purge` from the unpacked release file again when the cause is gone.
+- **`--purge`:** PostgreSQL's packages stay while any PostgreSQL cluster that is not Spoolwarden's is on the machine. It runs `pg_dropcluster --stop <major> spoolwarden` only if `.fk-installed` is present, then removes its own `.fk-installed` and `conf.d/50-spoolwarden.conf` and the folders that are then empty (other files stay and are listed), removes only PostgreSQL packages installed by Spoolwarden, removes `/etc/tmpfiles.d/spoolwarden-db.conf`, the `spoolwarden-db` group, all `filament-kit*.service.d` drop-ins and `/etc/credstore.encrypted/spoolwarden-enterprise-master-key`. Before the drop it reads the cluster's data folder from its settings, and after it checks that the data is gone. If it is not, the two files and the PostgreSQL packages stay, the output names the folder, the closing message names the cluster, and the command ends with status 1. Data behind a link (the data folder, a folder above it, `pg_wal` or a tablespace) is not deleted: the cluster stays and the output names the real place. The same holds when the data folder is, contains or lies inside the data folder of another cluster, or when the other clusters cannot be read: nothing is dropped, and the output names both clusters and the folder. The first purge deletes only when the folder is proven to be this cluster's: `PG_VERSION` holds the version of the settings, and `global/pg_control` can be read. It then notes in `.fk-installed` what tells that folder from others (file system, disk, the folder's number and time of birth, the cluster's own identifier). A later purge deletes only in that folder: if another disk, a copy, a restored snapshot or a new folder is in its place, or if the note says too little (file systems without an identifier or a time of birth, such as NFS), it deletes nothing there, keeps the note and says what to check by hand. If `global/pg_control` is gone by then, only PostgreSQL's own files and folders are deleted; anything else stays and is named. Data counts as deleted, and "including all data" is said, only after a purge deleted it itself and noted that. A purge that finds neither settings nor a cluster, such as a second one, does not say it: an earlier purge may have left data that it did not find. A data folder or disk that is not there, or is empty, is "not found": the purge stops with status 1, keeps the note and the settings, and names the folder and the disk it looks for. Nothing is deleted while another disk is mounted inside the data folder, or when `.fk-installed` is empty, is a link or is reached through one. If such a record cannot be put right, check the data by hand and drop the settings with the command that the output names: the next purge then finishes, and the PostgreSQL packages stay, unless another cluster's record names them: an empty record names none, and what is behind a link is not trusted. If a disk is mounted at the data folder itself, the empty mount stays after the drop, and the output says so. An empty mount where no data was seen must be unmounted before the purge is run again: what lies under it is then checked like any data folder. Two things cannot be noticed: a block copy on a disk that reports no number of its own, and a disk that is mounted over the folder while the purge runs. If the packages could not be removed, they are named, with status 1. `.fk-installed` goes last, so after a failure or an interruption run `sudo ./uninstall.sh --purge` from the unpacked release file again when the cause is gone.
+- **Which script purges:** `install.sh` (so also the updater) keeps the release's own `uninstall.sh` beside the program. `sudo spoolwarden uninstall --purge` runs only that one, and only unchanged; if it is missing or damaged, nothing is removed and the message names the release file to download. A script of an older release asks for no proof: never purge with `uninstall.sh` from the folder or archive of an older version. A Hub rolled back to 0.8.2 has 0.8.2's own program and script again, which purge without this check.
 - **Remote database:** never modified by uninstall; `uninstall.sh` prints the DBA drop script instead.
+
+### Proof before a purge
+
+On a Hub whose database mode is not `HOME` or `LEGACY_SPLIT` (`MIGRATING` and `RECOVERY_REQUIRED` included), or whose mode record cannot be read, `--purge` removes nothing until it is shown a way back. The same holds with a `HOME` or `LEGACY_SPLIT` record beside a `spoolwarden` cluster in which a database holds an activated conversion, or whose database cannot be asked:
+
+```bash
+sudo ./uninstall.sh --purge --backup FILE [--backup-password-file FILE] [--accept-older TIME] [--discard-database CLUSTER]
+```
+
+Run it from the unpacked release file of the installed version, or give the same options to `sudo spoolwarden uninstall --purge`, which passes them on. That command cannot ask for a password: with an encrypted backup name `--backup-password-file`. A cluster that does not answer is started so that the proof can be checked against it. The script reads the mode from the kept record itself, and the check goes by the same reading; a record that is a link, is not root's, can be written by others or is not exactly as the Hub writes it counts as unreadable. `FILE` is one of:
+
+- an encrypted backup made by this Hub after the move, which holds the database. It is decrypted and verified whole. The password is asked for, or read from the file named by `--backup-password-file`;
+- the `export-report.json` of `datastore export-legacy`. The signature is checked with the key in `/etc/spoolwarden-export-trust`, and every listed file with its hash.
+
+The file, every file of an export and the password file must lie outside every folder the purge removes, also when reached through a link or a bind mount. A hard link is mentioned and accepted. In a chroot whose `/` is no mount point the check refuses, because it cannot tell which file system a file is on. A file on an overlay file system is refused too: it cannot be shown to be outside.
+
+The order is: the script shows what it can tell without deciding (the file is there and outside the purge, which other clusters are given up), and says that this is information; it asks you to type `purge`; after that word it stops the Hub's services and compares the proof with the database, once; then the database is removed next, before anything else of the Hub. If the check says no, nothing is removed and every service that ran is started again.
+
+The check prints the proof's age. It refuses when the database holds events newer than the snapshot, when its events up to the snapshot's last one are not the ones the snapshot has (by the chain hash, and by the time the last event of any kind was stored), or when it does not answer and so cannot show either. A database in the cluster that takes no connections counts as one that cannot be asked. A backup made by an earlier release does not say when its last event was stored: make a new one. For an export it also refuses when vendors, filaments, spools, settings or fields were changed since (the fields the Hub adds itself when its inventory service starts do not count). The Hub's own notes about itself (start, checks, cleared conditions, storage, devices not seen or seen again, certificate expiry) do not count; everything a person or a printer caused does. It then says:
+
+> Proven: FILE is this installation's and holds everything recorded up to event N of TIME; changes that make no event are not seen.
+
+That is the limit: with a backup, a change that writes no audit event is not noticed, and with an export only the five tables named above are compared besides. Such a change made after the snapshot is lost with the purge. `--accept-older TIME`, with the snapshot time exactly as printed, goes on anyway. A copy of the audit records (the audit spools and the audit events of the database) is written to a new `spoolwarden-audit-copy-<time>` folder beside the backup, or beside the export folder.
+
+The script asks each cluster by its socket folder and checks that the server that answers names that cluster's data folder, and on a converted Hub that the database is this installation's. Every `spoolwarden` cluster on the machine is named: a proof covers the one its database runs in, and each other one has to be given up by name, with `--discard-database MAJOR/spoolwarden`. With a remote database no local cluster is covered.
+
+Where no new backup or export can be made any more (the record says `RECOVERY_REQUIRED` or `MIGRATING`, or cannot be read, or the database does not answer, or a `HOME` or `LEGACY_SPLIT` record stands beside an activated conversion), an earlier one of this installation still counts. Without one, the refusal names the option that gives the database up, and only then is it taken:
+
+```
+sudo ./uninstall.sh --purge --discard-database MAJOR/spoolwarden
+```
+
+A Hub whose record says `HOME` or `LEGACY_SPLIT` and has no activated conversion in a cluster, and an installation with no mode record and without Enterprise, purge as before, with or without the program. If another record or a Spoolwarden cluster is left and the program is gone, the purge refuses and says how to go on: install again (it binds to the kept record), or remove the named paths by hand.
+
+**What happens after the word.** Every unit of the Hub, running instances included, is stopped, held down with a runtime mask in `/run/systemd/system.control` and checked to be down; if one is not, nothing is removed and everything is started again. The local cluster is stopped and started for the purge alone: no network address, a socket in `/run/spoolwarden-purge` that only root can reach, no file of the cluster changed. The proof is compared with that database once, and the database is removed without opening it again. A cluster that cannot be started that way refuses the purge. The masks are removed after a refusal, when the purge ends or is interrupted, by the next purge and by `install.sh`; a restart of the machine removes them too.
+
+**A purge that was cut off.** Before a database is removed, the purge writes `/etc/spoolwarden-export-trust/database-removed` (which cluster, or that a remote database is left alone, and the command that finishes) and keeps a copy of its script beside it. While that mark is there, `install.sh` and the updater change nothing and name the command, for example `sudo bash /etc/spoolwarden-export-trust/finish-purge.sh --purge --backup FILE`. While a Spoolwarden database is still there, it is checked again, with a proof. Once it is gone, the rest is removed without a proof and without the Hub's program. The program, the settings and the record are removed only after every database: if a cluster cannot be removed, the purge stops there and says so; if nothing at all was removed, it takes the mark away again. Only a finished purge removes the mark. `/etc/spoolwarden-export-trust` stays after a purge when it holds the export's key.
 
 ## Data handling
 

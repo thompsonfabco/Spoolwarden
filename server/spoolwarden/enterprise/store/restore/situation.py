@@ -25,6 +25,7 @@ _LOADING = ("verified", "scratch-created", "loaded")    # phases in which a load
 KEPT_PRIOR = "restore-prior-kept"        # beside the journal: the earlier files, when their list is lost
 _NO_CUTOVER = "00000000-0000-0000-0000-000000000000"    # a rebuilt journal where no database holds a row yet
 _QUESTION_LIMIT = "15s"    # how long one question to the server may take (finding 9)
+_SET_LIMIT = "SELECT set_config('statement_timeout', %s, false)"    # that limit, for the session
 UNKNOWN = "unknown"        # `database_trace`: the server could not be asked
 _UNMARKED = ("no mark of a restore is on the databases: a restore that an earlier release began marked none, so this "
              "release does not go on with it")    # why a Hub without marks is held
@@ -56,7 +57,7 @@ class Look:
 
 
 @dataclass
-class Decision:
+class Verdict:
     """What is true."""
 
     words: tuple[str, ...]              # the words that go on; () when the Hub is held or nothing is unfinished
@@ -86,7 +87,7 @@ def row(connect, admin, name: str, *, open_closed: bool = True) -> Row | None:
         swap.open_database(admin, name)
     try:
         with contextlib.closing(connect(name, True)) as conn:
-            conn.execute(f"SET statement_timeout = '{_QUESTION_LIMIT}'")
+            conn.execute(_SET_LIMIT, (_QUESTION_LIMIT,))
             if conn.execute("SELECT to_regclass('sw_meta.datastore_singleton')").fetchone()[0] is None:
                 return None
             found = conn.execute("SELECT cutover_id, generation, epoch FROM sw_meta.datastore_singleton").fetchone()
@@ -111,7 +112,7 @@ def look(connect, *, open_closed: bool = True) -> Look:
         if not live:
             raise
     with contextlib.closing(connect("postgres", True)) as admin:
-        admin.execute(f"SET statement_timeout = '{_QUESTION_LIMIT}'")
+        admin.execute(_SET_LIMIT, (_QUESTION_LIMIT,))
         names = swap.database_names(admin)
         marked = {name: mark for name, mark in marks.read(admin).items() if name in _names_of(live)}
         rows: dict[str, Row | None] = {}
@@ -262,7 +263,7 @@ def _named_facts(seen: Look) -> str:
     return ", ".join(said)
 
 
-def decide(seen: Look) -> Decision:
+def decide(seen: Look) -> Verdict:
     """The table: what is true and which word may go on. The marks decide; the notes only add."""
     live, scratch, kept = _names_of(seen.live)
     record = seen.state.record
@@ -275,18 +276,18 @@ def decide(seen: Look) -> Decision:
         evidence = held or folder or seen.journal_damaged or (live not in seen.names
                                                               and bool(seen.names & {scratch, kept}))
         if not evidence:
-            return Decision((), none=True)
+            return Verdict((), none=True)
         if at_live != "-" and _record_sound(seen) and not held and not folder and record.mode == dm.ENTERPRISE_PG:
-            return Decision((RESUME,), ended=True, bound=True)
+            return Verdict((RESUME,), ended=True, bound=True)
     ids = {mark.restore for mark in seen.marks.values()}
     restore = seen.marks[live].restore if live in seen.marks else next(iter(sorted(ids)), "")
     left = scratch if at_scratch == "U" else ""
 
-    def held_for(why: str) -> Decision:
-        return Decision((), why=f"{why} ({_named_facts(seen)})", left=left)
+    def held_for(why: str) -> Verdict:
+        return Verdict((), why=f"{why} ({_named_facts(seen)})", left=left)
 
-    def go(words: tuple[str, ...], bound: bool = False) -> Decision:
-        return Decision(words, journal=journal or _rebuilt(seen, bound, restore), bound=bound, left=left,
+    def go(words: tuple[str, ...], bound: bool = False) -> Verdict:
+        return Verdict(words, journal=journal or _rebuilt(seen, bound, restore), bound=bound, left=left,
                         restore=restore)
 
     if at_live == "B":
@@ -318,7 +319,7 @@ def decide(seen: Look) -> Decision:
     return held_for("the marks of the databases contradict each other")
 
 
-def _write_record(seen: Look, decision: Decision) -> None:
+def _write_record(seen: Look, decision: Verdict) -> None:
     """The held record again: the binding of the database that stays."""
     journal = decision.journal
     live, _scratch, kept = _names_of(seen.live)
@@ -366,7 +367,8 @@ def make_ready(connect, word: str) -> tuple[list[str], bool]:
     if decision.ended and word == RESUME:
         restore_journal.path().unlink(missing_ok=True)
         files.forget_closing()
-        return ["The restore had ended; only its unreadable note was left, and it is removed."], True
+        return ["Only the note of the restore was left and nothing is left to finish; it is removed. If the restore "
+                "stopped before it replaced anything, the Hub is as it was before it: run the restore again."], True
     if word not in decision.words:
         begun = "this restore is being abandoned. " if seen.journal and seen.journal.abandoning else ""
         raise Refused("bound" if decision.bound else "word", f"nothing was changed: {begun}{advice_of(decision)}")
@@ -387,7 +389,7 @@ def make_ready(connect, word: str) -> tuple[list[str], bool]:
     return said, False
 
 
-def advice_of(decision: Decision) -> str:
+def advice_of(decision: Verdict) -> str:
     if decision.why:
         return f"{decision.why}. Then run `sudo spoolwarden datastore verify`"
     if decision.none:
@@ -397,16 +399,16 @@ def advice_of(decision: Decision) -> str:
     return f"The only way on is `sudo spoolwarden restore --{decision.words[0]}`"
 
 
-def decide_now(connect=None) -> Decision:
+def decide_now(connect=None) -> Verdict:
     """`decide` on the facts as they are; a PostgreSQL that cannot be asked holds. It opens no closed database."""
     from . import command
 
     if not helper_client.root_process():    # the journal and the databases are root's: no word is named, not a wrong one
-        return Decision((), why="Which restore word goes on can be told by root only")
+        return Verdict((), why="Which restore word goes on can be told by root only")
     try:
         return decide(look(connect or command.connect, open_closed=False))
     except Exception as exc:  # noqa: BLE001 - whatever keeps the facts from being read, the Hub is held and told so
-        return Decision((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
+        return Verdict((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
                         "cannot be told which word goes on: make it answer")
 
 
@@ -428,7 +430,7 @@ def database_trace(connect=None) -> str:
         return ""
     try:
         with contextlib.closing((connect or command.connect)("postgres", True)) as admin:
-            admin.execute(f"SET statement_timeout = '{_QUESTION_LIMIT}'")
+            admin.execute(_SET_LIMIT, (_QUESTION_LIMIT,))
             names = swap.database_names(admin)
             found = marks.read(admin)
     except Exception:  # noqa: BLE001 - what the server would have said is not known

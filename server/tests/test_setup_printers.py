@@ -904,7 +904,7 @@ def test_registering_a_klipper_printer_in_the_console_admits_it_when_the_listene
 
 
 @POSIX_QUEUE
-def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listener(both, names, monkeypatch):
+def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listener(both, names, monkeypatch, tmp_path):
     from spoolwarden import config
     from spoolwarden import moonraker_takeover as takeover
     from spoolwarden.enterprise.auth import helper_client
@@ -912,11 +912,15 @@ def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listene
     near, far = registry.add_klipper("Near", "near.example", 7125), registry.add_klipper("Far", "far.example", 7125)
     _listener_on(monkeypatch, {"near.example": "192.168.50.18", "far.example": "192.168.50.19"})
     config.save({**config.load_raw(), "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}})
+    policy = tmp_path / "policy.json"     # the listener's policy as the job leaves it (the applied actions are not run here)
+    policy.write_text('{"armed": true, "bind": "0.0.0.0", "clients": ["192.168.50.18"]}', encoding="utf-8")
+    monkeypatch.setattr(takeover, "POLICY", policy)
     try:
         r = post(c, f"printers/{far.serial}/forget", {})
     finally:
         helper_client.set_transport(None)
-    assert r.status_code == 200 and r.json()["listener"] == takeover.UNFOLLOWING_NOTE
+    assert r.status_code == 200 and r.json()["listener"] == ("The printer list of the Klipper compatibility listener holds only "
+                                                             "registered printers and NFC readers.")
     assert config.load()["native_moonraker"]["clients"] == ["192.168.50.18"]
     assert near.serial in registry.load()
 

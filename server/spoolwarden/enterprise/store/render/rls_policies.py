@@ -901,7 +901,7 @@ def check_rls_gate(conn: Any, *, policy_text_noted: bool = False) -> None:
     manifest = _load_manifest()
     violations: list[str] = []
 
-    from .. import remote
+    from .. import refused, remote
 
     with conn.cursor() as cur:
         roles = _resolve_roles(cur, manifest)
@@ -1063,6 +1063,11 @@ def check_rls_gate(conn: Any, *, policy_text_noted: bool = False) -> None:
         )
         for fn_sig, grantee in cur.fetchall():
             violations.append(f"{grantee} may execute {fn_sig}")
+
+        # a login role's own right or membership is the cause of what else is found for it: it alone is told
+        refusal = refused.login_role_refused(cur, roles)
+        if refusal is not None:
+            raise refusal
 
     # 8. Table and column rights, table owners and role flags are what the manifest renders
     from .privilege_matrix import privilege_mismatches  # it renders with this module

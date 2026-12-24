@@ -35,12 +35,14 @@ NOT_PAIRED = "this web unit is not paired with the Hub yet; pair it: sudo spoolw
 AUTO_UNDO_REFUSALS = ("auto_not_possible", "changed_since", "too_old", "already_undone", "not_undoable")
 
 
-def pair_token(f: Path, role: str | None = None, name: str = DEVICE_NAME) -> str:
+def pair_token(f: Path, role: str | None = None, name: str = DEVICE_NAME, *, claim: bool = True) -> str:
     """Pair as the device `name` ('web (MCP)') and keep the token in `f` (0600). Run by `modules apply` as root (then
     handed to the web unit's user), or in-process where the process may write the kit's pairings (one-user installs,
-    and the kit server's own phone web app)."""
+    and the kit server's own phone web app). Without `claim` the server claims it at the first call, and so records
+    the pairing in the event log: a process that hands its events over may not record it (D432)."""
     tok = pairing.issue(name, role=role).token
-    pairing.check(tok)                   # claims the device, like a phone's first call
+    if claim:
+        pairing.check(tok)               # claims the device, like a phone's first call
     f.parent.mkdir(parents=True, exist_ok=True)
     pairing._write_atomic(f, (tok + "\n").encode("utf-8"), 0o600)
     return tok
@@ -171,7 +173,8 @@ class KitApi:
             except OSError:
                 pass
             try:
-                tok = pair_token(f, self._role, self._device) if self._file else pair_token(f)
+                tok = (pair_token(f, self._role, self._device, claim=self._device != CLI_DEVICE) if self._file
+                       else pair_token(f))
             except (OSError, pairing.PairingError) as e:   # the web unit's user may not write the kit's pairings
                 raise SlotError(f"{NOT_PAIRED} ({type(e).__name__})", code="unpaired") from None
             log.info("paired with the kit server as %r", DEVICE_NAME)

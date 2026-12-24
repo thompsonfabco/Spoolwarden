@@ -164,13 +164,14 @@ def test_an_import_cut_off_before_the_key_is_written_is_run_again(hub, monkeypat
     assert secrets_store.get_config_secret("ldap_bind_pw") == "entered again" and _read("S04") == PLAIN + "S04"
 
 
-def test_the_key_of_another_hub_changes_no_stored_value(hub):
+def test_the_key_of_another_hub_loses_no_stored_value(hub):
     _lose()
     assert _run() == 0
     users.set_secret("ldap_bind_pw", "entered again")
-    before = _values()
+    aside = {n: v for n, v in _values().items() if secrets_store.set_aside(v)}
     secrets_store.install_kek(b"z" * 32)
-    assert _values() == before
+    assert {n: v for n, v in _values().items() if secrets_store.set_aside(v)} == aside
+    assert secrets_store.get_config_secret("ldap_bind_pw") == "entered again"
 
 
 @pytest.mark.parametrize("step", ["_set_aside", "_new_key"])

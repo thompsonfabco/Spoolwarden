@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .. import config, envnames, hostlayout, hubport
+from .. import backup_io, config, envnames, hostlayout, hubport, safe_fs
 from ..core.constants import FileMode
 from ..modules import ModuleError
 from ..station import voice
@@ -192,7 +192,12 @@ SERVER_WAIT_NO_TERMINAL = 120      # a small machine just after a package instal
 
 
 class ApplyError(Exception):
-    """A step failed; the `FAIL` and `fix:` lines are already printed."""
+    """A step failed; the `FAIL` and `fix:` lines are already printed. `fix` is the error's own remedy, printed as
+    the `fix:` line in place of the step's general one."""
+
+    def __init__(self, message: str, *, fix: str = "") -> None:
+        super().__init__(message)
+        self.fix = fix  # what mends this error, empty when the step's hint does
 
 
 _UNIT_LINE = re.compile(r"[\x20-\x7e]*")
@@ -267,16 +272,18 @@ class _Exec:
 
     def write(self, dest: str, data: bytes, mode: int, owner: str = "") -> Path:
         path = _under(self.root, dest)
+        new_folder = not path.parent.is_dir()   # its own entry has to reach the disk too
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.parent.name.endswith(".d"):
             os.chmod(path.parent, int(FileMode.PUBLIC_DIR))     # one an earlier run made under a strict umask
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        safe_fs.write_durable(path, data, mode)     # a unit file left empty by a power cut would take the Hub down
         os.chmod(path, mode)
+        if new_folder:
+            safe_fs.fsync_dir(path.parent.parent)
         if owner:
             self.cmd(["chown", owner, str(path)])
+            if not self.dry and path.is_file():
+                backup_io.sync_file(path)           # the owner is as needed after a restart as the content
         return path
 
 

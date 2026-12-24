@@ -1,6 +1,7 @@
 """Per-handle PostgreSQL pools, on-demand connectors, and §7.7 start-up self-check."""
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -18,7 +19,7 @@ from defusedxml import DefusedXmlException
 
 from ... import database_ask
 from ... import datastore_mode as dm
-from . import conninfo
+from . import conninfo, refused
 from .datastore_identity import check_binding
 from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
 from .errors import (
@@ -394,22 +395,10 @@ def run_self_check(
                     check="current_user",
                 )
 
-            bad_flags: list[str] = []
-            if rolsuper:
-                bad_flags.append("SUPERUSER")
-            if rolcreaterole:
-                bad_flags.append("CREATEROLE")
-            if rolcreatedb:
-                bad_flags.append("CREATEDB")
-            if rolreplication:
-                bad_flags.append("REPLICATION")
-            if rolbypassrls:
-                bad_flags.append("BYPASSRLS")
-            if bad_flags:
-                raise RoleCheckError(
-                    f"role {cur_user} has forbidden privilege(s): {', '.join(bad_flags)}",
-                    check="role_privileges",
-                )
+            refusal = refused.flags_refused(cur_user, (rolsuper, rolcreaterole, rolcreatedb, rolreplication,
+                                                       rolbypassrls))
+            if refusal is not None:
+                raise refusal
 
             if server_version_num < MIN_SERVER_VERSION_NUM:
                 raise RoleCheckError(
@@ -434,31 +423,9 @@ def run_self_check(
                 "  AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')"
             )
             members = [str(r[0]) for r in cur.fetchall()]
-            allowed_pg_roles = (
-                {"pg_use_reserved_connections"}
-                if role_key in ("helper_w", "owner")
-                else set()
-            )
-            if role_key == "owner":
-                forbidden_configured = {
-                    cfg.roles[k] for k in conninfo.LOGIN_ROLE_KEYS if k in cfg.roles and k != "owner"
-                }
-            else:
-                forbidden_configured = {
-                    rname for rname in cfg.roles.values() if rname != cur_user
-                }
-            for mem in members:
-                if mem in forbidden_configured:
-                    member_of_configured = mem
-                    raise RoleCheckError(
-                        f"role {cur_user} is a member of configured role {mem}",
-                        check="role_membership",
-                    )
-                if mem.startswith("pg_") and mem not in allowed_pg_roles:
-                    raise RoleCheckError(
-                        f"role {cur_user} is a member of disallowed predefined role {mem}",
-                        check="role_membership",
-                    )
+            refusal = refused.membership_refused(role_key, cur_user, members, cfg.roles)
+            if refusal is not None:
+                raise refusal
 
             if role_key != "owner":
                 # 3. Runtime roles must own nothing (pg_class.relowner, pg_proc.proowner).
@@ -607,6 +574,7 @@ class _PooledConnector:
         self._checkout = threading.local()
         self._taken = 0  # connections that callers hold now
         self._taken_lock = threading.Lock()  # guards _taken
+        self._refusal: StoreUnavailable | None = None  # why the pool's last new connection was refused, until one works
 
     def _check_checkout(self, conn: Any) -> None:
         """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
@@ -634,7 +602,36 @@ class _PooledConnector:
         except dm.DatastoreRefused:
             # The binding is checked last. The pool retries configure failures in a background thread,
             # losing the refusal. Recheck it on this connection in the caller before allowing any use.
-            return
+            pass
+        except (RestorePendingError, RoleCheckError, SchemaIncompatibleError) as exc:
+            self._refusal = exc    # the caller only times out: connection() tells it this
+            raise
+        except Exception:
+            self._refusal = None
+            raise
+        self._refusal = None
+
+    def _connection_class(self, psycopg: Any) -> Any:
+        """The driver's connection, noting why the server refused a new one; None for a driver without the class."""
+        connector = self
+        base = getattr(psycopg, "Connection", None)  # the class the pool makes its connections of
+        if base is None:
+            return None
+
+        class Noting(base):
+            @classmethod
+            def connect(cls, conninfo_str: str = "", **kwargs: Any) -> Any:
+                try:
+                    return super().connect(conninfo_str, **kwargs)
+                except Exception as exc:
+                    # a server that does not answer also ends here, and then an earlier refusal is no longer told
+                    words = str(exc)  # what the server or the driver said
+                    connector._refusal = (refused.connect_off(words, connector._cfg.roles[connector._role_key],
+                                                              connector._cfg.dbname)
+                                          or refused.login_off(words))
+                    raise
+
+        return Noting
 
     def open(self, timeout: float | None = None) -> SelfCheckInfo:
         """Check a first connection, then open the pool. The pool's own first connection, self-check included, has
@@ -654,6 +651,9 @@ class _PooledConnector:
         try:
             first = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
+            refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
+            if refusal is not None:
+                raise refusal from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 raise translated from exc
@@ -666,7 +666,9 @@ class _PooledConnector:
                 first.close()
             except Exception:
                 pass
+        noting = self._connection_class(psycopg)  # the class that keeps a refused login's reason
         pool = psycopg_pool.ConnectionPool(
+            **({} if noting is None else {"connection_class": noting}),
             conninfo=dsn,
             kwargs=kwargs,
             min_size=0,
@@ -730,6 +732,7 @@ class _PooledConnector:
                 with self._taken_lock:
                     self._taken += 1
                 held = True
+                self._refusal = None
                 conn.sw_answer_within = ANSWER_WITHIN
                 pending = getattr(self._checkout, "pending", None)
                 if pending is not None:
@@ -748,12 +751,16 @@ class _PooledConnector:
         except Exception as exc:
             # A full wait queue is always busy (a pool still opening its connections has none taken). A database that does
             # not answer also times out here: a timeout is busy only when callers hold the whole pool.
-            refused = type(exc).__name__
-            if not held and (refused == "TooManyRequests"
-                             or refused == "PoolTimeout" and self._taken >= self._spec.max_size):
+            raised = type(exc).__name__  # the pool's own errors are told by name
+            if not held and (raised == "TooManyRequests"
+                             or raised == "PoolTimeout" and self._taken >= self._spec.max_size):
                 busy = StoreBusy()
                 database_ask.missed(busy)
                 raise busy from exc
+            if not held and raised == "PoolTimeout" and self._refusal is not None:
+                told = copy.copy(self._refusal)  # a copy: the kept one must not collect every caller's traceback
+                database_ask.missed(told)
+                raise told from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 database_ask.missed(translated)
@@ -859,6 +866,9 @@ class _OnDemandConnector:
         try:
             conn = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
+            refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
+            if refusal is not None:
+                raise refusal from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 raise translated from exc
@@ -1054,7 +1064,8 @@ def _refusal_fields(exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, RestorePendingError):
         return {"reason": exc.reason, "restore_incomplete": True, "restore_step": exc.step or "unknown"}
     if isinstance(exc, RoleCheckError):
-        return {"reason": exc.reason, "role_check_failed": exc.check or str(exc) or "unknown"}
+        return {"reason": exc.reason, "role_check_failed": exc.check or str(exc) or "unknown",
+                "role_check_detail": str(exc)}
     if isinstance(exc, SchemaIncompatibleError):
         return {"reason": exc.reason, "schema_incompatible": {
             "actual": exc.actual, "required": exc.required, "compatible_from": exc.compatible_from}}

@@ -1,7 +1,10 @@
 """The Klipper compatibility listener follows the printer registry: a new printer is admitted when the listener is on,
 offered the listener when it is off, and a removed printer leaves the policy."""
+import json
 import os
 import socket
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -11,11 +14,13 @@ from test_setup_page import CODE, env  # noqa: F401
 from spoolwarden import apply, config, inventory_migration as mig, helper as setup_helper, moonraker_takeover as takeover
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
+from spoolwarden.cli import printer_menu
 from spoolwarden.enterprise import rbac
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden import trusted
 from spoolwarden.helper import access as helper_access, dispatch, ops_printers, protocol
 
+ONLY_REGISTERED = "The printer list of the Klipper compatibility listener holds only registered printers and NFC readers."    # a forget that left nothing open
 LAN_CFG = {"inventory_backend": "native", "web": {"lan": ["192.168.50.0/24"]}}    # a native Hub whose local network holds the test printers
 ON_CFG = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18"]}}    # the same Hub with the listener on for one printer
 START_JOB = ops_printers._jobs._start_job       # the real one: the fixture puts a stub in its place
@@ -181,8 +186,9 @@ def _no_helper_left_behind():
 
 
 @POSIX_QUEUE
-def test_without_root_the_hub_asks_the_helper_for_that_printer_only(hub, monkeypatch):
+def test_without_root_the_hub_asks_the_helper_for_that_printer_only(hub, monkeypatch, tmp_path):
     sent = _through_the_helper(monkeypatch)
+    _served(monkeypatch, tmp_path, hub)
     hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
     hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
     with takeover.registering(PROOF):
@@ -192,6 +198,7 @@ def test_without_root_the_hub_asks_the_helper_for_that_printer_only(hub, monkeyp
     hub.printers = {"a": hub.printers["a"]}
     with takeover.registering(PROOF):
         takeover.follow_registration(added=False, printer_id="b")
+    assert takeover.take_notes() == [ONLY_REGISTERED]     # a removal answers when its notes are taken
     assert sent[-1]["change"] == "remove" and sent[-1]["id"] == "b" and _admitted(hub) == ["192.168.50.18"]
 
 
@@ -694,3 +701,280 @@ def test_a_printer_change_while_the_job_starts_leaves_the_jobs_run_its_id(env, h
 def _ask_only(**proof):
     """A printer change sent to the helper, without the job's own work."""
     return setup_helper.handle({"op": "klipper_listener", "id": "a", "change": "add", "client": "192.168.50.5", **proof})
+
+
+def _served(monkeypatch, tmp_path, hub):
+    """The listener's policy file, written from the settings the Hub saves (the applied actions are not run here)."""
+    policy = tmp_path / "policy.json"
+    monkeypatch.setattr(takeover, "POLICY", policy)
+
+    def write():
+        clients = (hub.raw.get("native_moonraker") or {}).get("clients")
+        if clients:
+            policy.write_text(json.dumps({"armed": True, "bind": "0.0.0.0", "clients": clients}), encoding="utf-8")
+        else:
+            policy.unlink(missing_ok=True)
+
+    monkeypatch.setattr(apply, "execute", lambda actions: write())
+    write()
+
+
+def _two_printers_one_forgotten(hub, b="b.test"):
+    """"a" (192.168.50.18) was removed from the registry; "b" stays; the listener still admits both."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"]}
+    hub.printers = {"b": _klipper("b", b)}
+
+
+@POSIX_QUEUE
+def test_a_removal_without_a_proof_takes_the_address_off_through_the_helper(env, hub, monkeypatch, tmp_path):  # noqa: F811
+    """A forget by the CLI, the web page or the app holds no proof: the real helper takes the removal all the same."""
+    sent = []
+
+    def transport(req):
+        sent.append(req)
+        reply = setup_helper.handle(dict(req))
+        _job()
+        return reply
+
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    helper_client.set_transport(transport)
+    _two_printers_one_forgotten(hub)
+    _served(monkeypatch, tmp_path, hub)
+    takeover.follow_registration(added=False, printer_id="a")
+    assert sent == [{"op": "klipper_listener", "id": "a", "change": "remove"}]
+    assert takeover.take_notes() == [ONLY_REGISTERED] and _admitted(hub) == ["192.168.50.19"]
+    assert takeover.take_handoff() is None
+
+
+@pytest.mark.parametrize("why", ["the helper refuses", "a printer cannot be found"])
+def test_a_removal_that_was_not_followed_names_the_address_and_the_command(hub, monkeypatch, tmp_path, why):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(takeover, "FORGET_WAIT_S", 0)
+    _two_printers_one_forgotten(hub)
+    _served(monkeypatch, tmp_path, hub)
+
+    def transport(req):
+        if why == "the helper refuses":
+            return {"ok": False, "status": 409, "error": "another job is running"}
+        return {"ok": True, "status": 200, "notes": [takeover.UNFOLLOWING_NOTE]}     # queued; the job drops nothing
+
+    helper_client.set_transport(transport)
+    takeover.follow_registration(added=False, printer_id="a")
+    said = " ".join(takeover.take_notes())
+    if why == "the helper refuses":
+        assert said.startswith(f"Still with access to the spools on port {takeover.PORT}: 192.168.50.18 (the Klipper compatibility "
+                               "listener did not follow: another job is running)")
+    else:
+        assert said.startswith("The Klipper compatibility listener is still being changed: 192.168.50.18 can reach the spools")
+    assert said.endswith(takeover.FORGET_STEP) and takeover.UNFOLLOWING_NOTE not in said
+
+
+def test_the_printer_menus_forget_says_what_still_has_access(monkeypatch, capsys):
+    monkeypatch.setattr(printer_menu.context, "_confirm", lambda *a, **k: None)
+    monkeypatch.setattr(printer_menu.registry, "remove", lambda serial: None)
+    monkeypatch.setattr(takeover, "take_notes", lambda: ["still with access"])
+    assert printer_menu._printer_do_auth_or_remove(_klipper("a", "a.test"), "f") is True
+    said = capsys.readouterr()
+    assert "still with access" in said.out + said.err
+
+
+def _as_the_hub(monkeypatch, tmp_path, hub):
+    """A forget by a user that is not root, against the real helper op and then the job it started."""
+    def transport(req):
+        reply = setup_helper.handle(dict(req))
+        _job()
+        return reply
+
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _served(monkeypatch, tmp_path, hub)
+    helper_client.set_transport(transport)
+
+
+def _listening(hub, clients, names, printers):
+    """The listener on for `clients`, the names that resolve and the registered printers (each at "<id>.test")."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": list(clients)}}
+    hub.names, hub.printers = names, {pid: _klipper(pid, f"{pid}.test") for pid in printers}
+
+
+def _listed(hub):
+    return (hub.raw.get("native_moonraker") or {}).get("clients")
+
+
+@pytest.mark.parametrize("pid", ["x\nadd a", "x\radd a", "x\x0badd a", "x\x1cadd a", "x\x85add a", "x\u2028add a", "a b", "../a"])
+def test_a_removal_whose_id_is_no_printer_id_is_refused_and_nothing_is_queued(env, hub, pid):  # noqa: F811
+    _listening(hub, ["192.168.50.18"], {"a.test": ["192.168.50.19"], "b.test": ["192.168.50.18"]}, ["a", "b"])
+    reply = setup_helper.handle({"op": "klipper_listener", "id": pid, "change": "remove"})
+    assert reply["status"] == 400 and not mig.follow_queue_path().exists() and hub.started == []
+
+
+@POSIX_QUEUE
+def test_a_removal_never_switches_the_listener_off_while_a_klipper_printer_is_registered(env, hub, capsys):  # noqa: F811
+    _listening(hub, ["192.168.50.18"], {"a.test": ["192.168.50.30"]}, ["a"])     # "a" got a new address
+    assert setup_helper.handle({"op": "klipper_listener", "id": "nobody", "change": "remove"})["ok"]
+    _job()
+    said = capsys.readouterr().out
+    assert hub.saved == [] and hub.actions == [] and _listed(hub) == ["192.168.50.18"]
+    assert "left as it is" in said and takeover.FORGET_STEP in said and "printer is gone" not in said
+
+
+@POSIX_QUEUE
+def test_removals_do_not_fill_the_queue_against_a_proven_add(env, hub, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _listening(hub, ["192.168.50.18"], {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}, ["a", "b"])
+    replies = [setup_helper.handle({"op": "klipper_listener", "id": f"x{i}", "change": "remove"}) for i in range(210)]
+    assert all(reply["ok"] for reply in replies) and mig.follow_queue_path().read_bytes() == b"remove x0\n"
+    assert setup_helper.handle({"op": "klipper_listener", "id": "b", "change": "add", "code": CODE})["ok"]
+    _job()
+    assert _listed(hub) == ["192.168.50.18", "192.168.50.19"]
+
+
+@pytest.mark.parametrize("root", [False, pytest.param(True, id="root")])
+@pytest.mark.parametrize("admitted", [["192.168.50.18", "192.168.50.19"], ["192.168.50.19"]], ids=["admitted", "never-admitted"])
+def test_a_forget_beside_a_printer_that_is_off_names_no_address_and_cuts_none_off(env, hub, monkeypatch, tmp_path, root, admitted):  # noqa: F811
+    if not root and os.name != "posix":
+        pytest.skip("the job reads a queue root wrote")
+    _listening(hub, admitted, {}, ["b"])      # "b" is registered and switched off: its name does not resolve
+    if root:
+        _served(monkeypatch, tmp_path, hub)
+    else:
+        _as_the_hub(monkeypatch, tmp_path, hub)
+    takeover.follow_registration(added=False, printer_id="a")
+    assert takeover.take_notes() == [
+        "b could not be found at one address just now, so the Klipper compatibility listener keeps every address it had; one "
+        f"that only the forgotten printer used may still have access to the spools on port {takeover.PORT}. To end that, when every "
+        "registered Klipper printer can be found at one address, run: sudo spoolwarden klipper-compat --follow"]
+    assert _listed(hub) == admitted
+
+
+@POSIX_QUEUE
+def test_a_printer_added_while_a_forget_waits_is_not_named(env, hub, monkeypatch, tmp_path):  # noqa: F811
+    _listening(hub, ["192.168.50.18", "192.168.50.19"], {"b.test": ["192.168.50.19"], "n.test": ["192.168.50.55"]}, ["b"])
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _served(monkeypatch, tmp_path, hub)
+
+    def transport(req):
+        reply = setup_helper.handle(dict(req))
+
+        def late():        # after the first look: "n" is registered and one job takes both changes
+            time.sleep(1)
+            hub.printers = {**hub.printers, "n": _klipper("n", "n.test")}
+            mig.queue_follow("n", "add")
+            _job()
+        threading.Thread(target=late).start()
+        return reply
+
+    helper_client.set_transport(transport)
+    takeover.follow_registration(added=False, printer_id="a")
+    assert takeover.take_notes() == [ONLY_REGISTERED] and _listed(hub) == ["192.168.50.19", "192.168.50.55"]
+
+
+@pytest.mark.parametrize("slow", ["helper", "lookup"])
+def test_a_forget_returns_at_once_and_its_answer_comes_within_four_seconds(hub, monkeypatch, tmp_path, slow):
+    _two_printers_one_forgotten(hub)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _served(monkeypatch, tmp_path, hub)
+    release = threading.Event()      # holds the slow part until the test has its answer
+    if slow == "helper":
+        helper_client.set_transport(lambda req: release.wait(30) and {"ok": True, "status": 200, "notes": []})
+    else:
+        helper_client.set_transport(lambda req: {"ok": True, "status": 200, "notes": []})
+        monkeypatch.setattr(takeover, "_resolved", lambda known: release.wait(30) and {})
+    start = time.monotonic()
+    takeover.follow_registration(added=False, printer_id="a")
+    left_at = time.monotonic() - start      # when the Hub goes on to leave the printer
+    said = takeover.take_notes()
+    took = time.monotonic() - start
+    release.set()
+    assert left_at < 1 and took < 4 and said == [takeover.FORGET_UNSEEN]
+
+
+def test_the_apps_forget_leaves_the_printer_before_it_waits(env, hub, monkeypatch, tmp_path):  # noqa: F811
+    import test_api_printer_edit as edit
+    from spoolwarden import pairing
+    from spoolwarden.api import routes_printers
+
+    pairing.make_cert("fkhost", [], config.paths().etc)
+    hub.raw = {**config.DEFAULTS, **hub.raw}
+    client, printers, _ = edit._client()
+    _two_printers_one_forgotten(hub)
+    hub.raw = {**config.DEFAULTS, **hub.raw}
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    _served(monkeypatch, tmp_path, hub)
+    order, left = [], threading.Event()     # what happened in turn; set once the Hub has left the printer
+
+    def remove(serial, **kw):
+        takeover.follow_registration(added=False, printer_id=serial)
+        return True
+
+    def sync():
+        order.append("left")
+        left.set()
+
+    def transport(req):
+        order.append("answered" if left.wait(10) else "held")
+        return {"ok": True, "status": 200, "notes": []}
+
+    monkeypatch.setattr(routes_printers, "_editable", lambda printers, serial: None)
+    monkeypatch.setattr(registry, "remove", remove)
+    monkeypatch.setattr(printers, "sync", sync)
+    helper_client.set_transport(transport)
+    reply = client.delete("/api/printers/a")
+    assert reply.status_code == 200 and order == ["left", "answered"]
+    assert "192.168.50.18" in reply.json()["listener"]
+
+
+@pytest.mark.parametrize("first", ["the forget's job", "--follow"])
+def test_of_two_changes_at_once_the_later_one_sees_the_earlier(hub, monkeypatch, first):
+    """One run is held between the list it worked out and its write while a printer is registered and a second run starts:
+    the second waits, so the printer keeps its access whichever of the job and `--follow` came first."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.30"]}
+    hub.printers = {"a": _klipper("a", "a.test")}       # the printer at .19 was forgotten
+    job = lambda change: lambda: takeover.follow_printers(config.load(), [change])
+    command = lambda: takeover.follow_now(config.load())
+    real = takeover._apply_policy
+    held, release = threading.Event(), threading.Event()
+
+    def apply_policy(cfg, policy):
+        if not held.is_set():       # the first run only
+            held.set()
+            assert release.wait(10)
+        return real(cfg, policy)
+
+    monkeypatch.setattr(takeover, "_apply_policy", apply_policy)
+    one = threading.Thread(target=job(("gone", False)) if first == "the forget's job" else command)
+    one.start()
+    assert held.wait(10)
+    hub.printers = {**hub.printers, "b": _klipper("b", "b.test")}
+    two = threading.Thread(target=command if first == "the forget's job" else job(("b", True)))
+    two.start()
+    two.join(1)     # time for a run that does not wait to get through
+    release.set()
+    one.join(10)
+    two.join(10)
+    assert not one.is_alive() and not two.is_alive()
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.30"]
+
+
+def test_the_names_are_looked_up_before_the_lock_is_taken(hub, monkeypatch):
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
+    look, free = socket.getaddrinfo, []
+
+    def lookup(host, port, *args, **kw):
+        def another():      # another run: can it have the lock now?
+            lock = config.listener_change()
+            free.append(lock.acquire(blocking=False))
+            if free[-1]:
+                lock.release()
+
+        if host in hub.names:
+            thread = threading.Thread(target=another)
+            thread.start()
+            thread.join(10)
+        return look(host, port, *args, **kw)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    takeover.follow_printers(config.load(), [("b", True)])
+    assert free == [True, True] and _admitted(hub) == ["192.168.50.18", "192.168.50.19"]

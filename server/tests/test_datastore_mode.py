@@ -649,7 +649,8 @@ def _purge_line() -> str:
     """The authority line of uninstall.sh, checked to sit right after the purge's main `rm -rf` (inside the branch)."""
     lines = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8").splitlines()
     (i,) = [n for n, ln in enumerate(lines)
-            if "spoolwarden-authority" in ln and "spoolwarden-authority-archive" not in ln]
+            if "spoolwarden-authority" in ln and "spoolwarden-authority-archive" not in ln
+            and ln.strip().startswith("rm ")]
     from spoolwarden import hostlayout
     assert lines[i - 1].strip().startswith(f"rm -rf {hostlayout.ETC_DIR} {hostlayout.STATION_ETC_DIR}")
     opener = max(n for n, ln in enumerate(lines[:i]) if ln.startswith("if "))
@@ -659,9 +660,10 @@ def _purge_line() -> str:
 
 def test_purge_removes_the_authority_folder_inside_the_purge_branch_only():
     text = (SERVER.parent / "install" / "uninstall.sh").read_text(encoding="utf-8")
-    non_archive = [ln for ln in text.splitlines()
-                   if "spoolwarden-authority" in ln and "spoolwarden-authority-archive" not in ln]
-    assert len(non_archive) == 1
+    removals = [ln for ln in text.splitlines()                   # the check before the purge only reads the folder
+                if "spoolwarden-authority" in ln and "spoolwarden-authority-archive" not in ln
+                and ln.strip().startswith("rm ")]
+    assert len(removals) == 1
     assert _purge_line().startswith('rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"')
 
 
@@ -1389,7 +1391,7 @@ def test_check_start_names_restore_resume_while_a_restore_is_open(rec_dir, monke
     from spoolwarden.enterprise.store.restore import journal, situation
 
     # as root finds a restore that both words go on with: which word does is asked of the databases
-    both = situation.Decision((situation.RESUME, situation.ABANDON))
+    both = situation.Verdict((situation.RESUME, situation.ABANDON))
     monkeypatch.setattr(situation, "decide_now", lambda *_a: both)
 
     assert dm._RESTORE_JOURNAL_NAME == journal.NAME
