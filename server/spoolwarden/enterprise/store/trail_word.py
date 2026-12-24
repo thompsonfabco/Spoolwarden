@@ -104,9 +104,10 @@ def _ids(ranges: str) -> set[int]:
 
 def passed_over(connection: Any) -> set[int]:
     """Ids of the file events a switch on did not take and named in the trail."""
-    rows = connection.execute("SELECT value_names, value_values FROM audit.event WHERE kind = 'audit.pruned'").fetchall()
-    told = [dict(zip(names, values)) for names, values in rows]
-    return {i for data in told if data.get("partition") == PASSED for i in _ids(data.get("ids", ""))}
+    row = connection.execute(
+        "SELECT string_agg(value_values[array_position(value_names, 'ids')], ',') FROM audit.event WHERE"
+        " kind = 'audit.pruned' AND value_values[array_position(value_names, 'partition')] = %s", (PASSED,)).fetchone()
+    return _ids(row[0] or "") if row else set()
 
 
 def _old_gaps(cur: Any, last_id: int, explained: set[str], merged: set[tuple]) -> list[dict[str, str]]:

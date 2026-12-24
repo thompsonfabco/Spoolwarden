@@ -72,10 +72,11 @@ def _verify_file_events(
     heads: frozenset[str] = frozenset(),
     old_until: int = 0,
     removals: tuple[tuple[int, str, int], ...] = (),
-) -> list[dict[str, str]]:
+) -> tuple[list[dict[str, str]], int | None]:
     """Verify the v1 hashes of `file_events`; raises ValueError on tampering. Returns the records of the links that
-    break and pass, as `import_adapters.events.chain_gaps` says (`removals`: the prune note's). A break that does not
-    pass is left to the check of the finished trail, which lists every one of them (`trail_word`)."""
+    break and pass, as `import_adapters.events.chain_gaps` says (`removals`: the prune note's), and the first event of
+    a break that does not (None without one): those are left to the check of the finished trail, which lists every one
+    of them (`trail_word`)."""
     from ...import_adapters.events import chain_gaps
 
     chain: list[tuple[int, str, str]] = []  # the chained events as (id, hash it follows, own hash)
@@ -99,7 +100,7 @@ def _verify_file_events(
         if expected != entry_hash:
             raise ValueError(f"File event {ev['id']} failed v1 hash-chain verification")
         chain.append((int(ev["id"]), ev_prev, entry_hash))
-    return chain_gaps(chain, heads, unchained, old_until=old_until, removals=removals)[0]
+    return chain_gaps(chain, heads, unchained, old_until=old_until, removals=removals)
 
 
 def _file_high_water(file_store: events.EventStore) -> int:
@@ -401,7 +402,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
 
             heads = note_heads(file_store.root)
             trail = file_trail(file_store.root)
-            gaps = _verify_file_events(to_import, chain_starts, heads, old_break_until(file_store.root),
+            gaps, broken = _verify_file_events(to_import, chain_starts, heads, old_break_until(file_store.root),
                                        trail.note if trail else ())
             _refuse_owner_kinds(cur, to_import)
 
@@ -581,6 +582,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                     verdict = _verdict(conn)
                 if not verdict.ok:
                     raise SwitchOnStopped("Enterprise was not switched on and no event was imported. "
+                                          + (f"File event {broken} prev_hash does not match preceding chained file"
+                                             " event. " if broken else "")
                                           + stop_words(verdict.broken_id, way)
                                           + trail_word.listing(list(verdict.breaks), "features apply"))
 

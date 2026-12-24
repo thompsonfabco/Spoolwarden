@@ -893,7 +893,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `datastore discard-rename [-y]` | Discards an unfinished location or printer rename |
 | `datastore discard-damaged [-y]` | Removes damaged records that block a conversion, after saving a copy of each file |
 | `datastore prepare-backup` | Creates an encrypted backup with the database before a conversion |
-| `datastore migrate [--resume \| --abandon \| --resolve REPORT --keep existing\|source [--row N]] [-y]` | Converts to PostgreSQL, resolves collision report rows, or resumes/abandons an unfinished conversion. Converting stops the Hub until it ends; activation cannot be undone, and `-y` answers the question in advance |
+| `datastore migrate [--resume \| --abandon \| --resolve REPORT --keep existing\|source [--row N]] [-y] [--trail-word CODE]` | Converts to PostgreSQL, resolves collision report rows, or resumes/abandons an unfinished conversion. `--trail-word` goes on past exactly the breaks in the event history that were listed (see "Breaks in the event history"). Converting stops the Hub until it ends; activation cannot be undone, and `-y` answers the question in advance |
 | `backup create [--out FOLDER]` | Writes a backup zip; with Enterprise on it holds the database |
 | `backup list` | Lists the backups on the Hub |
 | `backup keep DAYS` | Keeps the nightly backups for 1 to 365 days |

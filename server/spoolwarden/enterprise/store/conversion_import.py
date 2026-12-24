@@ -189,9 +189,9 @@ class _Sink:
         anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
         from . import trail_word
 
-        if ident in trail_word.passed_over(self.connection):
-            return False
         if ident > anchor:      # below_id is the last id that retention removed
+            if ident in trail_word.passed_over(self.connection):
+                return False
             raise ImportStopped(f"event {ident} is missing from the database and was not removed by retention")
         self.done.pruned.append(ident)
         return False
