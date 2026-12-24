@@ -271,8 +271,10 @@ def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(
     monkeypatch.setattr(restore_files.bound_run, "_proven_bound", lambda *_a: None)
     monkeypatch.setattr(restore_files, "finish", lambda journal: None)
     monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
+    monkeypatch.setattr(restore_files.bound_live, "fence",
+                        lambda connect, name, *, new_machine: done.append(f"fence {name} {new_machine}"))
     restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
-    assert done == ["spool", "bind spool"]
+    assert done == ["spool", "bind spool", "fence spool True"]    # the same hold as on the same Hub
 
 
 def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
@@ -295,7 +297,7 @@ def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     monkeypatch.setattr(restore_files.swap, "abandon", lambda *a, **k: done.append("abandon"))
     monkeypatch.setattr(restore_files.restore_load, "load", lambda *a: None)
     monkeypatch.setattr(restore_files.restore_load, "_as_owner", lambda cur: done.append("owner"))
-    monkeypatch.setattr(restore_files.target, "make_inert", lambda *a: SimpleNamespace(lines=lambda: []))
+    monkeypatch.setattr(restore_files.target, "make_inert", lambda *a, **_k: SimpleNamespace(lines=lambda: []))
     monkeypatch.setattr(restore_files.db_verifier, "verify_audit_chain", lambda cur: done.append("audit"))
     monkeypatch.setattr(restore_files.rls_policies, "check_rls_gate", lambda conn: done.append("gate"))
     raised = []      # (live next number, gap) the reader counter was raised with
@@ -400,3 +402,51 @@ def test_a_new_machine_restore_asks_about_the_activation_archive_before_the_swap
     with pytest.raises(restore_journal.Refused) as refused:
         new.run()
     assert refused.value.code == "archive" and not {"create", "swap"} & set(new.done), new.done
+
+
+def test_what_a_new_machine_switches_off_is_committed(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files, "_forward_new", lambda *a: None)
+    connection = restore_files.target    # the module whose `make_inert` is replaced
+    monkeypatch.setattr(connection, "make_inert", lambda scratch, *a, new_machine=False: (
+        new.done.append(("inert", new_machine, scratch.mock_calls[-1][0])), SimpleNamespace(lines=lambda: []))[1])
+    new.run()
+    # committed before: else the reading's transaction holds all that follows, and nothing of it is kept
+    assert ("inert", True, "commit") in new.done
+
+
+def test_the_owners_own_settings_file_comes_back_readable_by_the_service(host):
+    _archive(host, {(ETC, "orders.csv"): b"a;b"})      # the archive says mode 0777, group nogroup
+    restore_files.prepare(_journal("verified"), _manifest(), host.work)
+    restore_files.apply(_journal())
+    assert (host.roots[ETC] / "orders.csv").stat().st_mode & 0o7777 == 0o644    # never more than _ETC_MOST
+
+
+@pytest.mark.parametrize("recorded, kept", [((restore_files.config.KIT_USER, 0o640), (restore_files.config.KIT_USER, 0o640)),
+                                            (("nogroup", 0o6775), ("root", 0o644))])
+def test_an_untabled_settings_file_keeps_group_and_mode_within_bounds(recorded, kept):
+    perm = restore_files._as_it_was({"root": ETC, "path": "orders.csv", "group": recorded[0], "mode": str(recorded[1])})
+    assert (perm.owner, perm.group, perm.mode) == ("root", *kept)
+
+
+@pytest.mark.parametrize("name, locked", [("config.xml", True), ("config.json", True), ("cert.pem", False)])
+def test_the_settings_are_written_under_their_save_lock(host, monkeypatch, name, locked):
+    held = []      # the folders whose lock was taken, one per write
+
+    @contextlib.contextmanager
+    def editing(folder=None):
+        held.append(folder)
+        yield
+
+    monkeypatch.setattr(restore_files.config, "editing", editing)
+    (host.roots[ETC] / name).write_bytes(b"old")
+    with restore_files._saving({"root": ETC, "path": name}, host.roots[ETC] / name):
+        pass
+    assert held == ([host.roots[ETC]] if locked else [])
+    if name == "config.xml":
+        held.clear()
+        _archive(host, {(ETC, name): b"new"})
+        restore_files.prepare(_journal("verified"), _manifest(), host.work)
+        restore_files.apply(_journal())
+        restore_files.undo(_journal())
+        assert held == [host.roots[ETC]] * 2    # placed, then given back

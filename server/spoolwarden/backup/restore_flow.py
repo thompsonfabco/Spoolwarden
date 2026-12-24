@@ -937,7 +937,9 @@ def restore(
         current_bridge = config.load_bootstrap().get("native_moonraker") is not None
         if (m.native_inventory or current_bridge) and not _no_systemd():
             from ..inventory_backends import NATIVE_UNIT
-            if run(["systemctl", "stop", NATIVE_UNIT]) != 0:
+            # A new machine has no such unit yet and the stop fails: only a unit that still runs cancels.
+            if (run(["systemctl", "stop", NATIVE_UNIT]) != 0
+                    and run(["systemctl", "is-active", "--quiet", NATIVE_UNIT]) == 0):
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
         if not _stop_kit(run):

@@ -156,6 +156,7 @@ prepare_install() {
             raise
     if case == "key-refused":   # nothing is set up, imported or restored
         assert proc.returncode != 0 and "--key-file is not accepted" in stderr, (stdout, stderr)
+        assert "this run sets nothing up and restores nothing" in stderr
         assert "request <enterprise>" not in stdout and "arg <" not in stdout
         return
     assert proc.returncode == 0 and not stderr, (stdout, stderr)

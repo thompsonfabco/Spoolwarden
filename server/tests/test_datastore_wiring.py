@@ -335,6 +335,30 @@ def _owner_functions():
 
 
 @posix_only
+@pytest.mark.parametrize("child, left", [("os._exit(0)", False), ("time.sleep(30)", True)])
+def test_installer_takes_an_ended_child_for_no_work_left(tmp_path, child, left):
+    """Finding 3: a child that ended after the last collecting only waits to be collected."""
+    body = _owner_functions() + f"""
+parent = os.getpid()
+pid = os.fork()
+if not pid:
+    {child}
+    os._exit(0)
+time.sleep(0.5)
+collect, calls = os.waitpid, []
+def late(*args):
+    calls.append(args)
+    return (0, 0) if len(calls) == 1 else collect(*args)    # as if it had not ended yet
+os.waitpid = late
+print(reap())
+"""
+    unused = [str(tmp_path)] * 4      # the owner's own arguments, not read by these two functions
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", body, *unused], capture_output=True, text=True,
+                          timeout=30)
+    assert done.stdout == f"{left}\n", done.stderr
+
+
+@posix_only
 @pytest.mark.parametrize("stage", ["inherited", "standalone_gate", "inherited_gate"])
 @pytest.mark.parametrize("case", ["limit", "oversize", "replace", "replace_busy", "twice", "changed", "malformed"])
 def test_installer_record_prechecks(tmp_path, stage, case):

@@ -138,8 +138,14 @@ def report(read: Rows) -> list[str]:
 
 def _switch_off(cur, secrets: set[str], *, actor: str = "restore",
                 reason: str = "restored without sealed secrets: sign-in providers off") -> list[str]:
-    """The toggles switched off in a new policy version; nothing else of the policy is changed."""
-    wanted = [toggle for toggle, secret, _text in _PROVIDERS if secret in secrets]
+    """The providers that lost their secret, switched off."""
+    return switch_off(cur, [toggle for toggle, secret, _text in _PROVIDERS if secret in secrets], actor=actor,
+                      reason=reason, what="the sign-in providers")
+
+
+def switch_off(cur, wanted: list[str], *, actor: str, reason: str, what: str) -> list[str]:
+    """The toggles of `wanted` that were on, switched off in a new policy version; nothing else of the policy is
+    changed."""
     if not wanted:
         return []
     tx = SimpleNamespace(cur=cur)
@@ -151,8 +157,7 @@ def _switch_off(cur, secrets: set[str], *, actor: str = "restore",
         try:
             policy_mod.save_policy(policy, actor_type=actor, actor_id=actor, actor_name=actor, reason=reason, tx=tx)
         except policy_mod.PolicyError as e:
-            raise Refused("policy", f"the sign-in providers could not be switched off ({e}); the Hub was not "
-                          "changed.") from None
+            raise Refused("policy", f"{what} could not be switched off ({e}); the Hub was not changed.") from None
     return off
 
 

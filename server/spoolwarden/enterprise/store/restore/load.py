@@ -31,6 +31,14 @@ def _as_owner(cur) -> None:
     cur.execute(sql.SQL("SET LOCAL SESSION AUTHORIZATION {}").format(sql.Identifier(migrate._configured_roles()["owner"])))
 
 
+def newer_schema(manifest: DumpManifest) -> str:
+    """Why this release cannot load `manifest`'s database: a later release made it; "" when it can."""
+    if getattr(manifest, "schema_version", 0) <= migrate.discover_migrations()[-1].version:
+        return ""
+    return (f"this backup's database (schema {manifest.schema_version}) is newer than this Spoolwarden's: install the "
+            "Spoolwarden that made the backup, then restore")
+
+
 def load(conn, dump_file: Path, manifest: DumpManifest, work_dir: Path, *,
          live_ids: dict[tuple[str, str, str], int] | None = None) -> None:
     """Refused (journal.Refused or StoreError) when the file or what was loaded is not the archive; the scratch database

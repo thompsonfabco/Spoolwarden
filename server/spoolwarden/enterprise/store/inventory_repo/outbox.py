@@ -48,6 +48,13 @@ def set_aside(cursor, dataset_id: str) -> None:
                    " WHERE state = 'pending' AND not_sent_at IS NULL AND dataset_id <> %s", (dataset_id,))
 
 
+def set_aside_all(cursor) -> int:
+    """Mark everything still pending as not to be sent; how many."""
+    cursor.execute("UPDATE ops.inventory_outbox SET not_sent_at = clock_timestamp()"
+                   " WHERE state = 'pending' AND not_sent_at IS NULL")
+    return cursor.rowcount
+
+
 def not_sent_count(cursor) -> int:
     cursor.execute("SELECT count(*) FROM ops.inventory_outbox WHERE not_sent_at IS NOT NULL AND seen_at IS NULL")
     return cursor.fetchone()[0]
