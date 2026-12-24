@@ -25,7 +25,7 @@ from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
 
 # True once the restore's admission and account checks have been read. No setting, variable or option opens it.
-RESTORE_COMMAND_OPEN = False
+RESTORE_COMMAND_OPEN = True
 _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. Nothing was changed."     # while closed
 NO_RESTORE_WORDS = {    # page_restore() answers that offer no restore -> the catalogue's text for each
     "closed": "settings_restore_closed", "remote": "settings_restore_remote"}
