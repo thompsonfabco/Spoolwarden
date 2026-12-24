@@ -75,7 +75,8 @@ def _ready(client, monkeypatch, mode, reason=None):
         assert body["ready"] is False and body["mode"] == mode and body["reason"] == reason
         assert isinstance(body["action"], str) and body["action"].strip()
         return body["action"]
-    assert body == {"ready": True, "mode": mode} and body["ready"] is True
+    offer = {"action": dm.SPLIT_ACTION} if mode == dm.LEGACY_SPLIT else {}    # a split Hub is told of the move
+    assert body == {"ready": True, "mode": mode, **offer} and body["ready"] is True
 
 
 @pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.MIGRATING, dm.RECOVERY_REQUIRED])

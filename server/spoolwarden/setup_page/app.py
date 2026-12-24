@@ -12,10 +12,11 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from .. import __version__, config, datastore_mode, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
+from .. import __version__, config, datastore_mode, datastore_status, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
 from ..bridge import family as printer_family, onboarding, registry
 from ..bridge.klipper.moonraker import Moonraker, MoonrakerError, NotFound, Offline, Unauthorized
 from ..enterprise import policy, rbac, sessions
+from ..station.page import catalogue_text
 from ..station_client import station_reach
 from .auth_gate import (
     NEED_CODE,
@@ -915,8 +916,12 @@ class SetupPage:
     async def page(self, request: Request):
         import html as _html
 
-        def refused_page(text: str, status: int, reason: str, **headers) -> HTMLResponse:
-            response = HTMLResponse(f"<!doctype html><p>{_html.escape(text)}</p>", status, headers={**HEADERS, **headers})
+        def refused_page(text: str, status: int, reason: str, *, mode: str = "", **headers) -> HTMLResponse:
+            body = (f"<p>{datastore_status.code_html(text)}</p><p>Mode: {_html.escape(mode)}</p>" if mode
+                    else f"<p>{_html.escape(text)}</p>")
+            response = HTMLResponse(f"<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'>"
+                                    f"<meta name=color-scheme content='light dark'>{body}", status,
+                                    headers={**HEADERS, **headers})
             log_refusal(request, response, reason)
             return response
 
@@ -934,7 +939,9 @@ class SetupPage:
             if refused is not None:
                 fields = datastore_mode.refusal_fields(refused)
                 text = f"{fields['message']} {fields['action']}{_root_recovery_hint()}"
-                return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"})
+                held = datastore_mode.read_mode().mode
+                return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"},
+                                    mode=catalogue_text("datastore_mode_" + held.lower(), held))
             if _is_store_unavailable(exc):
                 return refused_page(db_unavailable_page_text(exc), 503, "ent_db_unavailable")
             raise
