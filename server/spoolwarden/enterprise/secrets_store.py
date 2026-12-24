@@ -97,6 +97,7 @@ def _read_root_file(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
 def _write_root_file(path: Path, data: bytes, mode: int) -> None:
     safe_fs.makedirs(path.parent)
     pairing._write_atomic(path, data, mode)
+    safe_fs.fsync_dir(path.parent)      # the units load these keys after a restart: the name is on disk too
     if perm_table.supported() and safe_fs.supported():
         key = perm_table.key_of(path)
         if perm_table.lookup(key) is not None:

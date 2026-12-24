@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
-from ... import config, nofollow, perms, safe_fs
+from ... import backup_io, config, nofollow, perms, safe_fs
 from .types import ClusterInfo
 
 CLUSTER_NAME = "spoolwarden"
@@ -645,6 +645,7 @@ def _write_pg_file_at(dir_fd: int, name: str, data: bytes, mode: int, gid: int |
         if safe_fs.race_hook is not None:
             safe_fs.race_hook("replace", str(where))
         os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        backup_io.sync_folder_fd(dir_fd, where.parent)      # the new name survives a power cut too
     except BaseException:
         try:
             os.unlink(tmp_name, dir_fd=dir_fd)
@@ -745,10 +746,7 @@ def ensure_socket_group_and_dir(*, root: Path = Path("/"), run: Callable[..., An
     expected = TMPFILES_TEXT.encode("utf-8")
     if not dest.is_file() or dest.read_bytes() != expected:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
-        tmp.write_bytes(expected)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, dest)
+        safe_fs.write_durable(dest, expected, 0o644)    # boot reads it to make the socket's folder
         changed = True
 
     _call_run(run, ["systemd-tmpfiles", "--create", str(TMPFILES_PATH)], check=True)
