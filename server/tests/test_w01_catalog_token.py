@@ -15,6 +15,7 @@ import stat
 import tempfile
 import threading
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -329,6 +330,17 @@ def test_nothing_else_is_served(hub, request_):
     reply = hub_jobs.ask(request_)
     assert reply["ok"] is False and TOKEN not in str(reply)
     assert recorded() == []
+
+
+@pytest.mark.parametrize("data, ahead, why", [
+    ({"what": "other"}, -1, "only catalog events are taken"),
+    ({"what": "updated", "kind": "x"}, -1, "only catalog events are taken"),
+    ({"what": "updated"}, 1, "an event is dated ahead"),       # an hour: the store itself would still take it
+])
+def test_the_hub_itself_refuses_what_a_catalog_run_does_not_say(hub, data, ahead, why):
+    at = (datetime.now(timezone.utc) + timedelta(hours=ahead)).isoformat()
+    reply = hub_jobs.ask({"op": "events", "events": [{"kind": "catalog.changed", "at": at, "data": data}]})
+    assert reply == {"ok": False, "why": why}
 
 
 def test_the_hub_s_lifespan_opens_the_socket(monkeypatch, pg):
