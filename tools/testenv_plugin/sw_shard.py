@@ -21,7 +21,7 @@ from sw_lanes import is_browser_file
 # line count at the median seconds-per-line of the files it does know, so a new file still lands somewhere sensible.
 TIMINGS_FILE = Path(__file__).with_name("sw_timings.json")
 # Files whose measured time does not fit one part, and how many slices their tests are divided into (by a checksum of the test's id)
-SPLIT = {"test_w01_f48_r5.py": 2, "test_w01_t08_3_lost.py": 2}
+SPLIT = {"test_w01_f48_r5.py": 3, "test_w01_t08_3_lost.py": 3, "test_w01_f48_r6.py": 2, "test_w01_f48_abandon.py": 2}
 
 
 def slice_of(nodeid, k):
