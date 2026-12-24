@@ -1,6 +1,7 @@
 """Per-handle PostgreSQL pools, on-demand connectors, and §7.7 start-up self-check."""
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -573,6 +574,7 @@ class _PooledConnector:
         self._checkout = threading.local()
         self._taken = 0  # connections that callers hold now
         self._taken_lock = threading.Lock()  # guards _taken
+        self._refusal: StoreUnavailable | None = None  # why the pool's last new connection was refused, until one works
 
     def _check_checkout(self, conn: Any) -> None:
         """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
@@ -600,7 +602,36 @@ class _PooledConnector:
         except dm.DatastoreRefused:
             # The binding is checked last. The pool retries configure failures in a background thread,
             # losing the refusal. Recheck it on this connection in the caller before allowing any use.
-            return
+            pass
+        except (RestorePendingError, RoleCheckError, SchemaIncompatibleError) as exc:
+            self._refusal = exc    # the caller only times out: connection() tells it this
+            raise
+        except Exception:
+            self._refusal = None
+            raise
+        self._refusal = None
+
+    def _connection_class(self, psycopg: Any) -> Any:
+        """The driver's connection, noting why the server refused a new one; None for a driver without the class."""
+        connector = self
+        base = getattr(psycopg, "Connection", None)  # the class the pool makes its connections of
+        if base is None:
+            return None
+
+        class Noting(base):
+            @classmethod
+            def connect(cls, conninfo_str: str = "", **kwargs: Any) -> Any:
+                try:
+                    return super().connect(conninfo_str, **kwargs)
+                except Exception as exc:
+                    # a server that does not answer also ends here, and then an earlier refusal is no longer told
+                    words = str(exc)  # what the server or the driver said
+                    connector._refusal = (refused.connect_off(words, connector._cfg.roles[connector._role_key],
+                                                              connector._cfg.dbname)
+                                          or refused.login_off(words))
+                    raise
+
+        return Noting
 
     def open(self, timeout: float | None = None) -> SelfCheckInfo:
         """Check a first connection, then open the pool. The pool's own first connection, self-check included, has
@@ -620,6 +651,9 @@ class _PooledConnector:
         try:
             first = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
+            refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
+            if refusal is not None:
+                raise refusal from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 raise translated from exc
@@ -632,7 +666,9 @@ class _PooledConnector:
                 first.close()
             except Exception:
                 pass
+        noting = self._connection_class(psycopg)  # the class that keeps a refused login's reason
         pool = psycopg_pool.ConnectionPool(
+            **({} if noting is None else {"connection_class": noting}),
             conninfo=dsn,
             kwargs=kwargs,
             min_size=0,
@@ -696,6 +732,7 @@ class _PooledConnector:
                 with self._taken_lock:
                     self._taken += 1
                 held = True
+                self._refusal = None
                 conn.sw_answer_within = ANSWER_WITHIN
                 pending = getattr(self._checkout, "pending", None)
                 if pending is not None:
@@ -714,12 +751,16 @@ class _PooledConnector:
         except Exception as exc:
             # A full wait queue is always busy (a pool still opening its connections has none taken). A database that does
             # not answer also times out here: a timeout is busy only when callers hold the whole pool.
-            refused = type(exc).__name__
-            if not held and (refused == "TooManyRequests"
-                             or refused == "PoolTimeout" and self._taken >= self._spec.max_size):
+            raised = type(exc).__name__  # the pool's own errors are told by name
+            if not held and (raised == "TooManyRequests"
+                             or raised == "PoolTimeout" and self._taken >= self._spec.max_size):
                 busy = StoreBusy()
                 database_ask.missed(busy)
                 raise busy from exc
+            if not held and raised == "PoolTimeout" and self._refusal is not None:
+                told = copy.copy(self._refusal)  # a copy: the kept one must not collect every caller's traceback
+                database_ask.missed(told)
+                raise told from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 database_ask.missed(translated)
@@ -825,6 +866,9 @@ class _OnDemandConnector:
         try:
             conn = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
+            refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
+            if refusal is not None:
+                raise refusal from exc
             translated = translate_db_error(exc)
             if translated is not None:
                 raise translated from exc

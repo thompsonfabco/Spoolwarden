@@ -212,3 +212,52 @@ def test_the_guide_says_what_the_hub_does():
     assert "host:port:database:role:password" in guide                     # the form of a .pass file
     assert "Ubuntu's apport does not follow it" in guide                   # a crash report holds the passwords
     assert "After you change a password or renew a client certificate" in guide
+
+
+@posix
+@pytest.mark.parametrize("unit", [hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT])
+def test_an_inventory_unit_with_an_older_password_is_found(tmp_path, monkeypatch, unit):
+    source = tmp_path / "inventory_r.pass"                # the file as it is now
+    source.write_bytes(b"new")
+    held = tmp_path / "run" / unit                        # what systemd gave the unit at its start
+    held.mkdir(parents=True)
+    (held / "db_r.pass").write_bytes(b"old")
+    monkeypatch.setattr(cli_credentials, "UNIT_RUN_DIR", tmp_path / "run")
+    monkeypatch.setattr(cli_credentials, "unit_text",
+                        lambda name: f"LoadCredential=db_r.pass:{source}\n" if name == unit else "")
+    assert cli_credentials.stale_units() == [unit]
+
+
+def _failures() -> list:
+    """The two ways features apply fails at the database: no answer, and a refused rights check."""
+    return [(StoreUnavailable("connection refused"), "did not take the change: connection refused.", "features apply"),
+            (_wrapped(), WHY, "NOBYPASSRLS")]
+
+
+@pytest.mark.parametrize(("error", "words", "remedy"), _failures(), ids=["no-answer", "rights"])
+def test_a_failed_apply_has_one_fix_line_and_it_is_the_errors_own(capsys, error, words, remedy):
+    from spoolwarden.apply import executor
+    failed = executor.database_failed(error)
+    with pytest.raises(executor.ApplyError) as told:
+        executor._fail(executor.Action("enterprise_db", "on"), failed)
+    out = capsys.readouterr().out
+    assert words in str(told.value) and out.count("fix:") == 1, out
+    assert remedy in out and "enterprise db status" not in out + str(told.value), out
+
+
+@pytest.mark.parametrize(("error", "words", "remedy"), _failures(), ids=["no-answer", "rights"])
+def test_the_installer_says_a_database_failure_without_a_traceback(monkeypatch, error, words, remedy):
+    from spoolwarden import config
+    script = (Path(__file__).resolve().parents[2] / "install" / "install.sh").read_text(encoding="utf-8")
+    program = script.split("\"$VENV/bin/python\" -I -c '\nimport os, sys\nfrom spoolwarden import config, modules", 1)[1]
+    program = "import os, sys\nfrom spoolwarden import config, modules" + program.split("\n'\n", 1)[0]
+
+    def fail():
+        raise error if isinstance(error, OSError) else Unreachable(str(error))
+
+    monkeypatch.setattr(config, "editing", lambda: SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(config, "load_raw", fail)
+    with pytest.raises(SystemExit) as stopped:
+        exec(compile(program, "install.sh", "exec"), {})
+    said = str(stopped.value)
+    assert words in said and said.count("fix: ") == 1 and remedy in said, said

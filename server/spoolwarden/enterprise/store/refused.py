@@ -18,6 +18,7 @@ _FIXES = {    # RoleCheckError.check -> the catalogue text of what to do; any ot
     "process_role": "cli_ent_db_fix_role_names",
     "role_missing": "cli_ent_db_fix_role_names",
     "login_off": "cli_ent_db_fix_login_off",
+    "connect_off": "cli_ent_db_fix_connect",
 }
 
 _LOGIN_OFF = re.compile(r'role "([^"]+)" is not permitted to log in')    # the server's words at such a login
@@ -54,6 +55,15 @@ def login_off(words: str) -> RoleCheckError | None:
     return RoleCheckError(f"role {found.group(1)} is not permitted to log in", check="login_off")
 
 
+def _connect_refused(role: str, database: str) -> RoleCheckError:
+    return RoleCheckError(f"role {role} may not connect to database {database}", check="connect_off")
+
+
+def connect_off(words: str, role: str, database: str) -> RoleCheckError | None:
+    """The refusal in the server's `words` of `role` without CONNECT on `database`, None when they say something else."""
+    return _connect_refused(role, database) if "CONNECT privilege" in words else None
+
+
 def flags_refused(user: str, flags: Sequence[Any]) -> RoleCheckError | None:
     """`flags` are the role's pg_roles flags, in the order of FLAG_NAMES."""
     bad = [name for name, held in zip(FLAG_NAMES, flags) if held]
@@ -82,8 +92,8 @@ def membership_refused(role_key: str, user: str, members: Sequence[str],
 
 
 def login_role_refused(cur: Any, roles: Mapping[str, str]) -> RoleCheckError | None:
-    """The first configured login role the server's catalogue shows to be refused: it may not log in, or has a right or
-    a membership it must not have. Any login can read this, so one login answers for all of them; a role the server does
+    """The first configured login role the server's catalogue shows to be refused: it may not log in or connect, has a
+    right or a membership it must not have, or is not the owner and owns objects. Any login can read this, so one login answers for all of them; a role the server does
     not have is passed over."""
     for key in LOGIN_ROLE_KEYS:
         if key not in roles:
@@ -103,6 +113,19 @@ def login_role_refused(cur: Any, roles: Mapping[str, str]) -> RoleCheckError | N
                 " WHERE r.rolname <> %s AND pg_catalog.pg_has_role(%s, r.oid, 'MEMBER') ORDER BY 1",
                 (roles[key], roles[key]))
             refused = membership_refused(key, roles[key], [str(r[0]) for r in cur.fetchall()], roles)
+        if refused is None and key != "owner":
+            cur.execute(
+                "SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = %s AND ("
+                "EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.relowner = r.oid) OR "
+                "EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.proowner = r.oid))", (roles[key],))
+            if cur.fetchall():
+                refused = RoleCheckError(f"runtime role {roles[key]} owns database objects", check="owns_nothing")
+        if refused is None:
+            cur.execute("SELECT current_database()::text "
+                        " WHERE NOT pg_catalog.has_database_privilege(%s, current_database(), 'CONNECT')",
+                        (roles[key],))
+            for row in cur.fetchall():
+                refused = _connect_refused(roles[key], str(row[0]))
         if refused is not None:
             return refused
     return None

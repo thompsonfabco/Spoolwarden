@@ -154,7 +154,8 @@ def stale_units() -> list[str]:
     """The units still running with a database password, certificate or key that is no longer the one in its file: a
     unit reads them when it starts. Root's to ask; a unit that is not running, or cannot be read, is passed over."""
     found = []
-    for unit in (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT):
+    for unit in (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT,
+                 hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT):
         try:
             files, _problems = read_credentials(unit_text(unit))
             for name, content in files.items():

@@ -130,4 +130,4 @@ def test_a_database_that_refuses_at_apply_is_told_in_a_sentence(monkeypatch, err
     ex = SimpleNamespace(dry=False, root=Path("/"), pg_prep={})
     with pytest.raises(executor.ApplyError) as told:
         executor._enterprise_db(ex, True)
-    assert words in str(told.value)
+    assert words in f"{told.value} {told.value.fix}"    # the remedy is the fix: line's

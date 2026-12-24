@@ -3,6 +3,7 @@ certificate or a SCRAM password, the default role names or names of one's own. A
 the organisation's server; it is set up with the DBA script the program prints and the pg_hba line at its end."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -319,3 +320,82 @@ def test_a_removal_recorded_at_the_release_is_under_the_backup_role_of_this_hub(
     cur.fetchone.side_effect = [([{"partition": "events-files"}],), ("corp_backup",)]   # the removal, then the role
     activation._release_waiting(cur, "run")
     assert appended == ["corp_backup"]
+
+
+def _cut(server: SimpleNamespace, role: str) -> None:
+    """End the role's connections, so a pool has to make new ones."""
+    server.psql(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{role}';")
+
+
+def _use(pooled) -> Exception | None:
+    """What a request on the running Hub's pool is told."""
+    try:
+        with pooled._read_connector.connection() as conn:
+            conn.execute("SELECT 1")
+    except store.StoreUnavailable as exc:
+        return exc
+    return None
+
+
+def test_a_running_hub_tells_a_wrong_right_at_both_sign_ins(switched_on):
+    from spoolwarden.api import middleware
+    from spoolwarden.enterprise.store.errors import RIGHTS_REASON
+    from spoolwarden.setup_page import auth_gate
+    role = switched_on.roles["service_r"]
+    pooled = store.get("service")
+    try:
+        assert _use(pooled) is None
+        switched_on.psql(f"ALTER ROLE {role} SUPERUSER;")
+        _cut(switched_on, role)
+        said = _use(pooled)
+        assert f"role {role} has forbidden privilege(s): SUPERUSER" in str(said), said
+        assert json.loads(middleware._db_unavailable_response(said).body)["reason"] == RIGHTS_REASON
+        assert "rights" in auth_gate.db_unavailable_body(said)["message"]
+        switched_on.psql(f"ALTER ROLE {role} NOSUPERUSER;")
+        deadline = time.monotonic() + 30    # the pool tries again in its own time
+        while _use(pooled) is not None:
+            assert time.monotonic() < deadline
+        # it has worked again: the old refusal is not told when the server refuses for another reason
+        switched_on.psql("ALTER DATABASE spoolwarden_hub ALLOW_CONNECTIONS false;")
+        _cut(switched_on, role)
+        later = _use(pooled)
+        assert later is not None and "SUPERUSER" not in str(later), later
+    finally:
+        pooled.close()
+
+
+def test_a_service_role_that_owns_an_object_is_in_the_status_row(switched_on, monkeypatch):
+    from spoolwarden.enterprise.store import health
+    from spoolwarden.enterprise.store.health import probes
+    monkeypatch.setattr(probes, "_default_process", lambda: "helper")     # as `db status` run by root: no service_w pool
+    role = switched_on.roles["service_w"]
+    switched_on.psql(f"CREATE SCHEMA sw_test; CREATE TABLE sw_test.owned (); ALTER TABLE sw_test.owned OWNER TO {role};",
+                     "spoolwarden_hub")
+    health._reset_health_state_for_tests()
+    row = health.status_row()
+    assert row["state"] == "fail" and f"runtime role {role} owns database objects" in row["text"], row
+    assert "REASSIGN OWNED" in row["fix"], row
+
+
+@pytest.mark.parametrize("key", ["helper_r", "service_r"])
+def test_a_role_that_may_not_connect_is_named_with_the_grant(switched_on, key):
+    from spoolwarden.enterprise.store import health
+    role = switched_on.roles[key]
+    switched_on.psql(f"REVOKE CONNECT ON DATABASE spoolwarden_hub FROM {role};")
+    health._reset_health_state_for_tests()
+    row = health.status_row()
+    assert row["state"] == "fail" and f"role {role} may not connect to database spoolwarden_hub" in row["text"], row
+    assert "GRANT CONNECT ON DATABASE" in row["fix"], row
+
+
+def test_a_running_hub_tells_a_withdrawn_connect(switched_on):
+    role = switched_on.roles["service_r"]
+    pooled = store.get("service")
+    try:
+        assert _use(pooled) is None
+        switched_on.psql(f"REVOKE CONNECT ON DATABASE spoolwarden_hub FROM {role};")
+        _cut(switched_on, role)
+        said = _use(pooled)
+        assert f"role {role} may not connect to database spoolwarden_hub" in str(said), said
+    finally:
+        pooled.close()

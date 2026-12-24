@@ -523,7 +523,7 @@ roles to the `hostssl` line and reloads PostgreSQL. Put the credentials of the n
   - any configured role is a superuser or has `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`;
   - any runtime role is a member of another configured role or owns any database object;
   - two processes share the same login role, or `current_user` differs from the configured role;
-  - a configured login role may not log in;
+  - a configured login role may not log in, or may not connect to the database (`GRANT CONNECT ON DATABASE <database> TO <role>`);
   - the server is older than PostgreSQL 16 or the database encoding is not `UTF8`.
 
 ### Confinement and trust change for remote mode

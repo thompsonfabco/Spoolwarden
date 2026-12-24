@@ -759,17 +759,25 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
     except ApplyError:
         raise
     except RuntimeError as e:
-        from ..enterprise.store import errors as store_errors, refused
-        rights = store_errors.role_refusal(e)
-        said = f"{refused.what_of(str(rights))}. {refused.fix_of(rights.check)}" if rights else str(e)
-        raise ApplyError(said) from e
+        from ..enterprise.store.errors import role_refusal
+        raise (database_failed(e) if role_refusal(e) else ApplyError(str(e))) from e
     except Exception as e:     # the driver's own errors: no answer, no password, a CA that is not trusted
         from ..enterprise.store.errors import translate_db_error
         if translate_db_error(e) is None:
             raise
-        from ..locations_cli import text as say
-        raise ApplyError(say("cli_ent_db_apply_failed", why=" ".join(str(e).split()).rstrip("."),
-                             command="spoolwarden")) from e
+        raise database_failed(e) from e
+
+
+def database_failed(e: Exception) -> ApplyError:
+    """What the database refused or did not do, with the one remedy for it; the installer says the same."""
+    from ..enterprise.store import errors as store_errors, refused
+    from ..locations_cli import text as say
+
+    rights = store_errors.role_refusal(e)
+    if rights:
+        return ApplyError(f"{refused.what_of(str(rights))}.", fix=refused.fix_of(rights.check))
+    return ApplyError(say("cli_ent_db_apply_failed", why=" ".join(str(e).split()).rstrip(".")),
+                      fix=say("cli_ent_db_apply_failed_fix", command="spoolwarden"))
 
 
 def _server_ca(db_cfg: dict | None) -> None:
@@ -1184,7 +1192,8 @@ def _label(a: Action) -> str:
 def _fail(a: Action, e: Exception) -> None:
     print(f"FAIL {_label(a)}")
     arg = a.arg if isinstance(a.arg, str) else ""
-    print(f"     fix: {_HINTS.get(a.kind, f'see the messages above, then {_AGAIN}').replace('<arg>', arg)}")
+    hint = _HINTS.get(a.kind, f"see the messages above, then {_AGAIN}").replace("<arg>", arg)  # the step's own
+    print(f"     fix: {getattr(e, 'fix', '') or hint}")
     raise ApplyError(f"{_label(a)}: {e}") from e
 
 

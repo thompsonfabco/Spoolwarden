@@ -1522,7 +1522,12 @@ if [ -n "$MODE" ]; then
 import os, sys
 from spoolwarden import config, modules
 config.editing().acquire()     # held until this script ends: no other save between the read and the write
-cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
+try:
+    cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
+except OSError as e:     # the settings are in PostgreSQL and the database did not give them
+    from spoolwarden.apply import executor
+    failed = executor.database_failed(e)
+    sys.exit(f"error: {failed}\nfix: {failed.fix}")
 mode = os.environ["FK_MODE"]
 if mode == "custom":
     try:
