@@ -1,5 +1,6 @@
 """The Klipper compatibility listener follows the printer registry: a new printer is admitted when the listener is on,
 offered the listener when it is off, and a removed printer leaves the policy."""
+import json
 import os
 import socket
 import types
@@ -11,6 +12,7 @@ from test_setup_page import CODE, env  # noqa: F401
 from spoolwarden import apply, config, inventory_migration as mig, helper as setup_helper, moonraker_takeover as takeover
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
+from spoolwarden.cli import printer_menu
 from spoolwarden.enterprise import rbac
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden import trusted
@@ -694,3 +696,75 @@ def test_a_printer_change_while_the_job_starts_leaves_the_jobs_run_its_id(env, h
 def _ask_only(**proof):
     """A printer change sent to the helper, without the job's own work."""
     return setup_helper.handle({"op": "klipper_listener", "id": "a", "change": "add", "client": "192.168.50.5", **proof})
+
+
+def _served(monkeypatch, tmp_path, hub):
+    """The listener's policy file, written from the settings the Hub saves (the applied actions are not run here)."""
+    policy = tmp_path / "policy.json"
+    monkeypatch.setattr(takeover, "POLICY", policy)
+
+    def write():
+        clients = (hub.raw.get("native_moonraker") or {}).get("clients")
+        if clients:
+            policy.write_text(json.dumps({"armed": True, "bind": "0.0.0.0", "clients": clients}), encoding="utf-8")
+        else:
+            policy.unlink(missing_ok=True)
+
+    monkeypatch.setattr(apply, "execute", lambda actions: write())
+    write()
+
+
+def _two_printers_one_forgotten(hub, b="b.test"):
+    """"a" (192.168.50.18) was removed from the registry; "b" stays; the listener still admits both."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"b.test": ["192.168.50.19"]}
+    hub.printers = {"b": _klipper("b", b)}
+
+
+@POSIX_QUEUE
+def test_a_removal_without_a_proof_takes_the_address_off_through_the_helper(env, hub, monkeypatch, tmp_path):  # noqa: F811
+    """A forget by the CLI, the web page or the app holds no proof: the real helper takes the removal all the same."""
+    sent = []
+
+    def transport(req):
+        sent.append(req)
+        reply = setup_helper.handle(dict(req))
+        _job()
+        return reply
+
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    helper_client.set_transport(transport)
+    _two_printers_one_forgotten(hub)
+    _served(monkeypatch, tmp_path, hub)
+    takeover.follow_registration(added=False, printer_id="a")
+    assert sent == [{"op": "klipper_listener", "id": "a", "change": "remove"}]
+    assert _admitted(hub) == ["192.168.50.19"] and takeover.take_notes() == [takeover.UNFOLLOWING_NOTE]
+    assert takeover.take_handoff() is None
+
+
+@pytest.mark.parametrize("why", ["the helper refuses", "a printer cannot be found"])
+def test_a_removal_that_was_not_followed_names_the_address_and_the_command(hub, monkeypatch, tmp_path, why):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(takeover, "FORGET_WAIT_S", 0)
+    _two_printers_one_forgotten(hub)
+    _served(monkeypatch, tmp_path, hub)
+
+    def transport(req):
+        if why == "the helper refuses":
+            return {"ok": False, "status": 409, "error": "another job is running"}
+        return {"ok": True, "status": 200, "notes": [takeover.UNFOLLOWING_NOTE]}     # queued; the job drops nothing
+
+    helper_client.set_transport(transport)
+    takeover.follow_registration(added=False, printer_id="a")
+    said = " ".join(takeover.take_notes())
+    assert f"Still with access to the spools on port {takeover.PORT}: 192.168.50.18. To end it, run: {takeover.FOLLOW_COMMAND}" in said
+    assert takeover.UNFOLLOWING_NOTE not in said
+
+
+def test_the_printer_menus_forget_says_what_still_has_access(monkeypatch, capsys):
+    monkeypatch.setattr(printer_menu.context, "_confirm", lambda *a, **k: None)
+    monkeypatch.setattr(printer_menu.registry, "remove", lambda serial: None)
+    monkeypatch.setattr(takeover, "take_notes", lambda: ["still with access"])
+    assert printer_menu._printer_do_auth_or_remove(_klipper("a", "a.test"), "f") is True
+    said = capsys.readouterr()
+    assert "still with access" in said.out + said.err
