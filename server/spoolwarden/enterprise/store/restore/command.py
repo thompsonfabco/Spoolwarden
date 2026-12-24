@@ -6,6 +6,7 @@ import contextlib
 import functools
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from ..errors import StoreError
 from ..types import DumpManifest
 from . import bound_run, files, key_check, leftovers, lost_key, situation
 from . import journal as restore_journal
+from . import load as restore_load
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
 
@@ -161,8 +163,16 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
                           "changed.")
         for line in step() or ():
             out(line)
+    except _failures() as e:
+        # said now, and again by `_reported` after the start's many lines, so that the reason is the last thing
+        out(f"error: {_why(e)}")
+        raise
     finally:
+        sys.stdout.flush()
         started = _start_services(run, out)
+        if sys.exc_info()[0] is not None:
+            out("")
+            sys.stdout.flush()      # the reason goes to the error stream and must not overtake what is above
     return 0 if started else 1
 
 
@@ -184,31 +194,42 @@ def _unfinished_note() -> str:
     return f" The restore is unfinished. {situation.advice()}."
 
 
+def _failures() -> tuple[type[BaseException], ...]:
+    """What `_why` has words for."""
+    return (Refused, dm.TransitionBusy, StoreError, conversion_freeze.Interrupted, conversion_freeze.FreezeRefused,
+            subprocess.TimeoutExpired, OSError, KeyError, *_database_errors())
+
+
+def _why(e: BaseException) -> str:
+    """The reason of one of `_failures`, for the owner."""
+    if isinstance(e, Refused):
+        return e.message
+    if isinstance(e, dm.TransitionBusy):
+        return "another restore or database command is running: wait for it to end. Nothing was changed."
+    if isinstance(e, StoreError):
+        return f"{e}"
+    if isinstance(e, conversion_freeze.Interrupted):
+        return f"the restore was stopped ({e})."
+    if isinstance(e, conversion_freeze.FreezeRefused):     # a damaged conversion run file
+        return f"{e.message}.{_unfinished_note()}"
+    if isinstance(e, subprocess.TimeoutExpired):
+        return f"a program the restore needs did not finish in time.{_unfinished_note()}"
+    if isinstance(e, OSError):
+        return (f"a file or program the restore needs could not be used ({e.strerror or type(e).__name__})."
+                f"{_unfinished_note()}")
+    if isinstance(e, KeyError):     # getpwnam: there is no postgres account here
+        return f"something the restore needs is missing ({e.args[0] if e.args else e}).{_unfinished_note()}"
+    first = str(e).strip().split("\n")[0] or type(e).__name__
+    return f"the database could not be used ({first}).{_unfinished_note()}"
+
+
 def _reported(action: Callable[[], int], out) -> int:
     """`action`, its refusals and a stop signal told to the owner."""
     try:
         with conversion_freeze._handled(conversion_freeze._interrupt):      # decrypted copies are removed on a stop
             return action()
-    except Refused as e:
-        out(f"error: {e.message}")
-    except dm.TransitionBusy:
-        out("error: another restore or database command is running: wait for it to end. Nothing was changed.")
-    except StoreError as e:
-        out(f"error: {e}")
-    except conversion_freeze.Interrupted as e:
-        out(f"error: the restore was stopped ({e}).")
-    except conversion_freeze.FreezeRefused as e:     # a damaged conversion run file
-        out(f"error: {e.message}.{_unfinished_note()}")
-    except subprocess.TimeoutExpired:
-        out(f"error: a program the restore needs did not finish in time.{_unfinished_note()}")
-    except OSError as e:
-        out(f"error: a file or program the restore needs could not be used ({e.strerror or type(e).__name__})."
-            f"{_unfinished_note()}")
-    except KeyError as e:       # getpwnam: there is no postgres account here
-        out(f"error: something the restore needs is missing ({e.args[0] if e.args else e}).{_unfinished_note()}")
-    except _database_errors() as e:
-        first = str(e).strip().split("\n")[0] or type(e).__name__
-        out(f"error: the database could not be used ({first}).{_unfinished_note()}")
+    except _failures() as e:
+        out(f"error: {_why(e)}")
     return 1
 
 
@@ -238,6 +259,22 @@ _HOST_FILES_LINE = (                               # shown before confirming --w
     "This replaces this Hub's host-bound files with those the backup holds: the certificate and its key (cert.pem, "
     "key.pem), the setup code, the setup lockout, the trusted computers, the certificate request keys and the mTLS "
     "files. The database settings (database.xml) stay as they are.")
+
+
+def _password_lines(opened_with: str | None) -> list[str]:
+    """Said when the restore ends on a Hub that refuses every backup for want of a password, a new machine: the one that
+    opened this backup is kept, as a restore of a Hub not on PostgreSQL does."""
+    if not policy.backups_stalled():
+        return []
+    if opened_with is not None:
+        try:
+            policy.write_password(opened_with)
+        except (OSError, ValueError):
+            pass
+        else:
+            return ["This backup's password is now this Hub's backup password."]
+    return ["No backup password is set on this Hub, so every backup is refused until one is set: "
+            "sudo spoolwarden backup password"]
 
 
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
@@ -306,14 +343,15 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 raise Refused("archive", f"the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was "
                               "changed.") from None
             except (backup_crypt.WrongPasswordOrDamaged, policy.BackupError) as e:
-                raise Refused("archive", f"{e}. Nothing was changed.") from None
+                said = str(e).removesuffix(" Nothing was changed.").rstrip(".")      # it may say so itself
+                raise Refused("archive", f"{said}. Nothing was changed.") from None
             manifest = _manifest(found)
             if manifest is None:
                 return not_ours(opened_with)
             _require_open()
             # told before the preflight: a remote server's lock limit is nothing to ask its administrator about
             _require_local(conninfo.load_config())
-            why = verifier.refusal(found)
+            why = verifier.refusal(found) or restore_load.newer_schema(manifest)
             if why:
                 raise Refused("release", f"{why}. Nothing was changed.")
             bound = dm.read_mode()      # said before a key is asked for or anything is confirmed
@@ -348,7 +386,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 if with_host_files:
                     call = functools.partial(call, with_host_files=True)
                 return _with_services_stopped(
-                    lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate], run, out)
+                    lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate,
+                             *_password_lines(opened_with)], run, out)
 
     rc = _reported(action, out)
     return (None, other[0]) if other and rc == 0 else (rc, None)
@@ -379,7 +418,7 @@ def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
         def forward() -> list[str]:
             journal = restore_journal.load()
             certificate = (_certificate_lines() if files.is_new_machine(journal) and not journal.host_files else [])
-            return [*bound_run.resume(connect), *certificate]
+            return [*bound_run.resume(connect), *certificate, *_password_lines(None)]
 
         rc = _with_services_stopped(_step(situation.RESUME, forward), run, out)
         leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it

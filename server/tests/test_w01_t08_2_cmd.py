@@ -187,7 +187,7 @@ def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
 
     said: list[str] = []
     monkeypatch.setattr(command.restore_journal, "load", lambda: journal)
-    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Decision(("resume", "abandon")))
+    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Verdict(("resume", "abandon")))
     assert command._reported(fail, said.append) == 1
     told = {"database": "connection refused", "file": "No space left", "account": "postgres",
             "run file": "run file cannot be read", "timeout": "did not finish in time"}[kind]

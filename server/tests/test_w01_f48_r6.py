@@ -406,7 +406,7 @@ def test_services_left_stopped_name_the_way_on(monkeypatch, tmp_path, words):
     note = tmp_path / "restore-journal"    # a journal is there, so the services are not started
     note.write_bytes(b"x")
     monkeypatch.setattr(restore_journal, "path", lambda: note)
-    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Decision(words))
+    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Verdict(words))
     said: list[str] = []    # the lines the owner was shown
     assert command._start_services(lambda argv: pytest.fail("the services were started"), said.append)
     assert set(re.findall(r"restore --(resume|abandon)", said[0])) == set(words), said

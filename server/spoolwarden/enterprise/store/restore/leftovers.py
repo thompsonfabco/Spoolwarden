@@ -1,8 +1,9 @@
 """The work folder of a database restore holds the opened, unencrypted backup. A killed run leaves it (D546): it is
 removed by the next restore or drill, and by the resume or abandon that ends the restore.
 
-Only a folder this program made: the work folder's name, this account (root) as owner, mode 0700 and the run's own mark
-inside; never through a link, never one a running process holds, and none while a restore can still be resumed."""
+Only a folder this program made: the work folder's name, this account (root) as owner and mode 0700; never through a
+link, never one a running process holds, and none while a restore can still be resumed. The run's mark inside is on the
+disk before the first unencrypted byte; a folder whose mark a reset lost or cut short is a left one like any other."""
 from __future__ import annotations
 
 import contextlib
@@ -49,17 +50,6 @@ def _lock(folder: Path) -> int | None:
     return None
 
 
-def _marked(fd: int) -> bool:
-    try:
-        mark = os.open(MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    except OSError:
-        return False
-    try:
-        return stat.S_ISREG(os.fstat(mark).st_mode) and os.read(mark, len(_MARK_TEXT) + 1) == _MARK_TEXT
-    finally:
-        os.close(mark)
-
-
 def _dead() -> Iterator[Path]:
     """Every work folder left by a run that no longer exists, each held while the caller has it."""
     if os.name == "nt":
@@ -69,8 +59,7 @@ def _dead() -> Iterator[Path]:
         if fd is None:
             continue
         try:
-            if _marked(fd):
-                yield folder
+            yield folder
         finally:
             os.close(fd)
 
@@ -101,6 +90,22 @@ def notice() -> str:
             "removes (after --resume or --abandon when one is unfinished): " + ", ".join(found))
 
 
+def _write_mark(work: Path) -> None:
+    """The mark, with its name and the folder's own name on the disk before the caller writes anything else."""
+    with open(work / MARK, "xb") as mark:
+        mark.write(_MARK_TEXT)
+        mark.flush()
+        os.fsync(mark.fileno())
+    if os.name == "nt":
+        return
+    for folder in (work, work.parent):
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 @contextlib.contextmanager
 def work_folder() -> Iterator[Path]:
     """This run's own work folder, held and marked for as long as it runs and removed afterwards."""
@@ -109,7 +114,7 @@ def work_folder() -> Iterator[Path]:
         if fd is None and os.name != "nt":      # without the lock another run could remove it while it is in use
             raise Refused("work", f"the work folder {work} could not be held; nothing was changed")
         try:
-            (work / MARK).write_bytes(_MARK_TEXT)
+            _write_mark(work)
             yield work
         finally:
             if fd is not None:

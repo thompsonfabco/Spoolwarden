@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ....plugins.print_management import artifact_snapshot
+from ..inventory_repo import outbox as inventory_outbox
 from ..repos import forms, pm_webhooks, webhook_outbox
 from ..types import DumpManifest
 from .journal import Refused
@@ -20,6 +21,13 @@ from .pg_dump_restore import _query_dump_origin, restore_data_tables, table_dige
 _SYSTEM_META = ("system_hash", "system_at", "system_presets")
 # a project webhook's delivery that has not reached its end: it is not sent from a restored database
 _PM_UNSENT = ("queued", "retrying", "sending")
+# the settings that send or act outward by themselves, with what the owner reads when a new machine has them off
+_OUTWARD = {
+    "siem_forwarding": "Forwarding the audit trail to a log server is switched off. Turn it on again in the audit "
+                       "settings when this Hub is the only one.",
+    "acme_enabled": "Automatic certificate renewal is switched off. Turn it on again in the certificate settings when "
+                    "the Hub's names lead to this machine.",
+}
 
 
 def prove(conn, manifest: DumpManifest, loaded: set[str]) -> None:
@@ -59,6 +67,8 @@ class Inert:
     library: bool = False                       # the downloaded profile library is gone: it is empty
     system: bool = False                        # Bambu Studio's uploaded system profiles are gone
     rolled_back: bool = False                   # the hold on a library version the owner went back from is gone
+    unsent: int = 0                             # inventory changes of the old machine that are not sent from this one
+    outward: tuple[str, ...] = ()               # the settings of `_OUTWARD` that were on and are off now
 
     def lines(self) -> list[str]:
         out = [f"Webhook rule switched off: {url}. Turn it on again where webhooks are set up." for url in self.rules]
@@ -71,13 +81,17 @@ class Inert:
                        "it again.")
         if self.system:
             out.append("Bambu Studio's system profiles are not in a backup: send them from its computer again.")
-        return out
+        if self.unsent:
+            out.append(f"{self.unsent} inventory changes of the backup were not confirmed and are not sent from this "
+                       "machine. Look in the inventory before you enter one again.")
+        return out + [_OUTWARD[toggle] for toggle in self.outward]
 
 
-def make_inert(conn, artifacts_dir: Path) -> Inert:
+def make_inert(conn, artifacts_dir: Path, *, new_machine: bool = False) -> Inert:
     """Nothing leaves a restored database before the owner says so (D528). Webhook rules are off, unsent deliveries are
     not sent, and payload blobs the database cannot give whole are held. A project subscription has no off state that
-    can be turned on again, so it is revoked and its secret removed."""
+    can be turned on again, so it is revoked and its secret removed. On a new machine the old one may still run, so
+    what that one would send itself is off too. The caller's connection has no transaction open."""
     with conn.transaction(), conn.cursor() as cur:
         tx = SimpleNamespace(cur=cur)
         cur.execute("SELECT url FROM delivery.webhook_rule WHERE enabled ORDER BY seq")
@@ -106,5 +120,14 @@ def make_inert(conn, artifacts_dir: Path) -> Inert:
         cur.execute("UPDATE profiles.live_meta SET body = body - %s::text[], updated_at = now() WHERE body ?| %s::text[]"
                     " AND NOT EXISTS (SELECT 1 FROM profiles.live_system_file)", (list(_SYSTEM_META), list(_SYSTEM_META)))
         system = cur.rowcount > 0
+        unsent, outward = 0, []
+        if new_machine:
+            from . import lost_key      # root's restore only: it loads the policy and MFA modules
+            from .load import _as_owner
+
+            unsent = inventory_outbox.set_aside_all(cur)
+            _as_owner(cur)      # the policy and its audit event are the owner role's to write
+            outward = lost_key.switch_off(cur, list(_OUTWARD), actor="restore", what="what the Hub sends by itself",
+                                          reason="restored on a new machine: nothing is sent outward")
     return Inert(held, rules, [(owner, name, url) for _id, owner, name, url in subscriptions], library, system,
-                 rolled_back)
+                 rolled_back, unsent, tuple(outward))

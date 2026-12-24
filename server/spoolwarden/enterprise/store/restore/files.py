@@ -68,6 +68,10 @@ _DEFAULT = {
                perms.Perm("root", hostlayout.STATION_USER, 0o750)),
 }
 _STATION_TOKEN = perms.Perm(hostlayout.STATION_USER, hostlayout.STATION_USER, 0o600)    # the station's own secret
+# what a file of the owner's own in the settings folder comes back with at most: only root writes there
+_ETC_MOST = 0o644
+_ETC_GROUPS = ("root", config.KIT_USER)    # the groups such a file may have; any other becomes root
+_SETTINGS = ("config.xml", "config.json")    # written under the settings' save lock
 _KEEP_LIVE = {(_STATE, "events/db-high.xml")}    # a high-water mark: one this host has is never lowered
 HOST_CERT_FILES = ("cert.pem", "key.pem")        # host-bound certificate pair offered by --with-host-files (F48)
 # every certificate and key the Hub loads together: its own, and the client pair of its health check
@@ -102,6 +106,22 @@ def _perm(root: str, rel: str, *, folder: bool = False) -> perms.Perm:
     if not folder and root == _STATION and rel == "station_token":
         return _STATION_TOKEN
     return _DEFAULT[root][folder]
+
+
+def _as_it_was(entry: dict[str, str]) -> perms.Perm:
+    """What `entry` is written with: the program's tables, and for a file of the owner's own in the settings folder the
+    group and mode the backup recorded, within `_ETC_GROUPS` and `_ETC_MOST`."""
+    if "mode" not in entry:
+        return _perm(entry["root"], entry["path"])
+    group = entry["group"] if entry["group"] in _ETC_GROUPS else "root"
+    return perms.Perm("root", group, int(entry["mode"]) & _ETC_MOST)
+
+
+def _saving(entry: dict[str, str], path: Path):
+    """The settings' save lock while `path` is written, for the settings files; nothing for any other file."""
+    if entry["root"] == _ETC and entry["path"] in _SETTINGS:
+        return config.editing(path.parent)
+    return contextlib.nullcontext()
 
 
 def _as_root() -> bool:
@@ -290,8 +310,11 @@ def prepare(journal: Journal, manifest: DumpManifest, work_dir: Path, *, with_ho
                 bio.sync_file(staged)
                 # refuses a link or a folder where the file goes; what was there: a later version is the owner's
                 seen = _digest_at(item.root, item.path, "restore again") or ""
-                entries.append({"root": item.root, "path": item.path, "sha256": bio.sha256_file(staged), "prior": "",
-                                "seen": seen})
+                entry = {"root": item.root, "path": item.path, "sha256": bio.sha256_file(staged), "prior": "",
+                         "seen": seen}
+                if item.root == _ETC and perms.lookup(f"{_TABLE_KEY[_ETC]}/{item.path}") is None:
+                    entry.update(group=item.group, mode=str(item.mode))
+                entries.append(entry)
         _leave_out_bad_pairs(entries)
         _save(entries)
         (folder / NO_LIST).unlink()
@@ -343,8 +366,8 @@ def _keep_prior(number: int, entry: dict[str, str], dir_fd: int, path: Path) -> 
 
 
 def _place(number: int, entry: dict[str, str], dir_fd: int, path: Path) -> None:
-    perm = _perm(entry["root"], entry["path"])
-    with open(_own_folder() / "staged" / str(number), "rb") as data:
+    perm = _as_it_was(entry)
+    with _saving(entry, path), open(_own_folder() / "staged" / str(number), "rb") as data:
         conversion_files.write(dir_fd, path.name, data, path, mode=perm.mode, owner=_owner(*perms.ids(perm)))
 
 
@@ -553,13 +576,14 @@ def _drop_pending(dir_fd: int, path: Path) -> None:
 def _restore_prior(number: int, entry: dict[str, str], dir_fd: int | None, path: Path) -> None:
     """The file as it was before the restore, and seen to be so."""
     if not _as_before(dir_fd, path, entry):
-        if entry["prior"] == "absent":
-            safe_fs.unlink_at(dir_fd, path.name)
-            conversion_files.sync(dir_fd)
-        else:
-            with open(_own_folder() / "prior" / str(number), "rb") as data:
-                conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
-                                       owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
+        with _saving(entry, path):
+            if entry["prior"] == "absent":
+                safe_fs.unlink_at(dir_fd, path.name)
+                conversion_files.sync(dir_fd)
+            else:
+                with open(_own_folder() / "prior" / str(number), "rb") as data:
+                    conversion_files.write(dir_fd, path.name, data, path, mode=int(entry["prior_mode"]),
+                                           owner=_owner(int(entry["prior_uid"]), int(entry["prior_gid"])))
     if not _as_before(dir_fd, path, entry):
         raise Refused("mixed", f"{path} is not as it was before the restore, so the restore is not abandoned yet: run "
                       "`sudo spoolwarden restore --abandon` again")
@@ -1209,7 +1233,9 @@ def restore_new(connect: bound_run.Connect, dump_file: Path, manifest: DumpManif
                     journal = restore_journal.intend(journal, "target-verified")
                     found = scratch.execute("SELECT epoch FROM sw_meta.datastore_singleton").fetchone()
                     journal = replace(journal, target_epoch=found[0] if found else -1)
-                    lines = [NEW_MACHINE_LINE, *target.make_inert(scratch, work_dir / "artifacts").lines()]
+                    scratch.commit()    # else what follows is savepoints of the reading's transaction, never committed
+                    lines = [NEW_MACHINE_LINE,
+                             *target.make_inert(scratch, work_dir / "artifacts", new_machine=True).lines()]
                     with scratch.transaction(), scratch.cursor() as cur:
                         db_verifier.verify_audit_chain(cur)
                         lines += lost_key.codes_lost(cur)     # as the superuser: every account
@@ -1269,6 +1295,7 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
             bound_run._record_bound(connect, journal)
         else:       # the mark does not say bound, so it is bound, whatever the record says (D739)
             _bind_new(connect, journal)
+        bound_live.fence(connect, journal.live_db, new_machine=True)    # as on the same Hub: a new admission epoch and the recovery hold
         journal = restore_journal.completed(journal)
     bound_run._proven_bound(journal, admin)
     newer = closing_lines(journal, abandoned=False)

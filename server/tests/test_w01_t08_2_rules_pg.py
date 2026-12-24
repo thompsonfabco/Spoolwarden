@@ -12,9 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import config, datastore_mode as dm, inventory_api_clients, perms
+from spoolwarden.enterprise import policy as policy_mod
 from spoolwarden.enterprise.auth import helper_client
 from spoolwarden.enterprise.store import datastore_rebind, restore
 from spoolwarden.enterprise.store.restore import bound_live, bound_run, command, files, journal as restore_journal
+from spoolwarden.enterprise.store.restore import target
 from spoolwarden.plugins.print_management import admission_anchor
 
 pytestmark = pytest.mark.datastore_record      # the epg fixture binds a record of its own
@@ -499,3 +501,21 @@ def test_more_than_64_entries_together_refuse(hub, monkeypatch, extra, refused):
     else:
         hub.start()
         assert len(_client_list(hub)[1]) == 64
+
+
+def test_a_new_machine_sends_nothing_and_the_database_says_so(hub, epg, tmp_path):
+    """Finding 4: committed, so read here by another connection."""
+    psycopg = pytest.importorskip("psycopg")
+    hub.run(_WAITING.replace("%s", "'one'"))
+    with psycopg.connect(epg.cluster.conninfo(dbname=epg.dbname, user="postgres")) as conn:
+        with conn.transaction(), conn.cursor() as cur:
+            tx = SimpleNamespace(cur=cur)
+            policy = policy_mod.load_policy(tx=tx, apply_break_glass=False)
+            policy["toggles"].update(siem_forwarding=True, acme_enabled=True)
+            policy_mod.save_policy(policy, actor_type="cli", actor_id="test", actor_name="test", reason="on", tx=tx)
+        told = target.make_inert(conn, tmp_path, new_machine=True)
+    assert told.unsent == 1 and set(told.outward) == {"siem_forwarding", "acme_enabled"}
+    assert hub.read("SELECT count(*) FROM ops.inventory_outbox WHERE not_sent_at IS NULL") == [(0,)]
+    with psycopg.connect(epg.cluster.conninfo(dbname=epg.dbname, user="postgres")) as conn, conn.cursor() as cur:
+        toggles = policy_mod.load_policy(tx=SimpleNamespace(cur=cur), apply_break_glass=False)["toggles"]
+    assert not toggles["siem_forwarding"] and not toggles["acme_enabled"]

@@ -1095,6 +1095,15 @@ def forward(sig, frame):
         pass
 
 
+def still_runs(pid):
+    """Whether `pid` still runs: a child that ended and only waits to be collected is no work left running."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as state:
+            return state.read().rpartition(b")")[2].split()[0] not in (b"Z", b"X")
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
 def reap():
     # Reap only this process's children. Never signal the caller's process
     # group. Direct descendants of an interrupted command may be adopted
@@ -1105,7 +1114,6 @@ def reap():
     while True:
         try:
             if os.waitpid(-1, os.WNOHANG)[0]:
-                unexpected = True
                 continue
         except ChildProcessError:
             return unexpected
@@ -1113,7 +1121,8 @@ def reap():
         with open(f"/proc/self/task/{parent}/children") as children:
             for raw in children.read().split():
                 pid = int(raw)
-                if (pid, sig) not in signalled:
+                if (pid, sig) not in signalled and still_runs(pid):
+                    unexpected = True
                     try:
                         os.kill(pid, sig)
                     except ProcessLookupError:
@@ -1382,7 +1391,7 @@ esac
 if [ -n "${KEY_FILE:-}" ]; then   # refused before the set-up: the import replaces the master key
     "$VENV/bin/python" -I -c 'import sys
 from spoolwarden.enterprise.store.restore.command import check_key_file
-sys.exit(check_key_file())' || die "--key-file is not accepted; Enterprise was not set up and no key was imported"
+sys.exit(check_key_file())' || die "--key-file is not accepted; no key was imported, and this run sets nothing up and restores nothing"
 fi
 if [ -n "${RESTORE:-}" ] && [ "$RESTORE_SETUP" -eq 0 ]; then
     if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi

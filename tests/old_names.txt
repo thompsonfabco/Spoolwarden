@@ -354,7 +354,7 @@ COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
 # +9: F100: the installed job units' names (drop-ins, db upgrade stop list, the status rows)
 # +1: F107: the Hub's job socket is in the Hub unit's runtime directory
-COUNT | N1 | server/spoolwarden/ | 346
+COUNT | N1 | server/spoolwarden/ | 347
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 97

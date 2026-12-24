@@ -776,7 +776,8 @@ change is still waiting, or the database kept from an earlier restore is still t
 it).
 
 **Same machine.** Run `sudo spoolwarden backup create` first: the files the restore replaces are not kept. Then run
-`sudo spoolwarden restore ZIP` and type `restore`. `-y` skips that word. Everything written since the backup leaves the
+`sudo spoolwarden restore ZIP` and type `restore`. `-y` skips that word. The command reads the backup password saved
+on the Hub and the master key the Hub has; the password is typed only if the saved one does not open the zip. Everything written since the backup leaves the
 Hub's database. Accounts, devices, tokens and roles that you have since removed or narrowed are not brought back (see
 "Never-wider rules"). `--disaster`, on the same machine only, skips those rules and always asks.
 
@@ -788,7 +789,13 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
 
 - Do not set Enterprise up first with `features on enterprise`: on an empty Hub that activates an empty database of its
   own, and the backup is then refused as another installation's. The refusal names `install.sh --restore`.
-- The installer does not ask for the typed word, and without `--password-file` it cannot open the backup.
+- The installer does not ask for the typed word, and without `--password-file` it cannot open the backup. It reads the
+  backup, the password file and the key file; the one thing typed is the key file's passphrase.
+- The backup password is in no backup. The one that opened the zip becomes the new machine's backup password, so the
+  nightly backup goes on; `sudo spoolwarden backup password` changes it.
+- Nothing is sent outward from a new machine until you turn it on again: webhook rules, project subscriptions, queued
+  deliveries, library pointers, forwarding the audit trail to a log server and automatic certificate renewal. Inventory
+  changes still waiting to be sent are not sent.
 - `--key-file` asks for the passphrase at the terminal. If the installer stops after setting Enterprise up, import the
   key with `sudo spoolwarden enterprise key-import KEYFILE` if that is still to do, then run
   `sudo spoolwarden restore ZIP`.
@@ -800,6 +807,11 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
   accounts whose codes cannot work, when it ends and in the system log (`journalctl -t spoolwarden-restore`). Run
   `sudo spoolwarden enterprise reset-mfa USERNAME` for each; if sign-in then asks for an enrolment code,
   `sudo spoolwarden enterprise mfa-enrol-code USERNAME`.
+
+**A home backup** (of a Hub not on PostgreSQL). On a Hub already set up, `sudo spoolwarden restore ZIP`; type
+`restore`, and the backup password if the zip is encrypted and the saved one does not open it. On a new machine,
+`sudo ./install.sh --restore ZIP --password-file FILE`: nothing is typed, and the password is read from the file. No
+master key is involved.
 
 **With or without the Hub's own files.** The certificate and its key, the setup code and lockout, the trusted
 computers, the certificate request keys and the mTLS files stay as this machine has them. `--with-host-files` replaces
@@ -912,8 +924,10 @@ Drop the old database when you are satisfied; the Hub does not use it any more.
 
 ### An interrupted restore
 
-While a restore is unfinished the Hub is held: its services stay stopped, a restart does not change that, and updates
-and removal refuse. The reason is `restore_interrupted`. The message names the word that can go on; when it names both,
+Once an unfinished restore has begun to replace the database, the Hub is held: its services stay stopped, a restart
+does not change that, and updates and removal refuse. A restore that stopped earlier has replaced nothing: after a
+restart the Hub runs as it was, and `status` and `datastore verify` do not mention the restore. End it with
+`restore --abandon`, or with `--resume` if the command names only that, then run the restore again. The reason is `restore_interrupted`. The message names the word that can go on; when it names both,
 choose:
 
 | Command | Result | Data |

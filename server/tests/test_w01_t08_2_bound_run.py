@@ -55,7 +55,7 @@ def test_a_bound_restore_is_not_abandoned_and_keeps_its_files(monkeypatch):
     monkeypatch.setattr(bound_run.files, "give_back", undone.append)
     monkeypatch.setattr(bound_run, "_services_stopped", lambda: None)
     monkeypatch.setattr(situation, "look", lambda connect: None)    # the databases say bound
-    monkeypatch.setattr(situation, "decide", lambda seen: situation.Decision((situation.RESUME,), bound=True))
+    monkeypatch.setattr(situation, "decide", lambda seen: situation.Verdict((situation.RESUME,), bound=True))
     monkeypatch.setattr(bound_run.swap, "database_names", lambda admin: {"spool", "spool_before_restore"})
     with pytest.raises(restore_journal.Refused) as refused:
         bound_run.abandon(lambda *_a: SimpleNamespace(close=lambda: None))
