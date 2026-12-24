@@ -143,6 +143,10 @@ NOT_FOUND = "Spoolwarden removed. The database was not found: it may still be in
 NOTHING_HERE = ("Spoolwarden removed. No settings or database of it were found here: data that an earlier purge did not find may "
                 "still be there.\n")
 
+# the packages stay while a cluster that is not Spoolwarden's is on the machine
+MAIN_KEEPS = ("Left the PostgreSQL packages: postgresql-16 postgresql-common. Other PostgreSQL clusters are on this "
+              "machine: 17/main\n")
+
 
 def someone_elses(data: Path) -> None:
     """Puts a photo in the place of the cluster's data."""
@@ -319,7 +323,7 @@ def test_data_that_is_another_clusters_too_is_never_dropped(machine, ours):
         assert tree(machine.tmp / "disk") == before and tree(machine.etc) == settings
         assert not (machine.tmp / "calls").exists()             # nothing was dropped, no package removed
     (folder / "postgresql.conf").write_text(f"data_directory = '{own}'\n")
-    assert machine.run() == DONE
+    assert machine.run() == MAIN_KEEPS + DONE
     assert tree(machine.tmp / "disk") == before and not own.exists() and not folder.exists()
 
 
@@ -341,7 +345,7 @@ def test_other_clusters_that_cannot_be_read_stop_the_drop(machine, unread):
 def test_a_folder_with_a_similar_name_is_not_another_clusters(machine):
     machine.add("16/spoolwarden")
     machine.add("17/main", data=machine.var / "16/spoolwarden2")
-    assert machine.run() == DONE
+    assert machine.run() == MAIN_KEEPS + DONE
     assert (machine.var / "16/spoolwarden2/PG_VERSION").is_file() and not (machine.var / "16/spoolwarden").exists()
 
 
