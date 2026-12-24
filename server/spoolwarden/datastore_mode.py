@@ -67,6 +67,7 @@ REASONS = {                                # reason code -> one plain sentence
     "cutover_unreadable": "The Hub could not check whether PostgreSQL contains a cutover row.",
     "migration_interrupted": "A conversion to PostgreSQL stopped and has to be resumed or abandoned.",
     RESTORE_INTERRUPTED: "A restore of the database is not finished.",
+    "enterprise_starting": "Enterprise is being switched on. The Hub is back when that has finished.",
 }
 ACTIONS = {                                # reason code -> the one action that helps
     "record_missing": "restart the Hub, or run `sudo spoolwarden modules apply`",
@@ -86,6 +87,8 @@ ACTIONS = {                                # reason code -> the one action that 
                              "`datastore revalidate` refuses this record",
     RESTORE_INTERRUPTED: "The only ways on are `sudo spoolwarden restore --resume` and "
                          "`sudo spoolwarden restore --abandon`",
+    "enterprise_starting": "wait a few minutes, then load the page again; if it stays, run "
+                           "`sudo spoolwarden modules apply`",
 }
 SPLIT_ACTION = ("move all of this Hub's data into PostgreSQL with "    # what a split Hub is offered; no reason word
                 "`sudo spoolwarden datastore migrate`")
@@ -669,6 +672,56 @@ def health_fields() -> dict[str, str]:
     return out
 
 
+# ---- the switch-on window ----
+# The settings say Enterprise is on before the record follows, so the database stores are refused meanwhile. A mark
+# beside the record says that this is the reason. It only changes what the refusal says: nothing is allowed by it.
+SWITCH_ON_MARK = "switch-on-running"       # the mark's file name; it holds the boot's id
+SWITCH_ON_SECONDS = 3600                   # an older mark was left by a run that was killed: it says nothing
+_BOOT_ID = Path("/proc/sys/kernel/random/boot_id")    # changes with a reset, which ends every run
+
+
+def _boot_id() -> str:
+    try:
+        return _BOOT_ID.read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
+def mark_switch_on() -> None:
+    """Root: note that Enterprise is being switched on, on a healthy HOME record only. Never raises."""
+    if windows() or read_mode().mode != HOME:
+        return
+    mark = record_path().with_name(SWITCH_ON_MARK)
+    try:
+        mark.write_text(_boot_id(), encoding="ascii")
+        os.chmod(mark, RECORD_MODE)     # every account that reads the record reads it, whatever the umask
+    except OSError as e:
+        log.warning("the switch-on mark was not written: %s", e)
+
+
+def clear_switch_on() -> None:
+    """Root: the run that switched Enterprise on has ended, well or not. Never raises."""
+    if windows():
+        return
+    try:
+        record_path().with_name(SWITCH_ON_MARK).unlink(missing_ok=True)
+    except OSError as e:
+        log.warning("the switch-on mark was not removed: %s", e)
+
+
+def switching_on() -> bool:
+    """A switch-on runs now: its mark is from this boot and not old, and the record is still a healthy HOME."""
+    if windows() or read_mode().mode != HOME:
+        return False
+    mark = record_path().with_name(SWITCH_ON_MARK)
+    try:
+        if time.time() - mark.stat().st_mtime > SWITCH_ON_SECONDS:
+            return False
+        return mark.read_text(encoding="ascii") == _boot_id()
+    except (OSError, ValueError):
+        return False
+
+
 # ---- the store guard (see datastore-mode.md section 4) ----
 GUARD_BACKENDS = ("file", "sqlite", "postgresql")    # what a guarded store is kept in; file and sqlite are one class
 GUARD_GENERIC = "(generic)"                # the guard-list code of a shared writer that serves several stores
@@ -704,6 +757,8 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     files = backend != "postgresql"
     excepted = files and state.mode == ENTERPRISE_PG and code in PG_FILE_EXCEPTIONS
     if not excepted and not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):  # "file" = sqlite
+        if not files and switching_on():    # still refused: only the sentence differs from the alarm below
+            raise DatastoreRefused("enterprise_starting", where, mode=state.mode)
         if files:   # ENTERPRISE_PG: every authoritative file store has moved to PostgreSQL
             raise DatastoreRefused("sealed_source", f"{where} (the record says {state.mode})", mode=state.mode)
         raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",

@@ -16,6 +16,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | cutover_unreadable | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | database_binding_mismatch | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | database_unreachable | a wire name or code of GET api/datastore-status, never shown as text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | enterprise_starting | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | failed | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | finished | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | freeze | a wire name or code of GET api/datastore-status, never shown as text

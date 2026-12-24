@@ -309,10 +309,10 @@ class PgEventStore:
             try:
                 st = self._store()
             except datastore_mode.DatastoreRefused as exc:
-                if not _no_database_yet():
+                if not (_no_database_yet() or datastore_mode.switching_on()):
                     raise
-                # A first install before `enterprise_db`: the record still says HOME and there is no database to
-                # refuse for. The event waits in the spool, as in an outage; if it cannot,
+                # A first install before `enterprise_db`, or a switch-on that runs (an own server's database.xml is
+                # already there): the record still says HOME and no database can be written yet. The event waits in the spool, as in an outage; if it cannot,
                 # the refusal goes to the caller.
                 raise StoreUnavailable("the Enterprise database is not set up yet") from exc
             with contextlib.ExitStack() as stack:
