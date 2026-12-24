@@ -483,7 +483,15 @@ def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) ->
             if not _is_missing_credential(candidate):
                 return str(candidate)
     base_dir = Path(cfg.credentials_dir) if cfg.credentials_dir else credentials_dir_path()
-    return str(base_dir / f"{role_key}.{suffix}")
+    path = base_dir / f"{role_key}.{suffix}"
+    try:
+        os.stat(path)
+    except PermissionError as exc:      # root's folder, and no credential: libpq would only say that the login failed
+        raise StoreUnavailable(f"This process was not given the database file {path}",
+                               reason="credential_unreadable") from exc
+    except OSError:
+        pass                            # not there: the connection reports it
+    return str(path)
 
 
 def resolve_prepare_threshold(

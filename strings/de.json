@@ -3283,6 +3283,7 @@
   "cli_events_not_recorded": "die Änderung wurde vorgenommen, aber {count} Einträge des Ereignisprotokolls wurden nicht aufgezeichnet: {reason}",
   "cli_events_not_recorded_fix": "prüfen Sie, ob der Hub läuft (sudo {command} status); der Befehl wird nicht wiederholt, die Einträge fehlen daher weiter",
   "cli_events_reason_down": "der Hub läuft nicht oder antwortet nicht",
+  "cli_events_reason_key": "dieser Befehl konnte den Schlüssel des Hubs nicht lesen ({detail})",
   "cli_events_reason_refused": "der Hub hat sie abgelehnt ({detail})",
   "cli_events_security_not_recorded": "die Änderung wurde vorgenommen, aber dieses Sicherheitsereignis steht nicht im Protokoll: {kinds}",
   "cli_events_unlisted_not_recorded": "die Änderung wurde vorgenommen, aber dieses Ereignis steht nicht im Protokoll: {kinds}",

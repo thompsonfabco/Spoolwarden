@@ -1908,6 +1908,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "watch.py": READ + " (this boot's id from /proc; the outage note is written through backup_io and safe_fs)",
     "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
+    "cli_credentials.py": ("root reads the files the Hub's unit names (root's, or the unit's own text) and writes "
+                           "copies only into the ramfs of its own mount namespace, below /run"),
     "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
                          "0755, written by root only, O_NOFOLLOW opens); every other process only reads the record",
     "enterprise/store/health/__init__.py": READ,

@@ -4029,6 +4029,8 @@
     <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
     <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
     <!-- 1=detail -->
+    <string name="cli_events_reason_key">this command could not read the Hub\'s key (%1$s)</string>
+    <!-- 1=detail -->
     <string name="cli_events_reason_refused">the Hub refused them (%1$s)</string>
     <!-- 1=kinds -->
     <string name="cli_events_security_not_recorded">the change was made, but this security event is not in the log: %1$s</string>
