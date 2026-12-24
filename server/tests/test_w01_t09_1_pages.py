@@ -139,7 +139,7 @@ say.fail = false; say.body = CASES.home; await panel.refresh();
 say.fail = true; sleepFor(8 * 3600); out.sleptSilent = await resume("unreached");
 say.fail = false; out.sleptRead = await resume("ok");
 // the healthy line says its age while the read after a sleep is still under way
-say.hang = true; sleepFor(8 * 3600); document.dispatchEvent(new Event("visibilitychange")); await wait(50); out.sleptOld = snap();
+Date.now = later; await panel.refresh(); say.hang = true; sleepFor(8 * 3600); document.dispatchEvent(new Event("visibilitychange")); await wait(50); out.sleptOld = snap();
 say.hang = false; Date.now = later;
 sleepFor(8 * 3600); window.dispatchEvent(new Event("pageshow")); await wait(100);
 Date.now = later;
