@@ -17,7 +17,7 @@ from test_setup_page import client, env  # noqa: F401
 from test_w01_t06_3 import posix_only
 from test_web_app_audit import served_web  # noqa: F401
 
-from spoolwarden import datastore_mode as dm, datastore_status as ds, readiness
+from spoolwarden import datastore_mode as dm, datastore_status as ds, readiness, shared_files
 from spoolwarden.web import pages
 
 ROOT = Path(__file__).resolve().parents[2]                  # the repository
@@ -70,8 +70,10 @@ def answers(tmp_path_factory) -> dict:
             out["running_import"] = ds.view()
         out["stopped"] = ds.view()
         for way, text in dm.WAY_OUT_ACTIONS.items():
-            record(dm.RECOVERY_REQUIRED, reason="migration_interrupted", record_action=text)
-            out[f"interrupted_{way}"] = ds.view()
+            held = dm.ModeState(dm.RECOVERY_REQUIRED, "migration_interrupted", record_action=text)
+            with pytest.MonkeyPatch.context() as patch:     # root's note of the one command is beside the record
+                patch.setattr(dm, "read_mode", lambda path=None, held=held: held)
+                out[f"interrupted_{way}"] = ds.view()
         for code in ("", *dm.RECORD_REASONS[1:]):
             record(dm.RECOVERY_REQUIRED, reason=code)
             out[f"record_{code or 'recovery'}"] = ds.view()
@@ -271,9 +273,9 @@ def test_the_setup_page_that_cannot_open_still_says_mode_reason_and_what_to_do(a
 def test_the_web_app_s_page_in_its_place_has_the_commands_to_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.MIGRATING, "migrating"))
     refused = {"message": dm.REASONS["migrating"], "action": dm.ACTIONS["migrating"]}
-    body = pages.db_unavailable({}, "/intake", refused)
+    body = pages.db_unavailable(shared_files.load(), "/intake", refused)
     assert "`" not in body and "<code>sudo spoolwarden datastore migrate --resume</code>" in body
-    assert "datastore_mode_" not in body
+    assert f"Mode: {TEXTS['datastore_mode_migrating']}" in body
 
 
 def test_a_command_of_a_text_is_code_and_nothing_else_is(tmp_path):
