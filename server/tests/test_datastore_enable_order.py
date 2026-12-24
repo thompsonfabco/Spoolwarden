@@ -126,7 +126,7 @@ def test_a_database_that_refuses_at_apply_is_told_in_a_sentence(monkeypatch, err
     monkeypatch.setattr(remote, "render_remote_dropins", lambda cfg: {})
     monkeypatch.setattr(remote, "render_check_remote_dropin", lambda cfg: {})
     monkeypatch.setattr(cluster, "migrate_and_import_events", refuse)
-    monkeypatch.setattr(dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT))
+    monkeypatch.setattr(dm, "read_mode", lambda *_path: SimpleNamespace(mode=dm.LEGACY_SPLIT))
     ex = SimpleNamespace(dry=False, root=Path("/"), pg_prep={})
     with pytest.raises(executor.ApplyError) as told:
         executor._enterprise_db(ex, True)
