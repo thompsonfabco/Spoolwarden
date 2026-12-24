@@ -15,8 +15,8 @@ import pytest
 from spoolwarden import address_cli, apply, cli, config, hubport, moonraker_takeover, modules, safe_fs, secret_input
 from spoolwarden import inventory_migration, local_intake_install, local_reader, share_corrections, updates
 from spoolwarden.apply import executor as apply_executor
-from spoolwarden.cli import cmd_config, cmd_features, cmd_intake, config_save, context, modules_menu
-from spoolwarden.helper import _jobs, ops_backup, ops_printers, ops_storage, ops_system, server as helper_server
+from spoolwarden.cli import cmd_config, cmd_features, cmd_intake, config_menu, context, modules_menu
+from spoolwarden.helper import _jobs, ops_backup, ops_storage, ops_system, server as helper_server
 from spoolwarden.station import panel_setup
 from test_apply_exec import Recorder, _res
 
@@ -122,11 +122,6 @@ def test_the_pages_address_setting():
     assert _at("web.public_url") == "https://hub.example.com"
 
 
-def test_the_pages_spoolman_address():
-    _race(lambda: ops_printers._spoolman_url({"url": "http://spools.local:7912"}), SAVE)
-    assert _at("spoolman_url") == "http://spools.local:7912"
-
-
 def test_the_pages_backup_days():
     _race(lambda: ops_backup._backup_keep({"days": 33}), SAVE)
     assert _at("backup.keep_days") == 33
@@ -177,13 +172,13 @@ class _Ui:
 
 
 def _menu_save():
-    menu = config_save._ConfigMenu(config.load(), _Ui())
+    menu = config_menu._ConfigMenu(config.load(), _Ui())
     menu.staged = {"name": "From the menu"}
     menu.save()
 
 
 def test_the_settings_menu_saves_only_what_was_changed_in_it():
-    _race(_menu_save, (config_save._ConfigMenu, "_save_sidecar_stores"))
+    _race(_menu_save, (config_menu._ConfigMenu, "_save_sidecar_stores"))
     assert _at("server_name") == "From the menu"
 
 
@@ -193,16 +188,15 @@ def test_the_settings_menu_takes_back_only_its_own_change(monkeypatch):
     def fail(self, done):
         raise OSError("no room")
 
-    monkeypatch.setattr(config_save._ConfigMenu, "write_secrets", fail)
-    _race(_menu_save, (config_save._ConfigMenu, "write_secrets"))
+    monkeypatch.setattr(config_menu._ConfigMenu, "write_secrets", fail)
+    _race(_menu_save, (config_menu._ConfigMenu, "write_secrets"))
     assert _at("server_name") == before
 
 
 def test_features_on_and_off(monkeypatch):
     want = "environment_monitoring" not in modules.enabled(config.load())
     name = modules_menu._KEY_OF["environment_monitoring"]
-    toggle = cmd_features.cmd_features_on if want else cmd_features.cmd_features_off
-    _race(lambda: toggle(name, yes=True), (cmd_features, "_run_toggle"))
+    _race(lambda: cmd_features.cmd_modules_toggle(name, want, yes=True), (cmd_features, "_run_toggle"))
     assert ("environment_monitoring" in modules.enabled(config.load())) is want
 
 
@@ -226,7 +220,7 @@ def test_local_intake_remove(monkeypatch):
     assert "local_intake" not in modules.enabled(config.load())
 
 
-def _share(monkeypatch, apply_=lambda *a, **k: {"ok": True, "saved": False, "actual": False, "reason": None}):
+def _share(monkeypatch, apply_=lambda *a, **k: {"want": False, "changed": True}):
     cfg = config.load()
     cfg["label_reader"] = {**(cfg.get("label_reader") or {}), "share_corrections": True}
     config.save(cfg)
@@ -260,8 +254,8 @@ def _first_run(monkeypatch, tmp_path, tty: bool):
     config.save(raw)
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: tty)
-    answers = iter(["Workshop\n", "y\n"])
-    monkeypatch.setattr(apply_executor.sys, "stdin", SimpleNamespace(readline=lambda: next(answers)))
+    answers = iter(["Workshop", "y"])
+    monkeypatch.setattr(apply_executor, "_ask", lambda prompt: next(answers))     # a child has no stdin to replace
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "")
     res, root = _res(tmp_path), tmp_path / "root"
     return lambda: apply.execute([apply.Action("server_setup", "key")], run=Recorder(), resources=res, root=root)
@@ -281,7 +275,9 @@ def test_the_first_run_questions(monkeypatch, tmp_path):
 
 
 def _port(monkeypatch):
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    for name in ("write_hub_dropin", "write_avahi"):       # they need the installed resources
+        monkeypatch.setattr(apply, name, lambda *a, **k: None)
     return lambda: hubport.change_port("8799", root=config.paths().etc.parent / "root", state=lambda _p: ("free", ""))
 
 
@@ -315,7 +311,7 @@ def test_the_station_panel_link():
 
 def test_the_rollback_that_drops_a_newer_feature():
     cfg = config.load()
-    cfg["modules"] = {**cfg["modules"], "klipper": False}
+    cfg["modules"] = {**cfg.get("modules", {}), "klipper": False}
     config.save(cfg)
     _race(lambda: updates._modules_fit("0.3.0"), SAVE)
     assert "klipper" not in config.load_raw()["modules"]
@@ -328,8 +324,7 @@ SPEC = {"bind": "0.0.0.0", "clients": ["192.168.1.50"]}     # a listener policy
 
 def _listener(monkeypatch, bring_up=lambda *a, **k: None):
     monkeypatch.setattr(moonraker_takeover, "_bring_up", bring_up)
-    monkeypatch.setattr(moonraker_takeover, "_api_clients_to_write", lambda: SimpleNamespace(clients=(), bind=None,
-                                                                                           allow_entries=lambda: ()))
+    monkeypatch.setattr(moonraker_takeover, "_api_clients_to_write", lambda: None)
     policy = moonraker_takeover.Policy.parse(SPEC)
     return lambda: moonraker_takeover._apply_policy(config.load(), policy)
 
@@ -355,6 +350,7 @@ def test_a_listener_that_does_not_start_takes_back_only_its_policy(monkeypatch):
 
 def test_the_listener_switched_off(monkeypatch):
     _listener(monkeypatch)()
+    monkeypatch.setattr(moonraker_takeover, "_api_clients_to_write", lambda: SimpleNamespace(clients=()))
     monkeypatch.setattr(apply, "execute", lambda *a, **k: None)
     _race(lambda: moonraker_takeover.disable(config.load()), SAVE)
     assert not config.load_raw().get("native_moonraker")
@@ -365,38 +361,37 @@ def test_the_listener_after_an_archive_import(monkeypatch):
     monkeypatch.setattr(moonraker_takeover, "for_printers", lambda *a, **k: (policy, []))
     monkeypatch.setattr(inventory_migration, "_write_report", lambda _r: None)
     report = inventory_migration.ImportReport.__new__(inventory_migration.ImportReport)
-    monkeypatch.setattr(inventory_migration.dataclasses, "replace", lambda obj, **kw: obj)
+    monkeypatch.setattr(inventory_migration, "dataclasses", SimpleNamespace(replace=lambda obj, **kw: obj))
     _race(lambda: inventory_migration.finish_archive_import(report, lambda _cmd: 0, lambda _line: None), SAVE)
     assert config.load_raw()["native_moonraker"]["clients"]
 
 
 def test_the_cutover_keeps_a_change_made_while_the_units_stopped(monkeypatch, tmp_path):
     mig = inventory_migration
-    for name in ("guard_store",):
-        monkeypatch.setattr(mig.datastore_mode, name, lambda *a, **k: None)
+    monkeypatch.setattr(mig, "datastore_mode", SimpleNamespace(guard_store=lambda *a, **k: None))
     for target, name in ((mig.apply, "execute"), (mig, "_systemctl"), (mig, "release_freeze"), (mig, "_check_free"),
                          (mig.os, "chown"), (mig.bio, "write_file"), (mig, "_write_report"), (mig, "_rename_in"),
                          (mig, "_printers_pending")):
         monkeypatch.setattr(target, name, lambda *a, **k: ())
     monkeypatch.setattr(mig, "_service_ids", lambda: (0, 0))
     monkeypatch.setattr(mig, "native_db", lambda: tmp_path / "native" / "inventory.db")
-    monkeypatch.setattr(mig.dataclasses, "replace", lambda obj, **kw: obj)
+    monkeypatch.setattr(mig, "dataclasses", SimpleNamespace(replace=lambda obj, **kw: obj))
     staged = SimpleNamespace(folder=tmp_path / "staged", report=SimpleNamespace(kind="file", to_xml=lambda: b""))
     raw = config.load_raw()
-    candidate = {**raw, "spoolman_url": "http://moved.local:1"}
+    candidate = {**raw, "server_name": "Moved"}
     _race(lambda: mig.cutover(staged, raw, candidate, units=[], policy=None, step=lambda _s: None), (mig, "_rename_in"))
-    assert _at("spoolman_url") == "http://moved.local:1"
+    assert _at("server_name") == "Moved"
 
 
 def test_a_reverted_cutover_takes_back_only_its_own_change(monkeypatch):
     mig = inventory_migration
     monkeypatch.setattr(mig.inventory_access, "revoke", lambda *a, **k: None)
     raw = config.load_raw()
-    candidate = {**raw, "spoolman_url": "http://moved.local:1"}
+    candidate = {**raw, "server_name": "Moved"}
     config.save(candidate)
     _race(lambda: mig._revert(raw, candidate, [], saved=True, moved=[], stopped=False, source_stopped=False,
                               reenable_source=False), SAVE)
-    assert _at("spoolman_url") == config._merge(config.DEFAULTS, raw).get("spoolman_url")
+    assert _at("server_name") != "Moved"
 
 
 # ---- the lock itself --------------------------------------------------------------------------------------

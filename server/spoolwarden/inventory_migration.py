@@ -1628,6 +1628,7 @@ def write_missing_report() -> bool:
 def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *, reenable_source: bool = False) -> None:
     """2.5 step 5: enable and start native, check it, bring the listener up, start the Hub units. A failure before
     native answers is reverted (config back, store aside); after that it never is, and names the repair."""
+    candidate = config.load_raw()       # as the cutover committed them: a revert takes back only what differs from `raw`
     answered = starting = False
     try:
         step("Checking the native service")
