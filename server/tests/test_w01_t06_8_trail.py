@@ -20,12 +20,15 @@ from test_w01_t06_8_chain import (RUN, History, _edit, chain_findings, connectio
                                   superuser)
 
 from spoolwarden import alerts_api, backup, config, datastore_mode as dm, event_kinds, events, hostlayout, inventory_backends
-from spoolwarden.enterprise import db_cli, siem
+from spoolwarden import enterprise, watch
+from spoolwarden.enterprise import db_cli, policy, siem
+from spoolwarden.enterprise import store
 from spoolwarden.enterprise.siem import formatters
 from spoolwarden.enterprise.store import activation, admin_ops, cluster, event_import, migrate
 from spoolwarden.enterprise.store import conversion_files as files
 from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_validate as cv
+from spoolwarden.enterprise.store.errors import RestorePendingError
 from spoolwarden.enterprise.store.repos import events as repo
 from spoolwarden.enterprise.store.repos.events import write_db_high_note
 from spoolwarden.events import sqlite_backend
@@ -973,7 +976,7 @@ def test_a_database_older_than_the_last_switch_off_takes_the_file_events(history
 
 def test_a_note_held_back_is_written_when_the_interval_ends(history, monkeypatch):
     repo.reset_high_note_throttle()
-    monkeypatch.setattr(repo, "_HIGH_NOTE_INTERVAL_S", 0.3)
+    monkeypatch.setattr(repo, "_HIGH_NOTE_INTERVAL_S", 3.0)    # longer than a forced write takes on a busy disk
     monkeypatch.setattr(repo, "flush_db_high_note", FLUSH)
     note = history.folder / "db-high.xml"
     assert write_db_high_note(700, force=True)
@@ -1241,3 +1244,47 @@ def test_random_sound_histories_pass(split_history, superuser, monkeypatch, seed
         report = cv.validate(history.connection, RUN, history.source, imports.ADAPTERS,
                              accepted=tuple(cv.line_digest(cv.refusal_line(x)) for x in done.refused))
     assert report.ok, cv.describe(report)
+
+
+def _held(monkeypatch) -> None:
+    """The database as a move holds it: every guarded store is refused."""
+    def refuse(code, *args, **kwargs):
+        raise dm.DatastoreRefused("migrating", code, mode=dm.MIGRATING)
+
+    store.reset_for_tests()
+    monkeypatch.setattr(dm, "guard_store", refuse)
+
+
+def test_a_move_reads_the_audit_retention_over_its_own_connection(history, monkeypatch, caplog):
+    removed, kept = _long_off(history)
+    _keep(3000)
+    saved = policy.load_policy()
+    saved["siem"]["retention_days"] = 365
+    policy.save_policy(saved)
+    assert watch.keep_days_now(config.load()) == 365
+    _held(monkeypatch)
+    with history.connection.cursor() as cur:
+        assert watch.keep_days_now(config.load(), cur) == 365
+    with pytest.raises(dm.DatastoreRefused):        # anybody else is refused, never answered with events.keep_days
+        watch.keep_days_now(config.load())
+    done, report = history.convert()
+    assert report.ok, cv.describe(report)
+    assert "retention could not be read" not in caplog.text
+
+
+@pytest.mark.parametrize("refusal", [dm.DatastoreRefused("migrating", mode=dm.MIGRATING), RestorePendingError()],
+                         ids=["a move", "a restore"])
+def test_the_watcher_deletes_no_event_while_the_database_is_held(monkeypatch, caplog, refusal):
+    def refuse(**kwargs):
+        raise refusal
+
+    monkeypatch.setattr(enterprise, "is_enabled", lambda cfg: True)
+    monkeypatch.setattr(policy, "load_policy", refuse)
+    pruned: list[int] = []
+    monkeypatch.setattr(events, "prune", pruned.append)
+    loop = watch.Loop()
+    for _ in range(2):
+        watch._attempt(loop._paused, "prune", loop._prune)
+    assert pruned == [] and loop._last_prune is None
+    told = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(told) == 1 and "paused" in told[0].getMessage() and told[0].exc_info is None

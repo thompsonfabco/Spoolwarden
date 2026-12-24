@@ -279,6 +279,12 @@ def decide(seen: Look) -> Verdict:
             return Verdict((), none=True)
         if at_live != "-" and _record_sound(seen) and not held and not folder and record.mode == dm.ENTERPRISE_PG:
             return Verdict((RESUME,), ended=True, bound=True)
+    # Stopped with nothing made yet: the record holds nothing, so the Hub starts and raises its epoch, and the note
+    # then reads as another restore's (`_fits`). Only the note is left, before that and after it: resume removes it.
+    if (journal is not None and not journal.abandoning and journal.phase in _LOADING and not seen.marks
+            and at_live != "-" and at_scratch == at_kept == "-" and _record_sound(seen) and not held and not folder
+            and record.mode == dm.ENTERPRISE_PG):
+        return Verdict((RESUME,), ended=True, bound=True)
     ids = {mark.restore for mark in seen.marks.values()}
     restore = seen.marks[live].restore if live in seen.marks else next(iter(sorted(ids)), "")
     left = scratch if at_scratch == "U" else ""

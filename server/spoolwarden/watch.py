@@ -1006,22 +1006,37 @@ class Loop:
         now = self._clock()
         if self._last_prune is not None and now - self._last_prune < PRUNE_EVERY:
             return
-        events.prune(keep_days_now(config.load()))
+        events.prune(keep_days_now(config.load()))     # refused while the database is held: asked again next round
         if self.telemetry is not None:
             self.telemetry.prune()
         self._last_prune = now
 
 
-def keep_days_now(cfg: dict) -> int:
+def keep_days_now(cfg: dict, cur=None) -> int:
     """The days the event store keeps: `events.keep_days`, or the Enterprise audit retention (`siem.retention_days`)
-    when the module is on and that is set and shorter (the store keeps at least events.KEEP_MIN days either way)."""
+    when the module is on and that is set and shorter (the store keeps at least events.KEEP_MIN days either way).
+    `cur`: the cursor of a move, which holds the database, so the policy is read over its own connection. Without
+    it a database held by a move or a restore raises DatastoreRefused: nothing is judged by another value."""
+    from .enterprise.store.errors import RestorePendingError
+
     keep = config.keep_days(cfg)
     try:
         from . import enterprise
         if enterprise.is_enabled(cfg):
-            retention = int((enterprise.policy.load_policy().get("siem") or {}).get("retention_days") or 0)
+            if cur is None:
+                policy = enterprise.policy.load_policy()
+            else:
+                from .enterprise.store.repos import policy as policy_repo
+
+                document = policy_repo.newest_document(cur)
+                policy = enterprise.policy._parse_xml(document) if document else {}
+            retention = int((policy.get("siem") or {}).get("retention_days") or 0)
             if retention > 0:
                 keep = min(keep, retention)
+    except datastore_mode.DatastoreRefused:
+        raise
+    except RestorePendingError as e:
+        raise datastore_mode.DatastoreRefused(datastore_mode.RESTORE_INTERRUPTED, str(e)) from e
     except Exception:  # noqa: BLE001 - an unreadable policy keeps the setting events.keep_days
         log.warning("the audit retention could not be read; events.keep_days applies", exc_info=True)
     return keep

@@ -363,7 +363,7 @@ def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | No
 
     trail = file_trail(source.state / "events")    # None when anything of the files is refused: no gap is judged then
     with connection.transaction(), connection.cursor() as cur:
-        hole = event_import.removal(cur, trail, watch.keep_days_now(config.load()),
+        hole = event_import.removal(cur, trail, watch.keep_days_now(config.load(), cur),
                                     lambda: _database_trail(connection), way)
         cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head")
         row = cur.fetchone()

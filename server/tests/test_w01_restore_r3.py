@@ -17,7 +17,7 @@ from test_backup import Runner, kit  # noqa: F401 - `kit` is a fixture
 
 
 @pytest.mark.parametrize("hosted, new_machine, epoch, prepared", [
-    (False, False, 3, False), (False, True, 3, True), (False, True, None, False), (True, False, 3, True)])
+    (False, False, 3, False), (False, True, 3, True), (False, True, None, True), (True, False, 3, True)])
 def test_the_hold_of_a_new_machine(monkeypatch, tmp_path, hosted, new_machine, epoch, prepared):
     """Finding 7: a new machine has no anchor yet, and gets the hold all the same when its database admits prints."""
     calls = []      # what `prepare` was asked, one entry per call

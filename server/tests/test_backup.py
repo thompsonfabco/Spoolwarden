@@ -19,7 +19,7 @@ import pytest
 
 from spoolwarden.inventory_backends import NATIVE_URL
 from spoolwarden.inventory_database import import_inventory
-from spoolwarden import __version__, backup, cli, config, release, helper as setup_helper
+from spoolwarden import __version__, backup, cli, config, hostlayout, release, helper as setup_helper
 from spoolwarden.helper import _jobs as helper_jobs, ops_backup, ops_system
 from step_lines import sentences
 
@@ -547,6 +547,82 @@ def test_a_failed_restore_takes_away_the_folders_it_made(kit, monkeypatch, capsy
     assert "injected test fault" in out and "what was here is back in place" in out and "incomplete" not in out
     assert {name for name, folder in folders.items() if folder.exists()} == set(present)
     assert not _leftovers(folders["etc"].parent)
+
+
+KIT = hostlayout.HUB_USER      # the name of the Hub's own folders and group
+
+
+def _empty_root(kit, monkeypatch):
+    """A machine whose root has /etc and /var/lib and no folder of the program in them."""
+    root = kit / "empty-root"    # stands in for /
+    (root / "etc").mkdir(parents=True)
+    (root / "var" / "lib").mkdir(parents=True)
+    for env, leaf in (("ETC", f"etc/{KIT}"), ("STATE", f"var/lib/{KIT}"),
+                      ("WEB_STATE", f"var/lib/{KIT}-web"),
+                      ("NATIVE_INVENTORY_DB", "var/lib/spoolwarden-inventory/inventory.db")):
+        monkeypatch.setenv("SPOOLWARDEN_" + env, str(root / leaf))
+    return root
+
+
+class UserRunner(Runner):
+    """A Runner whose machine has the inventory user only after `useradd` ran; `lookup` stands in for the name lookup."""
+
+    def lookup(self, owner, group):
+        assert (owner, group) == ("spoolwarden-inventory", "spoolwarden-inventory")
+        return (os.getuid(), os.getgid()) if any(c[0] == "useradd" for c in self.cmds) else None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_a_restore_from_an_empty_root_makes_every_folder_it_writes_into(kit, monkeypatch, capsys):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    z = backup.create()
+    root, run = _empty_root(kit, monkeypatch), UserRunner()
+    monkeypatch.setattr(backup.restore_flow, "_ids", run.lookup, raising=False)
+    assert backup.restore(z, yes=True, run=run) == 0, capsys.readouterr().out
+    made = root / "var" / "lib" / "spoolwarden-inventory"    # the folder no archive root holds
+    assert (made / "inventory.db").is_file() and stat.S_IMODE(made.stat().st_mode) == 0o700
+    assert stat.S_IMODE((root / "etc" / KIT).stat().st_mode) == 0o2750
+    assert [c[-1] for c in run.cmds if c[0] == "useradd"] == ["spoolwarden-inventory"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_a_failed_restore_takes_away_the_inventory_folder_it_made(kit, monkeypatch, capsys):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    z = backup.create()
+    root, run = _empty_root(kit, monkeypatch), UserRunner()
+    monkeypatch.setattr(backup.restore_flow, "_ids", run.lookup, raising=False)
+
+    def refuse():
+        raise ValueError("no generation")
+
+    monkeypatch.setattr(backup.restore_flow.bio, "rotate_restored_inventory", refuse)
+    assert backup.restore(z, yes=True, run=run) == 1
+    out = capsys.readouterr().out
+    assert "could not rotate" in out and "incomplete" not in out
+    assert not (root / "var" / "lib" / "spoolwarden-inventory").exists()
+    assert not (root / "etc" / KIT).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_a_file_of_the_owners_own_comes_back_readable_by_the_service(kit, monkeypatch, capsys):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    orders = kit / "etc" / "orders.csv"    # the order history the service reads
+    orders.write_text("date,item\n")
+    orders.chmod(0o640)
+    z = backup.create()
+    orders.unlink()
+    assert backup.restore(z, yes=True, run=Runner()) == 0, capsys.readouterr().out
+    assert stat.S_IMODE(orders.stat().st_mode) == 0o640
+
+
+@pytest.mark.parametrize("path, group, mode, expect", [
+    ("orders.csv", "root", 0o600, ("root", KIT, 0o640)),    # whatever the zip says
+    ("notes.txt", KIT, 0o4777, ("root", "root", 0o600)),    # a zip opens no other file to the Hub
+    ("inventory-api-clients.xml", "root", 0o600, ("root", "root", 0o644)),    # the program's own: the table says
+])
+def test_what_a_home_restore_gives_a_file_of_the_settings_folder(path, group, mode, expect):
+    item = backup.verifier.Item(f"etc/{KIT}", path, "file", mode, "root", group)
+    assert backup.policy._policy(item) == expect
 
 
 def test_an_unarmed_restore_is_not_touched_by_the_fault_code(kit, monkeypatch, capsys):

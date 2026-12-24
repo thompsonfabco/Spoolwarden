@@ -36,7 +36,7 @@ from typing import Callable, Iterator
 from defusedxml import ElementTree as SafeET
 
 from . import backup_source
-from . import backup_crypt, nofollow, safe_fs
+from . import backup_crypt, hostlayout, nofollow, safe_fs
 
 CHUNK = 2**20
 log = logging.getLogger(__name__)  # names what a dead backup run left and could not be removed
@@ -340,6 +340,29 @@ def make_dirs(path: Path, mode: int = 0o777) -> None:
     os.close(safe_fs.open_dir_of(path, create=True))
     if made and mode != 0o777:          # a folder this call made gets `mode` (mkdir's own is cut by the umask)
         safe_fs.change(path, mode=mode)
+
+
+def make_native_folder(folder: Path, run: Callable[[list[str]], int], ids: Callable) -> bool:
+    """The inventory service's folder on a machine that has none yet (its unit and `features apply` would make it, and
+    both come after the restore): its user (`ids` looks it up), then the folder, that user's and closed to everyone
+    else. True when this call made the folder."""
+    if not safe_fs.supported() or lstat(folder) is not None:
+        return False
+    user = hostlayout.INVENTORY_USER    # the inventory service's user and group
+    if ids(user, user) is None and run(["useradd", "--system", "--user-group", "--no-create-home", "--home-dir",
+                                        "/nonexistent", "--shell", "/usr/sbin/nologin", user]) != 0:
+        raise OSError("the inventory service's user could not be made")
+    make_dirs(folder, 0o700)
+    found = ids(user, user)    # (user id, group id) the folder gets, and with it the database put into it
+    if found is not None:
+        safe_fs.change(folder, uid=found[0], gid=found[1])
+    return True
+
+
+def remove_made_folder(folder: Path) -> None:
+    """Take away a folder a failed restore made; one with something of another's in it stays."""
+    with contextlib.suppress(OSError):
+        os.rmdir(folder)
 
 
 def chmod_folder(path: Path, mode: int) -> None:

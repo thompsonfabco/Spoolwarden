@@ -419,7 +419,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             if db_chain_id and to_import:       # only then: a first switch on reads no settings here
                 from ... import config, watch
 
-                hole = removal(cur, trail, watch.keep_days_now(config.load()), lambda: _database_trail(conn), way)
+                hole = removal(cur, trail, watch.keep_days_now(config.load(), cur), lambda: _database_trail(conn), way)
 
             backup_role = _backup_role_name(cur)
             ensured_months: set[tuple[int, int]] = set()

@@ -733,6 +733,11 @@ FIRST_INSTALL=1
 { [ -f "$SAVED_DIR/config.xml" ] || [ -f "$SAVED_DIR/config.json" ]; } && FIRST_INSTALL=0
 [ "$MIGRATE" -ne 3 ] || migrate_before_install
 
+if [ -n "${RESTORE:-}" ]; then   # said before anything is set up or restored
+    echo "If this backup comes from another Hub that is still running: switch that Hub off now and leave it off."
+    echo "Two Hubs would both send work to the same printers, and what is written on the old one after its backup is lost."
+fi
+
 # ---------- 1. packages (each module's packages come with `modules apply`) ----------
 say "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive

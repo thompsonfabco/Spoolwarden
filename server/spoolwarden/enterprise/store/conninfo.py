@@ -546,8 +546,9 @@ def _local_host(cfg: DatabaseConfig) -> str:
     return cfg.socket_dir
 
 
-def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
-    """Build libpq keyword parameters for the given login role key."""
+def build_conninfo_params(cfg: DatabaseConfig, role_key: str, *, ca_file: str = "") -> dict[str, str]:
+    """Build libpq keyword parameters for the given login role key. `ca_file`: the CA file to trust a remote server
+    with where the program has no copy yet."""
     if role_key not in LOGIN_ROLE_KEYS:
         raise RoleCheckError(f"unknown login role key: {role_key!r}", check="role_key")
     user = cfg.roles[role_key]
@@ -570,7 +571,7 @@ def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
         "dbname": cfg.dbname,
         "user": user,
         "sslmode": cfg.sslmode,
-        "sslrootcert": server_ca.require(),    # the program's copy of the named file (D676)
+        "sslrootcert": ca_file or server_ca.require(),    # the program's copy of the named file (D676)
         "ssl_min_protocol_version": cfg.min_tls or "TLSv1.2",
         "gssencmode": "disable",
         # A read-only login fails libpq's read-write check even on the primary.

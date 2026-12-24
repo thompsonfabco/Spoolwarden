@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import contextlib
+import ctypes.util
 import importlib
 import json
 import os
@@ -12,6 +13,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -20,7 +22,7 @@ from typing import Callable
 
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
 from ..core.constants import FileMode, Timeouts
-from .egress import _enterprise_deps, _enterprise_egress_dropin
+from .egress import _enterprise_deps, _enterprise_egress_dropin, enterprise_pip_command
 from .plan import LISTENER_SOURCE, Action, bound_actions, log_retired_store
 from .station_sync import (
     _dropin_says,
@@ -911,17 +913,82 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
     return moved or changed
 
 
-def _require_key_or_none(ex: _Exec, client_follows: bool = False) -> None:
-    """Before anything is changed: ApplyError when the master key is missing and would have to be made again.
-    `client_follows`: this apply installs the database client later and asks again then, so a database that cannot be
-    asked only for want of it is not an answer yet."""
+def _require_key_or_none(ex: _Exec) -> None:
+    """ApplyError when the master key is missing and would have to be made again."""
     from ..enterprise import secrets_store
     try:
         secrets_store.check_may_make_key(root=ex.root)
     except (secrets_store.SecretsError, OSError) as e:
-        if client_follows and isinstance(e.__cause__, ImportError):
-            return
         raise ApplyError(str(e)) from e
+
+
+def require_key_before_change(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> None:
+    """`_require_key_or_none` before anything is changed: a database that cannot be asked only because the program has
+    no client yet is asked with one in a folder of its own."""
+    ex = _Exec(run, Path("."), Path(root))
+    if ex.dry:
+        return
+    try:
+        _require_key_or_none(ex)
+    except ApplyError as e:
+        if not isinstance(e.__cause__.__cause__, ImportError):
+            raise
+        with _client_of_its_own(ex):
+            _require_key_or_none(ex)
+
+
+@contextlib.contextmanager
+def _client_of_its_own(ex: _Exec):
+    """The database client in a temporary folder, on the import path while root asks and removed afterwards: nothing is
+    added to the program. Only the system's libpq, where there is none, is installed ahead of everything else."""
+    with tempfile.TemporaryDirectory(prefix="spoolwarden-client-") as folder:
+        print("\n==> Fetching the database client to ask the database (into a folder of its own, removed afterwards)")
+        if not ex.ok([*enterprise_pip_command(), "--no-cache-dir", "--target", folder]):
+            raise ApplyError("the database client could not be fetched, so the database could not be asked whether a "
+                             "master key was made before. Nothing was changed. See the messages above (the network?), "
+                             "then run the command again")
+        if ctypes.util.find_library("pq") is None:
+            print("==> Installing the database client's system library (libpq5), ahead of every other step")
+            ex.ok([*APT, "install", "-y", "-q", "libpq5"])
+        sys.path.append(folder)      # last: what the program already has stays in use
+        importlib.invalidate_caches()
+        try:
+            yield
+        finally:
+            sys.path.remove(folder)
+            for name, module in list(sys.modules.items()):
+                if str(getattr(module, "__file__", None) or "").startswith(folder + os.sep):
+                    del sys.modules[name]
+            importlib.invalidate_caches()
+
+
+def _running(ex: _Exec, actions: list[Action]) -> list[str]:
+    """The units this apply names, and the web app, that run now."""
+    named = [a.arg for a in actions if a.kind in ("enable", "disable", "install_unit") and isinstance(a.arg, str)]
+    return [u for u in dict.fromkeys([*named, WEB_UNIT]) if ex.probe(["systemctl", "is-active", "--quiet", u])]
+
+
+def _start_again(ex: _Exec) -> None:
+    """After a refusal in the middle of an apply: what ran before it runs again."""
+    ex.ok(["systemctl", "daemon-reload"])
+    for unit in ex.ran_before:
+        if not ex.ok(["systemctl", "start", unit]):
+            print(f"warning: {unit} ran before and did not start again: sudo systemctl start {unit}")
+
+
+def _save_enterprise_off(ex: _Exec, refused: ApplyError) -> None:
+    """A switch on that the missing key stops is not left saved; Enterprise that was on before stays on."""
+    from .. import datastore_mode
+    try:
+        if ("enterprise" not in modules.enabled(config.load()) or datastore_mode.postgres_bound()
+                or not _enterprise_db_was_off(ex)):
+            return
+        modules.save_enterprise(False)
+    except Exception as e:  # noqa: BLE001 - the refusal is what has to be said
+        print(f"warning: Enterprise could not be saved as off ({type(e).__name__}: {e})")
+        return
+    print("Enterprise is saved as off.")
+    refused.fix = "do what the message above says, then run `sudo spoolwarden features on enterprise`"
 
 
 def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> bool:
@@ -1218,7 +1285,12 @@ def _step(ex: _Exec, a: Action) -> None:
     elif k == "enterprise_key_mode":
         if not ex.dry:
             importlib.invalidate_caches()   # enterprise_deps may only now have installed the database client
-            _require_key_or_none(ex)
+            try:
+                _require_key_or_none(ex)
+            except ApplyError as e:       # the database changed since the question before the first step
+                _save_enterprise_off(ex, e)
+                _start_again(ex)
+                raise
         _enterprise_key_mode(ex)
     elif k == "enterprise_db_prep":
         _enterprise_db_prep(ex)
@@ -1283,16 +1355,20 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     when each of step_names(actions) starts (steps.py)."""
     # a master key that is gone and cannot be made again stops the apply before it changes anything (D778)
     check = _Exec(run, Path("."), Path(root))
-    if not check.dry and any(a.kind == "enterprise_key_mode" for a in actions):
+    keyed = not check.dry and any(a.kind == "enterprise_key_mode" for a in actions)   # this run may make a key
+    if keyed:
         try:
-            _require_key_or_none(check, client_follows=any(a.kind == "enterprise_deps" for a in actions))
+            require_key_before_change(run=run, root=root)
         except ApplyError as e:
             print(e)
+            _save_enterprise_off(check, e)     # the page saves the switch before it starts this run
             _fail(Action("enterprise_key_mode"), e)
     demo.stop()                  # the system is not configured, restarted or installed into in the demo
     if resources is None:
         resources = config.paths().opt / "resources"
     ex = _Exec(run, Path(resources), Path(root))
+    if keyed:
+        ex.ran_before = _running(ex, actions)
     lock = _apply_lock(ex, actions)
     umask = os.umask(0o022)     # what this makes is readable by the service accounts, whatever the caller's umask
     try:

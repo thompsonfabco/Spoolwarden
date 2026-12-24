@@ -1303,12 +1303,16 @@ def _forward_new(connect: bound_run.Connect, admin, journal: Journal) -> list[st
     notes = bound_run._notes()
     lines = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
     restore_journal.release(dm.ENTERPRISE_PG)       # every check has passed
+    from ....plugins.print_management import service as print_management
+
+    unapproved = print_management.approve_restored()    # the settings are read from the restored database
     marks.put(admin, journal.live_db, marks.Mark(journal.restore_id, marks.LIVE, marks.DONE))
     bound_run._forget()
     from . import lost_key      # root's restore only: it loads the policy and MFA modules
 
     lost_key.log_codes_lost(lines)
-    return lines + newer + [f"The empty database of the install is kept as {journal.kept_db}."]
+    return lines + newer + ([unapproved] if unapproved else []) + [
+        f"The empty database of the install is kept as {journal.kept_db}."]
 
 
 def _bind_new(connect: bound_run.Connect, journal: Journal) -> None:

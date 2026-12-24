@@ -1,10 +1,12 @@
 """Per-handle PostgreSQL pools, on-demand connectors, and §7.7 start-up self-check."""
 from __future__ import annotations
 
+import atexit
 import copy
 import logging
 import threading
 import time
+import weakref
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from concurrent.futures import Future, TimeoutError as NoneInTime, as_completed
@@ -47,6 +49,7 @@ LONG_OPEN_PAUSE = 60.0  # seconds after an opening that used up OPEN_TIMEOUT in 
 ANSWER_WITHIN = 10.0    # seconds for a request's statements: twice the longest statement limit of the pooled roles
 COMMIT_WITHIN = 60.0    # seconds for a commit: a slow disk may stall it, and one that is cut may still be stored
 CHECK_WITHIN = 5.0      # seconds for the checks of a new or a checked-out connection
+EXIT_WAIT = 1.0         # seconds the process's end waits for each thread of a pool that is still open
 RECONNECT_WITHIN = 5.0  # seconds a pool goes on retrying one connection; after that a later request starts over
 
 
@@ -552,6 +555,19 @@ def run_self_check(
         raise
 
 
+_POOLED: weakref.WeakSet = weakref.WeakSet()  # the pooled connectors of this process, for close_pools_at_exit
+
+
+def close_pools_at_exit() -> None:
+    """Close the pools still open when a command or helper ends, however it ends. Left to the interpreter's own
+    teardown, a pool's threads cannot be joined any more (Python 3.14 prints a traceback for each pool)."""
+    for connector in list(_POOLED):
+        connector.close(timeout=EXIT_WAIT)
+
+
+atexit.register(close_pools_at_exit)
+
+
 class _PooledConnector:
     """psycopg_pool.ConnectionPool wrapper with §7.7 start-up self-check."""
 
@@ -575,6 +591,7 @@ class _PooledConnector:
         self._taken = 0  # connections that callers hold now
         self._taken_lock = threading.Lock()  # guards _taken
         self._refusal: StoreUnavailable | None = None  # why the pool's last new connection was refused, until one works
+        _POOLED.add(self)
 
     def _check_checkout(self, conn: Any) -> None:
         """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
@@ -785,13 +802,13 @@ class _PooledConnector:
         except Exception:
             return {"used": 0, "max": self._spec.max_size}
 
-    def close(self) -> None:
+    def close(self, **how: float) -> None:        # how: psycopg_pool's own arguments of close
         self._closed = True
         pool = self._pool
         self._pool = None
         if pool is not None:
             try:
-                pool.close()
+                pool.close(**how)
             except Exception:
                 pass
 

@@ -457,6 +457,19 @@ def _run_service(monkeypatch, tmp_path, drive):
     monkeypatch.setattr(sys, "argv", ["native-inventory", str(tmp_path / "inventory.db"), "--port", str(port)])
     over = threading.Event()    # main() has returned
     failures = []               # what `drive` raised
+    made = []                   # the database providers main() built: their pools are closed here, as a process end does
+    create = nis.create_app
+
+    def created(*args, **options):
+        made.append(options.get("provider"))
+        return create(*args, **options)
+
+    monkeypatch.setattr(nis, "create_app", created)
+
+    def stop():    # asked again until main() has returned: one that comes before uvicorn's handler is lost
+        while not over.is_set():
+            _thread.interrupt_main(signal.SIGINT)
+            over.wait(5)    # slowly: a second SIGINT ends a server without its orderly stop
 
     def beside():
         try:
@@ -471,11 +484,10 @@ def _run_service(monkeypatch, tmp_path, drive):
                         time.sleep(0.02)
                 stops = drive(client)
             if stops or not over.wait(20):
-                _thread.interrupt_main(signal.SIGINT)
+                stop()
         except BaseException as exc:    # handed to the test's thread
             failures.append(exc)
-            if not over.is_set():
-                _thread.interrupt_main(signal.SIGINT)
+            stop()
 
     helper = threading.Thread(target=beside, daemon=True)
     helper.start()
@@ -484,9 +496,15 @@ def _run_service(monkeypatch, tmp_path, drive):
         nis.main()
     except SystemExit as exc:
         code = exc.code
+    except KeyboardInterrupt:
+        if not failures:    # the helper's own failure says more than its stop
+            raise
     finally:
         over.set()
         helper.join(30)
+        for provider in made:    # left to the collector, an open pool takes 15 s to go inside a later test
+            if provider is not None and hasattr(provider, "close"):
+                provider.close()
     if failures:
         raise failures[0]
     return code

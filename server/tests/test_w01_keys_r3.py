@@ -55,7 +55,7 @@ from spoolwarden import cli_credentials as c
 from spoolwarden.enterprise import secrets_store
 
 line = f"LoadCredentialEncrypted=enterprise_master_key:{secrets_store.credential_path()}\\n"
-c.unit_text = lambda: "[Service]\\n" + (line if os.environ["R3_KIND"] == "credential" else "")
+c.unit_text = lambda *_unit: "[Service]\\n" + (line if os.environ["R3_KIND"] == "credential" else "")
 c._decrypt = lambda name, path: Path(path).read_bytes()[len(b"FAKECRED:"):]
 
 
@@ -241,8 +241,8 @@ def own_server(bare, fake_creds, request, monkeypatch):
     return held
 
 
-def _apply(bare, *kinds: str) -> None:
-    apply.execute([apply.Action(kind) for kind in kinds], run=lambda *a, **k: None, root=bare / "root")
+def _apply(bare, *kinds: str, run=lambda *a, **k: None) -> None:
+    apply.execute([apply.Action(kind) for kind in kinds], run=run, root=bare / "root")
 
 
 def _made(held: bool, run) -> None:
@@ -257,12 +257,16 @@ def _made(held: bool, run) -> None:
 
 
 @posix
-def test_an_own_server_is_asked_again_once_the_database_client_is_installed(bare, own_server, monkeypatch):
+def test_an_own_server_is_asked_with_a_client_fetched_for_the_question(bare, own_server, monkeypatch):
     installed = sys.modules["psycopg"]
     monkeypatch.setitem(sys.modules, "psycopg", None)      # a home Hub does not have it
-    monkeypatch.setattr(apply.executor, "_enterprise_deps",
-                        lambda ex: monkeypatch.setitem(sys.modules, "psycopg", installed))
-    _made(own_server, lambda: _apply(bare, "enterprise_deps", "enterprise_key_mode"))
+
+    def run(cmd, *a, **k):     # pip fetches the client
+        if "--target" in cmd:
+            monkeypatch.setitem(sys.modules, "psycopg", installed)
+
+    monkeypatch.setattr(apply.executor, "_enterprise_deps", lambda ex: None)
+    _made(own_server, lambda: _apply(bare, "enterprise_deps", "enterprise_key_mode", run=run))
 
 
 @posix

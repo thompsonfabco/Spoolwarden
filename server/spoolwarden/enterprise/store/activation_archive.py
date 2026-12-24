@@ -541,9 +541,7 @@ def not_ready(port: int | None = None) -> list[_NotReady]:
 def _start_listener() -> None:
     """Rewrite the listener's unit setting from the database's lists and start it; returns when it answers. Its setting
     from before names the client list's file as a credential, and that file is in the archive now."""
-    from ... import inventory_api_clients
-
-    moonraker_takeover.sync_clients(config.load(), inventory_api_clients.load())
+    moonraker_takeover.follow_clients()
 
 
 def _from_journal(folder: Path, cutover: str) -> freezer.Conversion:
