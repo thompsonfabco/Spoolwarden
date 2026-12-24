@@ -247,18 +247,28 @@ async def _import_csv(request: Request, kind: str):
     except UnicodeDecodeError:
         raise BadRequest("the CSV file must be UTF-8 text") from None
     dry_run = request.query_params.get("dry_run", "1").lower() not in ("0", "false", "no")
+    again = request.query_params.get("again", "").lower() in ("1", "true", "yes")
+    from_cli = kind == "spools" and request.query_params.get("client") == "cli"   # `import spools`, which handed it over
     try:
         if kind == "spools":
             res = await run_in_threadpool(
                 functools.partial(csv_io.import_spools, ctx.sm, raw_text, dry_run=dry_run, rules=ctx.rules(),
-                                  import_id=request.query_params.get("import_id"),
-                                  again=request.query_params.get("again", "").lower() in ("1", "true", "yes"))
+                                  import_id=request.query_params.get("import_id"), again=again,
+                                  hint="csv_again_cli" if from_cli else "csv_again_api")
             )
         else:
             res = await run_in_threadpool(
                 functools.partial(csv_io.import_locations, raw_text, dry_run=dry_run, sm=ctx.sm)
             )
-    except csv_io.CsvError as e:
+    except Exception as e:
+        if from_cli:    # the command prints what went wrong and what to do, so the Hub words both
+            from .. import history_cli
+            told = await run_in_threadpool(history_cli.import_refusal, raw_text, e, again)
+            if told is not None:
+                what, fix, doc = told
+                return _err(409, "import_failed", what, fix=fix, **doc)
+        if not isinstance(e, csv_io.CsvError):
+            raise
         return _err(e.status, e.code, str(e))
     return JSONResponse(res)
 

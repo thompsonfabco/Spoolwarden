@@ -7,6 +7,7 @@ import datetime as dt
 import pathlib
 import sys
 import urllib.parse
+import uuid
 
 from . import output
 from .spools_cli import confirmed, down, fail
@@ -43,11 +44,12 @@ CLI_EXPORT_WROTE = "Wrote {n} rows to {file}."
 log = logging.getLogger(__name__)  # this module's logger
 
 CLI_IMPORT_SUMMARY = "Checked {total} rows: {ok} can be added, {bad} has problems."
-CLI_IMPORT_ASK_SPOOLS = "Add {n} spools?"
+CLI_IMPORT_SEEN = "Rows checked: {total}, with problems: {bad}."      # a file that is not added again
+CLI_IMPORT_ASK_SPOOLS = "Spools to add: {n}. Add them?"      # the question before spools are added
 CLI_IMPORT_ASK_LOCATIONS = "Apply {n} location changes?"
 CLI_IMPORT_NOTHING = "Nothing to add."
 CLI_IMPORT_BAD_CSV = "this is not a CSV file that Spoolwarden can read."
-CLI_IMPORT_DONE_SPOOLS = "Added {n} spools: {ids}."
+CLI_IMPORT_DONE_SPOOLS = "Spools added: {n} ({ids})."      # the receipt of an import of spools
 CLI_IMPORT_DONE_LOCATIONS = "Added {add}, changed {change} locations."
 CLI_IMPORT_STOPPED = "{reason}. Added before the import stopped: {rows}."      # an import that stopped part-way
 CLI_IMPORT_STOPPED_ROW = "row {n} (spools {ids})"      # a row whose spools were all added
@@ -62,6 +64,9 @@ CLI_IMPORT_AGAIN = "run the same command again when that is settled."      # the
 CLI_IMPORT_UNKNOWN = "The result of row {n} is not known: a spool of it may have been added."
 # the fix then, before the one for the rows that were added
 CLI_IMPORT_UNSURE = "look at the newest spools first, because the last request may have added one."
+CLI_IMPORT_ANSWER_LOST = "the Hub did not answer, so some or all spools may be added."      # the add was sent, its answer lost
+CLI_IMPORT_ANSWER_LOST_FIX = "run the same command again to see what is there."      # the fix for that
+IMPORT_WAIT_S = 3600  # how long `import spools` waits for the Hub's answer: thousands of spools take minutes
 CLI_REPORT_DONE = "Hub report written: {file}"
 CLI_BACKUP_PW_UNSET = "Backup password is not set."
 CLI_BACKUP_PW_NEW = "New backup password, at least 10 characters: "
@@ -371,14 +376,34 @@ def cmd_export(sm_factory, *, dataset: str, out_file: str | None = None, days: i
     return 0
 
 
-def _import_call(sm_factory, kind: str, csv_text: str, dry_run: bool, again: bool = False) -> dict:
-    """The Hub page's import (setup_console/history_tab._call_import), made as the command line."""
+def _import_call(sm_factory, csv_text: str, dry_run: bool) -> dict:
+    """The Hub page's locations import (setup_console/history_tab._call_import), made as the command line."""
     from . import csv_io, event_sink
     with event_sink.acting({"type": "cli"}):
-        if kind == "spools":
-            return csv_io.import_spools(sm_factory(), csv_text, dry_run=dry_run, command_line=True, again=again,
-                                        hint="csv_again_cli")
         return csv_io.import_locations(csv_text, dry_run=dry_run, sm=sm_factory())
+
+
+def _hub_import(api, data: bytes, import_id: str, dry_run: bool, again: bool) -> dict:
+    """A spools import goes to the running Hub, as the page's does: the Hub keeps the records of what a file added,
+    which the command line's own database login may not write."""
+    query = urllib.parse.urlencode({"client": "cli", "dry_run": int(dry_run), "import_id": import_id, "again": int(again)})
+    return api.post_file(f"/api/import/spools?{query}", data, IMPORT_WAIT_S)
+
+
+def _hub_refused(e, sent: bool) -> int:
+    """What the Hub answered instead of a result (a web.slots.SlotError). `sent`: the spools were asked for, so an
+    answer that never came says nothing about them."""
+    reply = e.reply
+    if reply.get("error") == "import_failed":
+        output.error(reply.get("message") or str(e), reply.get("fix") or None)
+        if "spool_ids" in reply:
+            output.emit({**{k: reply.get(k) for k in ("ok", "spool_ids", "rows_added", "row_unknown")},
+                         "error": reply.get("message"), "fix": reply.get("fix")})
+        return output.FAILED
+    if sent and (e.code == "unreachable" or ((e.http or 0) >= 500 and not e.is_datastore_refusal)):
+        output.error(CLI_IMPORT_ANSWER_LOST, CLI_IMPORT_ANSWER_LOST_FIX)
+        return output.FAILED
+    return fail(e)
 
 
 def _answer_lost(partial, cause: BaseException | None) -> bool:
@@ -391,8 +416,9 @@ def _answer_lost(partial, cause: BaseException | None) -> bool:
     return cause.unsure or cause.status is None or (cause.status >= 500 and cause.status != 503)
 
 
-def _import_failed(kind: str, csv_text: str, e: Exception) -> int:
-    """Why the inventory or the database mode stopped an import, what was already made, and what to do next."""
+def _failure(kind: str, csv_text: str, e: Exception) -> tuple[str, str, dict]:
+    """Why the inventory or the database mode stopped an import, what was already made, and what to do next:
+    (the sentence, the fix, the JSON document without them)."""
     from . import csv_io, datastore_mode, inventory, locations_cli, storage_api
     from .inventory_client import InventoryError
     denial = datastore_mode.refusal_from(e)
@@ -431,13 +457,11 @@ def _import_failed(kind: str, csv_text: str, e: Exception) -> int:
         what = CLI_IMPORT_NO_LOCATION.format(reason=why)
         steps.append(CLI_IMPORT_AGAIN)
     fix = " ".join(s[:1].upper() + s[1:] if i else s for i, s in enumerate(steps))
-    output.error(what, fix)
-    output.emit({**doc, "error": what, "fix": fix})
-    return output.FAILED
+    return what, fix, doc
 
 
-def _import_stopped(e, again: bool) -> int:
-    """A spool import that added some of its spools and no more: the same document as `_import_failed` gives."""
+def _stopped(e, again: bool) -> tuple[str, str, dict]:
+    """A spool import that added some of its spools and no more: the same as `_failure` gives."""
     from .station.page import say
     if e.code == "csv_import_stopped":
         fix = CLI_IMPORT_AGAIN[:1].upper() + CLI_IMPORT_AGAIN[1:]
@@ -447,20 +471,43 @@ def _import_stopped(e, again: bool) -> int:
         fix = CLI_IMPORT_STOPPED_FIX
     else:
         fix = say("csv_import_missing_fix")
-    output.error(e.message, fix)
-    output.emit({"ok": False, "spool_ids": e.spool_ids, "rows_added": e.rows_added, "row_unknown": e.row_unknown,
-                 "error": e.message, "fix": fix})
-    return output.FAILED
+    return e.message, fix, {"ok": False, "spool_ids": e.spool_ids, "rows_added": e.rows_added,
+                            "row_unknown": e.row_unknown}
 
 
-def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False, again: bool = False) -> int:
-    rc = _need_root(f"sudo spoolwarden import {kind} {file}")
-    if rc is not None:
-        return rc
+def import_refusal(csv_text: str, e: Exception, again: bool) -> tuple[str, str, dict] | None:
+    """For the Hub, of a spools import that `import spools` sent: what the command prints for `e`, or None when `e` is
+    none of an import's refusals."""
     from . import csv_io, datastore_mode
     from .inventory import AddFailed
     from .inventory_client import InventoryError
     from .profiles.errors import ProfileError
+    if isinstance(e, csv_io.CsvError) and (e.rows_added or e.row_unknown is not None or e.code.startswith("csv_import_")):
+        return _stopped(e, again)
+    if isinstance(e, (InventoryError, AddFailed, datastore_mode.DatastoreRefused)):
+        return _failure("spools", csv_text, e)
+    if isinstance(e, (ValueError, ProfileError)):
+        return getattr(e, "message", None) or str(e), "", {}
+    return None
+
+
+def _import_failed(csv_text: str, e: Exception) -> int:
+    """Print why a locations import stopped."""
+    what, fix, doc = _failure("locations", csv_text, e)
+    output.error(what, fix)
+    output.emit({**doc, "error": what, "fix": fix})
+    return output.FAILED
+
+
+def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False, again: bool = False, api=None) -> int:
+    rc = _need_root(f"sudo spoolwarden import {kind} {file}")
+    if rc is not None:
+        return rc
+    from . import datastore_mode
+    from .inventory import AddFailed
+    from .inventory_client import InventoryError
+    from .profiles.errors import ProfileError
+    from .web.slots import SlotError
     stopped = (InventoryError, AddFailed, datastore_mode.DatastoreRefused)      # what the inventory or the mode refuses
     try:
         raw_bytes = pathlib.Path(file).read_bytes()
@@ -472,17 +519,28 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False, again: bo
     except UnicodeDecodeError:
         output.error(CLI_IMPORT_BAD_CSV)
         return output.FAILED
+    if kind == "spools" and api is None:
+        return down()
+    import_id = str(uuid.uuid4())       # one for this run's preview and add
+
+    def call(dry_run: bool) -> dict:
+        if kind == "spools":
+            return _hub_import(api, raw_bytes, import_id, dry_run, again)
+        return _import_call(sm_factory, csv_text, dry_run)
     try:
-        dry = _import_call(sm_factory, kind, csv_text, True, again)
+        dry = call(True)
+    except SlotError as e:
+        return _hub_refused(e, sent=False)
     except stopped as e:
-        return _import_failed(kind, csv_text, e)
+        return _import_failed(csv_text, e)
     except (ValueError, ProfileError) as e:
         output.error(getattr(e, "message", None) or str(e))
         return output.FAILED
     rows = dry.get("rows") or []
     ok_count = sum(1 for r in rows if r.get("ok"))
     bad_count = len(rows) - ok_count
-    output.out(CLI_IMPORT_SUMMARY.format(total=len(rows), ok=ok_count, bad=bad_count))
+    summary = CLI_IMPORT_SEEN if dry.get("imported") else CLI_IMPORT_SUMMARY
+    output.out(summary.format(total=len(rows), ok=ok_count, bad=bad_count))
     if rows:
         trows = [[r.get("n"), r.get("line") or "left out",
                   "; ".join(p.get("text", "") for p in r.get("problems") or [])] for r in rows]
@@ -491,8 +549,8 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False, again: bo
     if dry.get("imported"):
         if dry.get("unfinished"):       # all spools are there; what follows a save is still to be written
             try:
-                _import_call(sm_factory, kind, csv_text, False)
-            except (*stopped, ValueError, ProfileError) as e:
+                call(False)
+            except (SlotError, ValueError, ProfileError) as e:
                 log.warning("what follows the earlier import waits: %s", e)
         output.emit({**dry, "dry": True})
         output.out(dry["message"])
@@ -509,14 +567,11 @@ def cmd_import(sm_factory, *, kind: str, file: str, yes: bool = False, again: bo
     if rc is not None:
         return rc
     try:
-        res = _import_call(sm_factory, kind, csv_text, False, again)
-    except csv_io.CsvError as e:
-        if e.rows_added or e.row_unknown is not None or e.code.startswith("csv_import_"):
-            return _import_stopped(e, again)
-        output.error(e.message)
-        return output.FAILED
+        res = call(False)
+    except SlotError as e:
+        return _hub_refused(e, sent=True)
     except stopped as e:
-        return _import_failed(kind, csv_text, e)
+        return _import_failed(csv_text, e)
     except (ValueError, ProfileError) as e:
         output.error(getattr(e, "message", None) or str(e))
         return output.FAILED
@@ -660,7 +715,7 @@ def run(args: argparse.Namespace, api, sm_factory=None) -> int:
     if args.cmd == "export":
         return cmd_export(sm_factory, dataset=args.dataset, out_file=args.out, days=args.days, printer=args.printer)
     if args.cmd == "import":
-        return cmd_import(sm_factory, kind=args.kind, file=args.file, yes=args.yes, again=args.again)
+        return cmd_import(sm_factory, kind=args.kind, file=args.file, yes=args.yes, again=args.again, api=api)
     if args.cmd == "report":
         return cmd_report(out_file=args.out)
     return output.USAGE

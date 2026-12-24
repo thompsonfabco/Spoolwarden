@@ -1659,21 +1659,26 @@ The Hub knows a spool list by what is in the file. It does not matter whether th
 `sudo spoolwarden import spools <file>` or through the API, or which browser or computer the file came from.
 
 - **The import stopped.** Import the same file again. Only the missing spools are added.
-- **The import is done.** Importing the file again adds nothing. You are told the day it was imported and how many spools it
-  had, also when some of them are used up or removed since.
+- **The import is done.** Importing the file again adds nothing. You are told when it was last imported, how many spools it
+  had and how many times it has been imported, also when some of them are used up or removed since. After an answer that did
+  not arrive, this tells you whether the second import you asked for was made.
+- **The inventory was replaced or put back to an earlier state** (a restore, for example). Nothing is added. You are told how
+  many spools of that import are in the spool list now. If some are missing, import a file with only those.
 - **You want the same spools a second time**, for example the same order again. On the page press **Add all … again**, on the
   command line add `--again`, in the API send `again=true`. If that second import stops, import the file again as usual,
   without `--again`, to add the rest.
-- **The import cannot be finished** (the inventory refused a spool, the inventory was replaced, or you gave the save up under
-  **Checks**). Check the spool list, then import a file with only the missing spools.
+- **The import cannot be finished** (the inventory refused a spool, or you gave the save up under **Checks**). Check the spool list, then import a file with only the missing spools.
 - **A file that you changed** is another file. Its spools are added, also those the old file had. Take the rows that are already
   in the spool list out of the file first.
+- **One file can add 10000 spools at most.** Split a larger one.
+- **The command** `import spools` hands the file to the running Hub. When the Hub does not answer, it says so and adds nothing.
+- **An import that an earlier version left unfinished** is not known after an update: importing the file again adds all its
+  spools. Check the spool list first and import a file with only the missing ones.
 - **After 30 days** the Hub keeps less about an import. It still adds nothing by itself, but it may no longer know the day, and a
   stopped import may no longer be finished by a repeat. Check the spool list, then import a file with only the missing spools.
 - **API.** Send `import_id` (any UUID) to ask for this. An import without `import_id` and without `again=true` adds the spools each
   time. After an answer that did not arrive, send the file again without `again=true`, also when it was sent with it.
-- **No protection** with an inventory that a plugin provides, in the demo, and on the command line when the Hub's data is in
-  PostgreSQL and the command cannot read the Hub's records.
+- **No protection** with an inventory that a plugin provides, and in the demo.
 
 ## Tag readers and printer slots
 

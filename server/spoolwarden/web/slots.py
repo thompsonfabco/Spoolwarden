@@ -197,14 +197,14 @@ class KitApi:
         return ReaderKit(self, reader_id)
 
     def _call(self, method: str, path: str, body: dict | None = None, headers: dict | None = None, *,
-              bearer: str | None = None):
+              bearer: str | None = None, timeout: float = 30):
         """`bearer`: a signed-in user's own session token, sent instead of this process's pairing, so the Hub reads in
         that user's context; the Hub refusing it is that session's end, never this pairing's."""
-        data = json.dumps(body).encode() if body is not None else None
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method=method, headers={
             "Authorization": f"Bearer {bearer or self._token()}", "Content-Type": "application/json", **(headers or {})})
         try:
-            return _http_json(req, 30, self._ctx())
+            return _http_json(req, timeout, self._ctx())
         except urllib.error.HTTPError as e:
             try:
                 err = json.loads(e.read() or b"{}")
@@ -266,6 +266,10 @@ class KitApi:
 
     def post(self, path: str, body: dict, *, bearer: str | None = None, headers: dict | None = None):
         return self._call("POST", path, body, headers, bearer=bearer)
+
+    def post_file(self, path: str, data: bytes, timeout: float):
+        """POST a CSV file as it is. `timeout`: seconds to wait, for a file that takes the Hub minutes to add."""
+        return self._call("POST", path, data, {"Content-Type": "text/csv"}, timeout=timeout)
 
     def patch(self, path: str, body: dict):
         return self._call("PATCH", path, body)

@@ -6128,33 +6128,38 @@
     <string name="csv_line_added_part">%1$s of %2$d already added</string>
     <string name="csv_import_no_answer">The inventory did not answer</string>
     <!-- 1=made 2=total 3=row 4=reason -->
-    <string name="csv_import_stopped">The import stopped. %1$s of %2$s spools are added; the first one that is missing is from row %3$s. Cause: %4$s. Import the same file again to add the rest. No spool is added twice.</string>
+    <string name="csv_import_stopped">The import stopped. Spools added: %1$s of %2$s. The first missing one is from row %3$s. Cause: %4$s. Import the same file again to add the rest. No spool is added twice.</string>
     <!-- 1=made 2=total 3=row 4=reason -->
-    <string name="csv_import_partly">The import stopped. %1$s of %2$s spools are added; the first one that is missing is from row %3$s. The inventory refused it: %4$s. Take the added spools out of the file, then import the rest.</string>
+    <string name="csv_import_partly">The import stopped. Spools added: %1$s of %2$s. The first missing one is from row %3$s. The inventory refused it: %4$s. Take the added spools out of the file, then import the rest.</string>
     <!-- 1=made 2=total -->
-    <string name="csv_import_gone">This import cannot go on: spools from the earlier try are no longer in the inventory, or that try was ended. %1$s of %2$s spools are known to be added. Check the spool list, then import a file with only the missing spools.</string>
+    <string name="csv_import_gone">This import cannot go on: spools from the earlier try are no longer in the inventory, or that try was ended. Spools known to be added: %1$s of %2$s. Check the spool list, then import a file with only the missing spools.</string>
     <string name="csv_import_lost">The Hub did not answer, so some or all spools may be added. Choose the same file again to see what is there.</string>
     <!-- 1=count -->
     <string name="csv_import_some_there">Spools of this file that an earlier try added: %1$d. Only the rest is added now.</string>
     <string name="csv_line_not_added">Not added</string>
     <!-- 1=made 2=total 3=reason -->
-    <string name="csv_import_at_least">The import stopped. At least %1$s of %2$s spools are added; the Hub could not count them in the inventory just now. Cause: %3$s. Import the same file again to add the rest. No spool is added twice.</string>
-    <!-- 1=date 2=count -->
-    <string name="csv_import_whole">This file was imported on %1$s, %2$d spools. Nothing was added.</string>
-    <!-- 1=date 2=there 3=total -->
-    <string name="csv_import_ended">An import of this file on %1$s stopped and cannot be finished: %2$s of its %3$s spools were added. Nothing more was added. Check the spool list, then import a file with only the missing spools.</string>
-    <!-- 1=there 2=total -->
-    <string name="csv_import_old">This file was imported before, and the Hub no longer keeps the details. %1$s of its %2$s spools were added. Nothing more was added now. Check the spool list before you add any of them.</string>
+    <string name="csv_import_at_least">The import stopped. Spools added: at least %1$s of %2$s; the Hub could not count them in the inventory just now. Cause: %3$s. Import the same file again to add the rest. No spool is added twice.</string>
+    <!-- 1=date 2=count 3=times -->
+    <string name="csv_import_whole">This file was last imported on %1$s. Spools in that import: %2$d. Times this file was imported: %3$s. Nothing was added.</string>
+    <!-- 1=date 2=there 3=total 4=times -->
+    <string name="csv_import_ended">An import of this file on %1$s stopped and cannot be finished. Spools of it added: %2$s of %3$s. Times this file was imported: %4$s. Nothing more was added. Check the spool list, then import a file with only the missing spools.</string>
+    <!-- 1=date 2=there 3=total 4=times -->
+    <string name="csv_import_changed">This file was last imported on %1$s. The inventory has since been replaced or put back to an earlier state. Spools of that import found in the spool list now: %2$s of %3$s. Times this file was imported: %4$s. Nothing was added. If spools are missing, import a file with only those.</string>
+    <!-- 1=there 2=total 3=times -->
+    <string name="csv_import_old">This file was imported before, and the Hub no longer keeps the details. Spools of it that the Hub can still recognise in the spool list: %1$s of %2$s. Times this file was imported: %3$s. Nothing was added. Check the spool list before you add any of them.</string>
     <!-- 1=count -->
-    <string name="csv_again_page">To add all %1$d spools of this file once more, press “Add all %1$d again”.</string>
+    <string name="csv_again_page">To add all spools of this file once more (%1$d), press “Add all %1$d again”.</string>
     <!-- 1=count -->
-    <string name="csv_again_cli">To add all %1$d spools of this file once more, run the command again with --again.</string>
+    <string name="csv_again_cli">To add all spools of this file once more (%1$d), run the command again with --again.</string>
     <!-- 1=count -->
-    <string name="csv_again_api">To add all %1$d spools of this file once more, send again=true.</string>
+    <string name="csv_again_api">To add all spools of this file once more (%1$d), send again=true.</string>
     <!-- 1=count -->
     <string name="csv_import_again_button">Add all %1$d again</string>
     <string name="csv_import_no_again_cli">Leave out --again.</string>
+    <string name="csv_import_no_again_api">Send it without again=true: with it, all spools of the file can be added once more.</string>
     <string name="csv_import_missing_fix">Check the spool list, then import a file with only the missing spools.</string>
+    <!-- 1=count 2=most -->
+    <string name="csv_too_many_spools">The file asks for %1$d spools. One file can add %2$s at most. Split it into smaller files.</string>
     <!-- 1=count 2=vendor 3=name 4=material 5=net -->
     <string name="csv_line_add_spools">Add %1$d × %2$s %3$s (%4$s, %5$s)</string>
     <!-- 1=count 2=vendor 3=name 4=material 5=net 6=location -->
@@ -6260,12 +6265,12 @@
     <!-- 1=n -->
     <string name="cli_import_ask_locations">Apply %1$s location changes?</string>
     <!-- 1=n -->
-    <string name="cli_import_ask_spools">Add %1$s spools?</string>
+    <string name="cli_import_ask_spools">Spools to add: %1$s. Add them?</string>
     <string name="cli_import_bad_csv">this is not a CSV file that Spoolwarden can read.</string>
     <!-- 1=add 2=change -->
     <string name="cli_import_done_locations">Added %1$s, changed %2$s locations.</string>
     <!-- 1=n 2=ids -->
-    <string name="cli_import_done_spools">Added %1$s spools: %2$s.</string>
+    <string name="cli_import_done_spools">Spools added: %1$s (%2$s).</string>
     <string name="cli_import_nothing">Nothing to add.</string>
     <!-- 1=total 2=ok 3=bad -->
     <string name="cli_import_summary">Checked %1$s rows: %2$s can be added, %3$s has problems.</string>
@@ -6284,6 +6289,10 @@
     <!-- 1=n -->
     <string name="cli_import_unknown">The result of row %1$s is not known: a spool of it may have been added.</string>
     <string name="cli_import_unsure">look at the newest spools first, because the last request may have added one.</string>
+    <!-- 1=total 2=bad -->
+    <string name="cli_import_seen">Rows checked: %1$s, with problems: %2$s.</string>
+    <string name="cli_import_answer_lost">the Hub did not answer, so some or all spools may be added.</string>
+    <string name="cli_import_answer_lost_fix">run the same command again to see what is there.</string>
     <!-- 1=value -->
     <string name="cli_number_bad">%1$s is not a number.</string>
     <!-- 1=days -->

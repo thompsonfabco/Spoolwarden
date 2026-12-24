@@ -29,6 +29,7 @@ import http.client
 import io
 import json
 import logging
+import math
 import re
 import urllib.error
 import urllib.request
@@ -619,6 +620,8 @@ def _parse_float(raw: str, column: str, problems: list[dict[str, str]], *, defau
         return default
     try:
         val = float(s)
+        if not math.isfinite(val):      # "nan" and "inf" are no weight, and no record or answer can carry them
+            raise ValueError
     except ValueError:
         problems.append({"column": column, "text": say("csv_enter_number", column=column)})
         return default
@@ -729,11 +732,9 @@ def rows_of_spools(data: bytes | str, spool_ids: list[int]) -> list[dict[str, An
 
 def _imported_text(known: import_once.Known, total: int, hint: str) -> str:
     """Why a repeat of this import adds nothing, and how to add the file again."""
-    if known.state == "old" or not known.date:
-        text = catalogue_say("csv_import_old", there=known.there, total=total)
-    else:
-        text = catalogue_say("csv_import_whole" if known.state == "whole" else "csv_import_ended", date=known.date,
-                             count=total, there=known.there, total=total)
+    state = "old" if not known.date else known.state      # without a record there is no day to tell
+    text = catalogue_say(f"csv_import_{state}", date=known.date, count=total, there=known.there, total=total,
+                         times=known.turn + 1)      # how often and when last: after a lost answer this tells what happened
     return f"{text} {catalogue_say(hint, count=total)}"
 
 
@@ -744,14 +745,13 @@ def import_spools(
     dry_run: bool = True,
     rules: dict | None = None,
     import_id: str | None = None,
-    command_line: bool = False,
     again: bool = False,
     hint: str = "csv_again_api",
 ) -> dict[str, Any]:
-    """Parse and validate a spools CSV, optionally adding new spools to Spoolman (additive only). With `import_id`,
-    `again` or `command_line` the file's spools are added once, however often and by whomever it is asked
+    """Parse and validate a spools CSV, optionally adding new spools to Spoolman (additive only). With `import_id`
+    or `again` the file's spools are added once, however often and by whomever it is asked
     (`inventory.import_once`): `before` is how many of them are there from an earlier try, `add` leaves them out, and
-    `message` says what happened. `imported` (whole, old, ended) means nothing is added without `again`; `unfinished`,
+    `message` says what happened. `imported` (whole, old, ended, changed) means nothing is added without `again`; `unfinished`,
     that a repeat still has records to write up. `hint`: the sentence that tells this client how to say `again`."""
     rows_raw = _decode_csv(data)
     if not rows_raw:
@@ -780,6 +780,8 @@ def import_spools(
         results.append({"n": idx, "ok": True, "problems": [], "line": desc})
 
     total_add = sum(item["count"] for _, item in valid_entries)
+    if total_add > import_once.MOST:        # before anything is asked about its parts: a mistyped count would take minutes
+        raise CsvError(catalogue_say("csv_too_many_spools", count=total_add, most=import_once.MOST), code="too_many_spools")
     out: dict[str, Any] = {"rows": results, "add": total_add, "dry": bool(dry_run)}
 
     if valid_entries:
@@ -790,16 +792,14 @@ def import_spools(
                 save_identity.save_id(import_id)
             except ValueError as e:
                 raise CsvError(str(e), status=400, code="invalid_import_id") from e
-        if import_id is not None or again or command_line:
+        if import_id is not None or again:
             try:
                 known = import_once.status(sm, items_only, again=again)
             except save_replay.SaveUnsupported:     # another inventory or the demo: no marks, so as without an id
                 pass
             except save_replay.SaveError as e:
                 cause = e.__cause__
-                if command_line and isinstance(cause, (OSError, datastore_mode.DatastoreRefused)):
-                    pass        # the command line may not read the records here: the import works as without them
-                elif isinstance(cause, (InventoryError, datastore_mode.DatastoreRefused)):
+                if isinstance(cause, (InventoryError, datastore_mode.DatastoreRefused)):
                     raise cause
                 else:
                     raise CsvError(str(e), status=503, code=e.code) from e
@@ -808,8 +808,6 @@ def import_spools(
         there = [0] * len(items_only)
         if known is not None:
             there = [len(ids) for ids in import_once.by_item(items_only, known.have)]
-            if known.state == "whole":
-                there = [it["count"] for it in items_only]
             before = sum(there)
             out.update(add=0 if stands else total_add - before, before=before, total=total_add)
             if stands:
@@ -863,8 +861,7 @@ def import_spools(
                 ids: list[int] = []
                 if not stands or known.state == "whole":
                     texts = {}
-                    for part, res, made_now in import_once.add(sm, items_only, rules_eff, rows, known,
-                                                               theirs=command_line):
+                    for part, res, made_now in import_once.add(sm, items_only, rules_eff, rows, known):
                         tell(res, [place for place, _ in part if there[place] < items_only[place]["count"]], texts)
                         ids += made_now
                 out.update(add=len(ids), spool_ids=ids)
@@ -875,7 +872,10 @@ def import_spools(
             for place, text in texts.items():
                 results[valid_entries[place][0]]["line"] = "; ".join(text)
         except import_once.Stopped as e:
-            raise CsvError(str(e), status=502 if e.code == "csv_import_stopped" else 409, code=e.code,
+            text = str(e)
+            if again and hint == "csv_again_api" and e.code == "csv_import_stopped":
+                text = f"{text} {catalogue_say('csv_import_no_again_api')}"      # its "again" would add all once more
+            raise CsvError(text, status=502 if e.code == "csv_import_stopped" else 409, code=e.code,
                            spool_ids=e.spool_ids, rows_added=e.rows_added, row_unknown=e.row_unknown) from e
         except inventory.ItemsInvalid as e:
             for prob in e.problems:

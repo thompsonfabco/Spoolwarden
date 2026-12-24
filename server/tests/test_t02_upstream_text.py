@@ -18,6 +18,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from fakes.command_hub import command_hub
 from fakes.hub_settings import native_at
 from spoolwarden import api, config, csv_io, datastore_mode, demo, history_cli, inventory_backends, inventory_meta, locations_cli
 from spoolwarden import native_inventory_service as native, pairing, reader_api, storage, storage_api, work_admission
@@ -505,7 +506,8 @@ def _import(kind, text, sm, tmp_path, monkeypatch, capsys):
     """(exit code, standard output, standard error as one line) of `spoolwarden import <kind> <file> --yes`."""
     monkeypatch.setattr(history_cli, "_need_root", lambda *_: None)
     (tmp_path / "in.csv").write_text(text, encoding="utf-8")
-    code = history_cli.cmd_import(lambda: sm, kind=kind, file=str(tmp_path / "in.csv"), yes=True)
+    with command_hub(sm if sm is not None else object(), tmp_path) as api:     # the Hub adds the spools
+        code = history_cli.cmd_import(lambda: sm, kind=kind, file=str(tmp_path / "in.csv"), yes=True, api=api)
     got = capsys.readouterr()
     print(got.err)
     return code, got.out, " ".join(got.err.split())

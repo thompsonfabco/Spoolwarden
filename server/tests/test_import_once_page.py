@@ -63,7 +63,7 @@ const named = () => $("#csv-import-spools [data-action=import-again]");
 main().click();
 await until(() => text($("#csv-import-spools")).includes("Choose the same file again to see what is there"), "lost");
 await until(() => !named().hidden && !named().disabled, "the preview after the lost answer");
-if (!text($("#csv-import-spools")).includes("This file was imported on")) throw new Error("not told that it is there");
+if (!text($("#csv-import-spools")).includes("This file was last imported on")) throw new Error("not told that it is there");
 if (!main().disabled) throw new Error("the main button would add it again");
 $("#csv-import-spools .detail__close").click();
 await until(() => !$("#csv-import-spools"), "closed");

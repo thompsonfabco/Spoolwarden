@@ -23,10 +23,11 @@ from . import save_records as records, save_replay
 from . import AddFailed, AddResult, ItemsInvalid
 
 PART = 50  # the spools of one save of an import
+MOST = 10000  # the spools of one file at most: more are refused before the parts are asked about
 SCOPE = "csv-import"  # the sender of every import's ids, whichever client asked
 SPACE = UUID("1f0b7c4e-9a2d-4f57-8d4b-2c6a5e0b9d31")  # the name space the ids of the saves are made in
 OVER = ("partly", "lost", "replaced", save_replay.GIVEN_UP)  # outcomes after which an import can never be finished
-NEEDS_WORD = ("whole", "old", "ended")  # states of an import in which a repeat adds nothing by itself
+NEEDS_WORD = ("whole", "old", "ended", "changed")  # states of an import in which a repeat adds nothing by itself
 
 
 @dataclass
@@ -34,8 +35,10 @@ class Known:
     """What is left of the newest try to import a file."""
 
     turn: int = 0  # 0 for the first import, one more for each that was asked for on purpose
-    state: str = "new"  # new, open (can be finished), whole, old (no longer known in detail), ended (cannot be finished)
-    date: str = ""  # the day this try began; empty when its record is gone
+    # new, open (can be finished), whole, old (no longer known in detail), ended (cannot be finished), changed (the
+    # inventory was replaced, or lacks spools that were made: it was put back to an earlier state)
+    state: str = "new"
+    date: str = ""  # the day and time this try began; empty when its record is gone
     have: dict[int, list[int]] = field(default_factory=dict)  # by part, the spools of it that are in the inventory
     done: set[int] = field(default_factory=set)  # the parts that were made whole, whatever happened to their spools since
     todo: list[int] = field(default_factory=list)  # the parts to save: missing, or made and not yet written up
@@ -129,22 +132,24 @@ def status(sm, items: list[dict], *, again: bool = False) -> Known:
             break
         turn += 1
     known = Known(turn=turn)
-    over = unknown = False
+    over = unknown = changed = False
     split = parts(items)
     for number, part in enumerate(split):
         want = sum(it["count"] for _, it in part)
         rec, finished, marks, replaced = _trace(sm, mark, turn, number)
         if marks:
             known.have[number] = [m["id"] for m in sorted(marks, key=lambda m: m["number"])]
-        if number == 0 and rec is not None:
-            known.date = datetime.datetime.fromisoformat(rec["at"]).astimezone().date().isoformat()
+        if not known.date and rec is not None:
+            known.date = datetime.datetime.fromisoformat(rec["at"]).astimezone().strftime("%Y-%m-%d %H:%M")
         if rec is not None:
             unwritten = rec["phase"] == records.PLANNED
-            if replaced or rec["outcome"] in OVER or (unwritten and save_replay.gone(rec, marks)):
+            if replaced or save_replay.gone(rec, marks):    # spools are archived, never deleted: a lost one was not made yet
+                changed = True
+            elif rec["outcome"] in OVER:
                 over = True
             elif not unwritten or len(marks) == want:
                 known.done.add(number)
-            if rec["phase"] != records.CLOSED and not over and (unwritten or not save_replay.gone(rec, marks)):
+            if rec["phase"] != records.CLOSED and not (over or changed):
                 known.todo.append(number)
         elif len(marks) == want:
             known.done.add(number)
@@ -154,7 +159,9 @@ def status(sm, items: list[dict], *, again: bool = False) -> Known:
             over = True
         else:
             known.todo.append(number)
-    if over:
+    if changed:
+        known.state = "changed"
+    elif over:
         known.state = "ended"
     elif unknown:
         known.state = "old"
@@ -167,10 +174,10 @@ def status(sm, items: list[dict], *, again: bool = False) -> Known:
     return known
 
 
-def add(sm, items: list[dict], rules: dict, rows: list[int], known: Known, *,
-        theirs: bool = False) -> list[tuple[list[tuple[int, dict]], AddResult, list[int]]]:
+def add(sm, items: list[dict], rules: dict, rows: list[int],
+        known: Known) -> list[tuple[list[tuple[int, dict]], AddResult, list[int]]]:
     """Save the parts in `known.todo`: [(a part, its result, the spools this call made)]. `rows`: the file's row of each
-    item. `theirs`: this process is not the Hub."""
+    item."""
     mark, split = file_mark(items), parts(items)
     done: list[tuple[list[tuple[int, dict]], AddResult, list[int]]] = []
 
@@ -191,7 +198,7 @@ def add(sm, items: list[dict], rules: dict, rows: list[int], known: Known, *,
             made_now: list[int] = []
             try:
                 result = save_replay.save_once(sm, [dict(it) for _, it in part], rules, None, scope=SCOPE,
-                                               save_id=_save_id(mark, known.turn, number), part_of=mark, theirs=theirs,
+                                               save_id=_save_id(mark, known.turn, number), part_of=mark,
                                                made_now=made_now)
             except save_replay.SaveUnsupported:
                 raise

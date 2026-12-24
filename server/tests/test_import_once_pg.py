@@ -9,14 +9,18 @@ import pytest
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import csv_io
 from spoolwarden.inventory import import_once, mutations, save_records, save_replay
-from test_import_once import FILE, IMPORT, PART, RULES, Killed
+from test_import_once import FILE, IMPORT, PART, RULES, Killed, folders  # noqa: F401  (`folders`: a fixture)
 from test_import_once import (  # noqa: F401  (run again here, with this module's `sm`)
     test_a_changed_file_is_another_import, test_a_refusal_part_way_tells_count_and_row,
     test_a_refused_placement_in_a_later_part_tells_what_was_added, test_a_removed_spool_leaves_the_import_done,
     test_a_repeat_beside_another_one_counts_only_its_own_spools, test_a_second_import_that_stopped_is_finished_by_a_plain_repeat,
     test_a_stopped_command_gives_its_document, test_a_stopped_import_whose_first_record_is_pruned_is_still_finished,
     test_a_stopped_import_is_finished_without_making_a_removed_spool_again, test_a_whole_import_is_never_added_again_by_itself,
-    test_after_the_records_are_pruned_nothing_is_added_by_itself, test_the_command_adds_nothing_after_the_keeper_finished_it,
+    test_a_count_too_large_is_refused_before_the_parts_are_asked, test_a_lost_answer_of_the_hub_says_that_spools_may_be_added,
+    test_a_stopped_second_import_tells_each_client_how_to_finish_it, test_a_weight_that_is_no_number_is_the_rows_problem,
+    test_after_the_records_are_pruned_nothing_is_added_by_itself, test_one_spool_is_not_told_as_spools,
+    test_the_answer_tells_how_often_and_when_the_file_was_imported, test_the_command_adds_nothing_after_the_keeper_finished_it,
+    test_the_command_as_root_runs_it_adds_the_file_once, test_with_the_hub_stopped_the_command_says_so_and_adds_nothing,
     test_the_count_and_row_are_right_when_the_inventory_fails_inside_a_part, test_the_word_alone_asks_for_it_too)
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
 from test_w01_t04_8b_3 import client  # noqa: F401  (fixture)
