@@ -139,6 +139,18 @@ def _write(dest: Path, data: bytes, mode: int, group: str | None) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _sweep(dest)
+
+
+def _sweep(dest: Path) -> None:
+    """Remove the copies of `dest` that a power cut left half written. A young one may be another writer's."""
+    cutoff = time.time() - 60    # as config._write: no writer takes this long
+    for old in dest.parent.glob(f"{dest.name}.*.tmp"):
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
 
 
 def write(code: str) -> None:
@@ -163,6 +175,8 @@ def read() -> str | None:
 
 def ensure() -> str:
     """The current code, made (and stored) when there is none yet or the two files disagree."""
+    for dest in (plain_file(), hash_file(), lockout_file()):    # each setup (features apply, an update) comes by here
+        _sweep(dest)
     code = read()
     if code is not None and check(code):
         return code

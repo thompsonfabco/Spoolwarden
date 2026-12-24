@@ -446,6 +446,22 @@ def under_way() -> bool:
     return _installer_runs()
 
 
+@contextlib.contextmanager
+def _never_asking():
+    """For the block, the apply knows that a release is being put over an installed Hub and asks nothing: a database
+    left older by a restore is not recorded as a cut update."""
+    name = "SPOOLWARDEN_UPDATE"    # what install.sh exports over an installed Hub
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = before
+
+
 def finish(apply: Callable[[], int]) -> int:
     """`update` after an update that was cut once this program was in place, or with a database older than this
     program needs: `apply` (`modules apply`) migrates the database, sets up and starts the Hub. No release server is asked."""
@@ -458,7 +474,7 @@ def finish(apply: Callable[[], int]) -> int:
         return 1
     output.out(f"The update to {current_version()} did not finish: finishing it now." if cut_short() else
                f"The database is older than Spoolwarden {current_version()} needs: updating it now.")
-    with _marked_under_way():
+    with _marked_under_way(), _never_asking():
         rc = apply()
     if rc != 0:
         return rc

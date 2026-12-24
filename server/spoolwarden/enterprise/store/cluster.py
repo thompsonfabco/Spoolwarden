@@ -525,6 +525,74 @@ def ensure_createcluster_conf(
     return True
 
 
+def emptied_packages(*, root: Path = Path("/")) -> list[str]:
+    """The installed PostgreSQL packages with a file of their own that is empty though the package's is not (a cut
+    before the files were on the disk). Settings files are not in the list dpkg keeps, so none is judged here."""
+    info = _under(root, "/var/lib/dpkg/info")    # dpkg's lists: "<md5>  <path below />" for each file
+    nothing = hashlib.md5(b"", usedforsecurity=False).hexdigest()    # a file the package ships empty
+    out = []
+    for pkg in pg_release.packages(pg_release.package_major(root=root)):
+        lines: list[str] = []
+        for sums in (info / f"{pkg}.md5sums", *sorted(info.glob(f"{pkg}:*.md5sums"))):    # ":amd64" for libraries
+            with contextlib.suppress(OSError):
+                lines += sums.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in lines:
+            want, _, name = line.partition("  ")
+            file = _under(root, "/" + name)
+            if want != nothing and name and file.is_file() and file.stat().st_size == 0:
+                out.append(pkg)
+                break
+    return out
+
+
+def mend_createcluster_conf(*, root: Path = Path("/")) -> bool:
+    """postgresql-common makes createcluster.conf from its template when it is installed; a cut can leave it empty,
+    and a cluster made then reads no conf.d. Only a file with nothing in it is made again: any text is the owner's."""
+    dest = _under(root, "/etc/postgresql-common/createcluster.conf")
+    template = _under(root, "/usr/share/postgresql-common/createcluster.conf")
+    try:
+        if dest.read_bytes().strip(b"\0 \t\r\n"):
+            return False
+        data = template.read_bytes()
+    except FileNotFoundError:
+        return False
+    tmp = dest.with_name(dest.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, dest)
+    safe_fs.fsync_dir(dest.parent)
+    return True
+
+
+def _include_conf_d(info: ClusterInfo, *, root: Path = Path("/")) -> bool:
+    """Make a cluster that holds no data read conf.d, when it was made without that (createcluster.conf was empty).
+    True when the line was added. A cluster with a database of its own, or one that cannot be looked at, is left."""
+    conf = cluster_etc_dir(info.major, root=root) / "postgresql.conf"
+    found = _read_managed_pg_file(conf)
+    if found is None or re.search(rb"(?m)^[ \t]*include_dir[ \t]*=?[ \t]*'conf\.d'", found[0]):
+        return False
+    try:    # initdb's own databases are numbered below 16384, every database made later from there on
+        databases = os.listdir(_under(root, info.data_dir) / "base")
+    except OSError:
+        return False
+    if not databases or any(name.isdigit() and int(name) >= 16384 for name in databases):
+        return False
+    old, st = found
+    data = old + (b"" if old.endswith(b"\n") or not old else b"\n") + b"include_dir = 'conf.d'\n"
+    if not safe_fs.supported():    # a dev machine (Windows)
+        conf.write_bytes(data)
+        return True
+    dfd = _pg_conf_dir_fd(conf.parent)
+    try:    # its owner and mode stay as they were
+        _write_pg_file_at(dfd, conf.name, data, stat.S_IMODE(st.st_mode), st.st_gid, where=conf, uid=st.st_uid)
+    finally:
+        os.close(dfd)
+    return True
+
+
 def warn_stray_main_clusters(
     preexisting_main_clusters: set[tuple[int, str]] | list[tuple[int, str]] | None,
     *,
@@ -1029,8 +1097,10 @@ def provision_local_cluster(
     changed = False
     ensure_socket_group_and_dir(root=root, run=run)
 
+    mend_createcluster_conf(root=root)    # before a cluster is made from it
     info = cluster_info(root=root, run=run)
     initial = info is None
+    mended = False    # a cluster from a failed try now reads conf.d, which needs a restart
     if info is None:
         major = choose_major(root=root)
         # §7.2#1: a `main` cluster apt made during this run is only named in a warning; the installer never drops one.
@@ -1061,6 +1131,8 @@ def provision_local_cluster(
         changed = True
     else:
         major = info.major
+        mended = _include_conf_d(info, root=root)
+        changed = changed or mended
 
     cfg_changed, _drifted, restart = _apply_managed_config(
         major,
@@ -1081,7 +1153,7 @@ def provision_local_cluster(
               f"`sudo spoolwarden modules apply` again")
     unit = cluster_unit(major)
     _call_run(run, ["systemctl", "enable", unit], check=True)
-    if initial or restart:
+    if initial or restart or mended:
         _call_run(run, ["systemctl", "restart", unit], check=True)
     elif not info.running:
         _call_run(run, ["systemctl", "start", unit], check=True)

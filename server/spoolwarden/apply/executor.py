@@ -692,6 +692,24 @@ def _remake_empty_certificate(ex: _Exec) -> None:
         ex.cmd(["make-ssl-cert", "generate-default-snakeoil", "--force-overwrite"])
 
 
+def _relay_emptied_packages(ex: _Exec) -> None:
+    """PostgreSQL package files left empty by a cut: apt lays those packages again. Settings files are kept."""
+    from ..enterprise.store import cluster
+    emptied = cluster.emptied_packages(root=ex.root)
+    if emptied:
+        print(f"Empty PostgreSQL package files: installing again: {', '.join(emptied)}")
+        ex.cmd([*APT, "install", "--reinstall", "-y", "-q", *emptied])
+        _write_out_system(ex)
+
+
+def _write_out_system(ex: _Exec) -> None:
+    """What a package install put down is written out at once, so that a cut after it leaves fewer files empty."""
+    from .. import safe_fs
+    if ex.dry:
+        return
+    safe_fs.flush_filesystems([_under(ex.root, folder) for folder in ("/usr", "/etc", "/var/lib")])
+
+
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
@@ -785,6 +803,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         else:
             from ..enterprise.store import server_ca
             server_ca.remove()
+            _relay_emptied_packages(ex)      # before the cluster is made with their programs
             _remake_empty_certificate(ex)    # before the cluster is made: it uses the system's own certificate
             info, _changed = cluster.provision_local_cluster(
                 root=ex.root,
@@ -1545,6 +1564,7 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
             flags = ["--no-install-recommends"] if a.kind == "apt_lean" else []
             try:
                 ex.cmd([*APT, "install", "-y", "-q", *flags, *pkgs])
+                _write_out_system(ex)
             except (subprocess.CalledProcessError, OSError) as e:
                 _fail(Action(a.kind, " ".join(pkgs)), e)
             continue

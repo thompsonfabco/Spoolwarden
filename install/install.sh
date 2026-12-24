@@ -1317,6 +1317,13 @@ half=${WHEEL##*/}; half=${half#*-}
 for kept in "$OPT/installing-release" "$OPT/oldest-release"; do
     [ ! -f "$kept" ] || sync "$kept" || die "the disk did not take $kept (check df -h and journalctl -k); run the install command again: $AGAIN"
 done
+# This release's command before the program files, written whole and on the disk: a cut from here on is answered by it,
+# so the repair names this release also when the earlier command cannot (0.8.2's). It runs the earlier program too.
+# (under a name of its own until it is on the disk)
+install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden.new
+if ! { sync /usr/local/bin/spoolwarden.new && mv -f /usr/local/bin/spoolwarden.new /usr/local/bin/spoolwarden && sync /usr/local/bin; }; then
+    die "the disk did not take the new spoolwarden command (check df -h and journalctl -k); run the install command again: $AGAIN"
+fi
 rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 sync "$OPT" || die "the disk did not take the removal of the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 [ "$rebuild" -eq 0 ] || rm -rf "$VENV"
@@ -1356,7 +1363,6 @@ fi
 # END database driver
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
-install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
 "$VENV/bin/spoolwarden" datastore establish || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
