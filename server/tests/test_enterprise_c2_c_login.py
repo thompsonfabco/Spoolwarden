@@ -300,6 +300,7 @@ NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, a
     "enterprise/saml_auth.py:build_authn_request": "a SAML request id (single use, becomes a re-checked session)",
     "enterprise/saml_auth.py:build_logout_request": "a SAML request id",
     "enterprise/secrets_store.py:_encrypt_with_kek": "a nonce",
+    "enterprise/secrets_store.py:write_anew_key": "the master key `key-start-anew` makes: no sign-in credential",
     "enterprise/secrets_store.py:prepare_new_kek": "the master key",
     "enterprise/secrets_store.py:_load_or_create_kek": "the master key",
     "enterprise/secrets_store.py:use_credential": "the master key",

@@ -476,8 +476,16 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
             with monkeypatch.context() as m:
                 _stand_in_removal(m, tmp_path)
                 assert cli._main(["enterprise", name, *flags]) == 0
-        rc = 0 if name == "remove" else None
-        for who in [] if name == "remove" else ("alice_g7", f"new_{name.replace('-', '_')}"):
+        if name == "key-start-anew":
+            # only a Hub without its master key starts anew, and the word is typed
+            from spoolwarden import output
+            from spoolwarden.enterprise import secrets_store
+            with monkeypatch.context() as m:
+                secrets_store._master_key_path().unlink()
+                m.setattr(output, "confirm", lambda *_a, **_kw: None)
+                assert cli._main(["enterprise", name, *flags]) == 0
+        rc = 0 if name in ("remove", "key-start-anew") else None
+        for who in [] if rc == 0 else ("alice_g7", f"new_{name.replace('-', '_')}"):
             # Use the first supported choice unless the command needs a particular state.
             values = positional_overrides.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
             argv = ["enterprise", *name.split(" ")] + list(values) + flags

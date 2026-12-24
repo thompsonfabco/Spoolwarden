@@ -28,6 +28,7 @@ from .. import config, pairing, perms as perm_table, safe_fs
 log = logging.getLogger("spoolwarden.enterprise.secrets_store")
 
 ENC_PREFIX = "enc:v1:"
+ASIDE = f"{ENC_PREFIX}="        # how a value set aside by `key-start-anew` begins; no sealed value starts with "="
 _NONCE_LEN = 12
 _KEY_LEN = 32
 
@@ -60,7 +61,8 @@ _KEY_LOCK = threading.RLock()
 _KEY_BACK = (
     "Put it back with: sudo spoolwarden enterprise key-import FILE (the file `enterprise key-export` wrote). "
     "Without that key, what was sealed with it cannot be opened: the sign-in and integration secrets, the certificate "
-    "authority account, printer access codes and other stored tokens, and unused pairing codes"
+    "authority account, printer access codes and other stored tokens, and unused pairing codes. If that key is lost "
+    "for good: sudo spoolwarden enterprise key-start-anew (each of those then has to be entered again)"
 )
 
 
@@ -77,6 +79,20 @@ class SecretsError(ValueError):
 
 class KeyLost(SecretsError):
     """The master key is not here, and it was made before or that cannot be told: no other is made in its place."""
+
+
+def set_aside(stored: str) -> bool:
+    """True for a value `key-start-anew` set aside: it reads as not stored, and is kept for the old key."""
+    return isinstance(stored, str) and stored.startswith(ASIDE)
+
+
+def put_aside(stored: str) -> str:
+    return ASIDE + stored[len(ENC_PREFIX):]
+
+
+def taken_back(stored: str) -> str:
+    """The sealed value as it was before it was set aside (any other value as it is)."""
+    return ENC_PREFIX + stored[len(ASIDE):] if set_aside(stored) else stored
 
 
 def _master_key_path() -> Path:
@@ -309,7 +325,7 @@ def _remove_key_files() -> None:
                 pass
 
 
-def _key_here() -> bool:
+def key_here() -> bool:
     """Whether this host has a master key: given in the environment or to the unit, the credential, or the key file."""
     return bool(os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or _credential_dir_path() is not None
                 or os.path.lexists(credential_path()) or _read_root_file(_master_key_path()).strip())
@@ -357,7 +373,7 @@ def _sealed_in_database() -> int:
 def check_may_make_key(*, root: Path = Path("/")) -> None:
     """Before anything makes a master key: nothing when this host has one, or none was ever made. KeyLost when the
     settings or the database show that one was, and when the database that could show it does not answer."""
-    if _key_here():
+    if key_here():
         return
     why = _settings_trace(Path(root))
     if not why:
@@ -368,7 +384,9 @@ def check_may_make_key(*, root: Path = Path("/")) -> None:
                 "The Hub's master key is missing, and the database does not answer, so it cannot be told whether one "
                 f"was made before ({type(exc).__name__}). No key is made. See to the database (sudo spoolwarden "
                 "enterprise db status, or db start), then run the command again. If a key was made before: sudo spoolwarden "
-                "enterprise key-import FILE (the file `enterprise key-export` wrote)"
+                "enterprise key-import FILE (the file `enterprise key-export` wrote). If it is lost for good, once the "
+                "database answers: sudo spoolwarden enterprise key-start-anew (what is sealed with it then has to be "
+                "entered again)"
             ) from exc
         why = f"the database holds {count} value(s) sealed with it" if count else ""
     if why:
@@ -543,6 +561,8 @@ def decrypt_secret(key_name: str, stored: str) -> str:
         if isinstance(stored, str) and stored:
             log.warning("Reading unencrypted plaintext secret for %r", key_name)
         return stored
+    if set_aside(stored):
+        return ""
     payload = stored[len(ENC_PREFIX):]
     padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
     try:
@@ -690,6 +710,8 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
     sealed: dict[str, str] = {}  # sealed value -> the name it is bound to, read in the rotating transaction
 
     def _reencrypt(first: str, second: str | None = None) -> str:
+        if set_aside(first if second is None else second):
+            return first if second is None else second
         if second is not None:
             key_name, stored = first, second
             return _encrypt_with_kek(new_kek, key_name, decrypt_secret(key_name, stored))
@@ -752,11 +774,56 @@ def _opens_with(kek: bytes, stored: str, sealed: dict[str, str] | None = None) -
     return False
 
 
+def opens_value(kek: bytes, name: str, stored: str) -> bool:
+    """True when the value stored for `name`, set aside or not, opens with the master key `kek`."""
+    value = taken_back(stored)
+    return _opens_with(kek, value, {value: name})
+
+
+def resealed(kek: bytes, name: str, stored: str, current: bytes | None) -> str | None:
+    """What a stored value becomes when `kek` replaces the `current` master key: a set-aside value that `kek` opens is
+    taken back, one that only `current` opens (entered again since) is sealed anew; None when it stays as it is."""
+    if opens_value(kek, name, stored):
+        return taken_back(stored) if set_aside(stored) else None
+    if current is not None and not set_aside(stored) and opens_value(current, name, stored):
+        return _encrypt_with_kek(kek, name, _decrypt_with(current, name, stored))
+    return None
+
+
+def _unfinished_key() -> bytes | None:
+    """The key an unfinished rotation left, None when there is none that can be read as a key."""
+    path = _new_master_key_path()
+    try:
+        return _parse_kek_bytes(_read_root_file(path), str(path))
+    except SecretsError:
+        return None
+
+
+def unfinished_key_opens() -> Callable[[str, str], bool] | None:
+    """Whether a stored value (name, value) opens with the key an unfinished rotation left; None when it left none."""
+    kek = _unfinished_key()
+    return None if kek is None else lambda name, stored: opens_value(kek, name, stored)
+
+
+def write_anew_key(*, keep_unfinished: bool) -> None:
+    """`key-start-anew`: the key file of the new master key, the unfinished rotation's when `keep_unfinished`, else a
+    new one. The new key file of a rotation is dropped."""
+    kek = (_unfinished_key() if keep_unfinished else None) or secrets.token_bytes(_KEY_LEN)
+    _write_root_file(_master_key_path(), base64.b64encode(kek) + b"\n", 0o640)
+    _drop_new_kek()
+
+
 def count_unopened(values: list[str], sealed: dict[str, str]) -> int:
     """How many of the `enc:v1:` `values` do not open with the master key in use here (`sealed` maps a value to its
     row's name). SecretsError when there is no key; none is made."""
     kek = _load_or_create_kek(create=False)
-    return sum(not _opens_with(kek, value, sealed) for value in values)
+    return sum(not _opens_with(kek, value, sealed) for value in values if not set_aside(value))
+
+
+def _decrypt_with(kek: bytes, name: str, stored: str) -> str:
+    """The text of `stored`, sealed for `name` while `kek` was the master key."""
+    nonce, ct = _split_blob(stored)
+    return AESGCM(_key_for(kek, name)).decrypt(nonce, ct, name.encode("utf-8")).decode("utf-8")
 
 
 def _settle_unfinished_rotation() -> None:
@@ -795,7 +862,7 @@ def finish_key_rotation(*, committed: bool, current: bytes | None = None) -> boo
     sealed: dict[str, str] = {}  # sealed value -> the name it is bound to
 
     def _key_of(stored: str) -> str:
-        if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
+        if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX) or set_aside(stored):
             return "plain"
         if _opens_with(new_kek, stored, sealed):
             return "new"
@@ -913,11 +980,12 @@ def install_kek(kek: bytes) -> str:
     _check_rotatable_env()
     if len(kek) != _KEY_LEN:
         raise SecretsError("Invalid 32-byte master key")
-    if not _key_here() and os.path.lexists(_new_master_key_path()):
+    if not key_here() and os.path.lexists(_new_master_key_path()):
         # the lost key of an unfinished rotation: `kek` is taken for the old one, and the rotation is ended with it
         if finish_key_rotation(committed=False, current=kek):
             return "file"
     _settle_unfinished_rotation()
+    _reseal_for(kek)
     if credential_configured():
         _write_credential(kek)
         _remove_key_files()
@@ -932,6 +1000,28 @@ def install_kek(kek: bytes) -> str:
             pass
     refresh_web_key()
     return "file"
+
+
+def _reseal_for(kek: bytes) -> None:
+    """Before an imported key replaces the one in use: what it opens here, set aside or entered since, ends up under
+    it, in one transaction (key_anew.reseal)."""
+    from .store import conninfo
+
+    if not _is_root():
+        return
+    if not os.path.lexists(conninfo.database_xml_path()):
+        return
+    from . import key_anew, store
+    from .store.repos import secrets as secrets_repo
+
+    current = _load_or_create_kek(create=False) if key_here() else None
+    try:
+        with store.get("helper").write.helper() as tx:
+            secrets_repo.lock_encrypted(tx)
+            key_anew.reseal(tx.cur, kek, current)
+    except Exception as exc:  # noqa: BLE001 - nothing was changed, and the import is not done
+        raise SecretsError(f"the stored secrets could not be read or written ({type(exc).__name__}); "
+                           "nothing was changed") from exc
 
 
 def _check_rotatable_env() -> None:

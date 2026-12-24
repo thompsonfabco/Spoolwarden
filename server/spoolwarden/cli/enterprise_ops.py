@@ -238,6 +238,9 @@ def _enterprise_key(args, sub: str) -> int:
         return _enterprise_key_mode(args, secrets_store)
     if sub == "key-export":
         return _enterprise_key_export(args, secrets_store)
+    if sub == "key-start-anew":
+        from .enterprise_key_anew import start_anew
+        return start_anew(args)
     return _enterprise_key_import(args, secrets_store)
 
 

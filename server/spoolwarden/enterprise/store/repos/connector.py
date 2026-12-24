@@ -28,7 +28,10 @@ def state(tx: Any, *, secrets: bool = True) -> dict[str, dict[str, Any]]:
     for row in CLIENTS.rows(tx):
         client = dict(row["metadata"])
         if row["client_id"] in sealed:
-            client["client_secret"] = SECRETS.get(tx, row["client_id"])
+            secret = SECRETS.get(tx, row["client_id"])
+            if secret is None:      # set aside: without it the client is not one, and connects again
+                continue
+            client["client_secret"] = secret
         out["clients"][row["client_id"]] = client
     names = {kind: name for name, kind in KINDS.items()}
     now = datetime.now(timezone.utc)

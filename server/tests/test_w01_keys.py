@@ -128,6 +128,8 @@ def test_the_refusal_says_what_is_lost(hub):
     for lost in ("sign-in and integration secrets", "certificate authority account", "printer access codes",
                  "unused pairing codes"):
         assert lost in str(refused.value)
+    way = str(refused.value)
+    assert way.index("key-import") < way.index("key-start-anew") and "entered again" in way
 
 
 @posix

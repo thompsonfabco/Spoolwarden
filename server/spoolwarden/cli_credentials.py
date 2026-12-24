@@ -63,7 +63,9 @@ def _refused_key(name: str, what: str, path: str = "") -> Refused:
     if name == _MASTER_KEY:
         if _key_file().is_file() and Path(path) != _key_file():      # the key is kept as a file; the unit is behind
             return Refused(what, _APPLY)
-        return Refused(what, "sudo spoolwarden enterprise key-import FILE (the file `enterprise key-export` wrote)")
+        return Refused(what, "sudo spoolwarden enterprise key-import FILE (the file `enterprise key-export` wrote); if that key "
+                             "is lost for good: sudo spoolwarden enterprise key-start-anew (what is sealed with it then "
+                             "has to be entered again)")
     wanted = {"cert": (".crt", ".key"), "password": (".pass",)}.get(_sign_in())
     if wanted and name.startswith("db_") and not name.endswith(wanted):
         return Refused(what, _APPLY)

@@ -6356,6 +6356,8 @@
   "ent_db_check_locks_low": "Eine Wiederherstellung der Enterprise-Datenbank würde abgelehnt: max_locks_per_transaction ist {value}",
   "ent_db_check_server_ca": "Die Kopie des CA-Zertifikats des Datenbankservers fehlt oder ist beschädigt, daher wird dem Server nicht vertraut",
   "ent_db_check_server_ca_fix": "Kopie neu anlegen: sudo {command} features apply",
+  "ent_secrets_set_aside": "Gespeicherte Geheimnisse aus der Zeit vor dem neuen Hauptschlüssel des Hubs lassen sich nicht öffnen: {count}. Geben Sie sie erneut ein.",
+  "ent_secrets_set_aside_fix": "Geben Sie Anmelde- und Integrationsgeheimnisse, Druckercodes und Token erneut ein. Falls der alte Schlüssel gefunden wird: sudo {command} enterprise key-import FILE",
   "ent_db_check_server_ca_differs": "Die CA-Datei des Datenbankservers weicht von der Kopie ab, mit der sich der Hub verbindet",
   "ent_db_check_server_ca_differs_fix": "Datei übernehmen: sudo {command} features apply",
   "ent_db_restore_id_gap": "Die von der Datenbank vergebenen IDs konnten nicht alle gelesen werden, daher beginnen neue IDs um {gap} höher als die höchste bekannte.",
