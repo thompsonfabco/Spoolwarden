@@ -115,6 +115,14 @@ def _note(connection: Any, run_id: str, domain: str, entry: dict) -> None:
                        " WHERE run_id = %s", (Jsonb({domain: entry}), run_id))
 
 
+def condition_is_settled(connection: Any, row: core.Row) -> bool:
+    """A raised condition of an event the database's chain head already covers. Turning Enterprise on copied it, and
+    since then the running Hub raises and clears conditions in the database only: the file's record is the old one, so
+    it is neither imported nor compared (F120)."""
+    head = connection.execute("SELECT last_id FROM audit.chain_head").fetchone()
+    return head is not None and int(row.values["event_id"]) <= head[0]
+
+
 def _encode(value: Any) -> Any:
     """A staged value as JSON; bytes, times and decimals are tagged so that activation gets them back."""
     if isinstance(value, bytes):
@@ -150,6 +158,8 @@ class _Sink:
 
     def __call__(self, row: core.Row) -> None:
         if row.table == "audit.event" and not self._event_is_missing(row):
+            return
+        if row.table == "audit.condition" and condition_is_settled(self.connection, row):
             return
         if row.table == "inventory.save_intent":    # of this installation, as the running Hub files its new saves
             row = core.Row(row.table, row.key, {"installation": current_run(self.connection).cutover_id, **row.values})

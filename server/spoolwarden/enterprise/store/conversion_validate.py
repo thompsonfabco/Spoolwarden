@@ -162,6 +162,8 @@ class _Check:
         self.findings.append(Finding(self.store, table, key, kind, source, target))
 
     def __call__(self, row: core.Row) -> None:
+        if row.table == "audit.condition" and ci.condition_is_settled(self.connection, row):
+            return                              # not imported: the database's own state answers
         key = ci._canonical(row.key)
         self._note_references(row, key)
         if row.table == "audit.event" and row.values.get("hash") is not None:
