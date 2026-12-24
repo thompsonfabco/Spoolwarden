@@ -166,7 +166,8 @@ def test_a_unit_that_cannot_be_read_is_a_sentence(tmp_path, monkeypatch, capsys,
 @pytest.fixture
 def box():
     """A folder every account may walk into (pytest's own is the runner's alone), removed afterwards."""
-    folder = Path(tempfile.mkdtemp(prefix="sw-clicred-"))
+    # not in TMPDIR: a run's own temp folder is the runner's alone as well
+    folder = Path(tempfile.mkdtemp(prefix="sw-clicred-", dir="/tmp"))
     folder.chmod(0o755)
     (folder / "source").write_bytes(b"the-key")
     (folder / "source").chmod(0o600)
