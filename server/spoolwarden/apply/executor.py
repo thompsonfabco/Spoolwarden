@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
+from . import packages
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin, enterprise_pip_command
 from .plan import LISTENER_SOURCE, Action, bound_actions, log_retired_store
@@ -67,6 +68,9 @@ from .systemd_units import (
     write_hub_dropin,
 )
 
+SNAKEOIL = ("/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key")    # the system's certificate
+
+
 def _tty() -> bool:
     try:
         return sys.stdin.isatty()
@@ -84,6 +88,14 @@ def _guided() -> bool:
     """Guided Setup was chosen at the installer's first question: nothing else is asked, and the
     install ends with the address and the setup code. install.sh sets FK_GUIDED=1 for this one run (SPOOLWARDEN_GUIDED=1 is read first)."""
     return envnames.env_for_old("FK_GUIDED") == "1"
+
+
+def _updating() -> bool:
+    """A release is being put over an installed Hub, which never stops to ask: install.sh says so, and an update that
+    was cut (or is at work) is recorded by the updater."""
+    from .. import updates
+
+    return envnames.env_for_old("FK_UPDATE") == "1" or updates.cut_short()
 
 
 def _can_ask() -> bool:
@@ -350,7 +362,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         _save_server_name(name or default_name)     # the settings as they are after the questions
 
     key_file = etc / cli.KEY_FILE
-    if arg == "key" and _can_ask() and not _guided():
+    if arg == "key" and _can_ask() and not _guided() and not _updating():
         _ask_label_reader_key(key_file)
     for f in (etc / "config.json", etc / "config.xml"):
         if f.exists():
@@ -671,6 +683,15 @@ def _regrant_web_access() -> None:
     web_access.grant(web.pw_uid, kit_uid)
 
 
+def _remake_empty_certificate(ex: _Exec) -> None:
+    """The system's self-made certificate, which a new cluster uses, left empty by a cut: the system's own tool makes
+    it again. A certificate with content is left alone."""
+    files = [_under(ex.root, f) for f in SNAKEOIL]
+    if any(f.is_file() and f.stat().st_size == 0 for f in files):
+        print("The system's snake-oil certificate is empty: making it new.")
+        ex.cmd(["make-ssl-cert", "generate-default-snakeoil", "--force-overwrite"])
+
+
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
@@ -764,6 +785,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         else:
             from ..enterprise.store import server_ca
             server_ca.remove()
+            _remake_empty_certificate(ex)    # before the cluster is made: it uses the system's own certificate
             info, _changed = cluster.provision_local_cluster(
                 root=ex.root,
                 run=ex._run,
@@ -1275,7 +1297,14 @@ def _step(ex: _Exec, a: Action) -> None:
             print(f"warning: the Piper voice step failed ({type(e).__name__}: {e}); the panel speaks with espeak-ng")
     elif k == "enterprise_deps":
         try:
-            _enterprise_deps(ex)
+            try:
+                _enterprise_deps(ex)
+            except ApplyError:
+                raise
+            except Exception:  # noqa: BLE001 - a package cut in two breaks the step itself: lay it new, then once more
+                if ex.dry or not packages.repair():
+                    raise
+                _enterprise_deps(ex)
         except ApplyError:
             raise                  # the pins cannot be met: Enterprise cannot work, so apply stops here
         except Exception as e:  # noqa: BLE001
@@ -1375,9 +1404,11 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
         # _activating: until the run is ended, the status does not call it stopped
         with _switching_on(ex, actions), _activating(ex, actions, lock):
             try:
-                _execute(ex, actions, step, lock)
-                if not ex.dry:
-                    _write_out(ex)
+                # the mark goes once everything is written out: a run cut before that has the next one check the packages
+                with contextlib.nullcontext() if ex.dry else packages.marked(packages.mark_path(ex.root)):
+                    _execute(ex, actions, step, lock)
+                    if not ex.dry:
+                        _write_out(ex)
             finally:
                 if lock is not None:
                     lock.release()

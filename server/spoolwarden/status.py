@@ -815,6 +815,19 @@ def _update_rows() -> Iterator[Row]:
                   group="Hub", key="hub.update-unfinished")
 
 
+def _cut_apply_rows() -> Iterator[Row]:
+    """A setup run that ended without finishing may have left package files empty: the command that looks and mends."""
+    from . import updates
+    from .apply import packages
+
+    # a cut update is named by its own row, and `update` ends both: one command, not two
+    if (packages.left_open(packages.mark_path()) and not updates.under_way() and not updates.half_install()
+            and not updates.cut_short()):
+        yield Row(FAIL, catalogue_text("check_apply_cut", "the last setup run did not finish"),
+                  catalogue_text("check_apply_cut_fix", "finish it: sudo {command} features apply"),
+                  group="Hub", key="hub.apply-cut")
+
+
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
          station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
          master_key: str | None = None) -> Iterator[Row]:
@@ -854,6 +867,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "server" in on:
         yield from _marked(inventory_rows(cfg, on), settings=True)
     yield from _update_rows()
+    yield from _cut_apply_rows()
     if "enterprise" in on and "server" in on:
         yield from _marked(_forwarded_loopback_rows(), settings=True)
 
@@ -1005,13 +1019,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
                                      port=str(LISTENER_PORT)),
                       group="Printers", key="printers.klipper-port-unconfirmed")
         n = len(state["clients"]) + state.get("api_clients", 0)      # printers and listed API clients
-        if "enterprise" in on:
+        if not state["armed"] and not closed:    # it answers 503: an apply that was cut left it so
+            yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
+                      f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
+        elif "enterprise" in on:
             yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       catalogue_text("check_klipper_port_open_fix", "remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo {command} klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo {command} inventory api-clients"),
                       group="Printers", key="printers.klipper-port-open")
-        elif not state["armed"] and not closed:
-            yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
-                      f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
         elif state.get("port_holder") != "other":
             yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       group="Printers", key="printers.klipper-port")

@@ -62,6 +62,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'choose console, workbench, palette or panes. Light and dark are chosen on each device, in Settings > Appearance.',
     'enter it under Settings',
     'find the process that holds it (fuser -v), stop it, and run the command again.',
+    'finish it: sudo spoolwarden features apply',
     'finish it: sudo spoolwarden update',
     "free disk space or make the Hub's state folder writable; until then do not stop the Hub, which has them only in memory",
     "free disk space or make the Hub's state folder writable; the Hub then finishes them by itself",

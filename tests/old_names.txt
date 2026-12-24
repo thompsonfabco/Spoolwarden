@@ -328,10 +328,12 @@ COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
 COUNT | N7 | docs/ | 91
 COUNT | N1 | get.sh | 6
-COUNT | N4 | get.sh | 46
+# +1: the installed marker's name, asked before a half-written program is run
+COUNT | N4 | get.sh | 47
 COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 90
-COUNT | N4 | install/ | 46
+# +3: the installed marker's name and variable (install.sh: the oldest release kept, the repair run)
+COUNT | N4 | install/ | 49
 COUNT | N6 | install/ | 35
 COUNT | N7 | install/ | 29
 COUNT | N7 | install/install.sh | 4
@@ -354,10 +356,12 @@ COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
 # +9: F100: the installed job units' names (drop-ins, db upgrade stop list, the status rows)
 # +1: F107: the Hub's job socket is in the Hub unit's runtime directory
-COUNT | N1 | server/spoolwarden/ | 347
+# +1: apply/packages.py: the program's earlier distribution name, never laid new by a repair
+COUNT | N1 | server/spoolwarden/ | 348
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
-COUNT | N4 | server/spoolwarden/ | 97
+# +2: the installer's two marks of an update or a repair, read under both names
+COUNT | N4 | server/spoolwarden/ | 99
 COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 403
 # +2: a stored configuration key kept in the bootstrap files (config.py) and an import of the adapter module (inventory/save_intent.py)
@@ -384,12 +388,14 @@ COUNT | N7 | server/spoolwarden/web/ | 38
 # +19: F100: the installed unit names in test_w01_unit_rights.py
 # +18: the installed unit and folder names in the purge tests (test_w01_purge_cut.py, test_installer_fixes.py)
 # +6, +3 (N4): both sides counted together; +1: the half-removed program of the cut purge test (test_w01_purge_cut.py)
-COUNT | N1 | server/tests/ | 888
+# +1: test_w01_install_ways.py: an installed path
+COUNT | N1 | server/tests/ | 889
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
 # +3: db/line and the purge branch counted anew (F100 names and the purge tests)
 # +2: the same tests
-COUNT | N4 | server/tests/ | 1026
+# +1: test_w01_install_ways.py: the installed marker's name
+COUNT | N4 | server/tests/ | 1027
 # +4: F100: test_w01_unit_rights.py names the units and their folders
 COUNT | N5 | server/tests/ | 49
 COUNT | N6 | server/tests/ | 297

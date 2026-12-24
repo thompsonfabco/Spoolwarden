@@ -96,7 +96,11 @@ def _enterprise_deps(ex: _Exec) -> None:
             + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
             "newer, or run the install command again so the base install is held to the pins, then: "
             "sudo spoolwarden modules apply")
-    if not ex.ok(enterprise_pip_command()):
+    from . import packages    # packages imports this module's requirements file
+
+    # a step that fails over a package cut in two works once that package is laid new
+    if not ex.ok(enterprise_pip_command()) and not (not ex.dry and packages.repair()
+                                                    and ex.ok(enterprise_pip_command())):
         print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
               "hash); LDAP and SAML will be unavailable until installed")
 
