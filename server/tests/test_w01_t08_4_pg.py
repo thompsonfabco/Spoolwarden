@@ -8,7 +8,10 @@ import fnmatch
 import os
 import re
 import shlex
+import socket
 import subprocess
+import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,12 +20,13 @@ import psycopg
 import pytest
 from sw_epg import TEST_KEY, fill
 
-from spoolwarden import config, datastore_mode as dm, perms
-from spoolwarden.cli import cmd_datastore
+from spoolwarden import config, datastore_mode as dm, hostlayout, inventory_backends, local_intake_install, perms, status
+from spoolwarden.backup import policy
+from spoolwarden.cli import cmd_datastore, cmd_inventory, context
 from spoolwarden.enterprise import db_cli
 from spoolwarden.enterprise.secrets_store import encrypt_secret
-from spoolwarden.enterprise.store import conninfo, conversion_freeze, datastore_rebind
-from spoolwarden.enterprise.store.restore import bound_live, bound_run, pg_dump_restore
+from spoolwarden.enterprise.store import conninfo, conversion_freeze, datastore_rebind, remote_restore
+from spoolwarden.enterprise.store.restore import bound_live, bound_run, pg_dump_restore, target
 from spoolwarden.enterprise.store.restore.journal import Refused
 from spoolwarden.plugins.print_management import admission_anchor
 from test_enterprise_pg_restore_scope import _seed_policy
@@ -148,7 +152,7 @@ def site(hub, tls, tmp_path, monkeypatch, pg_cluster, capsys):      # noqa: F811
         return (found.mode, found.database_name, found.epoch, conninfo.load_config().dbname)
 
     yield SimpleNamespace(old=old, new=new, out=out, run=run, read=read, create=create, prepare=prepare, load=load,
-                          rebind=rebind, loaded=loaded, binding=binding)
+                          rebind=rebind, loaded=loaded, binding=binding, dsn=tls.dsn)
     dm.forget_cache()
     for name in (new, f"{old}_full"):
         run(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)", database="postgres")
@@ -426,11 +430,19 @@ def _remote_section() -> str:
 
 
 def test_step_1_of_the_guide_stops_every_unit_step_6_asks_about():
+    assert [unit for unit in (*dm.freeze_units(), *conversion_freeze._JOBS, hostlayout.DATASTORE_CHECK_UNIT)
+            if not _step_1_stops(unit)] == []
+
+
+def _step_1_stops(unit: str) -> bool:
     line = next(x.strip() for x in _remote_section().splitlines() if x.strip().startswith("sudo systemctl stop "))
-    patterns = shlex.split(line)[3:]
-    left = [unit for unit in (*dm.freeze_units(), *conversion_freeze._JOBS)
-            if not any(fnmatch.fnmatch(unit, pattern) for pattern in patterns)]
-    assert left == []
+    return any(fnmatch.fnmatch(unit, pattern) for pattern in shlex.split(line)[3:])
+
+
+def test_step_1_of_the_guide_leaves_the_label_reader_running():
+    # nothing starts the reader again before the next start of the machine
+    assert [name for name in (local_intake_install.NAME, local_intake_install.LEGACY_NAME)
+            if _step_1_stops(f"{name}.service")] == []
 
 
 def test_the_guide_says_what_is_so():
@@ -440,3 +452,128 @@ def test_the_guide_says_what_is_so():
     assert "every service account is switched off and the SCIM token is removed" in section
     assert "inventory end-save <number>" in section and "inventory changes are still waiting" in section
     assert "run the same command again" in section and "goes on or finishes" in section
+
+
+def test_a_finishing_run_says_what_the_stopped_one_had_to_say(site, monkeypatch):
+    site.loaded()
+    lines: list[str] = []      # what the stopped run had to tell the owner
+
+    def keep(real, get):
+        def call(*args, **kwargs):
+            out = real(*args, **kwargs)
+            lines.extend(get(out))
+            return out
+        return call
+
+    def stop(*_args):
+        raise psycopg.OperationalError("the server went away")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bound_live, "apply", keep(bound_live.apply, list))
+        patch.setattr(target, "make_inert", keep(target.make_inert, lambda inert: inert.lines()))
+        patch.setattr(bound_live, "fence", stop)
+        code, said = site.rebind()
+    assert code == 1 and lines, said
+    code, said = site.rebind()
+    assert code == 0 and "it is now finished" in said, said
+    assert [line for line in lines if line not in said] == []
+    assert not (dm.record_path().parent / remote_restore.NOTES).exists()
+
+
+def test_a_failure_before_the_bind_does_not_claim_it_for_the_same_name(site, monkeypatch):
+    """A database on another server can have the old one's name: here the record holds the old server's."""
+    site.loaded()
+    dm.forget_cache()
+    with dm.record_lock():
+        current = dm.read_mode().record
+        dm.write_record(replace(current, generation=current.generation + 1, database_name=site.new,
+                                system_identifier="1234"))
+    dm.forget_cache()
+
+    def gone(*_args):
+        raise psycopg.OperationalError("the server went away")
+
+    monkeypatch.setattr(remote_restore, "_owner", gone)
+    code, said = site.rebind()
+    assert code == 1 and "Hub uses" not in said, said
+    assert (f"not re-bound, the Hub is still bound to {site.new} of the PostgreSQL server with cluster identifier "
+            "1234") in " ".join(said.split()), said
+
+
+def test_the_steps_about_unfinished_saves_work_in_the_order_of_the_guide(site, monkeypatch, tmp_path, capsys):
+    site.loaded()
+    # a save that was left after the backup, in the database the Hub is still bound to
+    columns = [row[0] for row in site.read("SELECT column_name FROM information_schema.columns WHERE table_schema = "
+                                           "'inventory' AND table_name = 'save_intent' AND is_generated = 'NEVER' "
+                                           "ORDER BY ordinal_position", site.new)]
+    listed = ", ".join(columns)
+    with psycopg.connect(site.dsn(site.new)) as source, psycopg.connect(site.dsn(site.old)) as sink:
+        rows = source.execute(f"SELECT {listed} FROM inventory.save_intent WHERE link_state = 'pending'").fetchall()
+        assert rows
+        with sink.cursor() as cur:
+            cur.executemany(f"INSERT INTO inventory.save_intent ({listed}) VALUES "
+                            f"({', '.join(['%s'] * len(columns))})", rows)
+    site.run(f"UPDATE inventory.save_intent SET installation = '{CUTOVER}', created_at = now() - interval '1 hour'")
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    kind = inventory_backends.configured_client.__kwdefaults__["default"]      # the class of the inventory client
+
+    def client(*_args, **_kwargs):
+        found = kind(f"http://127.0.0.1:{port}")
+        found.inventory_backend_key = "native"
+        return found
+
+    monkeypatch.setattr(inventory_backends, "configured_client", client)
+    monkeypatch.setattr(context, "_require_root", lambda *a, **k: True)
+    running: list[subprocess.Popen] = []      # the inventory service, while the guide has it started
+
+    def start():
+        code = ("import os, pathlib; from spoolwarden import datastore_mode as dm; "
+                "dm.record_path = lambda: pathlib.Path(os.environ['SPOOLWARDEN_TEST_DATASTORE_RECORD']); "
+                "from spoolwarden import native_inventory_service as s; "
+                f"import sys; sys.argv = ['svc', sys.argv[1], '--port', '{port}']; s.main()")
+        running.append(subprocess.Popen([sys.executable, "-c", code, str(policy.native_db())], stdin=subprocess.DEVNULL))
+        for _ in range(120):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=2).close()
+                return
+            except OSError:
+                time.sleep(0.5)
+        raise AssertionError("the inventory service did not start")
+
+    def stop():
+        while running:
+            service = running.pop()
+            service.terminate()
+            service.wait(60)
+
+    def services_stopped():
+        if running:
+            raise Refused("services", "a unit still runs")
+
+    monkeypatch.setattr(bound_run, "_services_stopped", services_stopped)
+    code, refusal = site.rebind()
+    assert code == 1 and "saves have not finished" in refusal, refusal
+    row = next(x for x in _remote_section().splitlines() if x.startswith("| Weigh Station saves"))
+    steps = [command for command in re.findall(r"`([^`]+)`", row) if command.startswith("sudo ")]
+    unit = hostlayout.INVENTORY_UNIT
+    assert steps == [f"sudo systemctl start {unit}", "sudo spoolwarden status",
+                     "sudo spoolwarden inventory end-save <number>", f"sudo systemctl stop {unit}"]
+    said = " ".join(refusal.split())      # the refusal gives the same commands in the same order
+    assert sorted(steps, key=said.index) == steps
+    numbers: list[str] = []      # of the saves, as `status` shows them
+    try:
+        start()
+        for found in status.station_save_rows():
+            numbers += re.findall(r"inventory end-save (\w+)", found.fix)
+        assert len(numbers) == len(rows)
+        for number in numbers:
+            capsys.readouterr()
+            assert cmd_inventory.cmd_end_save(number) == 0, capsys.readouterr()
+    finally:
+        stop()
+    code, said = site.rebind()
+    assert code == 0, said

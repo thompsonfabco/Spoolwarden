@@ -1883,7 +1883,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/server_ca.py": ETC + " (the server CA copy, written through safe_fs; the named file read only)",
     "enterprise/store/datastore_rebind.py": ETC + " (database.xml rewritten by root when the database name changed)",
     "enterprise/store/remote_restore.py": "the dump and its list, written by root into the new folder of its own "
-                                          "that `--out` names; refused when it exists",
+                                          "that `--out` names; refused when it exists. Root's notes of its bind, "
+                                          "beside the mode record, removed when the run ends",
     "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
     "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",
     "plugins/environment_monitoring/source_fixture.py": READ + " (operator-selected bounded offline capture)",

@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from .... import datastore_mode as dm
+from .... import datastore_mode as dm, hostlayout
 from ....backup import restore_flow
 from .. import audit_spool, conversion_freeze, datastore_rebind
 from ..types import DumpManifest
@@ -87,8 +87,12 @@ def _admit(connect: Connect, record, *, disaster: bool = False) -> int:
         cur.execute("SELECT spool_id FROM inventory.save_intent WHERE link_state = 'pending' ORDER BY spool_id")
         saves = [str(row[0]) for row in cur.fetchall()]
         if saves:
-            raise Refused("saves", "Weigh Station saves have not finished for spool " + ", ".join(saves) + ": finish "
-                          "them or run `sudo spoolwarden inventory end-save <number>` for each; nothing was changed")
+            raise Refused("saves", "Weigh Station saves have not finished for spool " + ", ".join(saves) + ". Start "
+                          f"the inventory service (`sudo systemctl start {hostlayout.INVENTORY_UNIT}`). `sudo "
+                          "spoolwarden status` shows each save with its `sudo spoolwarden inventory end-save <number>` "
+                          "(the save's own number, not the spool's; a save is listed five minutes after its spool was "
+                          "made). Run those, stop the service again (`sudo systemctl stop "
+                          f"{hostlayout.INVENTORY_UNIT}`), then run this again. Nothing was changed")
         cur.execute("SELECT count(*) FROM ops.inventory_outbox WHERE state = 'pending' AND not_sent_at IS NULL")
         waiting = cur.fetchone()[0]
         if waiting and not disaster:

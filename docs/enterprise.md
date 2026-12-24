@@ -831,9 +831,11 @@ In the examples `spoolwarden` is the old database name (`dbname` in `database.xm
    works, make the backup now, after the stop, so nothing is written after it:
 
    ```bash
-   sudo systemctl stop 'filament-kit*' 'spoolwarden-*'
+   sudo systemctl stop 'filament-kit.*' 'filament-kit-[!v]*' 'spoolwarden-[!v]*'
    sudo spoolwarden backup create
    ```
+
+   A label reader installed on this Hub keeps running: it does not write to the database.
 
 2. **Another server only.** Put its address (`host`, `hostaddr`, `sslrootcert`) in
    `/etc/filament-kit/enterprise/database.xml` and its credentials beside the others. Leave `dbname` as it is.
@@ -883,7 +885,7 @@ In the examples `spoolwarden` is the old database name (`dbname` in `database.xm
    the new database in `database.xml` and writes the record. Then it starts a new print admission epoch, with prints
    held. A stop before `database.xml` and the record change leaves the old binding; a stop after that leaves the Hub
    bound to the new database with the run unfinished. In both cases run the same command again, with the same backup: it
-   goes on or finishes, and says so.
+   goes on or finishes, and says so, and says again what there is to check.
 
    When the old database cannot be read (another server, it is gone, or it is damaged), add `--disaster`: accounts,
    devices and connector tokens are then as the backup had them and you check them yourself. Sessions are ended, every
@@ -902,7 +904,7 @@ Drop the old database when you are satisfied; the Hub does not use it any more.
 | the loaded tables differ from the archive | Drop the database and repeat steps 3 to 5 with the command as written. |
 | the bound database cannot be read, or the server is another one | Repeat step 6 with `--disaster`. |
 | the services are running | Stop the named units, then repeat. |
-| Weigh Station saves have not finished (said after you type `bind`) | Finish them, or run `sudo spoolwarden inventory end-save <number>` for each, then repeat step 6. |
+| Weigh Station saves have not finished (said after you type `bind`) | Ending a save needs the inventory service, which step 1 stopped: `sudo systemctl start filament-kit-inventory.service`. `sudo spoolwarden status` shows each unfinished save with its command, `sudo spoolwarden inventory end-save <number>`; the number is the save's own, not the spool's, and a save is listed five minutes after its spool was made. Run those, stop the service again with `sudo systemctl stop filament-kit-inventory.service`, then repeat step 6. |
 | inventory changes are still waiting to be sent (said after you type `bind`) | Start the Hub, let it send them, and begin again at step 1 with a new backup. Or add `--disaster`: they are not sent. |
 
 ### An interrupted restore

@@ -29,6 +29,8 @@ from .restore.pg_dump_restore import _prepare_restore_load, dump_sha256
 
 DUMP_NAME = "spoolwarden.dump"      # in the output folder: the database dump of the archive
 LIST_NAME = "restore.list"          # in the output folder: the entries of the dump that are loaded
+# beside the mode record: what a run is about to bind and its lines for the owner, until that run has ended
+NOTES = "remote-restore-notes.txt"
 _CHECKED = "spoolwarden remote-restore"      # database comment: this archive's data passed the check and was migrated
 # the built-in roles this release ships, kept aside in the prepared database until the loaded rows were checked
 _STASH = (("role", "restore_shipped_role"), ("role_grant", "restore_shipped_grant"))
@@ -243,6 +245,41 @@ def _bound_unfinished(conn: Any, database: str, record: dm.Record, manifest: Dum
         return cur.fetchone()[0] == f"{_CHECKED} {manifest.sha256}"
 
 
+def _notes() -> Path:
+    return dm.record_path().parent / NOTES
+
+
+def _address(database: str) -> str:
+    """`database` and the server database.xml names for it, as one line."""
+    cfg = conninfo.load_config()
+    return "\t".join((cfg.host, cfg.hostaddr, str(cfg.port), database))
+
+
+def _keep_notes(database: str, record: dm.Record, lines: list[str]) -> None:
+    """Before the bind: where to, the record's epoch before it, and the lines a finishing run has to say again."""
+    head = f"{record.epoch}\t{_address(database)}"
+    _notes().write_text("".join(f"{line}\n" for line in (head, *lines)), encoding="utf-8")
+
+
+def _kept_notes(database: str) -> tuple[int, list[str]] | None:
+    """(the epoch before the bind, the lines) of an unended run that was about to bind `database` on the server
+    database.xml names."""
+    try:
+        head, *lines = _notes().read_text(encoding="utf-8").splitlines()
+        epoch, address = head.split("\t", 1)
+        return (int(epoch), lines) if address == _address(database) else None
+    except (OSError, ValueError):
+        return None
+
+
+def bound_by_a_run(database: str) -> bool:
+    """True when the record names `database` on this server because an unended run bound it: a bind raises the epoch.
+    The name alone does not say so, since a database on another server can have the old one's name."""
+    record = dm.read_mode().record
+    kept = _kept_notes(database)
+    return bool(record and kept and record.database_name == database and record.epoch > kept[0])
+
+
 def _finish(database: str) -> None:
     """What is left once the Hub is bound to `database`: the new admission epoch for prints, and then off with the
     comment that marks the run unfinished."""
@@ -250,6 +287,7 @@ def _finish(database: str) -> None:
     sql = _psycopg()[1]
     with contextlib.closing(_owner(database)) as conn, conn.transaction():
         conn.execute(sql.SQL("COMMENT ON DATABASE {} IS NULL").format(sql.Identifier(database)))
+    _notes().unlink(missing_ok=True)
 
 
 def _check_cutover(conn: Any, record: dm.Record) -> None:
@@ -336,9 +374,10 @@ def rebind(database: str, archive: Path, confirm: Callable[[Checked], int | None
             manifest, dump_file = _open_archive(archive, work, record, yes=yes, ask=ask, password_file=password_file)
             with contextlib.closing(_owner(database)) as conn:
                 if _bound_unfinished(conn, database, record, manifest):
+                    kept = _kept_notes(database)      # read before `_finish` removes them
                     _finish(database)
                     return 0, [f"An earlier run of this archive bound the Hub to {database} and stopped before its "
-                               "end: it is now finished."], record
+                               "end: it is now finished.", *(kept[1] if kept else ())], record
                 migrated = _is_migrated(conn, database, record, manifest)
                 _check_cutover(conn, record)
                 if not disaster:
@@ -364,6 +403,7 @@ def rebind(database: str, archive: Path, confirm: Callable[[Checked], int | None
                     restore_verifier.verify_audit_chain(cur)
                 with conn.transaction():
                     render.check_rls_gate(conn)      # privileges and row security as this release has them
+            _keep_notes(database, record, lines)
             new = datastore_rebind.bind_above(database, record, above=live_epoch, replaced=True)
             _finish(database)
     return 0, lines, new

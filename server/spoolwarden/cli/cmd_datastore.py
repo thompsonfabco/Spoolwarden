@@ -176,16 +176,19 @@ def _remote_step(step, failed) -> int:
 
 
 def _rebind_failed(database: str) -> str:
-    """What a failed `rebind --archive` says first: which database the Hub uses now."""
-    from ..enterprise.store import conninfo
+    """What a failed `rebind --archive` says first: which database the Hub is bound to now."""
+    from ..enterprise.store import conninfo, remote_restore
 
     record = datastore_mode.read_mode().record
     bound = record.database_name if record else ""
-    if bound == database:
-        return f"the Hub uses {database} now, but the command did not finish: run it again"
     with contextlib.suppress(Exception):      # settings that cannot be read leave what the record says
-        if conninfo.load_config().dbname == database:
+        if remote_restore.bound_by_a_run(database):
+            return f"the Hub uses {database} now, but the command did not finish: run it again"
+        if bound != database and conninfo.load_config().dbname == database:
             return f"database.xml names {database} now but the record still names {bound}: run the same command again"
+    if record and bound == database:      # the name does not tell the two servers apart
+        return (f"the database was not re-bound, the Hub is still bound to {bound} of the PostgreSQL server with "
+                f"cluster identifier {record.system_identifier}")
     return f"the database was not re-bound, the Hub still uses {bound}"
 
 
