@@ -104,7 +104,7 @@ def test_large_finalizes_leave_room_for_other_requests(database_on_disk, uploads
     # the scratch copies, and the free space an upload is admitted by, are the state folder's
     state = database_on_disk / "state"  # this test's state folder, moved to the disk
     shutil.copytree(config.paths().state, state)
-    monkeypatch.setenv("FK_STATE", str(state))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(state))
     _move_to_database(request)
     with db.transaction(), db.cursor() as cur:
         carol = _login(cur, "upload-carol", "operator")[1]
