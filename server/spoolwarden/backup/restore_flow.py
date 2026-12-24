@@ -711,7 +711,8 @@ def _swap_in_archive(
                 _verify_slots(slots)
                 if name == "etc/filament-kit":
                     # A save under way ends first; one that starts after the swap waits on the new folder's own lock.
-                    held.enter_context(config.editing())
+                    if slot.original is not None:    # its lock would make the missing folder, and the swap would refuse it
+                        held.enter_context(config.editing())
                     held.enter_context(config.editing(new))
                 slot.publish()
                 swapped.append((target, slot.old if slot.previous else None))
