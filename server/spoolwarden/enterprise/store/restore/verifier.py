@@ -239,17 +239,9 @@ def verify_drill_audit_chain(target_conninfo: str) -> None:
 
 def verify_drill_self_check(target_conninfo: str) -> None:
     """Run the §7.7 start-up self-check across every login role against the throwaway DB."""
-    login_roles = (
-        ("owner", "sw_owner"),
-        ("service_r", "sw_service_r"),
-        ("service_w", "sw_service_w"),
-        ("web_r", "sw_web_r"),
-        ("helper_r", "sw_helper_r"),
-        ("helper_w", "sw_helper_w"),
-        ("backup", "sw_backup"),
-        ("inventory_r", "sw_inventory_r"),
-        ("inventory_w", "sw_inventory_w"),
-    )
+    names = migrate._configured_roles()    # the throwaway cluster is bootstrapped with the same names
+    login_roles = tuple((key, names[key]) for key in (
+        "owner", "service_r", "service_w", "web_r", "helper_r", "helper_w", "backup", "inventory_r", "inventory_w"))
     for proc_key, role_name in login_roles:
         conn = _connect_with_role(target_conninfo, role_name, autocommit=True)
         try:
@@ -306,7 +298,7 @@ def verify_drill_rls_samples(target_conninfo: str, *, restore_event: bool = True
     psycopg, _sql, _ts = _psycopg()
     passed = 0
 
-    conn = _connect_with_role(target_conninfo, "sw_service_r", autocommit=False)
+    conn = _connect_with_role(target_conninfo, migrate._configured_roles()["service_r"], autocommit=False)
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM v_self.app_user")
@@ -343,7 +335,7 @@ def verify_drill_rls_samples(target_conninfo: str, *, restore_event: bool = True
     finally:
         conn.close()
 
-    conn = _connect_with_role(target_conninfo, "sw_web_r", autocommit=False)
+    conn = _connect_with_role(target_conninfo, migrate._configured_roles()["web_r"], autocommit=False)
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT version, toggles_on, admins_local_only, active_admin_exists FROM ctx.public_policy()")

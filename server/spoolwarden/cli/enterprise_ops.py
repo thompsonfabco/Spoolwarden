@@ -63,8 +63,9 @@ def _enterprise_db_unavailable(exc: Exception) -> int:
         output.emit({"ok": False, "error": "restore_incomplete", "message": db_cli.RESTORE_INCOMPLETE_MSG})
         _err_line(db_cli.RESTORE_INCOMPLETE_MSG)
         return 1
-    output.emit({"ok": False, "error": "ent_db_unavailable", "message": db_cli.DB_UNAVAILABLE_MSG})
-    _err_line(db_cli.DB_UNAVAILABLE_MSG)
+    message = db_cli.unavailable_message(exc)
+    output.emit({"ok": False, "error": "ent_db_unavailable", "message": message})
+    _err_line(message)
     return 1
 
 
