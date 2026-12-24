@@ -612,6 +612,8 @@ class Manager:
             printers = {s: p for s, p in printers.items() if s in self._only}
         stale: list[PrinterConnection] = []
         with self._lock:
+            if demo.is_on():    # switched on since the check above: its own sync closes what is open
+                return
             self._printers = printers
             for serial, conn in list(self._conns.items()):
                 p = printers.get(serial)
