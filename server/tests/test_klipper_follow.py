@@ -842,7 +842,7 @@ def test_a_forget_beside_a_printer_that_is_off_names_no_address_and_cuts_none_of
     takeover.follow_registration(added=False, printer_id="a")
     assert takeover.take_notes() == [
         "b could not be found at one address just now, so the Klipper compatibility listener keeps every address it had; one "
-        "that only the forgotten printer used may still have access to the spools on port 7912. To end that, when every "
+        f"that only the forgotten printer used may still have access to the spools on port {takeover.PORT}. To end that, when every "
         "registered Klipper printer can be found at one address, run: sudo spoolwarden klipper-compat --follow"]
     assert _listed(hub) == admitted
 
