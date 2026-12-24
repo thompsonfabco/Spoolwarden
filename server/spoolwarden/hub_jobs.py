@@ -18,6 +18,8 @@ import socket
 import stat
 import struct
 import threading
+import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +30,8 @@ TOKEN, EVENTS = "token", "events"           # the two requests there are
 REQUEST_LIMIT = 256 * 1024                  # bytes of one request or reply
 SERVER_TIMEOUT = 10                         # seconds the Hub waits for a caller's line
 CLIENT_TIMEOUT = 30                         # seconds the job waits for the Hub's answer
+START_WAIT = 30                             # seconds a run waits for a Hub that does not listen yet (at boot)
+START_RETRY = 1.0                           # seconds between its tries
 CALLERS_LIMIT = 8                           # requests served at once; a further caller is closed unanswered
 ACCEPT_RETRY = 1.0                          # seconds the Hub waits after it could not take a caller
 EVENTS_LIMIT = 100                          # events in one request
@@ -40,23 +44,45 @@ class Unreachable(Exception):
     """The Hub did not answer on its socket (stopped, restarting, hung)."""
 
 
+class Unanswered(Unreachable):
+    """The Hub got the request and did not answer in time: it may still do what was asked."""
+
+
 # ---------- the job's side ----------
 
 def ask(message: dict) -> dict:
     """Send one request to the Hub and return its reply. Unreachable when there is none."""
     if not hasattr(socket, "AF_UNIX"):
         raise Unreachable()
+    sent = False        # whether the Hub has the whole request
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(CLIENT_TIMEOUT)
             s.connect(SOCKET)
             s.sendall(json.dumps(message).encode("utf-8") + b"\n")
+            sent = True
             reply = json.loads(_line(s))
+    except TimeoutError:
+        raise (Unanswered() if sent else Unreachable()) from None
     except (OSError, ValueError):
         raise Unreachable() from None
     if not isinstance(reply, dict):
         raise Unreachable()
     return reply
+
+
+def ask_once_up(message: dict) -> dict:
+    """`ask`, tried again while no Hub listens: a run at boot can come before the Hub's socket."""
+    until = time.monotonic() + START_WAIT
+    while True:
+        try:
+            return ask(message)
+        except Unanswered:
+            raise
+        except Unreachable:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(START_RETRY)
 
 
 def _line(s: socket.socket) -> bytes:
@@ -84,6 +110,11 @@ def _give_token() -> dict:
         return {"ok": False, "why": "database"}
 
 
+def _has_controls(text: str) -> bool:
+    """A control character or a line break, which no version or entry name holds."""
+    return any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in text)
+
+
 def _record(items) -> dict:
     """Write the catalog events of a run; all or none, and nothing but `catalog.changed`."""
     from . import events
@@ -94,7 +125,7 @@ def _record(items) -> dict:
         for it in items:
             data = it["data"]
             if (it["kind"] != "catalog.changed" or data.get("what") not in WHATS or set(data) - {"what", "version", "entry"}
-                    or any(not isinstance(v, str) or len(v) > 200 for v in data.values())):
+                    or any(not isinstance(v, str) or len(v) > 200 or _has_controls(v) for v in data.values())):
                 return {"ok": False, "why": "only catalog events are taken"}
             at = datetime.fromisoformat(str(it["at"]).replace("Z", "+00:00"))
             if at > datetime.now(timezone.utc) + FUTURE_SLACK:
@@ -171,7 +202,7 @@ class Server:
                     return
                 reply = answer(json.loads(_line(conn)))
                 conn.sendall(json.dumps(reply).encode("utf-8") + b"\n")
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:       # the last: JSON nested too deep
                 log.warning("a catalog job's request was not served: %s", type(exc).__name__)
             finally:
                 self._callers.release()

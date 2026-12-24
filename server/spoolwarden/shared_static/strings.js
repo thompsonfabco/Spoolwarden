@@ -3050,6 +3050,8 @@ window.SW_TEXT = Object.freeze({
   "cli_database_unreachable_fix": "start PostgreSQL, then run the command again",
   "cli_events_not_recorded": "the change was made, but {count} event log entries were not recorded: {reason}",
   "cli_events_not_recorded_fix": "check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing",
+  "cli_events_unconfirmed": "the change was made, but the Hub did not answer in time about {count} event log entries: they may or may not be recorded",
+  "cli_events_unconfirmed_fix": "look later with sudo spoolwarden events; the command is not repeated",
   "cli_events_reason_down": "the Hub is not running or does not answer",
   "cli_events_reason_key": "this command could not read the Hub's key ({detail})",
   "catalog_token_hub_no_database": "the stored GitHub token was not used: the Hub could not read it from the database",

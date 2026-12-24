@@ -4028,6 +4028,9 @@
     <!-- 1=count 2=reason -->
     <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
     <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
+    <!-- 1=count -->
+    <string name="cli_events_unconfirmed">the change was made, but the Hub did not answer in time about %1$d event log entries: they may or may not be recorded</string>
+    <string name="cli_events_unconfirmed_fix">look later with sudo spoolwarden events; the command is not repeated</string>
     <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
     <!-- 1=detail -->
     <string name="cli_events_reason_key">this command could not read the Hub\'s key (%1$s)</string>

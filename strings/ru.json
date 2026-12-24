@@ -3439,6 +3439,8 @@
   "cli_database_unreachable_fix": "запустите PostgreSQL и выполните команду снова",
   "cli_events_not_recorded": "изменение выполнено, но записей журнала событий не сохранено: {count}; причина: {reason}",
   "cli_events_not_recorded_fix": "проверьте, что хаб запущен (sudo {command} status); команда не повторяется, поэтому записи так и останутся отсутствовать",
+  "cli_events_unconfirmed": "изменение выполнено, но хаб не ответил вовремя о записях журнала событий ({count}): сохранены ли они, неизвестно",
+  "cli_events_unconfirmed_fix": "проверьте позже командой sudo {command} events; команда не повторяется",
   "cli_events_reason_down": "хаб не запущен или не отвечает",
   "cli_events_reason_key": "этой команде не удалось прочитать ключ хаба ({detail})",
   "catalog_token_hub_no_database": "сохранённый токен GitHub не использован: хабу не удалось прочитать его из базы данных",

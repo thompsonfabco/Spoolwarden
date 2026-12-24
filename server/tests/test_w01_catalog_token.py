@@ -27,7 +27,7 @@ from test_library import BUNDLED, FIXTURE, _next, reindex
 
 from spoolwarden import audit_read, cli, config, datastore_mode, event_sink, events, hub_jobs, library, moved_store
 from spoolwarden import pairing, release
-from spoolwarden.cli import cmd_catalog_presets, context
+from spoolwarden.cli import cmd_catalog_presets, context, event_handover
 from spoolwarden.enterprise import secrets_store
 from spoolwarden.enterprise.store.repos import intake_state_c
 
@@ -110,6 +110,7 @@ def place(tmp_path, monkeypatch, sources, no_library):
     monkeypatch.setattr(cmd_catalog_presets, "_request_rebuild", lambda why: None)
     folder = tempfile.mkdtemp(prefix="hj-")        # a socket's path has about 100 characters at most
     monkeypatch.setattr(hub_jobs, "SOCKET", os.path.join(folder, "jobs.sock"))
+    monkeypatch.setattr(hub_jobs, "START_WAIT", 0)           # a stopped Hub is not waited for
     yield tmp_path
     shutil.rmtree(folder, ignore_errors=True)
 
@@ -435,3 +436,68 @@ def test_only_so_many_callers_are_served_at_once(monkeypatch, pg):
         for s in idle:
             s.close()
         server.stop()
+
+
+@pytest.fixture
+def hung(place):
+    """A Hub that takes a connection and never answers: the socket listens, nothing accepts."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(hub_jobs.SOCKET)
+    sock.listen(8)
+    yield sock
+    sock.close()
+
+
+def test_a_hung_hub_is_not_said_to_have_lost_the_events(monkeypatch, capsys, hung):
+    monkeypatch.setattr(hub_jobs, "CLIENT_TIMEOUT", 0.2)
+    monkeypatch.setattr(datastore_mode, "read_mode",
+                        lambda: types.SimpleNamespace(mode=datastore_mode.ENTERPRISE_PG))
+    monkeypatch.setattr(library, "key_here", lambda: False)
+    sink = event_handover.HandoverSink()
+    sink.items.append({"kind": "catalog.changed", "at": "2026-12-01T00:00:00Z", "data": {"what": "updated"}})
+    event_handover.finish(sink, lambda: pytest.fail("the Hub has the entries: they are not posted again"))
+    err = " ".join(capsys.readouterr().err.split())
+    assert "may or may not be recorded" in err and "were not recorded" not in err
+
+
+def test_a_run_before_the_hub_listens_waits_for_it(monkeypatch, place):
+    monkeypatch.setattr(hub_jobs, "START_WAIT", 20)
+    monkeypatch.setattr(hub_jobs, "START_RETRY", 0.05)
+    started = []
+
+    def start_late():
+        started.append(hub_jobs.start())
+
+    later = threading.Timer(0.5, start_late)
+    later.start()
+    try:
+        assert hub_jobs.ask_once_up({"op": "other"}) == {"ok": False, "why": "bad request"}
+    finally:
+        later.join()
+        started[0].stop()
+
+
+def test_the_job_s_unit_starts_after_the_hub_s():
+    unit = Path(__file__).resolve().parents[2] / "install" / "systemd" / "filament-kit-library.service"
+    after = [word for line in unit.read_text(encoding="utf-8").splitlines() if line.startswith("After=")
+             for word in line[len("After="):].split()]
+    assert "filament-kit.service" in after
+
+
+def test_json_nested_too_deep_is_noted_without_a_trace(hub, caplog):
+    deep = 100_000
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        s.connect(hub_jobs.SOCKET)
+        s.sendall(b"[" * deep + b"]" * deep + b"\n")
+        assert s.recv(1) == b""
+    assert "request was not served: RecursionError" in caplog.text
+
+
+@pytest.mark.parametrize("text", ["1.2\nforged line", "1.2\x1b[2J", "1\u2028"])
+def test_a_version_with_control_characters_is_not_taken(hub, text):
+    reply = hub_jobs.ask({"op": "events", "events": [
+        {"kind": "catalog.changed", "at": "2026-12-01T00:00:00Z", "data": {"what": "updated", "version": text}}]})
+    assert reply == {"ok": False, "why": "only catalog events are taken"}
+    assert recorded() == []
+
