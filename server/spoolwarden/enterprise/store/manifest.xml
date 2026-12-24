@@ -2029,4 +2029,23 @@
     <policy name="hub_usage_state_inventory_address" mode="restrictive" command="select" roles="sw_inventory_w" using="kind = 'address'"/>
   </table>
   <function schema="api" name="usage_audit_on" args="" owner="sw_owner" execute="sw_inventory_w"/>
+  <!-- ======== 0079 w01_print_file_cleanup -->
+  <!-- How long print files are kept (the Hub's service and `config set` write it) and which bytes were cleaned up. -->
+  <table schema="production" name="file_retention" template="ops" backup="data">
+    <read role="owner helper_r helper_w backup service_r service_w" access="direct"/>
+    <write role="service_w" access="direct" ops="insert update"/>
+    <write role="helper_w" access="direct" ops="insert update"/>
+  </table>
+  <table schema="production" name="artifact_blob_cleaned" template="ops" backup="data">
+    <read role="owner helper_r helper_w backup service_r service_w" access="direct"/>
+    <definer role="sw_api" ops="select"/>
+  </table>
+  <function schema="production" name="file_cleanup_due" args="integer,text" owner="sw_owner" execute=""/>
+  <function schema="production" name="refuse_cleaned_file" args="" owner="sw_owner" execute=""/>
+  <function schema="api" name="production_file_cleanup_begin" args="" owner="sw_owner" execute="sw_service_w"/>
+  <function schema="api" name="production_file_cleanup_candidates" args="integer" owner="sw_owner" execute="sw_service_w"/>
+  <function schema="api" name="production_file_cleanup_take" args="text,boolean" owner="sw_owner" execute="sw_service_w"/>
+  <function schema="api" name="production_file_cleanup_marked" args="" owner="sw_owner" execute="sw_service_w"/>
+  <function schema="api" name="production_file_cleanup_still" args="text" owner="sw_owner" execute="sw_service_w"/>
+  <function schema="api" name="production_file_cleaned_at" args="uuid" owner="sw_owner" execute="sw_service_w sw_service_r"/>
 </store-manifest>

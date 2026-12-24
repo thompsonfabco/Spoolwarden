@@ -99,6 +99,7 @@ def test_discovery_and_rollback():
         "print_management.usage_reconciliation",
         "print_management.upload_cleanup",
         "print_management.receipt_retention",
+        "print_management.file_cleanup",
         "print_management.dispatch_reconcile",
         "print_management.reservation_reconciliation",
         "print_management.service_schedules",
@@ -452,6 +453,7 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
                 expected_present = {
                     "print_management.usage_reconciliation",
                     "print_management.upload_cleanup",
+                    "print_management.file_cleanup",
                     "print_management.receipt_retention",
                     "print_management.dispatch_reconcile",
                     "print_management.reservation_reconciliation",

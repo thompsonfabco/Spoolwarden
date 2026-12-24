@@ -934,6 +934,10 @@ and the space each takes: **Backups** (with a button, **Open Backups**), **Photo
 many records Recently added keeps), **Label Reader on this Hub** (a link to **Settings**, **Label Reader**), **Events**
 and **Logs**.
 
+### Old print files
+
+With Print Management, print files are kept for ever until you set a number of days. On the Hub page, open **Production**, **Print files**, enter **Days since a file was last used** (7 to 3650, or 0 to keep them for ever) and press **Save**. Before a smaller number is saved, the page says how many files and how much space the next clean-up would remove. A removed file cannot be brought back; the job and its history stay, and uploading the same file again brings it back. The command line is `sudo spoolwarden config set print_files.keep_days 90`. See [Cleaning up old print files](enterprise.md#cleaning-up-old-print-files).
+
 ## Bambu Lab printers
 
 Klipper printers (through Moonraker) are a separate, opt-in Feature that is never part of a Setup: switch it on with

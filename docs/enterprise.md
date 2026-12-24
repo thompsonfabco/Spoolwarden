@@ -562,6 +562,16 @@ database would be refused because `max_locks_per_transaction` is too low, and wh
 - **PostgreSQL server log (local):** `/var/log/postgresql/postgresql-<major>-spoolwarden.log`.
 - **Maintenance timer:** `filament-kit-db-maint.timer` runs `sudo spoolwarden enterprise db maintain` as root every 15 minutes. Each pass drains the root audit spool, calls `render.ensure_partitions()` (keeping 3 months ahead), applies monthly partition retention, batch-deletes expired flow rows and setup-code grants (<= 1,000 per batch), checks disk usage and dead-tuple bloat, runs weekly `ANALYZE` and runs the monthly restore drill.
 
+### Cleaning up old print files
+
+Print Management keeps every print file until you set `print_files.keep_days`: `sudo spoolwarden config set print_files.keep_days 90`, or **Days since a file was last used** under **Production > Print files** on the Hub page (the right that changes Print Management's settings, `production.settings.manage`). `0`, the default, keeps files for ever; other values are 7 to 3650 days. A file's days count from its upload or from the latest job that used it, whichever is later.
+
+The daily maintenance removes the bytes only. The job, its history, name, hash, sizes, weights and approvals stay, and the job shows when its file was cleaned up. Uploading the same file again brings it back. A file that several uploads share stays until every use of it is old, and a file that a waiting, running, held or unsettled job, a reservation, a recovery or an open upload needs is never removed. Nothing is removed while a recovery hold is set. The days that the clean-up counts move forward by at most two per daily run, so a clock that jumps ahead does not empty the store at once. Each run records the event `extension.print_management.files_cleaned` with the number of files and bytes; `spoolwarden status` shows the setting, the last run and the next one.
+
+A removed file cannot be brought back, except by uploading it again or by restoring a backup made before the run. A new job for a removed file is refused (`file_cleaned`), and a download answers `410 file_cleaned`. PostgreSQL uses the freed space again for new data; the database does not get smaller on the disk. The next backup does.
+
+Rolling the schema back below 0079 removes the record of what was cleaned up: the files stay removed, and the older release does not know why.
+
 ---
 
 ## 6. Switching on, signing in, SSO and network

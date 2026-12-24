@@ -207,7 +207,7 @@ EXPECTED_TABLES_ALL: frozenset[tuple[str, str]] = EXPECTED_TABLES_0001 | {
     "history_record history_photo save_record ").split()} | {("profiles", table) for table in (
     "line line_invalid document live_file live_system_file live_meta build build_file build_held "
     "library_version library_entry library_control library_local_entry ").split()} | {("production", table) for table in (
-    "artifact_blob artifact_chunk upload_chunk ").split()}
+    "artifact_blob artifact_chunk upload_chunk file_retention artifact_blob_cleaned ").split()}
 
 # 0066: O42 gains its dropped counts
 EXPECTED_TABLES_ALL = EXPECTED_TABLES_ALL | {("delivery", "pm_webhook_dropped")}
@@ -464,7 +464,7 @@ def test_manifest_xml_completeness_and_security_invariants():
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 263
+    assert len(tables) == 265
     assert set(tables) == EXPECTED_TABLES_ALL
     for name in ("scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map"):
         table = tables[("production", name)]
