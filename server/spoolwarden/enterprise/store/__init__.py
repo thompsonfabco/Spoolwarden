@@ -14,6 +14,7 @@ from .errors import (
     RestorePendingError,
     RoleCheckError,
     SchemaIncompatibleError,
+    StoreBusy,
     StoreError,
     StoreUnavailable,
 )
@@ -117,6 +118,7 @@ __all__ = [
     "ReadHandle",
     "WriteHandle",
     "Tx",
+    "StoreBusy",
     "StoreError",
     "StoreUnavailable",
     "RestorePendingError",

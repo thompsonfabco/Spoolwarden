@@ -45,6 +45,11 @@ def _reply(data: dict, status: int = 200) -> JSONResponse:
     return JSONResponse(data, status_code=status, headers={"Cache-Control": "private, no-store"})
 
 
+def _busy_body() -> dict:
+    """What an ingress check that found no free database connection answers: the Hub's own word for "try again"."""
+    return {"error": "ent_db_unavailable", "reason": "pool_exhausted"}
+
+
 @dataclass
 class ActiveSession:
     """Tracks an active native WSS or streaming session for <=5s revocation closure."""
@@ -264,12 +269,17 @@ def dispatch_native_request(
             return 403, {"error": "forbidden"}
         except ProtocolError as exc:
             return exc.status_code, {"error": exc.error_code}
+        except store.StoreBusy:
+            return 503, _busy_body()
         except (modules.ModuleError, store.StoreError):
             return 503, {"error": "unavailable"}
 
     # The printer status is read only for a status operation, and only once every check above has passed.
     if status_snapshot_fn is not None and parsed.route.operation == "status" and "snapshot" not in (adapter_ctx or {}):
-        snapshot = status_snapshot_fn()
+        try:
+            snapshot = status_snapshot_fn()
+        except store.StoreBusy:     # not an unavailable printer: ask again
+            return 503, _busy_body()
         if snapshot is not None:
             adapter_ctx = {**(adapter_ctx or {}), "snapshot": snapshot}
 
@@ -320,6 +330,8 @@ async def handle_submit(request) -> JSONResponse:
     if principal.principal_kind == "service_account":
         try:
             binding_meta = await run_in_threadpool(_load_service_account_binding, principal.principal_id)
+        except store.StoreBusy as exc:
+            return service.busy_reply(exc)
         except (modules.ModuleError, store.StoreError):
             return _reply({"error": "unavailable"}, 503)
         if not binding_meta or not binding_meta.get("enabled", True) or binding_meta.get("revoked_at") is not None:
@@ -388,6 +400,8 @@ async def handle_submit(request) -> JSONResponse:
         if exc.constraint == "production_file_cleaned":    # submitted for a file whose bytes were cleaned up
             return _reply({"error": "file_cleaned"}, 409)
         return _reply({"error": "unavailable"}, 503)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
 
@@ -416,6 +430,8 @@ def _load_native_context(principal: companion_auth.PrincipalProof, endpoint_id: 
         qualifications = production_gateway_qualification.list_qualifications(htx) or []
         try:
             ep_ctx = production_gateway_clients.get_native_endpoint_context(htx, endpoint_id, profile_id)
+        except store.StoreBusy:     # not an endpoint without a profile
+            raise
         except store.StoreError:
             ep_ctx = None
 
@@ -468,6 +484,8 @@ async def handle_native(request) -> JSONResponse:
         ctx_data = await run_in_threadpool(_load_native_context, principal, endpoint_id, profile_id)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
 
@@ -527,4 +545,7 @@ async def handle_native(request) -> JSONResponse:
         authorize_op_fn=_authorize_op,
         status_snapshot_fn=_status_snapshot,
     )
-    return _reply(payload, status)
+    reply = _reply(payload, status)
+    if payload == _busy_body():
+        reply.headers["Retry-After"] = "2"
+    return reply

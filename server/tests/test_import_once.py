@@ -125,7 +125,10 @@ def test_an_import_stopped_at_any_write_is_finished_once_by_the_same_import(fold
 def test_the_sweep_covers_every_step(folders):
     steps = Hub(folders).run("save")["steps"]
     assert len(steps) <= STEPS, len(steps)
-    for name in ("record", "record folder", "POST vendor", "POST filament", "POST spool/save", "event spool.added"):
+    names = ["record", "record folder", "POST vendor", "POST filament", "POST spool/save", "event spool.added"]
+    if os.name == "nt":
+        names.remove("record folder")    # Windows cannot fsync a folder; the record file itself is flushed there
+    for name in names:
         assert all(any(s.startswith(f"{side} {name}") for s in steps) for side in ("before", "after")), (name, steps)
 
 

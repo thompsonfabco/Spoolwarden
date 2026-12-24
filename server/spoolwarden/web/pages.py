@@ -142,7 +142,8 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
     elif busy:
         msg = cat.get("ent_db_busy") or catalogue_text("ent_db_busy", "Enterprise database is busy. Try again.")
     elif refused:
-        msg = " ".join(x for x in (refused.get("message"), refused.get("action")) if x) or msg
+        said = datastore_status.stopped_move(refused.get("reason", "")) or (refused.get("message"), refused.get("action"))
+        msg = " ".join(x for x in said if x) or msg
     else:
         msg = datastore_mode.db_unavailable_text(msg)
     return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)

@@ -1,6 +1,7 @@
 """`enterprise key-start-anew` (D785): a Hub whose master key is lost for good gets a new one. What was sealed is set
 aside, kept for the old key, and read as not stored; nothing else changes; a run that was cut off is run again."""
 import builtins
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,10 @@ enterprise_env = _enterprise_env    # the fixture, under its own name
 CONFIG = sorted(secrets_store.CONFIG_SECRET_NAMES)      # the sign-in and integration secrets
 STORES = ("O16", "O17", "O20", "O42", "S04", "S08", "S09", "S26", "C15", "C29")      # stores of ops.sealed_secret
 PLAIN = "value-of-"     # how every stored value in these tests begins; none may be printed
+
+
+# the program counts no set-aside value on Windows (key_anew._count_set_aside): the Windows Hub never runs Enterprise
+linux = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub has no Enterprise database, so no such row")
 
 
 @pytest.fixture
@@ -99,6 +104,7 @@ def test_what_was_set_aside_stops_no_rotation_and_no_restore_check(hub):
     assert secrets_store.get_config_secret("ldap_bind_pw") == "entered again"
 
 
+@linux
 def test_status_says_how_many_wait_and_stops_when_they_are_entered_again(hub):
     assert key_anew.status_rows() == []
     _lose()
@@ -262,6 +268,7 @@ def test_a_hub_with_no_database_gets_a_key_after_the_word(hub, monkeypatch):
     assert secrets_store.key_here() and hub.events == [{"setting": "master_key", "state": "started_anew"}]
 
 
+@linux
 def test_the_checks_page_has_the_row(hub, monkeypatch):
     _lose()
     assert _run() == 0
