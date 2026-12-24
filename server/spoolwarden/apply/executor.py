@@ -622,6 +622,22 @@ def enterprise_was_on(root: Path = Path("/")) -> bool:
                for unit in ENTERPRISE_DB_UNITS for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN))
 
 
+SWITCH_OFF_MARK = "switch-off-unfinished"    # beside database.xml from a switch off's first step to its last
+
+
+def _switch_off_mark(root: Path) -> Path:
+    from ..enterprise.store import cluster
+    return _under(root, str(cluster.database_xml_path().with_name(SWITCH_OFF_MARK)))
+
+
+def switch_off_unfinished(root: Path = Path("/")) -> bool:
+    """Whether a switch off began and did not reach its end, also after the drop-ins went. False when not to be seen."""
+    try:
+        return _switch_off_mark(root).exists()
+    except OSError:
+        return False
+
+
 def _enterprise_db_prep(ex: _Exec) -> None:
     """Prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf before apt installs PostgreSQL (§7.2#1)."""
     from ..enterprise.store import cluster
@@ -676,15 +692,20 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             return
         if modules.enterprise_disable_blocked(current):
             raise current.refusal()
-        # only the apply that turns Enterprise off carries the events: a later apply with the module still off
-        # connects to nothing and leaves the file store's chain head as it is
+        # only the apply that turns Enterprise off carries the events: a later apply with the module still off leaves
+        # the file store's chain head as it is. The drop-ins mark that apply, or the database does: a switch on cut
+        # before it wrote them left the trail open. The database is asked only after a switch on that left its mark
         was_on = enterprise_was_on(ex.root)
         has_db_xml = cluster.database_xml_path().is_file()
         info = cluster.cluster_info(root=ex.root, run=ex._run)
         from ..enterprise.store import audit_spool
         split = current.mode == datastore_mode.LEGACY_SPLIT    # the event files take over from the database
+        database = has_db_xml or info is not None    # there is one to carry from
         try:
-            if was_on and (has_db_xml or info is not None):
+            carrying = database and (was_on or cluster.switch_on_mark().is_file() and cluster.trail_left_open())
+            if was_on or carrying:
+                ex.write(str(cluster.database_xml_path().with_name(SWITCH_OFF_MARK)), b"", int(FileMode.PUBLIC_FILE))
+            if carrying:
                 cluster.carry_events_to_files()
                 if split:
                     audit_spool.drain_to_files()    # before any writer goes to the files: the waiting events first
@@ -706,6 +727,8 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                 print(f"warning: {cluster.start_conf_path(info.major, root=ex.root)} was not set to manual, so the "
                       f"Enterprise cluster may still start at boot ({type(e).__name__}: {e}); make it a plain file "
                       f"and {_AGAIN}")
+        cluster.switch_on_mark().unlink(missing_ok=True)
+        _switch_off_mark(ex.root).unlink(missing_ok=True)
         return
 
     print("\n==> Enterprise database")

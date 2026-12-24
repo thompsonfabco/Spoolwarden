@@ -231,7 +231,7 @@ def routes(page) -> list[tuple]:
 
         # F-016, F-076: security events (user names, addresses, policy) only for the audit right, whatever the toggles:
         # a signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code
-        if not enterprise.auth_enabled():
+        if not audit_read.still_on(enterprise.auth_enabled()):
             decision = audit_read.decide(None, module_on=False)
         elif user is not None:
             decision = await anyio.to_thread.run_sync(
@@ -335,7 +335,7 @@ def routes(page) -> list[tuple]:
             params["printer"] = q["printer"].strip()
         from .. import enterprise
         # the code (or a signed-in user) got this far; the store shows security events only with the audit decision
-        decision = (audit_read.decide(None, module_on=False) if not enterprise.auth_enabled() else
+        decision = (audit_read.decide(None, module_on=False) if not audit_read.still_on(enterprise.auth_enabled()) else
                     await anyio.to_thread.run_sync(
                         lambda: audit_read.decide(user, caller=audit_read.hub_caller(request))) if user is not None else
                     audit_read.decide(None, unlocked=True, caller=audit_read.hub_caller(request)))

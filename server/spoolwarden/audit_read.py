@@ -137,11 +137,22 @@ class Token:
         self.name, self._mark = name, mark
 
 
+def still_on(module_on: bool) -> bool:
+    """`module_on`, or the settings say off and the switch off is not finished: the events read are still the
+    database's, so who may read the security ones is decided as with Enterprise on."""
+    if module_on:
+        return True
+    from . import datastore_mode
+    from .events.sink import handover_open
+    return datastore_mode.read_mode().mode == datastore_mode.LEGACY_SPLIT and handover_open()
+
+
 def decide(user: dict | None, *, unlocked: bool = False, module_on: bool = True,
            caller: Caller | None = None) -> Decision:
     """The decision a request handler passes as `audit=`: with the Enterprise module off everything is shown (as
-    before); else may_read, and the store reads in `caller`'s verified context."""
-    if not module_on:
+    before, once the switch off is finished: `still_on`); else may_read, and the store reads in `caller`'s verified
+    context."""
+    if not still_on(module_on):
         return Decision(True, _ISSUED)
     return Decision(may_read(user, unlocked=unlocked), _ISSUED, caller)
 

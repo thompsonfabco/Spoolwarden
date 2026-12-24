@@ -341,6 +341,13 @@ def stop_words(event_id: int, way: list, listed: bool = False) -> str:
             "changed. Do not change the event files" + ("." if listed else "; ask for support."))
 
 
+def open_trail(conn: Any) -> None:
+    """Let the event writers in again (`cluster._close_event_trail` shut them out), with the caller's transaction;
+    nothing to do on a database that was never shut."""
+    with conn.cursor() as cur:
+        cur.execute("DROP FUNCTION IF EXISTS audit.event_closed() CASCADE")    # CASCADE: the trigger goes with it
+
+
 def check_switch_on(conn: Any, *, events_dir: Path | None = None) -> None:
     """The import of a switch on, rolled back: SwitchOnStopped, before the switch on has changed anything, for all the
     import would refuse. Other failures are left to the import itself, which comes after the sessions have ended."""
@@ -392,6 +399,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             db_chain_id = int(hrow[1])
             db_chain_hash = bytes(hrow[2])
             db_chain_hash_hex = db_chain_hash.hex()
+            open_trail(conn)    # after the head's lock: a writer let in waits for it, and for this import's commit
 
             to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
             from ...import_adapters.events import (chain_gaps, file_trail, id_ranges, mark_covers, note_heads,

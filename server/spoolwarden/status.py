@@ -859,10 +859,15 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
         split = datastore_mode.read_mode()
+        from .apply.executor import switch_off_unfinished
         from .events.sink import handover_open
         if split.ok and split.mode == datastore_mode.LEGACY_SPLIT and "enterprise" not in on and handover_open():
             yield Row(FAIL, "Enterprise is off in the settings but the switch off is not finished: events still go to "
                       "the database", "run: sudo spoolwarden modules apply", group="Hub", key="events.handover")
+        elif split.ok and split.mode == datastore_mode.LEGACY_SPLIT and "enterprise" not in on \
+                and switch_off_unfinished():
+            yield Row(FAIL, "Enterprise is off in the settings but the apply that switches it off was not finished",
+                      "run: sudo spoolwarden modules apply", group="Hub", key="events.handover")
         if split.ok and split.mode == datastore_mode.LEGACY_SPLIT:
             yield Row(INFO, "part of this Hub's data is in its own files, the rest in PostgreSQL",
                       "run: sudo spoolwarden datastore migrate", group="Hub", key="datastore.split")

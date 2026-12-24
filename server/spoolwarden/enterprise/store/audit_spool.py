@@ -1105,17 +1105,42 @@ def _broken_for_files(store: Any, source: str, name: str, reason: str, at: datet
                           "bad", None, at)
 
 
+_FILES_BATCH = 25    # spool files drain_to_files takes before it gives the spool locks back to the writers
+_FILES_PAUSE_S = 0.05    # how long it then leaves them free, so a waiting writer gets its turn
+
+
 def drain_to_files() -> int:
     """After the switch off's carry (root): the events waiting in both spools go to the event files, each spool in its
     chain's order and the two by their times, chained and once. A break in a spool's chain is recorded as the database
-    drain records it; a file that cannot be taken is set aside as `<name>.refused`. Returns the events written."""
+    drain records it; a file that cannot be taken is set aside as `<name>.refused`. Returns the events written.
+
+    The spool locks are given back after every batch. Once as many files as waited at the start are taken, what
+    writers added meanwhile goes in one last hold, so the pass ends."""
     from ... import events
 
     store = events.EventStore()
     taken = 0    # events written from the spools
-    with _restore_gate(restoring=False) as available, contextlib.ExitStack() as locks:
+    with _restore_gate(restoring=False) as available:
         if not available:
             raise OSError("a restore holds the audit spools; run the apply again")
+        waiting = sum(len(_list_spool_files(d)) for d in map(spool_dir, _VALID_SOURCES) if d.exists())    # at the start
+        handled = 0    # files the batches so far took, at least
+        while True:
+            written, finished = _batch_to_files(store, _FILES_BATCH if handled < waiting else None)
+            taken += written
+            if finished:
+                return taken
+            handled += _FILES_BATCH
+            time.sleep(_FILES_PAUSE_S)
+
+
+def _batch_to_files(store: Any, limit: int | None) -> tuple[int, bool]:
+    """One hold of the spool locks: the oldest `limit` waiting files (None: all) to the event files. Returns the events
+    written and whether nothing is left."""
+    from ... import events
+
+    taken = 0    # events written from the spools
+    with contextlib.ExitStack() as locks:
         lanes = []    # per spool, in chain order: (time, source, folder, file name, parsed event or None)
         chains = {}    # per source: [folder, hash of the last file taken, the spool's recorded tail]
         for source in _VALID_SOURCES:
@@ -1137,7 +1162,9 @@ def drain_to_files() -> int:
                 lane.append((at, source, name, ev))
             lanes.append(lane)
 
-        for at, source, name, ev in heapq.merge(*lanes, key=lambda item: item[0]):
+        total = sum(map(len, lanes))    # files waiting under this hold
+        merged = heapq.merge(*lanes, key=lambda item: item[0])
+        for number, (at, source, name, ev) in enumerate(merged, 1):
             directory, expected_prev, tail = chains[source]
             path = directory / name
             found = []    # what this file puts into the event files
@@ -1172,6 +1199,9 @@ def drain_to_files() -> int:
                 chains[source][1] = digest
                 _write_chain_head(directory, last_drained_hash=digest, last_spooled_hash=tail or digest, target=None)
             _give_back(directory)
+            # only behind a file with a hash of its own: the next batch starts its chain from there
+            if limit is not None and digest and limit <= number < total:
+                return taken, False
 
         for source, (directory, expected_prev, tail) in chains.items():
             if tail is None or tail == expected_prev:
@@ -1180,7 +1210,7 @@ def drain_to_files() -> int:
             _file_once(store, f"{source}/{tail}", [_broken_for_files(store, source, "", "tail_missing", at)])
             _write_chain_head(directory, last_drained_hash=tail, last_spooled_hash=tail, target=None)
             _give_back(directory)
-    return taken
+    return taken, True
 
 
 def backlog_count(*, source: Literal["root", "service", "all"] = "all") -> int:
