@@ -938,6 +938,9 @@ class SetupPage:
             refused = datastore_mode.refusal_from(exc)
             if refused is not None:
                 fields = datastore_mode.refusal_fields(refused)
+                stopped = datastore_status.stopped_move(fields["reason"])
+                if stopped:
+                    fields["message"], fields["action"] = stopped
                 text = f"{fields['message']} {fields['action']}{_root_recovery_hint()}"
                 held = datastore_mode.read_mode().mode
                 return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"},

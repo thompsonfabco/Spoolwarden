@@ -6659,7 +6659,7 @@ window.SW_TEXT = Object.freeze({
   "datastore_status_action_stale_dataset": "run `sudo spoolwarden datastore verify` and follow what it says",
   "datastore_status_action_sealed_source": "use the verified target: this store has moved to PostgreSQL",
   "datastore_status_action_cutover_row": "this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore verify` shows the facts; revalidate refuses while the row exists",
-  "datastore_status_action_migrating": "wait for the move to end. Only when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit)",
+  "datastore_status_action_migrating": "wait for the move to end",
   "datastore_status_action_recovery_required": "`sudo spoolwarden datastore verify` shows the facts; when they are right, `sudo spoolwarden datastore revalidate`",
   "datastore_status_action_cutover_unreadable": "check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`",
   "datastore_status_action_migration_interrupted": "end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record",

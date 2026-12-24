@@ -75,9 +75,7 @@ ACTIONS = {                                # reason code -> the one action that 
     "sealed_source": "use the verified target: this store has moved to PostgreSQL",
     "cutover_row": "this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore "
                    "verify` shows the facts; revalidate refuses while the row exists",
-    "migrating": "wait for the move to end. Only when no conversion is running: `sudo spoolwarden datastore migrate "
-                 "--resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no "
-                 "unit)",
+    "migrating": "wait for the move to end",
     "recovery_required": "`sudo spoolwarden datastore verify` shows the facts; when they are right, "
                          "`sudo spoolwarden datastore revalidate`",
     "cutover_unreadable": "check the database roles and the cutover table, then run "
