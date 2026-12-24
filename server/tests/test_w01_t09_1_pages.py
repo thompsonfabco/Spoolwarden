@@ -285,7 +285,8 @@ def test_the_setup_page_that_cannot_open_still_says_mode_reason_and_what_to_do(a
     assert reply.status_code == 503 and "`" not in reply.text
     assert f"Mode: {TEXTS['datastore_mode_' + mode.lower()]}" in reply.text
     assert dm.REASONS[reason].replace("'", "&#x27;") in reply.text
-    assert ("<code>" in reply.text) == (mode == dm.RECOVERY_REQUIRED)     # a move not known to have stopped
+    command = "<code>sudo spoolwarden datastore " in reply.text     # none for a move not known to have stopped
+    assert command == (mode == dm.RECOVERY_REQUIRED)
 
 
 def test_the_web_app_s_page_in_its_place_has_the_commands_to_copy(tmp_path, monkeypatch):

@@ -41,7 +41,7 @@ def _moving(rec) -> None:
 
 
 def _row():
-    return next(row for row in status._datastore_rows() if row.key == "hub.datastore-mode")
+    return next(row for row in status.datastore_rows() if row.key == "hub.datastore-mode")
 
 
 def _show(capsys) -> str:

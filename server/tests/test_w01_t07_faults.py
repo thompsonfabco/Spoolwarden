@@ -145,7 +145,7 @@ def old_record(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the Windows Hub is always HOME")
 def test_a_seal_under_an_old_record_is_not_ready(old_record):
-    assert readiness.probe() == {"ready": True, "mode": dm.LEGACY_SPLIT}
+    assert readiness.probe() == {"ready": True, "mode": dm.LEGACY_SPLIT, "action": dm.SPLIT_ACTION}
     dm.seal_path(old_record / "config.xml").write_text("cutover", encoding="utf-8")
     answer = readiness.probe()
     assert answer["ready"] is False and answer["mode"] == dm.RECOVERY_REQUIRED
