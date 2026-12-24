@@ -297,6 +297,7 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
     SIGTERM), the stopped units are started again before this returns or raises."""
+    event_sink.load_writer()        # before the files are swapped: the event of this install is written after it
     tarball = release.verify_dir(store() / version, version)
     work = store() / ".work"
     shutil.rmtree(work, ignore_errors=True)
@@ -576,7 +577,12 @@ def half_install() -> str | None:
     opt = config.paths().opt
     if (opt / ".fk-installed").exists() or not (opt / "venv").is_dir():
         return None
-    earlier = _read_state().get("previous")
+    try:    # the release that is half in place (install.sh writes it down and removes it once whole)
+        earlier = (opt / "installing-release").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        earlier = ""
+    if not release.VERSION_RE.fullmatch(earlier):
+        earlier = _read_state().get("previous")
     ok = isinstance(earlier, str) and release.VERSION_RE.fullmatch(earlier)
     return config.GET_COMMAND + (f" --version {earlier}" if ok else "")
 

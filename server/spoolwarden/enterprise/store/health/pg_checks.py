@@ -24,6 +24,7 @@ CLEANUP_BATCH_LIMIT = 1000
 CLEANUP_MAX_BATCHES = 50
 ANALYZE_INTERVAL_DAYS = 7
 DRILL_INTERVAL_DAYS = 30
+BLOAT_MIN_DEAD_ROWS = 1000  # a table's dead rows count as bloat only above this; a healthy small table keeps fewer
 
 _PART_MONTH_RE = re.compile(r"_y(\d{4})m(\d{2})$")
 _PART_BOUND_TO_RE = re.compile(r"TO\s*\('([^']+)'\)")
@@ -464,11 +465,33 @@ def _cleanup_expired_rows(owner_conn: Any) -> int:
     return total
 
 
-def _measure_bloat_percent(owner_conn: Any) -> float:
+def _vacuum_bloated(owner_conn: Any) -> None:
+    """VACUUM the tables whose dead rows count as bloat, so the command the Checks row names clears the row."""
+    from psycopg import sql
+
     with owner_conn.cursor() as cur:
         cur.execute(
-            "SELECT COALESCE(SUM(n_dead_tup), 0), COALESCE(SUM(n_live_tup + n_dead_tup), 0) "
-            "FROM pg_catalog.pg_stat_user_tables"
+            "SELECT s.schemaname, s.relname FROM pg_catalog.pg_stat_user_tables s "
+            "JOIN pg_catalog.pg_tables t ON t.schemaname = s.schemaname AND t.tablename = s.relname "
+            "WHERE t.tableowner = current_user AND s.n_dead_tup > %s ORDER BY 1, 2",
+            (BLOAT_MIN_DEAD_ROWS,),
+        )
+        tables = [(str(s), str(t)) for s, t in cur.fetchall()]
+        for schema, table in tables:    # a table another session holds is left for the next pass
+            cur.execute(sql.SQL("VACUUM (SKIP_LOCKED, ANALYZE) {}.{}").format(
+                sql.Identifier(schema), sql.Identifier(table)))
+
+
+def _measure_bloat_percent(owner_conn: Any) -> float:
+    """Dead rows of the tables that have many, against those and every table's live rows. The live count of
+    `pg_class` stands in for statistics a power cut lost."""
+    with owner_conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(SUM(s.n_dead_tup) FILTER (WHERE s.n_dead_tup > %s), 0), "
+            "COALESCE(SUM(GREATEST(s.n_live_tup, c.reltuples::bigint, 0)), 0) "
+            "+ COALESCE(SUM(s.n_dead_tup) FILTER (WHERE s.n_dead_tup > %s), 0) "
+            "FROM pg_catalog.pg_stat_user_tables s JOIN pg_catalog.pg_class c ON c.oid = s.relid",
+            (BLOAT_MIN_DEAD_ROWS, BLOAT_MIN_DEAD_ROWS),
         )
         row = cur.fetchone()
     if not row:
@@ -643,6 +666,7 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
         flows_cleaned = _cleanup_expired_rows(owner_conn)
 
         # 5. Bloat & disk checks, persisted in ops.note for non-root readers.
+        _vacuum_bloated(owner_conn)
         bloat_percent = _measure_bloat_percent(owner_conn)
         disk_percent = _measure_disk_percent(db_cfg["mode"]) or 0.0
         _set_ops_note(owner_conn, "db_bloat_percent", f"{bloat_percent:.2f}", now)

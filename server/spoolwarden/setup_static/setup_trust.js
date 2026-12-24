@@ -21,11 +21,16 @@ const day = (t) => {
 };
 
 export async function loadTrust() {
-  try { T = await api("trust"); } catch {
+  const asked = SW.lock.generation;
+  let reply = null;
+  try { reply = await api("trust"); } catch { /* handled below */ }
+  if (SW.lock.generation !== asked) return loadTrust();   // the lock or the trust changed while we waited: that answer is old
+  if (!reply) {
     T = { ...T, trusted: SW.lock.state === "trusted" };
     SW.setLock(SW.lock.state, { quiet: true });
     return;
   }
+  T = reply;
   const now = SW.lock.state;
   SW.lock.trustOffered = !!T.enabled;
   SW.setLock(T.trusted ? "trusted" : now === "trusted" ? "locked" : now, { trustId: T.id, until: day(T.expires), quiet: !trustKnown });

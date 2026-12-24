@@ -46,6 +46,10 @@ print(p if isinstance(p, str) else "")
     if [ "$xml_read" = 0 ]; then
         earlier=$(sed -n 's/.*"previous": *"\([0-9][0-9.]*\)".*/\1/p' "$KIT_OPT/releases/state.json" 2>/dev/null) || earlier=""
     fi
+    # the release that is half in place (install.sh writes it down and removes it once whole) goes before the earlier one
+    half=$(cat "$KIT_OPT/installing-release" 2>/dev/null) || half=""
+    case "$half" in *[!0-9.]*) half="" ;; esac
+    earlier=${half:-$earlier}
     case "$earlier" in *[!0-9.]*) earlier="" ;; esac
     if [ -n "$earlier" ]; then
         repair="$repair --version $earlier"

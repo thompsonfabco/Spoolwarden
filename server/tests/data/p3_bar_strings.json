@@ -755,5 +755,11 @@
   "values": [
    "\\s+(?:counter|timeout|expires)\\b"
   ]
+ },
+ "updates.py::_installer_runs": {
+  "reason": "regular expression",
+  "values": [
+   "(^|/)install\\.sh"
+  ]
  }
 }

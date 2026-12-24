@@ -31,9 +31,14 @@ def paths() -> Paths:
         etc=Path(env_for_old("FK_ETC", "/etc/filament-kit")),
         state=Path(env_for_old("FK_STATE", "/var/lib/filament-kit")),
         backups=Path(env_for_old("FK_BACKUPS", "/var/backups/filament-kit")),
-        opt=Path(env_for_old("FK_OPT", "/opt/filament-kit")),
+        opt=opt_dir(),
         web=_web_state(),
     )
+
+
+def opt_dir() -> Path:
+    """The program folder: `paths().opt`, for a caller that needs nothing else."""
+    return Path(env_for_old("FK_OPT", "/opt/filament-kit"))
 
 
 def _web_state() -> Path:

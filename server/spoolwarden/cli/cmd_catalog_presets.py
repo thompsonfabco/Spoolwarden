@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .. import config, datastore_mode, inventory, library, modules, output, procguard, secret_input, spools_cli, steps
+from .. import config, datastore_mode, datastore_status, inventory, library, modules, output, procguard, secret_input, spools_cli, steps
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from . import context
@@ -39,8 +39,8 @@ def _catalog_command(fn):
             if output.json_mode():
                 from . import _datastore_error
                 return _datastore_error(exc)
-            fields = datastore_mode.refusal_fields(exc)
-            return _failed_row(f"{fields['message']} ({exc.reason})", exc.action)
+            fields = datastore_status.refusal_fields(exc)
+            return _failed_row(f"{fields['message']} ({exc.reason})", fields["action"])
     return run
 
 

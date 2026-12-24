@@ -249,16 +249,24 @@ if unknown_goes_on and not any(installed):
 if installed and all(installed) and wanted >= max(installed):
     sys.exit(0)  # the installed release runs on this database, so the oldest it allows is not above it
 query = "from spoolwarden.enterprise.store import migrate\nprint(migrate.read_minimum_release() or '')\n"
-try:
-    done = subprocess.run([venv + "/bin/python", "-I", "-c", query], capture_output=True, text=True, timeout=60,
-                          check=False)
-    problem = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["no reason given"])[-1]
-except (OSError, subprocess.SubprocessError) as exc:
-    problem = str(exc)
-if problem:
-    refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
-           f"so Spoolwarden {target} cannot be checked")
-minimum = done.stdout.strip()
+minimum = ""
+if not os.path.exists(os.path.join(os.path.dirname(venv), ".fk-installed")):
+    try:  # a half-written program is not run: install.sh kept what it answered while it was whole
+        with open(os.path.join(os.path.dirname(venv), "oldest-release"), encoding="ascii") as handle:
+            minimum = handle.read(64).strip()
+    except (OSError, ValueError):
+        pass
+if number(minimum) is None:
+    try:
+        done = subprocess.run([venv + "/bin/python", "-I", "-c", query], capture_output=True, text=True, timeout=60,
+                              check=False)
+        problem = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+    except (OSError, subprocess.SubprocessError) as exc:
+        problem = str(exc)
+    if problem:
+        refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
+               f"so Spoolwarden {target} cannot be checked")
+    minimum = done.stdout.strip()
 if number(minimum) is None:
     refuse(f"this Hub's database names no oldest release it allows, so Spoolwarden {target}, which is not "
            "newer than the installed one, is not installed")
@@ -731,6 +739,10 @@ fi
 
 FIRST_INSTALL=1
 { [ -f "$SAVED_DIR/config.xml" ] || [ -f "$SAVED_DIR/config.json" ]; } && FIRST_INSTALL=0
+# read by `modules apply`: a release put over an installed Hub never stops to ask for the Label Reader's key
+[ "$FIRST_INSTALL" -eq 1 ] || export SPOOLWARDEN_UPDATE=1
+# no marker: this run mends a program left half in place, and its `modules apply` ends what the cut one left recorded
+[ -f "$OPT/.fk-installed" ] || export SPOOLWARDEN_REPAIR=1
 [ "$MIGRATE" -ne 3 ] || migrate_before_install
 
 if [ -n "${RESTORE:-}" ]; then   # said before anything is set up or restored
@@ -1227,6 +1239,10 @@ except OSError as exc:
     print(f"{cli}: {exc}", file=sys.stderr)
     sys.exit(127 if isinstance(exc, FileNotFoundError) else 126)
 PY_OWNER
+    # `status` asks this lock whether an install is at work (updates.under_way): it is inherited through to the end of
+    # `modules apply`, whatever started this run, and dropped by the kernel when the run dies.
+    local running    # the descriptor holding that shared lock
+    if [ -d "$OPT/releases" ] && exec {running}<"$OPT/releases"; then flock -s -w 10 "$running" || true; fi
     exec {snapshot}<<< "$INSTALL_CODE"
     exec /usr/bin/python3 -I -S -c "$owner" "$0" "$snapshot" "$AUTHORITY_DIR" "$ETC" "$@"
     exit 1
@@ -1286,6 +1302,21 @@ done
 begin_program_files
 rebuild=0    # 1: no whole program of this Python is here, so the venv is made again
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then rebuild=1; fi
+# What a half-written program cannot answer, kept beside it while it is whole: the oldest release a PostgreSQL Hub's
+# database allows (get.sh reads it) and the release now being put in place (status names it in its repair).
+if [ -f "$FK_MARKER" ]; then
+    rm -f "$OPT/oldest-release"
+    if grep -qE '<mode>(ENTERPRISE_PG|MIGRATING|RECOVERY_REQUIRED)</mode>' "$AUTHORITY_DIR/datastore-mode.xml" 2>/dev/null; then
+        oldest=$(timeout 60 "$VENV/bin/python" -I -c 'from spoolwarden.enterprise.store import migrate
+print(migrate.read_minimum_release() or "")' 2>/dev/null) || oldest=""
+        [ -z "$oldest" ] || (umask 0022; printf '%s\n' "$oldest" > "$OPT/oldest-release")
+    fi
+fi
+half=${WHEEL##*/}; half=${half#*-}
+(umask 0022; printf '%s\n' "${half%%-*}" > "$OPT/installing-release")
+for kept in "$OPT/installing-release" "$OPT/oldest-release"; do
+    [ ! -f "$kept" ] || sync "$kept" || die "the disk did not take $kept (check df -h and journalctl -k); run the install command again: $AGAIN"
+done
 rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 sync "$OPT" || die "the disk did not take the removal of the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 [ "$rebuild" -eq 0 ] || rm -rf "$VENV"
@@ -1392,6 +1423,7 @@ marker=$FK_MARKER
 { basename "$WHEEL"; echo "$PYVER"; } > "$marker.tmp"
 sync "$marker.tmp" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 mv -f "$marker.tmp" "$marker"
+rm -f "$OPT/installing-release"    # nothing is half in place any more
 sync "$OPT" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 [ -z "$LEGACY_LIB" ] || rm -rf "$LEGACY_LIB"    # the earlier copy goes only now that the adopted one is on the disk
 

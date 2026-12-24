@@ -4,6 +4,8 @@ Owns the Hub's side: the cookies an answer sets and removes, applied in the orde
 covered by test_setup_trusted.py, the page's side by test_hub_trust_late.py."""
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from spoolwarden import trusted
@@ -75,7 +77,48 @@ def test_a_late_answer_that_renews_an_older_trust_keeps_the_newer_one(browser):
     assert r.status_code == 200 and trusted.revoke(old)
     new = browser.trust()
     late()
-    assert browser.now("POST", "readers", {"name": "other"}).json()["trust_gone"] is True      # the shared names hold the old one once
+    assert browser.held() == new
+    assert browser.now("POST", "readers", {"name": "other"}).status_code == 200
+
+
+@pytest.mark.parametrize("start", ["stamped", "from before the stamps"])
+@pytest.mark.parametrize("order", list(itertools.permutations(["success", "refusal", "read", "grant"])), ids=" ".join)
+def test_late_answers_in_any_order_leave_the_newer_grant(browser, order, start):
+    old = browser.trust()
+    if start != "stamped":
+        browser.jar = {trusted.LEGACY_COOKIE: browser.jar[trusted.LEGACY_COOKIE]}
+    ok, success = browser.send("POST", "readers", {"name": "bench"})
+    _, read = browser.send("GET", "trust")
+    assert ok.status_code == 200 and trusted.revoke(old)
+    gone, refusal = browser.send("POST", "readers", {"name": "other"})
+    assert gone.json()["trust_gone"] is True
+    granted = []                                    # the id of the newer trust, once the browser was granted it
+    answers = {"success": success, "refusal": refusal, "read": read, "grant": lambda: granted.append(browser.trust())}
+    for name in order:
+        answers[name]()
+    assert browser.held() == granted[0] != old
+    assert browser.now("POST", "readers", {"name": "third"}).status_code == 200
+    assert trusted.revoke(granted[0])               # and when that one really goes, nothing is left
+    assert browser.now("POST", "readers", {"name": "fourth"}).json()["trust_gone"] is True
+    assert browser.jar == {} and browser.held() is None
+
+
+def test_an_older_trust_that_a_late_answer_brought_back_goes_with_the_newer_one(browser):
+    browser.trust()                                 # not revoked: the Hub would still take it
+    _, late = browser.send("POST", "readers", {"name": "bench"})
+    new = browser.trust()
+    late()
+    assert browser.held() == new and trusted.revoke(new)
+    assert browser.now("POST", "readers", {"name": "other"}).json()["trust_gone"] is True
+    assert browser.jar == {} and browser.held() is None
+
+
+def test_the_newer_grant_stays_ahead_when_the_hubs_clock_went_back(browser, monkeypatch):
+    browser.trust()
+    _, late = browser.send("POST", "readers", {"name": "bench"})
+    monkeypatch.setattr(trusted.time, "time_ns", lambda: 1_000_000_000)
+    new = browser.trust()
+    late()
     assert browser.held() == new
 
 

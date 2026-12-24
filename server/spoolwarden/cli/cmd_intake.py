@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from .. import config, datastore_mode, demo, modules, output, secret_input, steps
+from .. import config, datastore_mode, datastore_status, demo, modules, output, secret_input, steps
 from .. import status as status_rows
 from ..spoolman import Spoolman, SpoolmanError
 from . import common, context
@@ -239,10 +239,10 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
             try:
                 deleted = sc.delete_waiting(cfg)
             except sc.DeleteRefused as exc:
-                fields = datastore_mode.refusal_fields(exc)
+                fields = datastore_status.refusal_fields(exc)
                 return failed(f"{exc.progress()} The setting was not changed. "
-                              f"{fields['message']} ({exc.reason}). {exc.action}",
-                              changed=False, deleted=exc.done, waiting=exc.total - exc.done, fix=exc.action, **fields)
+                              f"{fields['message']} ({exc.reason}). {fields['action']}",
+                              changed=False, deleted=exc.done, waiting=exc.total - exc.done, fix=fields["action"], **fields)
             except sc.DeleteFailed as e:
                 return failed(f"{e}. The setting was NOT changed: run it again to delete the rest.", deleted=e.done, waiting=e.total - e.done)
             except local_reader.LocalReaderError as e:
@@ -258,15 +258,15 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     try:
         got = sc.apply(config.load(), run=run, wait=wait, step=job.next, say=output.out)
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         applied = isinstance(exc, sc.AppliedButUnverified)
         if value is not None and not applied:
             config.put_back(cfg, previous)
         outcome = "The reader was set, but verification failed. " if applied else "The setting was not changed. "
         if deleted:
             outcome += f"{deleted} waiting corrections were deleted. "
-        return failed(f"{outcome}{fields['message']} ({exc.reason}). {exc.action}",
-                      changed=applied, fix=exc.action, **fields, **extra)
+        return failed(f"{outcome}{fields['message']} ({exc.reason}). {fields['action']}",
+                      changed=applied, fix=fields["action"], **fields, **extra)
     except sc.ShareError as e:
         return failed((f"{deleted} waiting corrections were deleted and the setting is saved, but " if deleted else "") + str(e), **extra)
     output.emit({"ok": True, "share": got["want"], "changed": got["changed"], **extra})

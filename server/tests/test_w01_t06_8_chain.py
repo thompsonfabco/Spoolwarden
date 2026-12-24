@@ -251,6 +251,7 @@ def test_the_command_prints_the_events_retention_removed(monkeypatch, capsys):
     monkeypatch.setattr(cmd_datastore.demo, "stop", lambda: None)
     monkeypatch.setattr(recovery, "start", lambda **kw: ci.Imported(pruned=[7, 3, 5], holes=["events 8 to 9"]))
     monkeypatch.setattr(activation_archive, "finish", lambda: [])
+    monkeypatch.setattr(context, "_run_apply", lambda **kw: 0)     # Enterprise is saved off here: no real set-up of this host
     args = argparse.Namespace(abandon=False, resume=False, resolve=None, keep=None, row=None, yes=True)
     assert cmd_datastore._handle_migrate(args) == 0
     out = capsys.readouterr().out

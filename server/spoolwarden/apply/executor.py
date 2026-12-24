@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
+from . import packages
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin, enterprise_pip_command
 from .plan import LISTENER_SOURCE, Action, bound_actions, log_retired_store
@@ -67,6 +68,9 @@ from .systemd_units import (
     write_hub_dropin,
 )
 
+SNAKEOIL = ("/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key")    # the system's certificate
+
+
 def _tty() -> bool:
     try:
         return sys.stdin.isatty()
@@ -84,6 +88,14 @@ def _guided() -> bool:
     """Guided Setup was chosen at the installer's first question: nothing else is asked, and the
     install ends with the address and the setup code. install.sh sets FK_GUIDED=1 for this one run (SPOOLWARDEN_GUIDED=1 is read first)."""
     return envnames.env_for_old("FK_GUIDED") == "1"
+
+
+def _updating() -> bool:
+    """A release is being put over an installed Hub, which never stops to ask: install.sh says so, and an update that
+    was cut (or is at work) is recorded by the updater."""
+    from .. import updates
+
+    return envnames.env_for_old("FK_UPDATE") == "1" or updates.cut_short()
 
 
 def _can_ask() -> bool:
@@ -350,7 +362,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         _save_server_name(name or default_name)     # the settings as they are after the questions
 
     key_file = etc / cli.KEY_FILE
-    if arg == "key" and _can_ask() and not _guided():
+    if arg == "key" and _can_ask() and not _guided() and not _updating():
         _ask_label_reader_key(key_file)
     for f in (etc / "config.json", etc / "config.xml"):
         if f.exists():
@@ -671,6 +683,15 @@ def _regrant_web_access() -> None:
     web_access.grant(web.pw_uid, kit_uid)
 
 
+def _remake_empty_certificate(ex: _Exec) -> None:
+    """The system's self-made certificate, which a new cluster uses, left empty by a cut: the system's own tool makes
+    it again. A certificate with content is left alone."""
+    files = [_under(ex.root, f) for f in SNAKEOIL]
+    if any(f.is_file() and f.stat().st_size == 0 for f in files):
+        print("The system's snake-oil certificate is empty: making it new.")
+        ex.cmd(["make-ssl-cert", "generate-default-snakeoil", "--force-overwrite"])
+
+
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
@@ -764,6 +785,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         else:
             from ..enterprise.store import server_ca
             server_ca.remove()
+            _remake_empty_certificate(ex)    # before the cluster is made: it uses the system's own certificate
             info, _changed = cluster.provision_local_cluster(
                 root=ex.root,
                 run=ex._run,
@@ -854,6 +876,16 @@ def _ensure_service_spool_parent() -> None:
             os.close(directory)
     except (OSError, safe_fs.Refused) as exc:
         raise ApplyError(f"Cannot provision the Enterprise service folder: {exc}") from exc
+
+
+def _keep_service_spool_parent() -> None:
+    """Every apply leaves the folder there, Enterprise or not: the first switch on from the page keeps its event in the
+    spool under it, and neither the page's helper (read-only there) nor the server makes it."""
+    from .. import datastore_mode
+    try:
+        _ensure_service_spool_parent()
+    except (ApplyError, datastore_mode.DatastoreRefused) as e:
+        print(f"warning: {e}")
 
 
 def _ensure_root_audit_spool() -> None:
@@ -1012,14 +1044,15 @@ def _datastore_record(ex: _Exec, recompute: bool) -> None:
     a dry run and on Windows. A leftover ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED record with Enterprise not
     installed stops the apply, in the first Action only, before anything has run: the recompute
     late in the plan never refuses. A failed record write stops it with its reason."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     if ex.dry or datastore_mode.windows():
         return
     try:
         out = datastore_mode.establish(recompute=recompute, path=_under(ex.root, str(datastore_mode.record_path())),
                                        refuse_leftover=not recompute)
     except datastore_mode.DatastoreRefused as e:
-        raise ApplyError(f"{e}; {e.action}" if e.action and e.action not in str(e) else str(e)) from e
+        action = datastore_status.refusal_fields(e)["action"]
+        raise ApplyError(f"{e}; {action}" if action and action not in str(e) else str(e)) from e
     except datastore_mode.RecordWriteError as e:
         raise ApplyError(f"the database mode record: {e}") from e
     if out.written or not out.state.ok:
@@ -1275,7 +1308,14 @@ def _step(ex: _Exec, a: Action) -> None:
             print(f"warning: the Piper voice step failed ({type(e).__name__}: {e}); the panel speaks with espeak-ng")
     elif k == "enterprise_deps":
         try:
-            _enterprise_deps(ex)
+            try:
+                _enterprise_deps(ex)
+            except ApplyError:
+                raise
+            except Exception:  # noqa: BLE001 - a package cut in two breaks the step itself: lay it new, then once more
+                if ex.dry or not packages.repair():
+                    raise
+                _enterprise_deps(ex)
         except ApplyError:
             raise                  # the pins cannot be met: Enterprise cannot work, so apply stops here
         except Exception as e:  # noqa: BLE001
@@ -1375,9 +1415,11 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
         # _activating: until the run is ended, the status does not call it stopped
         with _switching_on(ex, actions), _activating(ex, actions, lock):
             try:
-                _execute(ex, actions, step, lock)
-                if not ex.dry:
-                    _write_out(ex)
+                # the mark goes once everything is written out: a run cut before that has the next one check the packages
+                with contextlib.nullcontext() if ex.dry else packages.marked(packages.mark_path(ex.root)):
+                    _execute(ex, actions, step, lock)
+                    if not ex.dry:
+                        _write_out(ex)
             finally:
                 if lock is not None:
                     lock.release()
@@ -1402,18 +1444,23 @@ def _write_out(ex: _Exec) -> None:
 
 @contextlib.contextmanager
 def _switching_on(ex: _Exec, actions: list[Action]):
-    """While a run turns the Enterprise database on, a store refused under HOME says so (datastore_mode.switching_on).
-    A real run's end removes the mark, the page's one included."""
+    """While a run turns the Enterprise database on, a database that is not there is said to be starting
+    (datastore_mode.switch_on_refusal). A run with the database step takes the page's mark too, and ends it."""
     from .. import datastore_mode
-    if ex.dry:
+    database = [a for a in actions if a.kind == "enterprise_db"]    # the database step of this run, if it has one
+    if ex.dry or not database:
         yield
         return
-    if any(a.kind == "enterprise_db" and a.arg in ("on", True) for a in actions):
-        datastore_mode.mark_switch_on()
+    starts = any(a.arg in ("on", True) for a in database) and (
+        _enterprise_db_was_off(ex) or datastore_mode.read_mode().mode == datastore_mode.HOME)
+    mine = datastore_mode.claim_switch_on(starts)
+    ok = False
     try:
         yield
+        ok = True
     finally:
-        datastore_mode.clear_switch_on()
+        if mine:
+            datastore_mode.end_switch_on(ok)
 
 
 @contextlib.contextmanager
@@ -1443,7 +1490,7 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
     """`modules apply` holds the transition lock for the whole run: handed down by a named root parent
     (install.sh, the updater), or taken without waiting; refused while a migration has the installation. Only a
     real run with the record Action or a standalone database shutdown takes it (not a dry run, not Windows)."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     if ex.dry or datastore_mode.windows() or not any(
             a.kind == "datastore_record" or (a.kind == "enterprise_db" and a.arg in ("off", False))
             for a in actions):
@@ -1454,14 +1501,15 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
         _fail(Action("apply_lock", None), ApplyError("another Spoolwarden apply, update or migration is running; "
                                                      "nothing was changed"))
     except datastore_mode.DatastoreRefused as e:
-        _fail(Action("datastore_record", None), ApplyError(f"{e}; {e.action}" if e.action else str(e)))
+        action = datastore_status.refusal_fields(e)["action"]
+        _fail(Action("datastore_record", None), ApplyError(f"{e}; {action}" if action else str(e)))
     except datastore_mode.RecordWriteError as e:
         _fail(Action("datastore_record", None), ApplyError(f"the transition lock: {e}"))
     return None
 
 
 def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None, lock=None) -> None:
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
 
     # Plan 5.2: only an apply that began on HOME (or with no record, a first install) and turns the Enterprise
     # database on may activate a fresh one.
@@ -1521,8 +1569,8 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
                     finish_enable()
                 after_recompute.clear()
         except datastore_mode.DatastoreRefused as e:
-            fields = datastore_mode.refusal_fields(e)
-            _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {e.action}"))
+            fields = datastore_status.refusal_fields(e)
+            _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {fields['action']}"))
         except (subprocess.CalledProcessError, OSError, ApplyError) as e:
             _fail(a, e)
         i += 1
@@ -1590,6 +1638,8 @@ def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing
     `pairing=False` (modules set/enable/disable, config menu) prints the status only, no QR code."""
     demo.stop()                  # no wait for the server, no unit started in the demo
     ex = _Exec(run, Path("."), Path(root))
+    if not ex.dry:
+        _keep_service_spool_parent()
     on = modules.enabled(cfg)
     host = socket.gethostname()
     if "server" in on:

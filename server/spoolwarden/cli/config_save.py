@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .. import (alerts_api, config, datastore_mode, library, locations_cli, modules, output, safe_fs, storage,
+from .. import (alerts_api, config, datastore_mode, datastore_status, library, locations_cli, modules, output, safe_fs, storage,
                 storage_api, voice_cli)
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
@@ -65,7 +65,8 @@ class _ConfigSaveMixin:
                     ValueError, SpoolmanError, OSError) as e:
                 refused = datastore_mode.refusal_from(e)
                 if refused is not None:
-                    self.ui.error(f"Storage update stopped ({refused.reason}). {refused.action.rstrip('.')}. "
+                    action = datastore_status.refusal_fields(refused)["action"]
+                    self.ui.error(f"Storage update stopped ({refused.reason}). {action.rstrip('.')}. "
                                   "Your changes are still here. Check the locations, then retry the save.")
                 else:
                     self.ui.error(f"nothing was saved: {locations_cli.reason(e).rstrip('.')}. Your changes are still here.")
@@ -96,10 +97,10 @@ class _ConfigSaveMixin:
             try:
                 sc.apply(new, say=output.out)
             except sc.AppliedButUnverified as exc:
-                fields = datastore_mode.refusal_fields(exc)
+                fields = datastore_status.refusal_fields(exc)
                 progress = f"{n_del} waiting corrections were deleted. " if n_del else ""
                 self.ui.error(f"{progress}The reader was set, but verification failed. "
-                              f"{fields['message']} ({exc.reason}). {exc.action}")
+                              f"{fields['message']} ({exc.reason}). {fields['action']}")
                 self.rc = self.rc or output.FAILED
             except datastore_mode.DatastoreRefused as exc:
                 if n_del:
@@ -110,10 +111,10 @@ class _ConfigSaveMixin:
 
     def _secret_refused(self, exc: datastore_mode.DatastoreRefused, done: list[str]) -> None:
         from .. import share_corrections as sc
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         progress = exc.progress() + " " if isinstance(exc, sc.DeleteRefused) else ""
         kept = f" Already written: {', '.join(_ITEMS[i].label for i in done)}." if done else ""
-        self.ui.error(f"{progress}{fields['message']} ({exc.reason}). {exc.action}{kept} Your changes are still here.")
+        self.ui.error(f"{progress}{fields['message']} ({exc.reason}). {fields['action']}{kept} Your changes are still here.")
         self.rc = self.rc or output.FAILED
 
     def _put_back(self, written: dict, previous: dict) -> bool:

@@ -68,6 +68,7 @@ REASONS = {                                # reason code -> one plain sentence
     "migration_interrupted": "A conversion to PostgreSQL stopped and has to be resumed or abandoned.",
     RESTORE_INTERRUPTED: "A restore of the database is not finished.",
     "enterprise_starting": "Enterprise is being switched on. The Hub is back when that has finished.",
+    "enterprise_unfinished": "Switching Enterprise on did not finish.",
 }
 ACTIONS = {                                # reason code -> the one action that helps
     "record_missing": "restart the Hub, or run `sudo spoolwarden modules apply`",
@@ -89,6 +90,7 @@ ACTIONS = {                                # reason code -> the one action that 
                          "`sudo spoolwarden restore --abandon`",
     "enterprise_starting": "wait a few minutes, then load the page again; if it stays, run "
                            "`sudo spoolwarden modules apply`",
+    "enterprise_unfinished": "run `sudo spoolwarden modules apply`",
 }
 SPLIT_ACTION = ("move all of this Hub's data into PostgreSQL with "    # what a split Hub is offered; no reason word
                 "`sudo spoolwarden datastore migrate`")
@@ -631,7 +633,13 @@ def db_unavailable_fields() -> dict[str, str]:
 
 
 def db_unavailable_text(banner: str) -> str:
-    """`banner` for a page or plain text, with the sentence and the action of db_unavailable_fields when there are any."""
+    """`banner` for a page or plain text, with the sentence and the action of db_unavailable_fields when there are any.
+    While a switch-on runs, or after one that did not finish, its sentence and action stand in the banner's place."""
+    switch = switch_on_refusal()
+    if switch is not None:
+        if switch.reason == "enterprise_starting":    # one plain sentence: there is nothing to do yet
+            return REASONS[switch.reason]
+        return f"{REASONS[switch.reason]} {switch.action[:1].upper()}{switch.action[1:]}."
     fields = db_unavailable_fields()
     if not fields:
         return banner
@@ -673,10 +681,14 @@ def health_fields() -> dict[str, str]:
 
 
 # ---- the switch-on window ----
-# The settings say Enterprise is on before the record follows, so the database stores are refused meanwhile. A mark
-# beside the record says that this is the reason. It only changes what the refusal says: nothing is allowed by it.
-SWITCH_ON_MARK = "switch-on-running"       # the mark's file name; it holds the boot's id
-SWITCH_ON_SECONDS = 3600                   # an older mark was left by a run that was killed: it says nothing
+# The settings say Enterprise is on before the record follows and the services run again. A mark beside the record says
+# that this is the reason the database is not there. It only changes what is said: nothing is allowed by it.
+# The page writes it as asked for; the run that does the switching locks it (a reader tells a live run by the lock) and
+# removes it at its end, or leaves it as stopped when it failed with Enterprise still saved on.
+SWITCH_ON_MARK = "switch-on-running"       # the mark's file name; it holds the boot's id and one of the words below
+SWITCH_ON_SECONDS = 300                    # how long the page's mark waits for its job to take it
+_ASKED, _RUNNING, _STOPPED = "asked", "running", "stopped"    # the page's, the run's, and a run's that failed
+_switch_fd = -1                            # the descriptor by which this process's run holds the mark
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")    # changes with a reset, which ends every run
 
 
@@ -687,20 +699,34 @@ def _boot_id() -> str:
         return ""
 
 
+def _write_mark(fd: int, word: str) -> None:
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"{_boot_id()} {word}".encode("ascii"), 0)
+    os.fchmod(fd, RECORD_MODE)     # every account that reads the record reads it, whatever the umask
+    os.fsync(fd)                   # a power cut must not lose that a switch-on was under way
+
+
+def _open_mark() -> int:
+    return os.open(record_path().with_name(SWITCH_ON_MARK), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, RECORD_MODE)
+
+
 def mark_switch_on() -> None:
-    """Root: note that Enterprise is being switched on, on a healthy HOME record only. Never raises."""
-    if windows() or read_mode().mode != HOME:
+    """Root: note that Enterprise is being switched on, on a healthy file-mode record only. Never raises."""
+    state = None if windows() or _switch_fd >= 0 else read_mode()
+    if state is None or not state.ok or state.mode not in FILE_MODES:
         return
-    mark = record_path().with_name(SWITCH_ON_MARK)
     try:
-        mark.write_text(_boot_id(), encoding="ascii")
-        os.chmod(mark, RECORD_MODE)     # every account that reads the record reads it, whatever the umask
+        fd = _open_mark()
+        try:
+            _write_mark(fd, _ASKED)
+        finally:
+            os.close(fd)
     except OSError as e:
         log.warning("the switch-on mark was not written: %s", e)
 
 
 def clear_switch_on() -> None:
-    """Root: the run that switched Enterprise on has ended, well or not. Never raises."""
+    """Root: nothing is being switched on any more. Never raises."""
     if windows():
         return
     try:
@@ -709,17 +735,95 @@ def clear_switch_on() -> None:
         log.warning("the switch-on mark was not removed: %s", e)
 
 
-def switching_on() -> bool:
-    """A switch-on runs now: its mark is from this boot and not old, and the record is still a healthy HOME."""
-    if windows() or read_mode().mode != HOME:
+def claim_switch_on(starts: bool = False) -> bool:
+    """Root: this run holds the mark from here on; `starts`: it switches Enterprise on, so the mark is made if there is
+    none. True when this call took it: that caller ends it with end_switch_on. Never raises."""
+    global _switch_fd
+    if windows() or _switch_fd >= 0:
         return False
-    mark = record_path().with_name(SWITCH_ON_MARK)
+    if not starts and not record_path().with_name(SWITCH_ON_MARK).exists():
+        return False
+    import fcntl
+    fd = -1
     try:
-        if time.time() - mark.stat().st_mtime > SWITCH_ON_SECONDS:
-            return False
-        return mark.read_text(encoding="ascii") == _boot_id()
-    except (OSError, ValueError):
+        fd = _open_mark()
+        for left in range(50, -1, -1):    # a reader holds it for a moment; another run holds it, and keeps it
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not left:
+                    raise
+                time.sleep(0.02)
+        _write_mark(fd, _RUNNING)
+    except OSError as e:
+        log.warning("the switch-on mark was not written: %s", e)
+        if fd >= 0:
+            os.close(fd)
         return False
+    _switch_fd = fd
+    return True
+
+
+def end_switch_on(ok: bool) -> None:
+    """Root: the run that claimed the mark has ended. Gone after success, and when Enterprise is saved off again; else
+    it stays as stopped, so every place can name the command that finishes the switch. Never raises."""
+    global _switch_fd
+    fd, _switch_fd = _switch_fd, -1
+    if fd < 0:
+        return
+    from . import config, modules
+    try:
+        on = "enterprise" in modules.enabled(config.load_bootstrap())
+    except (OSError, ValueError):
+        on = True
+    try:
+        if ok or not on:
+            clear_switch_on()
+        else:
+            _write_mark(fd, _STOPPED)
+    except OSError as e:
+        log.warning("the switch-on mark was not ended: %s", e)
+    finally:
+        os.close(fd)
+
+
+def switch_on_refusal() -> DatastoreRefused | None:
+    """What to say instead of a database that is not there: a switch-on runs (enterprise_starting), or one did not
+    finish (enterprise_unfinished: a reset, a killed or a failed run). None otherwise, and whenever the record itself
+    is at fault: that keeps its own refusal."""
+    if windows():
+        return None
+    try:
+        fd = os.open(record_path().with_name(SWITCH_ON_MARK), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    state = read_mode()
+    if state.reason or state.mode == MIGRATING:
+        os.close(fd)
+        return None
+    import fcntl
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            held = False
+        except BlockingIOError:
+            held = True
+        boot, _, word = os.read(fd, 200).decode("ascii", "replace").partition(" ")
+        age = time.time() - os.fstat(fd).st_mtime
+    except OSError:
+        return None
+    finally:
+        os.close(fd)    # also gives the shared lock back
+    running = held or (word == _ASKED and boot == _boot_id() and age <= SWITCH_ON_SECONDS)
+    return DatastoreRefused("enterprise_starting" if running else "enterprise_unfinished", "the switch-on mark",
+                            mode=state.mode)
+
+
+def switching_on() -> bool:
+    """A switch-on runs now."""
+    refused = switch_on_refusal()
+    return refused is not None and refused.reason == "enterprise_starting"
 
 
 # ---- the store guard (see datastore-mode.md section 4) ----
@@ -757,8 +861,9 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     files = backend != "postgresql"
     excepted = files and state.mode == ENTERPRISE_PG and code in PG_FILE_EXCEPTIONS
     if not excepted and not storage_backend_allowed(state.mode, "sqlite" if files else "postgresql"):  # "file" = sqlite
-        if not files and switching_on():    # still refused: only the sentence differs from the alarm below
-            raise DatastoreRefused("enterprise_starting", where, mode=state.mode)
+        switch = None if files else switch_on_refusal()
+        if switch is not None:    # still refused: only the sentence differs from the alarm below
+            raise DatastoreRefused(switch.reason, where, mode=state.mode)
         if files:   # ENTERPRISE_PG: every authoritative file store has moved to PostgreSQL
             raise DatastoreRefused("sealed_source", f"{where} (the record says {state.mode})", mode=state.mode)
         raise DatastoreRefused("recovery_required", f"{where} (a PostgreSQL store, but the record says {state.mode})",

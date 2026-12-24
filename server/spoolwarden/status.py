@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, cli_credentials, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
+from . import address_texts, cli_credentials, config, database_ask, datastore_mode, datastore_status, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -60,8 +60,19 @@ def _marked(source: Iterable[Row], settings: bool = False) -> Iterator[Row]:
     the settings (`settings`) and they could not be read."""
     before = database_ask.misses()
     for r in source:
+        r = _ended_move(r)
         yield _unread(r) if database_ask.misses() != before or settings and database_ask.short() else r
         before = database_ask.misses()
+
+
+def _ended_move(row: Row) -> Row:
+    """`row`, or, when it tells of a move that runs although the move has stopped, the row with the stopped run's words.
+    Some rows get their words from a module's own answer, past `datastore_status.refusal_fields`."""
+    running, wait = datastore_mode.REASONS["migrating"], datastore_mode.ACTIONS["migrating"]
+    said = datastore_status.stopped_move("migrating") if running in row.text or row.fix == wait else None
+    if not said:
+        return row
+    return replace(row, text=row.text.replace(running, said[0]), fix=said[1])
 
 
 def _in(group: str, source: Iterable[Row]) -> Iterator[Row]:
@@ -190,6 +201,9 @@ def _station_rows(url: str) -> Iterator[Row]:
     from . import cli
     try:
         state = cli.StationClient(url, backoff=0).state()
+    except moved_store.Unreachable:    # its pairing is in the database: not asked, so nothing is said of the station
+        yield _unread_row("The Weigh Station", "weigh-station.answering", "Weigh Station")
+        return
     except cli.StationUnreachable:
         yield Row(FAIL, f"Weigh Station not answering at {url}",
                   "check the Weigh Station machine: sudo systemctl status filament-kit-station"
@@ -235,7 +249,11 @@ def _satellite_rows(cfg: dict) -> Iterator[Row]:
     from . import station_client, tagsources
     addr_say = address_texts.say
     url = (cfg.get("station") or {}).get("url")
-    seen = station_client.station_https(url) if url else None
+    try:
+        seen = station_client.station_https(url) if url else None
+    except moved_store.Unreachable:
+        seen = None
+        yield _unread_row("The Weigh Station's certificate", "devices.station-https", "Devices")
     # a station on this machine is called as it answers (pinned HTTPS once it has given its
     # fingerprint, plain HTTP before) and the not-on-HTTPS row is never shown for it; the changed-certificate row is
     if seen == "plain" and not _loopback(url):
@@ -251,7 +269,12 @@ def _satellite_rows(cfg: dict) -> Iterator[Row]:
     elif seen == "changed":
         yield Row(FAIL, station_client.TEXT_STATION_CERT_CHANGED, station_client.TEXT_STATION_CERT_FIX,
                   key="devices.station-certificate")
-    for n, issue in enumerate(tagsources.issues(cfg), 1):
+    try:
+        issues = tagsources.issues(cfg)
+    except moved_store.Unreachable:    # the kept certificates are in the database
+        issues = []
+        yield _unread_row("The tag sources' certificates", "devices.tag-source-certificate", "Devices")
+    for n, issue in enumerate(issues, 1):
         if issue["kind"] == "plain":      # the texts are tagsources' constants: the design's words, the catalogue's keys
             yield Row(FAIL, issue["text"], issue["fix"] or "", key=f"devices.tag-source-https-{n}")
         else:
@@ -524,7 +547,7 @@ def _library_safe() -> Iterator[Row]:
     try:
         yield from library_rows()
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, f"Filament Catalog: {fields['message']} ({exc.reason})", fields["action"],
                   group="Filament Catalog", key="filament-catalog.unreadable")
     except moved_store.Unreachable:
@@ -619,7 +642,7 @@ def _profile_rows() -> Iterator[Row]:
     try:
         st = builds.status()
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, f"Slicer presets: {fields['message']} ({exc.reason})", fields["action"],
                   key="slicer-presets.build")
         return
@@ -711,7 +734,7 @@ class RefusalRow(Row):
 
 
 def _refusal_row(exc, key: str, group: str = "") -> Row:
-    fields = datastore_mode.refusal_fields(exc)
+    fields = datastore_status.refusal_fields(exc)
     return RefusalRow(FAIL, f"{fields['message']} ({exc.reason})", fields["action"], group=group, key=key)
 
 
@@ -815,6 +838,19 @@ def _update_rows() -> Iterator[Row]:
                   group="Hub", key="hub.update-unfinished")
 
 
+def _cut_apply_rows() -> Iterator[Row]:
+    """A setup run that ended without finishing may have left package files empty: the command that looks and mends."""
+    from . import updates
+    from .apply import packages
+
+    # a cut update is named by its own row, and `update` ends both: one command, not two
+    if (packages.left_open(packages.mark_path()) and not updates.under_way() and not updates.half_install()
+            and not updates.cut_short()):
+        yield Row(FAIL, catalogue_text("check_apply_cut", "the last setup run did not finish"),
+                  catalogue_text("check_apply_cut_fix", "finish it: sudo {command} features apply"),
+                  group="Hub", key="hub.apply-cut")
+
+
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
          station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
          master_key: str | None = None) -> Iterator[Row]:
@@ -854,6 +890,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "server" in on:
         yield from _marked(inventory_rows(cfg, on), settings=True)
     yield from _update_rows()
+    yield from _cut_apply_rows()
     if "enterprise" in on and "server" in on:
         yield from _marked(_forwarded_loopback_rows(), settings=True)
 
@@ -1005,13 +1042,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
                                      port=str(LISTENER_PORT)),
                       group="Printers", key="printers.klipper-port-unconfirmed")
         n = len(state["clients"]) + state.get("api_clients", 0)      # printers and listed API clients
-        if "enterprise" in on:
+        if not state["armed"] and not closed:    # it answers 503: an apply that was cut left it so
+            yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
+                      f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
+        elif "enterprise" in on:
             yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       catalogue_text("check_klipper_port_open_fix", "remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo {command} klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo {command} inventory api-clients"),
                       group="Printers", key="printers.klipper-port-open")
-        elif not state["armed"] and not closed:
-            yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
-                      f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
         elif state.get("port_holder") != "other":
             yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       group="Printers", key="printers.klipper-port")
@@ -1154,13 +1191,17 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
         bad = alerts.problem()
         worst = alerts.worst(alerts.filesystems())
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
         bad = worst = None
     except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
         bad, worst = ("unreadable", str(exc)), None
     why = database_ask.unread() if bad and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else ""
-    if why == "away":
+    switch = datastore_mode.switch_on_refusal() if why == "away" else None
+    if switch is not None:    # the switch-on is why they cannot be read
+        fields = datastore_mode.refusal_fields(switch)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
+    elif why == "away":
         from .station.page import say as page_say     # these settings are in the database: no file is at fault
         yield Row(FAIL, page_say("ent_db_unavailable_banner"),
                   page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
@@ -1181,7 +1222,7 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         low = low_spools(cfg)
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.running-low")
         return
     if low:
@@ -1392,7 +1433,7 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
         from . import datastore_mode
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:             # the database mode refused: the row names that reason and its action
-            fields = datastore_mode.refusal_fields(refused)
+            fields = datastore_status.refusal_fields(refused)
             yield Row(FAIL, fields["message"], fields["action"] or "", group="Hub", key="hub.enterprise-db")
             return
         from .enterprise.store import errors as store_errors, refused as store_refused
@@ -1400,6 +1441,11 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
         if rights is not None:      # the database answers: the row names the role and the right
             yield Row(FAIL, store_refused.what_of(str(rights)), store_refused.fix_of(rights.check), group="Hub",
                       key="hub.enterprise-db")
+            return
+        switch = datastore_mode.switch_on_refusal()
+        if switch is not None:
+            fields = datastore_mode.refusal_fields(switch)
+            yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.enterprise-db")
             return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),

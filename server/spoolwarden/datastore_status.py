@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import contextlib
+import contextvars
 import hashlib
 import html
 import json
@@ -72,6 +73,7 @@ _BLOCKING = (UNANSWERED, "database_unreachable", "database_binding_mismatch", "c
 _holding: set[str] = set()                  # the folders whose run lock this process holds
 _unmarked: dict[str, int] = {}              # folder -> the open sign of a run here whose lock is not yet had
 _dropped: set = set()                       # status answers past their limit, held until they end
+_busy = contextvars.ContextVar("datastore_busy", default=False)    # this request's sign-in was told "database busy"
 
 
 def path(record: Path | None = None) -> Path:
@@ -351,6 +353,7 @@ class Lookups:
         self.since: float | None = None     # monotonic start of the lookup that is running, None without one
         self.done = 0                       # lookups that have ended
         self.failed = 0.0                   # monotonic time of the last one that could not read the rights
+        self.busy = False                   # that one failed because the database is busy
         self._tasks: set = set()            # the lookups still running, some of them past their limit
 
     async def look(self, request, lookup) -> tuple[str, object]:
@@ -366,6 +369,7 @@ class Lookups:
                 return "busy", None
             await asyncio.sleep(0.01)
         if self.failed >= asked:            # it failed while this request waited for it
+            _busy.set(self.busy)
             return "busy", None
         self.since = time.monotonic()
         read, held, late = asyncio.Event(), [True], []
@@ -397,9 +401,28 @@ class Lookups:
         finally:
             waiter.cancel()
         if task.done() or read.is_set():
-            return "answer", await task
+            try:
+                response = await task
+            except Exception as e:
+                self._note_busy(e)
+                raise
+            self._note_busy(response)
+            return "answer", response
         late.append(True)                   # it goes on alone and keeps the others out until it ends
         return "silent", None
+
+    def _note_busy(self, said: object) -> None:
+        """Keep whether a sign-in's error or 503 answer says the database answers but is busy."""
+        from .enterprise.store import errors
+
+        if getattr(said, "status_code", None) == 503:
+            try:
+                self.busy = json.loads(said.body).get("reason") in errors.BUSY_REASONS
+            except (AttributeError, ValueError):
+                self.busy = False
+        else:
+            self.busy = errors.busy_reason(said) is not None
+        _busy.set(self.busy)
 
 
 def silent(*, wait: bool = True) -> dict:
@@ -459,16 +482,23 @@ def ask_hub() -> dict | None:
     from . import config, readiness
     from .apply import executor
 
+    from .enterprise.store import errors
+
     try:
         port = config.load_files_raw().get("port") or config.DEFAULTS["port"]
-        why = executor.https_local_refusal(f"https://127.0.0.1:{int(port)}/api/ready", timeout=ASK_SECONDS)
+        base = f"https://127.0.0.1:{int(port)}/api/"
+        why = executor.https_local_refusal(base + "ready", timeout=ASK_SECONDS)
+        reason = why.rsplit(" ", 1)[-1]
+        known = reason in readiness.READY_ACTIONS or reason in dm.ACTIONS
+        answer = {"ready": True} if not why else {"ready": False, "reason": reason} if known else None
+        # the check has a connection of its own: a Hub whose others are all taken says so only elsewhere
+        if answer is None or answer["ready"]:
+            said = executor.https_local_refusal(base + "info", timeout=ASK_SECONDS)
+            if said.rsplit(" ", 1)[-1] in errors.BUSY_REASONS:
+                answer = {**(answer or {"ready": False, "reason": UNANSWERED}), "busy": True}
     except (OSError, ValueError, TypeError):
         return None
-    if not why:
-        return {"ready": True}
-    reason = why.rsplit(" ", 1)[-1]
-    known = reason in readiness.READY_ACTIONS or reason in dm.ACTIONS
-    return {"ready": False, "reason": reason} if known else None
+    return answer
 
 
 def _mine(state: dm.ModeState, last: dict | None) -> dict | None:
@@ -508,6 +538,16 @@ def stopped_move(reason: str) -> tuple[str, str] | None:
     return (REASONS[STOPPED], ACTIONS[ident]) if ident else None
 
 
+def refusal_fields(exc: dm.DatastoreRefused) -> dict[str, str]:
+    """dm.refusal_fields for the command line and its status rows: a move that has stopped is told with the command
+    that ends it, as on the web pages. The reason code stays."""
+    fields = dm.refusal_fields(exc)
+    said = stopped_move(exc.reason)
+    if said:
+        fields["message"], fields["action"] = said
+    return fields
+
+
 def _live(state: dm.ModeState, ready: Callable[[], dict | None] | None) -> tuple[str, str, str, dict | None]:
     """(reason, action, action id, the readiness answer): the record's, and in ENTERPRISE_PG the Hub's over it."""
     from . import readiness
@@ -537,7 +577,7 @@ def withheld(ready: Callable[[], dict | None] | None = None) -> dict:
     reason, action, ident, _answer = _live(state, ready)
     reason, action, ident = _as_of_now(state, reason, action, ident, _mine(state, load()[1]), None)
     return {"format": FORMAT, "available": False, "mode": state.mode, "reason": reason, "action": action,
-            "action_id": ident, **_unit(reason)}
+            "action_id": ident, **_unit(reason), **({"busy": True} if _busy.get() else {})}
 
 
 def blocked(ready: Callable[[], dict | None]) -> dict | None:
@@ -604,7 +644,8 @@ def view(*, ready: Callable[[], dict | None] | None = None, last_backup: Callabl
             "message": {**dm.REASONS, **readiness.READY_REASONS, **REASONS}.get(reason, ""), "action": action,
             "action_id": ident, "progress": progress, **run,
             "backup_age_s": None if backup_at is None else max(0, int(time.time()) - backup_at),
-            "components": components(mode, answer), **_unit(reason)}
+            "components": components(mode, answer), **_unit(reason),
+            **({"busy": True} if answer and answer.get("busy") else {})}
 
 
 def detail_lines(data: dict) -> list[str]:
@@ -619,7 +660,12 @@ def detail_lines(data: dict) -> list[str]:
         out.append(f"last backup: {data['backup_age_s'] // 3600} hours ago")
     from . import readiness
     asked = data["mode"] == dm.ENTERPRISE_PG and data["reason"] in readiness.READY_ACTIONS
-    if asked or data["reason"] in readiness.READY_REASONS or data["reason"] in REASONS:    # over the record's own
+    if data.get("busy") and data["reason"] in ("", UNANSWERED):    # it answered: busy is not silent, nor all well
+        from .station.page import catalogue_text
+
+        out += [f"busy: {catalogue_text('ent_db_busy', 'Enterprise database is busy. Try again.')}",
+                f"fix: {catalogue_text('datastore_app_action_busy', 'try again in a moment')}"]
+    elif asked or data["reason"] in readiness.READY_REASONS or data["reason"] in REASONS:    # over the record's own
         out += [f"not ready: {data['reason']}: {data['message']}", f"fix: {data['action']}"]
     if set(data["components"].values()) != {"unchecked"}:
         waiting = {"listener": "waiting"} if data["reason"] == "listener_pending" else {}

@@ -7,7 +7,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
-from ... import audit_read, datastore_mode, demo, event_kinds, event_sink, events, iso_time
+from ... import audit_read, datastore_mode, datastore_status, demo, event_kinds, event_sink, events, iso_time
 from .. import egress, policy
 from ..store.errors import is_lock_or_operational_error
 from . import config as _config
@@ -391,7 +391,7 @@ def _note_refusal(e: datastore_mode.DatastoreRefused | None) -> None:
     if reason == _refused_reason:
         return
     if e is not None:
-        fields = datastore_mode.refusal_fields(e)
+        fields = datastore_status.refusal_fields(e)
         log.warning("SIEM forwarding paused: %s %s", fields["message"], fields["action"])
     else:
         log.warning("SIEM forwarding resumed: the database mode allows the event store again")
@@ -614,7 +614,7 @@ def status() -> dict:
         st = _load_cursor(strict=False)
         top = events.store().last_id()
     except datastore_mode.DatastoreRefused as e:   # the status view answers with the reason instead of raising
-        fields = datastore_mode.refusal_fields(e)
+        fields = datastore_status.refusal_fields(e)
         return {"forwarding": on, "waiting": 0, "not_delivered": 0, "failures": 0, "failing": on,
                 "last_error": f"{fields['message']} {fields['action']}".strip() if on else "", "cursor_error": "",
                 "warnings": [], "datastore_refused": fields}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
+import contextlib
 import copy
 import http.client
 import json
@@ -16,6 +17,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -505,6 +507,18 @@ def _plan_after_migration() -> tuple[dict, list]:
 @acl.persons_apply()
 def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
+    from .. import datastore_mode
+    mine = datastore_mode.claim_switch_on()    # the page's mark: held by this run and ended however it ends
+    rc = 1
+    try:
+        rc = _apply_saved(pairing=pairing)
+    finally:
+        if mine:
+            datastore_mode.end_switch_on(rc == 0)
+    return rc
+
+
+def _apply_saved(*, pairing: bool) -> int:
     if not _require_root():
         return output.NEEDS_SUDO
     from .. import datastore_mode, enterprise_removal
@@ -512,6 +526,13 @@ def _run_apply(*, pairing: bool = True) -> int:
     if unsettled:
         _err_line(unsettled)
         return 1
+    from ..apply import packages
+    if packages.left_open(packages.mark_path()):    # before anything is read through a package that was cut in two
+        try:
+            packages.repair()
+        except apply.ApplyError as e:
+            _err_line(str(e))
+            return 1
     from ..enterprise.store import trail_word
     if trail_word.switch_on_asked():    # the word for a switch on that stopped, from the page or the command line
         modules.save_enterprise(True)
@@ -568,6 +589,13 @@ def _run_apply(*, pairing: bool = True) -> int:
             updates._write_state(previous=None, failed=None, **{updates.MIGRATED: update_migration.FROM_VERSION})
     except (OSError, ValueError, ImportError):
         pass
+    with contextlib.suppress(OSError, ValueError, ImportError):
+        from .. import updates
+
+        # the run that mended a half-written program ends what the cut one left recorded: `status` is clean. An updater's
+        # own install finds the program whole and keeps its record (D-B1)
+        if envnames.env_for_old("FK_REPAIR") == "1" and updates.cut_short():
+            updates._write_state(failed=None, last_ok_at=time.time())
     return 0
 
 
