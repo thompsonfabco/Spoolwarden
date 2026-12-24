@@ -182,7 +182,7 @@ def _set_keys() -> list[str]:
         for it in _ITEMS.values()
         if it.kind not in ("secret", "storage") and not it.alert and not it.voice and it.id != "spoolman"
     ]
-    return menu + list(setting_keys.KEYS)
+    return menu + list(setting_keys.KEYS) + [_KEEP_DAYS_KEY]
 
 
 def _config_set_value(it: _Item, raw: str):
