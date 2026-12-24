@@ -340,6 +340,22 @@ def _joined() -> bool:
     return moved_store.event_tx() is not None
 
 
+def load_writer() -> None:
+    """Load what writing an event loads late. The updater calls this before it swaps the program files: its event is
+    written after the swap, when a late import reads the other release, which may lack what this one calls."""
+    try:
+        from . import webhooks  # noqa: F401
+        from .enterprise import siem  # noqa: F401
+
+        _should_audit("hub.updated")
+        if isinstance(events.store(), events.PgEventStore):
+            from .enterprise.store import audit_spool  # noqa: F401
+            from .enterprise.store.repos import webhook_outbox  # noqa: F401
+            from .enterprise.store.repos import events as events_repo  # noqa: F401 - read when a webhook rule is on
+    except Exception as e:  # never stops an install: a refusal is reported by the write itself
+        log.debug("Event writer not loaded ahead: %s", e)
+
+
 def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None

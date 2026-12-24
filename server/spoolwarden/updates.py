@@ -297,6 +297,7 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
     SIGTERM), the stopped units are started again before this returns or raises."""
+    event_sink.load_writer()        # before the files are swapped: the event of this install is written after it
     tarball = release.verify_dir(store() / version, version)
     work = store() / ".work"
     shutil.rmtree(work, ignore_errors=True)
