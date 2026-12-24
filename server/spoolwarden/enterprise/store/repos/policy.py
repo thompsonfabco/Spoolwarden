@@ -117,6 +117,13 @@ def current(tx: Tx) -> PolicyDocumentRecord | None:
     return _row_to_policy(row) if row is not None else None
 
 
+def newest_document(cur: Any) -> str | None:
+    """The newest policy document over the cursor of a caller that has its own connection (a move), or None."""
+    cur.execute("SELECT document FROM policy.document ORDER BY version DESC LIMIT 1")
+    row = cur.fetchone()
+    return None if row is None else str(row[0])
+
+
 def history(tx: Tx, *, limit: int = 50) -> list[PolicyDocumentRecord]:
     """Return policy document versions newest-first up to limit. Consistency: R(lagging) / HR."""
     base = _build_policy_select(tx)
