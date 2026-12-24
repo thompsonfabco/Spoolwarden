@@ -1395,6 +1395,30 @@
     <string name="features_always_on">Always on while this page is open.</string>
     <string name="features_apply_again">Apply the features again</string>
     <string name="features_apply_note">Features are applied in the background.</string>
+    <string name="features_trail_wrong">That is not the code shown here.</string>
+    <string name="features_trail_button">Record this and go on</string>
+    <!-- 1=code -->
+    <string name="features_trail_field">To go on all the same, with this kept in the event trail, type this code: %1$s</string>
+    <string name="features_trail_kind_link">events are missing, or one does not follow the one before it</string>
+    <string name="features_trail_kind_start">the start of the trail is missing</string>
+    <string name="features_trail_kind_head">the chain head names an event the trail does not end with</string>
+    <string name="features_trail_kind_changed">this event was changed: it does not match its hash</string>
+    <string name="features_trail_kind_too_long">this event does not match its hash: a text in it is at its limit and is kept shortened</string>
+    <string name="features_trail_kind_unhashed">this event has no hash that can be read</string>
+    <string name="features_trail_kind_record">a record of removed or unexplained events does not fit the events around it</string>
+    <string name="features_trail_kind_merge">the record that joins two branches does not fit the events around it</string>
+    <string name="features_trail_kind_prune_log">the database\'s prune log has a removal that no record in the trail shows</string>
+    <string name="features_trail_kind_refused">the database cannot take this file event; it stays in the event files only</string>
+    <string name="features_trail_kind_owner_kind">this file event has a kind only the database writes; it is not taken</string>
+    <string name="features_trail_kind_anchor">the trail does not match what the SIEM was told</string>
+    <string name="features_trail_kind_other">the check failed in a way it does not know</string>
+    <string name="features_trail_meaning">These events may have been removed by someone, and nobody can tell afterwards.</string>
+    <string name="features_trail_start">the start</string>
+    <!-- 1=first 2=from 3=to -->
+    <string name="features_trail_none">No number is missing before event %1$s, but it does not follow on (%2$s to %3$s)</string>
+    <!-- 1=first 2=last 3=from 4=to -->
+    <string name="features_trail_break">Events %1$s to %2$s (%3$s to %4$s)</string>
+    <string name="features_trail_title">The last apply stopped: the event trail does not verify, and nothing explains why. Nothing was changed.</string>
     <string name="features_applying_again">Applying the features again…</string>
     <string name="features_col_feature">Feature</string>
     <string name="features_col_needs">Needs</string>
@@ -3530,6 +3554,10 @@
     <string name="presets_pc_failure">Slicer Sync failed: %1$s</string>
     <!-- 1=time 2=text -->
     <string name="presets_pc_failure_at">Slicer Sync failed (%1$s): %2$s</string>
+    <string name="presets_wait_orca_off">Slicer Sync found no Bambu Studio on its PC, and Orca Slicer presets are off on this Hub. For Bambu Lab printers, run on the Hub: sudo spoolwarden config set presets_orca on. For other printers, list them in a file and run: sudo spoolwarden config set slicer_printers --file printers.json (the user guide shows the file). Slicer Sync then sends Orca Slicer\'s presets at its next run</string>
+    <string name="presets_wait_orca">Slicer Sync found no Bambu Studio on its PC. Waiting for it to send Orca Slicer\'s presets</string>
+    <string name="presets_slot_needs_studio">Slicer Sync found no Bambu Studio on its PC, so there is no preset to set a Bambu AMS slot with. Install Bambu Studio on that PC, or open it once if it is installed, and let Slicer Sync run.</string>
+    <string name="presets_wait_sync">Slicer Sync has not sent all its presets yet. Waiting for its next run; if this stays, see the Slicer Sync log on that PC</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
     <string name="presets_result_build_requested">Build requested. The Hub builds the presets within a minute or two.</string>
@@ -4028,6 +4056,9 @@
     <!-- 1=count 2=reason -->
     <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
     <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
+    <!-- 1=count -->
+    <string name="cli_events_unconfirmed">the change was made, but the Hub did not answer in time about %1$d event log entries: they may or may not be recorded</string>
+    <string name="cli_events_unconfirmed_fix">look later with sudo spoolwarden events; the command is not repeated</string>
     <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
     <!-- 1=detail -->
     <string name="cli_events_reason_key">this command could not read the Hub\'s key (%1$s)</string>
@@ -8141,6 +8172,20 @@
     <!-- 1=username -->
     <string name="event_auth_step_up">Step-up verification for %1$s</string>
     <string name="event_auth_step_up_anon">Step-up verification</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_kept">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them; ids %4$s are there without a chain hash</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole_old">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_old_kept">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here; ids %4$s are there without a chain hash</string>
+    <!-- 1=ids -->
+    <string name="event_audit_lost">Events %1$s are named by the event files and are not in the trail</string>
+    <!-- 1=ids -->
+    <string name="event_audit_passed">Events %1$s are in the event files and were not taken into the trail</string>
+    <!-- 1=first 2=last 3=by -->
+    <string name="event_audit_unexplained">Events %1$s to %2$s are not explained; accepted by %3$s</string>
     <!-- 1=partition -->
     <string name="event_audit_pruned">Audit partition pruned: %1$s</string>
     <string name="event_audit_pruned_anon">Audit partition pruned</string>
@@ -8765,7 +8810,7 @@
     <string name="datastore_status_action_stale_dataset">run `sudo spoolwarden datastore verify` and follow what it says</string>
     <string name="datastore_status_action_sealed_source">use the verified target: this store has moved to PostgreSQL</string>
     <string name="datastore_status_action_cutover_row">this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore verify` shows the facts; revalidate refuses while the row exists</string>
-    <string name="datastore_status_action_migrating">when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit)</string>
+    <string name="datastore_status_action_migrating">wait for the move to end</string>
     <string name="datastore_status_action_recovery_required">`sudo spoolwarden datastore verify` shows the facts; when they are right, `sudo spoolwarden datastore revalidate`</string>
     <string name="datastore_status_action_cutover_unreadable">check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`</string>
     <string name="datastore_status_action_migration_interrupted">end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record</string>
@@ -8800,4 +8845,72 @@
     <string name="datastore_status_phase_abandoning">Abandoning the move</string>
     <string name="datastore_status_phase_abandoned">The move was abandoned</string>
     <string name="datastore_status_unavailable">Status unavailable</string>
+    <string name="datastore_status_action_legacy_split">move all of this Hub\'s data into PostgreSQL with `sudo spoolwarden datastore migrate`</string>
+    <string name="datastore_title">Database</string>
+    <string name="datastore_mode_label">Mode</string>
+    <string name="datastore_mode_home">Files on this Hub</string>
+    <string name="datastore_mode_legacy_split">Enterprise: part in PostgreSQL, part in files</string>
+    <string name="datastore_mode_migrating">Moving to PostgreSQL</string>
+    <string name="datastore_mode_enterprise_pg">PostgreSQL</string>
+    <string name="datastore_mode_recovery_required">Needs a check</string>
+    <!-- 1=mode -->
+    <string name="datastore_ok">Database: all well (%1$s)</string>
+    <string name="datastore_move">Move to PostgreSQL</string>
+    <!-- 1=done 2=total -->
+    <string name="datastore_count">%1$s of %2$s</string>
+    <string name="datastore_part_inventory">Inventory</string>
+    <string name="datastore_part_listener">Printer listener</string>
+    <string name="datastore_part_schema">Database schema</string>
+    <string name="datastore_part_privileges">Database rights</string>
+    <string name="datastore_unchecked">Not checked</string>
+    <string name="datastore_unreached">The Hub could not be reached, so how its database is doing is not known.</string>
+    <string name="datastore_unreached_now">The Hub cannot be reached now.</string>
+    <string name="datastore_expected">While the Hub moves its database it stops answering for a while. That is expected.</string>
+    <!-- 1=age -->
+    <string name="datastore_said">This is what it said %1$s.</string>
+    <string name="datastore_no_word">The Hub did not say how its database is doing.</string>
+    <string name="datastore_web_parts">Parts</string>
+    <string name="datastore_web_todo">What to do</string>
+    <!-- 1=age -->
+    <string name="datastore_web_read">Read %1$s.</string>
+    <string name="datastore_web_waiting">Waiting</string>
+    <string name="datastore_web_failed">Failed</string>
+    <string name="datastore_web_wait">The move is running. Wait for it to end.</string>
+    <string name="datastore_web_unknown">The Hub gave an answer this page does not understand. Reload the page. If it stays, update the Hub.</string>
+    <!-- 1=age -->
+    <string name="datastore_web_backup">Last backup: %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_web_days">%1$d days ago</string>
+    <!-- 1=mode -->
+    <string name="datastore_public_ok">Database mode: %1$s. The Hub shows this phone no more than that.</string>
+    <string name="datastore_public">The Hub shows this phone only what it tells anyone.</string>
+    <!-- 1=action -->
+    <string name="datastore_todo">What to do: %1$s</string>
+    <!-- 1=code -->
+    <string name="datastore_unknown_reason">The Hub gave a reason this app does not know (%1$s).</string>
+    <string name="datastore_unknown_action">Update this app, or look on the Hub page.</string>
+    <string name="datastore_step">Step</string>
+    <!-- 1=code -->
+    <string name="datastore_unknown_step">A step this app does not know (%1$s)</string>
+    <string name="datastore_imported">Imported</string>
+    <string name="datastore_reported">Reported</string>
+    <string name="datastore_old_hub">This Hub does not report how its database is. Update the Hub to see it here.</string>
+    <!-- 1=age -->
+    <string name="datastore_old_read">Read %1$s. Pull down to read again.</string>
+    <string name="datastore_refused">This phone may not ask how the Hub’s database is doing.</string>
+    <string name="datastore_not_read">The Hub answered in a form this app does not read. Update the app.</string>
+    <!-- 1=hub 2=address -->
+    <string name="hub_state_refusing">%1$s at %2$s answers, but refuses requests now.</string>
+    <string name="hub_refusing_title">The Hub is not serving</string>
+    <string name="hub_refusing_text">The Hub answers, but refuses requests now. “The Hub at a glance” says how its database is.</string>
+    <!-- 1=time -->
+    <string name="hub_refusing_notice">The Hub refuses requests now. Showing what was loaded %1$s. Spoolwarden keeps trying.</string>
+    <string name="hub_refusing_needs">Waits until the Hub takes requests again</string>
+    <string name="hub_refusing_now">The Hub answers, but refuses requests now.</string>
+    <!-- 1=age -->
+    <string name="datastore_read">Read %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_age_days">%1$d days ago</string>
+    <string name="datastore_certificate">The Hub’s certificate is not the one this phone paired with, so what it says about its database is not taken.</string>
+    <string name="datastore_permission">Android has not allowed this app to reach the local network, so the Hub was not asked.</string>
 </resources>

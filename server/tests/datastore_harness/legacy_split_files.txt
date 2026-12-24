@@ -307,6 +307,7 @@ test_w01_at05_1.py
 test_w01_at06_5.py
 test_w01_at06_7.py
 test_w01_dump_speed.py
+test_w01_f122_pg_release.py
 test_w01_key_anew.py
 test_w01_keys.py
 test_w01_t03_3.py
@@ -379,6 +380,9 @@ test_w01_t07_3_settings.py
 test_w01_backup_edges.py
 test_w01_t06_8_chain.py
 test_w01_t06_8_abandon.py
+test_w01_t06_8_trail.py
+test_w01_t06_8_stops.py
+test_w01_t06_8_word.py
 test_w01_commit_words.py
 test_w01_conv_intake.py
 test_w01_guest_faults.py
@@ -401,3 +405,5 @@ test_w01_savers_pg.py
 test_w01_savers_split.py
 test_w01_print_file_cleanup.py
 test_w01_t08_4_pg.py
+test_orca_only_builds.py
+test_w01_f120_moved_conditions.py

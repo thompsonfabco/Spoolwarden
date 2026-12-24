@@ -184,8 +184,8 @@ object PrinterHelp {
         "slot_in_use" -> "This slot feeds the print that is running. Set it when the print is done, or pick another slot."
         "cert_changed" -> CERT_CHANGED
         "needs_developer_mode" -> fix("needs_developer_mode")!!
-        "no_preset" -> "No preset for this filament on this printer yet. It is made at the next preset build; " +
-            "see Slicer presets on the home screen."
+        "no_preset" -> "No preset for this filament on this printer yet, so nothing was changed. " +
+            "See Slicer presets on the home screen."
         "write_refused" -> "The printer refused the change"
         "already_running" -> "Slot mapping or a load is in progress on this printer. Try again in a moment."
         "too_old" -> "Older than 7 days, can't undo"

@@ -112,7 +112,7 @@ KEEP | release-notes/v0.[4-7].* | . | 139 | K18 | release notes of past versions
 KEEP | server/tests/test_readme.py | thompsonfabco/filament-kit | 3 | K19 | no new repository under the old name
 KEEP | install/spoolwarden-cli.sh | venv/bin/filament-kit | 1 | K20 | console script every updater runs after an install
 KEEP | tools/make_release.sh | ^OLD_DIST=filament-kit  | 1 | K20 | console script name the stub dist declares (--script "$OLD_DIST=...")
-KEEP | install/systemd/filament-kit* | filament-kit | 74 | H1 | Hub host layout names stay in Part 1
+KEEP | install/systemd/filament-kit* | filament-kit | 75 | H1 | Hub host layout names stay in Part 1
 KEEP | install/avahi/filament-kit.service | filament-kit | 0 | H1 | Hub host layout names stay in Part 1
 KEEP | install/filament-kit-wrapper.sh | filament-kit | 2 | H1 | Hub host layout names stay in Part 1
 
@@ -382,11 +382,11 @@ COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 38
 # +1: the installed Hub unit name in the first-enable plan of test_w01_t07_8.py
 # +19: F100: the installed unit names in test_w01_unit_rights.py
-COUNT | N1 | server/tests/ | 863
+COUNT | N1 | server/tests/ | 869
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
 # +4: F100: test_w01_unit_rights.py names the units and their folders
-COUNT | N4 | server/tests/ | 1019
+COUNT | N4 | server/tests/ | 1020
 COUNT | N5 | server/tests/ | 49
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)

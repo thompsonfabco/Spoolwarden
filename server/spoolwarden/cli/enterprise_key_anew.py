@@ -72,6 +72,7 @@ def _survey(kept: key_anew.Opener | None) -> tuple[list[str], int, bool]:
     password can sign in)."""
     from ..enterprise import policy
     from ..enterprise.store import get as get_store
+    from ..enterprise.store.repos import sealed_values
 
     with get_store("helper").write.helper() as tx:
         values = key_anew.rows(tx.cur)
@@ -79,11 +80,7 @@ def _survey(kept: key_anew.Opener | None) -> tuple[list[str], int, bool]:
         toggles = policy.load_policy(tx=tx, apply_break_glass=False).get("toggles") or {}
         admin = True
         if toggles.get("multiuser_login"):
-            tx.cur.execute(
-                "SELECT count(*) FROM identity.app_user u WHERE u.role_id = 'administrator' AND u.source = 'local' "
-                "AND u.active AND EXISTS (SELECT 1 FROM identity.credential c WHERE c.user_id = u.id "
-                "AND c.type = 'password' AND c.state = 'active')")
-            admin = bool(toggles.get("local_accounts")) and tx.cur.fetchone()[0] > 0
+            admin = bool(toggles.get("local_accounts")) and sealed_values.local_password_admins(tx.cur) > 0
         return found, len(values), admin
 
 

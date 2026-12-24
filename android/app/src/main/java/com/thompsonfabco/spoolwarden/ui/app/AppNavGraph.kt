@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +35,7 @@ import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.alerts.AlertTarget
 import com.thompsonfabco.spoolwarden.alerts.AlertsRoute
 import com.thompsonfabco.spoolwarden.alerts.SettingsAlertsRoute
+import com.thompsonfabco.spoolwarden.datastoreVmKey
 import com.thompsonfabco.spoolwarden.healthVmKey
 import com.thompsonfabco.spoolwarden.hubVmKey
 import com.thompsonfabco.spoolwarden.nav.HomeGraph
@@ -72,9 +74,12 @@ import com.thompsonfabco.spoolwarden.ui.components.SwToastState
 import com.thompsonfabco.spoolwarden.ui.components.TopBarActions
 import com.thompsonfabco.spoolwarden.ui.components.rememberSectionDrill
 import com.thompsonfabco.spoolwarden.ui.home.showLabelPhotos
+import com.thompsonfabco.spoolwarden.ui.hub.DatastoreViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HealthViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
+import com.thompsonfabco.spoolwarden.ui.hub.HubReach
+import com.thompsonfabco.spoolwarden.ui.components.LocalHubRefusing
 import com.thompsonfabco.spoolwarden.ui.rememberLocalNetworkAccess
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsConfigModel
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsGroup
@@ -133,6 +138,8 @@ internal fun SpoolwardenApp(
     var lowRequest by rememberSaveable { mutableIntStateOf(0) }
 
     val online = connection is Connection.Online
+    val unreachedAt by app.session.unreachedAt.collectAsStateWithLifecycle()
+    val reach = hubReach(connection)
     val info = rememberServerInfo(api, online)
     RememberHubLook(info?.look, app::rememberHubLook)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -144,9 +151,11 @@ internal fun SpoolwardenApp(
     val hubKey = "${config?.fingerprint.orEmpty()}:${System.identityHashCode(api)}"
     val hubVm: HubViewModel = viewModel(key = hubVmKey(hubKey), factory = viewModelFactory { initializer { HubViewModel(load = { currentApi().hub() }) } })
     val healthVm: HealthViewModel = viewModel(key = healthVmKey(hubKey), factory = viewModelFactory { initializer { HealthViewModel { days -> currentApi().health(days) } } })
+    val datastoreVm: DatastoreViewModel = viewModel(key = datastoreVmKey(hubKey), factory = viewModelFactory { initializer { DatastoreViewModel({ currentApi().datastoreStatus() }) } })
     PairedAnswerEffect(api, online, inPairing, hubVm::reread)
     val hubUi by hubVm.state.collectAsStateWithLifecycle()
     val healthUi by healthVm.state.collectAsStateWithLifecycle()
+    val datastoreUi by datastoreVm.state.collectAsStateWithLifecycle()
     val pairScope = rememberCoroutineScope()
     val context = LocalContext.current
     fun pushPairing() { if (!nav.leaveSettingsForPairing()) { hubBefore = hubIdentity(config); nav.navigate(PairGraph) { launchSingleTop = true } } }
@@ -172,23 +181,35 @@ internal fun SpoolwardenApp(
 
     var sectionSummaries by remember(api) { mutableStateOf<Map<Tab, String>>(emptyMap()) }
     val env = NavGraphEnv(
-        nav, app, api, online, config, pairings, info, rememberLabelRoutes(api, online), showLabelPhotos(info),
+        nav, app, api, online, reach, unreachedAt, config, pairings, info, rememberLabelRoutes(api, online), showLabelPhotos(info),
         appearance, look, shown, update, alertsUi, alertsOn, alertsConfigUi, alertsConfigModel, voiceUi,
         skipFingerprintCheck, localNetwork, toast, pairScope, context, appContext, lifecycle,
-        hubVm, hubUi, healthVm, healthUi, lowRequest, notice,
+        hubVm, hubUi, healthVm, healthUi, datastoreVm, datastoreUi, lowRequest, notice,
         ::currentApi, ::pushPairing, ::finishPairing, { nav.navigate(HubGlanceRoute) { launchSingleTop = true } },
         { nav.navigate(SettingsGraph) { launchSingleTop = true } }, tabTapped, routeAlertTarget, ::openQueued,
     ) { summaryTab, text -> sectionSummaries = sectionSummaries + (summaryTab to text) }
 
-    AppScaffoldShell(
-        env, paired, entry, destination, tab ?: Tab.Home, inPairing, settingsOverPairing, navVisible,
-        drill, drillActive, listNav, sectionSummaries, topBarActions, { backDispatcher?.onBackPressed() }, { sheetOpen = true },
-    ) { modifier -> AppNavHost(env = env, paired = paired, modifier = modifier) }
+    // every "offline" text below says instead that the Hub refuses, while that is so
+    CompositionLocalProvider(LocalHubRefusing provides (connection is Connection.Refusing)) {
+        AppScaffoldShell(
+            env, paired, entry, destination, tab ?: Tab.Home, inPairing, settingsOverPairing, navVisible,
+            drill, drillActive, listNav, sectionSummaries, topBarActions, { backDispatcher?.onBackPressed() }, { sheetOpen = true },
+        ) { modifier -> AppNavHost(env = env, paired = paired, modifier = modifier) }
 
-    AppEnterpriseLoginHost(app, nav, api, hubKey, context, notice, authCallbackUri)
-    if (sheetOpen && !inPairing && !settingsOverPairing) {
-        HubConnectionSheet(app, shown, connection, config, info, localNetwork, { sheetOpen = false }, tabTapped, env.openHubGlance)
+        AppEnterpriseLoginHost(app, nav, api, hubKey, context, notice, authCallbackUri)
+        if (sheetOpen && !inPairing && !settingsOverPairing) {
+            HubConnectionSheet(app, shown, connection, config, info, localNetwork, { sheetOpen = false }, tabTapped, env.openHubGlance)
+        }
     }
+}
+
+/** How the database panel is to take [connection]. */
+internal fun hubReach(connection: Connection): HubReach = when (connection) {
+    is Connection.Online -> HubReach.Serving
+    is Connection.Refusing -> HubReach.Refusing
+    is Connection.CertChanged -> HubReach.WrongCertificate
+    Connection.NeedsLocalNetwork -> HubReach.NoPermission
+    Connection.Offline, Connection.Checking, Connection.Unpaired -> HubReach.Unreached
 }
 
 @Composable

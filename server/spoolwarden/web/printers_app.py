@@ -190,7 +190,9 @@ class PrintersApp:
                 if kit_refusal or e.is_datastore_refusal:
                     return self.intake._kit_refusal(e)
                 st = e.http
-                body = {"error": REFUSALS.get(e.code or "", str(e))}
+                from ..profiles import builds
+                why = e.code == "no_preset" and builds.SLOT_NEEDS_STUDIO in str(e)     # the Hub's own reason
+                body = {"error": str(e) if why else REFUSALS.get(e.code or "", str(e))}
                 if e.code:
                     body["code"] = e.code
                 if e.field:

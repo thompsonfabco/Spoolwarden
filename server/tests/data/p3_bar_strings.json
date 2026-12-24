@@ -115,7 +115,7 @@
    "\\d{4}-(?:0[1-9]|1[0-2])\\.xml"
   ]
  },
- "cli/cmd_datastore.py::_handle_migrate": {
+ "cli/cmd_datastore.py::_migrate": {
   "reason": "command-line usage text",
   "values": [
    "use one of --resume, --abandon or --resolve <report> --keep existing|source"

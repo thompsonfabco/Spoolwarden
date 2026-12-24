@@ -6,6 +6,7 @@ covered here."""
 from __future__ import annotations
 
 import http.server
+import errno
 import logging
 import os
 import shutil
@@ -18,13 +19,15 @@ import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import anyio
 import pytest
+import uvicorn
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from test_library import BUNDLED, FIXTURE, _next, reindex
 
 from spoolwarden import audit_read, cli, config, datastore_mode, event_sink, events, hub_jobs, library, moved_store
 from spoolwarden import pairing, release
-from spoolwarden.cli import cmd_catalog_presets, context
+from spoolwarden.cli import cmd_catalog_presets, context, event_handover
 from spoolwarden.enterprise import secrets_store
 from spoolwarden.enterprise.store.repos import intake_state_c
 
@@ -69,6 +72,10 @@ class Source:
         self.httpd.server_close()
 
 
+async def _no_app(scope, receive, send):
+    """A server with nothing to serve: only its start and stop are looked at."""
+
+
 @pytest.fixture
 def tls(tmp_path, monkeypatch):
     folder = tmp_path / "tls"
@@ -103,6 +110,7 @@ def place(tmp_path, monkeypatch, sources, no_library):
     monkeypatch.setattr(cmd_catalog_presets, "_request_rebuild", lambda why: None)
     folder = tempfile.mkdtemp(prefix="hj-")        # a socket's path has about 100 characters at most
     monkeypatch.setattr(hub_jobs, "SOCKET", os.path.join(folder, "jobs.sock"))
+    monkeypatch.setattr(hub_jobs, "START_WAIT", 0)           # a stopped Hub is not waited for
     yield tmp_path
     shutil.rmtree(folder, ignore_errors=True)
 
@@ -343,18 +351,153 @@ def test_the_hub_itself_refuses_what_a_catalog_run_does_not_say(hub, data, ahead
     assert reply == {"ok": False, "why": why}
 
 
-def test_the_hub_s_lifespan_opens_the_socket(monkeypatch, pg):
-    import anyio
-
+def test_the_hub_opens_the_socket_once_it_listens(pg):
     from spoolwarden import __main__ as hub_main
-    from spoolwarden import webhooks
 
-    monkeypatch.setattr(webhooks, "start", lambda: threading.Event())
-    seen = types.SimpleNamespace(up=False)      # whether the socket answered while the app ran
+    seen = types.SimpleNamespace(up=False)      # whether the socket answered while the Hub listened
+    server = hub_main._Server(uvicorn.Config(_no_app, host="127.0.0.1", port=0, lifespan="off"), lambda: None)
 
     async def run():
-        async with hub_main.printer_lifespan(None)(types.SimpleNamespace(state=types.SimpleNamespace())):
-            seen.up = os.path.exists(hub_jobs.SOCKET)
+        server.config.load()
+        server.lifespan = server.config.lifespan_class(server.config)
+        await server.startup()
+        seen.up = hub_jobs.ask({"op": "token"})["ok"]
+        await server.shutdown()
 
     anyio.run(run)
     assert seen.up and not os.path.exists(hub_jobs.SOCKET)
+
+
+def test_a_hub_whose_port_is_taken_leaves_the_running_hub_s_socket(pg):
+    from spoolwarden import __main__ as hub_main
+
+    running = hub_jobs.start()
+    made = os.stat(hub_jobs.SOCKET).st_ino
+    try:
+        with socket.create_server(("127.0.0.1", 0)) as taken, pytest.raises(SystemExit):
+            hub_main.serve(_no_app, types.SimpleNamespace(begin_stop=lambda: None), host="127.0.0.1",
+                           port=taken.getsockname()[1], lifespan="off")
+        assert os.stat(hub_jobs.SOCKET).st_ino == made
+        assert hub_jobs.ask({"op": "token"})["ok"] is True
+    finally:
+        running.stop()
+
+
+def test_a_hub_that_stops_removes_only_its_own_socket(pg):
+    first = hub_jobs.start()
+    second = hub_jobs.start()
+    try:
+        first.stop()
+        assert hub_jobs.ask({"op": "token"})["ok"] is True
+    finally:
+        second.stop()
+    assert not os.path.exists(hub_jobs.SOCKET)
+
+
+class _OutOfDescriptors:
+    """The listening socket of a Hub that has no descriptor left for the first two callers."""
+
+    def __init__(self, sock):
+        self.sock, self.failures = sock, 2
+
+    def accept(self):
+        if self.failures:
+            self.failures -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        return self.sock.accept()
+
+    def close(self):
+        self.sock.close()
+
+
+def test_the_listener_goes_on_after_it_could_not_take_a_caller(monkeypatch, pg):
+    monkeypatch.setattr(hub_jobs, "ACCEPT_RETRY", 0.05)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(hub_jobs.SOCKET)
+    sock.listen(8)
+    sock.settimeout(0.5)
+    server = hub_jobs.Server(_OutOfDescriptors(sock), Path(hub_jobs.SOCKET))
+    try:
+        assert hub_jobs.ask({"op": "token"}) == {"ok": True, "token": None}
+    finally:
+        server.stop()
+
+
+def test_only_so_many_callers_are_served_at_once(monkeypatch, pg):
+    monkeypatch.setattr(hub_jobs, "CALLERS_LIMIT", 2)
+    server = hub_jobs.start()
+    idle = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(3)]
+    try:
+        for s in idle:
+            s.settimeout(3)             # less than the Hub waits for a caller's line
+            s.connect(hub_jobs.SOCKET)
+        assert idle[2].recv(1) == b""   # closed at once; the first two are still waited for
+    finally:
+        for s in idle:
+            s.close()
+        server.stop()
+
+
+@pytest.fixture
+def hung(place):
+    """A Hub that takes a connection and never answers: the socket listens, nothing accepts."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(hub_jobs.SOCKET)
+    sock.listen(8)
+    yield sock
+    sock.close()
+
+
+def test_a_hung_hub_is_not_said_to_have_lost_the_events(monkeypatch, capsys, hung):
+    monkeypatch.setattr(hub_jobs, "CLIENT_TIMEOUT", 0.2)
+    monkeypatch.setattr(datastore_mode, "read_mode",
+                        lambda: types.SimpleNamespace(mode=datastore_mode.ENTERPRISE_PG))
+    monkeypatch.setattr(library, "key_here", lambda: False)
+    sink = event_handover.HandoverSink()
+    sink.items.append({"kind": "catalog.changed", "at": "2026-12-01T00:00:00Z", "data": {"what": "updated"}})
+    event_handover.finish(sink, lambda: pytest.fail("the Hub has the entries: they are not posted again"))
+    err = " ".join(capsys.readouterr().err.split())
+    assert "may or may not be recorded" in err and "were not recorded" not in err
+
+
+def test_a_run_before_the_hub_listens_waits_for_it(monkeypatch, place):
+    monkeypatch.setattr(hub_jobs, "START_WAIT", 20)
+    monkeypatch.setattr(hub_jobs, "START_RETRY", 0.05)
+    started = []
+
+    def start_late():
+        started.append(hub_jobs.start())
+
+    later = threading.Timer(0.5, start_late)
+    later.start()
+    try:
+        assert hub_jobs.ask_once_up({"op": "other"}) == {"ok": False, "why": "bad request"}
+    finally:
+        later.join()
+        started[0].stop()
+
+
+def test_the_job_s_unit_starts_after_the_hub_s():
+    unit = Path(__file__).resolve().parents[2] / "install" / "systemd" / "filament-kit-library.service"
+    after = [word for line in unit.read_text(encoding="utf-8").splitlines() if line.startswith("After=")
+             for word in line[len("After="):].split()]
+    assert "filament-kit.service" in after
+
+
+def test_json_nested_too_deep_is_noted_without_a_trace(hub, caplog):
+    deep = 100_000
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        s.connect(hub_jobs.SOCKET)
+        s.sendall(b"[" * deep + b"]" * deep + b"\n")
+        assert s.recv(1) == b""
+    assert "request was not served: RecursionError" in caplog.text
+
+
+@pytest.mark.parametrize("text", ["1.2\nforged line", "1.2\x1b[2J", "1\u2028"])
+def test_a_version_with_control_characters_is_not_taken(hub, text):
+    reply = hub_jobs.ask({"op": "events", "events": [
+        {"kind": "catalog.changed", "at": "2026-12-01T00:00:00Z", "data": {"what": "updated", "version": text}}]})
+    assert reply == {"ok": False, "why": "only catalog events are taken"}
+    assert recorded() == []
+

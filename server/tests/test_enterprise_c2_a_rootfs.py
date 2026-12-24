@@ -1944,6 +1944,9 @@ PG_MODULE_REASONS: dict[str, str] = {
                                           "of the database's server process"),
     "cli/cmd_enterprise.py": NOFILE + " (shutil.which looks for systemctl)",
     "enterprise/store/activation.py": ETC,
+    "enterprise/store/trail_word.py": ("the word file beside the mode record (/etc/spoolwarden-authority: root's, 0755, "
+                                       "no service user plants a name); created with O_EXCL, read only when its owner "
+                                       "and mode are root's own"),
     "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
                                             "it opened",
     "enterprise/store/conversion_freeze.py": "writes the root-only snapshot and the run file; reads the frozen sources "

@@ -11,6 +11,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -74,14 +75,14 @@ internal fun ScreenState(
         when {
             !loaded && offline -> SwEmptyState(
                 icon = R.drawable.sw_st_hollow,
-                title = stringResource(R.string.common_offline_title),
-                text = stringResource(R.string.common_offline_text),
+                title = offlineTitle(),
+                text = offlineText(),
                 primary = SwAction(stringResource(R.string.common_try_again), onTryAgain),
             )
             !loaded -> if (loading) skeleton()
             else -> {
                 if (offline) {
-                    NoticeCard(NoticeKind.Info, stringResource(R.string.common_offline_notice, ageWords(loadedSecondsAgo)))
+                    NoticeCard(NoticeKind.Info, offlineNotice(ageWords(loadedSecondsAgo)))
                 }
                 if (isEmpty && empty != null) empty() else content()
             }
@@ -93,12 +94,27 @@ internal fun ScreenState(
 @Composable
 internal fun NeedsHubReason(modifier: Modifier = Modifier) {
     Text(
-        stringResource(R.string.common_needs_hub), modifier.padding(top = SpoolwardenTheme.space.s1).semantics {
+        stringResource(if (LocalHubRefusing.current) R.string.hub_refusing_needs else R.string.common_needs_hub), modifier.padding(top = SpoolwardenTheme.space.s1).semantics {
             liveRegion = LiveRegionMode.Polite
         },
         color = SpoolwardenTheme.colors.muted, style = MaterialTheme.typography.bodySmall,
     )
 }
+
+/** True while the Hub answers but refuses requests: what says "offline" then says that instead. */
+internal val LocalHubRefusing = staticCompositionLocalOf { false }
+
+@Composable
+internal fun offlineTitle(): String =
+    stringResource(if (LocalHubRefusing.current) R.string.hub_refusing_title else R.string.common_offline_title)
+
+@Composable
+internal fun offlineText(): String =
+    stringResource(if (LocalHubRefusing.current) R.string.hub_refusing_text else R.string.common_offline_text)
+
+@Composable
+internal fun offlineNotice(age: String): String =
+    stringResource(if (LocalHubRefusing.current) R.string.hub_refusing_notice else R.string.common_offline_notice, age)
 
 /** An age in the catalogue's words: "40 s ago", "2 min ago", "3 h ago". */
 @Composable

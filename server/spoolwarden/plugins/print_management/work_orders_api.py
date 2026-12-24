@@ -29,6 +29,8 @@ def _check_capability(*, during_drain: bool = False):
     try:
         service.require_capability("work_orders", during_drain=during_drain)
         return None
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except modules.ModuleError as exc:
         if isinstance(exc.__cause__, store.StoreError):
             return _reply({"error": "unavailable"}, 503)
@@ -36,6 +38,8 @@ def _check_capability(*, during_drain: bool = False):
         if "postgresql" in msg or "draining" in msg:
             return _reply({"error": "unavailable"}, 503)
         return _reply({"error": "not_found"}, 404)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (store.StoreError, OSError):
         return _reply({"error": "unavailable"}, 503)
 
@@ -168,5 +172,7 @@ async def handle(request):
         return _reply({"error": "invalid_request"}, 422)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (OSError, modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)

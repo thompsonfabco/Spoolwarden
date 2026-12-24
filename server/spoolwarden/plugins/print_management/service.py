@@ -28,6 +28,8 @@ _PROFILES = {
 _OPTIONAL_EXTENSIONS = frozenset({"webhooks"})  # Opt-in extension capabilities disabled by default in all profiles.
 END_DRAIN_COMMAND = "sudo spoolwarden print-management end-drain"  # What every DRAINING message names as the way out.
 
+_BUSY = None       # the ModuleBusy class, made when first needed (modules and the store import late)
+
 
 def _options(cfg):
     from ...modules import ModuleError
@@ -153,6 +155,25 @@ def _store_reader():
     return (store.get("helper") if helper_client.root_process() else store.get()).read
 
 
+def busy_reply(exc):
+    """A busy database is a 503 to try again, as every other route of the Hub says it: never "not available"."""
+    from ...api.middleware import _db_busy_response
+
+    return _db_busy_response(exc.reason)
+
+
+def _module_busy():
+    """The busy refusal of a capability check: a ModuleError to the callers that skip what they cannot do, and still
+    the store's StoreBusy to a route, which tells the caller to try again."""
+    global _BUSY
+    if _BUSY is None:
+        from ...enterprise.store.errors import StoreBusy
+        from ...modules import ModuleError
+
+        _BUSY = type("ModuleBusy", (StoreBusy, ModuleError), {})
+    return _BUSY()
+
+
 def require_capability(capability, *, during_drain=False):
     """Re-read live configuration at entry. This check never authorizes a device action."""
     from ... import modules
@@ -169,6 +190,8 @@ def require_capability(capability, *, during_drain=False):
 
     try:
         _store_reader().public_policy()
+    except store.StoreBusy as exc:
+        raise _module_busy() from exc
     except store.StoreError as exc:
         raise modules.ModuleError("print management requires an available Enterprise PostgreSQL store") from exc
     return cfg
@@ -204,9 +227,13 @@ def capability_enabled(capability, cfg=None, *, during_drain=False) -> bool:
         if draining and not during_drain:
             return False
         return True
+    from ...enterprise.store.errors import StoreBusy
+
     try:
         require_capability(capability, during_drain=during_drain)
         return True
+    except StoreBusy:       # not "disabled": the caller says to try again
+        raise
     except modules.ModuleError:
         return False
 

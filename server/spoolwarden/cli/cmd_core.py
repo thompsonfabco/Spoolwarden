@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, output, secret_input
+from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, output, progress, secret_input
 from .. import status as status_rows
 from . import cmd_features, context
 from .common import GroupMissing, _err_line, _input_ended
@@ -330,7 +330,9 @@ def _handle_update(args, **_kw) -> int:
         stop = _confirm_update(cfg, rollback=args.rollback, yes=args.yes)
         if stop is not None:
             return stop
-    return updates.rollback(cfg) if args.rollback else updates.update(cfg, scheduled=args.scheduled)
+    # the timer's unit has a limit of its own, which must not end an update whose backup is long
+    with progress.while_working():
+        return updates.rollback(cfg) if args.rollback else updates.update(cfg, scheduled=args.scheduled)
 
 
 COMMANDS: tuple[CommandSpec, ...] = (    # the core commands the command line registers

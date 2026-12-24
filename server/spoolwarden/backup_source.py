@@ -14,7 +14,7 @@ import sys
 import time
 from types import SimpleNamespace
 
-from . import backup_io as bio, config, nofollow, safe_fs
+from . import backup_io as bio, config, nofollow, progress, safe_fs
 
 LEFTOVER = ".spoolwarden-copy-"  # how the folder the child makes for its copy is named; the file walk leaves it out
 
@@ -152,8 +152,7 @@ finally:
         shutil.rmtree(own, ignore_errors=True)
 """
 _TMP = "/tmp"  # the child's first place for its copy
-_TIMEOUT_S = 1200  # the child is killed after this: its account can stop it or keep the database locked
-_SWEEP_TIMEOUT_S = 60  # the same limit for the run that only removes what a killed child left
+_SWEEP_TIMEOUT_S = 60  # longest the run that only removes what a killed child left may take
 _REASON_LIMIT = 200  # characters of a failure's reason that are shown
 _SET = ("", "-wal", "-journal")  # a database and the files that hold its content, by suffix
 _LOOKS = 10  # how often root looks at a set that changes under its own copy before it gives up
@@ -201,8 +200,8 @@ def copy_as(user: str, db: Path, pinned: bio.StatResult, copy: Path) -> None:
                 start_new_session=True, user=uid, group=gid, extra_groups=[],
                 env={"LD_LIBRARY_PATH": os.path.join(sys.base_prefix, "lib")})
             try:
-                run(args, stdout=out, timeout=_TIMEOUT_S)
-            except BaseException:  # the time limit and Ctrl-C kill the child before it can remove its folder
+                run(args, stdout=out, out=out.fileno())
+            except BaseException:  # a stalled copy and Ctrl-C kill the child before it can remove its folder
                 with suppress(OSError, subprocess.SubprocessError):
                     run(args + ["sweep"], stdout=subprocess.DEVNULL, timeout=_SWEEP_TIMEOUT_S)
                 raise
@@ -210,17 +209,31 @@ def copy_as(user: str, db: Path, pinned: bio.StatResult, copy: Path) -> None:
         raise CopyFailed(f"{db}: the account {user} could not copy it ({_reason(exc)}); no backup was written") from exc
 
 
-def _run(args: list[str], *, timeout: float, **how) -> None:
+def _run(args: list[str], *, timeout: float | None = None, out: int | None = None, **how) -> None:
     """subprocess.run with `check`, which does not return or raise before the child is gone: after Ctrl-C that one
-    waits a quarter of a second only, and a child still ending keeps its folder locked."""
+    waits a quarter of a second only, and a child still ending keeps its folder locked. Without `timeout` the child is
+    ended only when it stands still: neither the file `out` grows nor does it write (its account can stop it or keep the
+    database locked)."""
     with subprocess.Popen(args, **how) as child:
         try:
-            said = child.communicate(timeout=timeout)[1]
+            if timeout is None:
+                said = progress.wait(child, lambda: (os.fstat(out).st_size, _written(child.pid)))
+            else:
+                said = child.communicate(timeout=timeout)[1]
         finally:
             child.kill()  # nothing to do when it has ended
             child.wait()
     if child.returncode:
         raise subprocess.CalledProcessError(child.returncode, args, stderr=said)
+
+
+def _written(pid: int) -> str:
+    """What process `pid` has written so far, as the kernel says it; "" when it cannot be read."""
+    try:
+        with open(f"/proc/{pid}/io", encoding="ascii") as said:
+            return next(line for line in said if line.startswith("wchar:"))
+    except (OSError, StopIteration):
+        return ""
 
 
 def _up_to(source, size: int) -> SimpleNamespace:
@@ -310,7 +323,7 @@ def _copy_closed(db: Path, pinned: bio.StatResult, user: str, uid: int, gid: int
 def _reason(exc: Exception) -> str:
     """One printable line of limited length that says why the child made no copy."""
     if isinstance(exc, subprocess.TimeoutExpired):
-        return f"not finished within {exc.timeout} s"
+        return f"no progress for {exc.timeout:g} s"
     text = str(exc)
     if isinstance(exc, subprocess.CalledProcessError):
         lines = (exc.stderr or "").strip().splitlines()  # the last one names the error
