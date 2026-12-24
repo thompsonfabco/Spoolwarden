@@ -54,6 +54,7 @@ KEY_MODE_DEFAULT = "auto"
 CREDENTIAL_NAME = "enterprise_master_key"
 CREDENTIAL_MIN_SYSTEMD = 250
 MODE_ENV = "SPOOLWARDEN_KEY_MODE"      # "credential" in every unit the drop-in gives the credential to
+_KEPT = ".unusable"      # ending of a key file that could not be used and was moved aside
 
 _KEY_LOCK = threading.RLock()
 
@@ -332,6 +333,101 @@ def key_here() -> bool:
                 or os.path.lexists(credential_path()) or _read_root_file(_master_key_path()).strip())
 
 
+def key_unusable() -> str:
+    """Root: why the key that is here cannot be used (a damaged key file; a credential that is empty or does not
+    decrypt); "" when it can, when there is none, and for anyone else, who cannot tell."""
+    if not _is_root() or not key_here():
+        return ""
+    try:
+        _load_or_create_kek(create=False)
+    except SecretsError as exc:
+        return str(exc)
+    return ""
+
+
+def _keep(path: Path) -> Path:
+    """Move a key file aside under a name of its own, root only: it is never removed."""
+    kept, n = path.with_name(f"{path.name}{_KEPT}"), 1
+    while os.path.lexists(kept):
+        n += 1
+        kept = path.with_name(f"{path.name}{_KEPT}.{n}")
+    os.replace(path, kept)
+    if not os.path.islink(kept):
+        os.chmod(kept, 0o600)
+    return kept
+
+
+def keep_unusable_key() -> list[tuple[Path, Path]]:
+    """Before the owner's command puts another key in place of one that cannot be used: each such file is moved
+    aside; (where it was, where it is now)."""
+    moved: list[tuple[Path, Path]] = []
+    for path in (credential_path(), _master_key_path()):
+        if not os.path.lexists(path):
+            continue
+        try:
+            raw = _decrypt_credential() if path == credential_path() else _read_root_file(path)
+            if path == credential_path() or raw.strip():
+                _parse_kek_bytes(raw, str(path))
+        except SecretsError:
+            moved.append((path, _keep(path)))
+    return moved
+
+
+def _credential_hidden() -> bool:
+    """Whether this process cannot see if the credential is there: its folder is root's alone."""
+    try:
+        os.lstat(credential_path())
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def key_state() -> str:
+    """For `status` and `key-mode`: "stops" when the Hub will not start again without the key that is missing or
+    cannot be used, "missing" when a key was made and is not here, else "" (also when it cannot be told)."""
+    from ..apply import systemd_units as units    # lazy: apply imports this module
+
+    given = os.environ.get(MODE_ENV, "").strip() == "credential" or _credential_dir_path() is not None
+    try:
+        if _is_root():
+            if key_unusable():
+                return "stops"
+            if key_here() or not (_settings_trace(Path("/")) or _sealed_in_database()):
+                return ""
+            dropins = (Path(units.ENTERPRISE_KEY_DROPIN.format(unit=u)) for u in units.ENTERPRISE_KEY_UNITS)
+            return "stops" if given or any(os.path.lexists(d) for d in dropins) else "missing"
+        if _loaded_web_key() is not None:       # the web unit: it never has the master key
+            return ""
+        try:
+            _load_or_create_kek(create=False)
+        except SecretsError:
+            if given:
+                return "stops"
+            if os.path.lexists(credential_path()):
+                return ""
+            if _read_root_file(_master_key_path()).strip():
+                return "stops"
+            if _credential_hidden():        # it cannot be looked at, which is not "missing"
+                return ""
+            return "missing" if _settings_trace(Path("/")) else ""
+    except Exception as exc:  # noqa: BLE001 - a status view: what cannot be read is not reported as lost
+        log.debug("the master key's state could not be told (%s)", type(exc).__name__)
+    return ""
+
+
+def key_opens_here() -> Callable[[str, str], bool] | None:
+    """Whether a stored value (name, value) opens with the key in use here or with the one an unfinished rotation
+    left; None when there is no key to try, or that rotation's key cannot be read."""
+    try:
+        kek, other = _load_or_create_kek(create=False), _unfinished_key()
+    except (SecretsError, OSError):
+        return None
+    return lambda name, stored: opens_value(kek, name, stored) or (other is not None
+                                                                   and opens_value(other, name, stored))
+
+
 def _settings_trace(root: Path) -> str:
     """What on this host's disk is only there once a master key has been made; "" when nothing is."""
     from ..apply import systemd_units as units    # lazy: apply imports this module
@@ -342,6 +438,9 @@ def _settings_trace(root: Path) -> str:
                        (web_credential_path(), "the web unit's key made from it is there")):
         if os.path.lexists(path):
             return f"{what}: {path}"
+    for path in (credential_path(), _master_key_path()):
+        if any(path.parent.glob(f"{path.name}{_KEPT}*")):
+            return f"a key that could not be used was moved aside beside {path}"
     for unit in (*units.ENTERPRISE_KEY_UNITS, *units._RETIRED_ENTERPRISE_KEY_UNITS):
         dropin = root / units.ENTERPRISE_KEY_DROPIN.format(unit=unit).lstrip("/")
         if os.path.lexists(dropin):
@@ -361,6 +460,12 @@ def _sealed_in_database() -> int:
         return 0
     if not _is_root():      # only root can write where the key is kept, and only root may ask here
         return 0
+    mode = datastore_mode.read_mode()
+    if mode.mode in datastore_mode.FILE_MODES or mode.reason == "record_missing":
+        # the owner's own server before the Hub uses it (HOME; LEGACY_SPLIT or no record yet, on the apply that turns
+        # Enterprise on): the Hub's store refuses an empty database, so it is not asked
+        from .store import datastore_probe
+        return datastore_probe.count_sealed(conninfo.database_xml_path())
     from . import store
     from .store.repos import secrets as secrets_repo
 
@@ -375,6 +480,10 @@ def check_may_make_key(*, root: Path = Path("/")) -> None:
     """Before anything makes a master key: nothing when this host has one, or none was ever made. KeyLost when the
     settings or the database show that one was, and when the database that could show it does not answer."""
     if key_here():
+        broken = key_unusable()
+        if broken:
+            raise KeyLost(f"The Hub's master key is there and cannot be used ({broken}). No other key is made. "
+                          f"{_KEY_BACK}")
         return
     why = _settings_trace(Path(root))
     if not why:
@@ -393,6 +502,13 @@ def check_may_make_key(*, root: Path = Path("/")) -> None:
     if why:
         raise KeyLost(f"The Hub's master key is missing, and one was made before ({why}). No new key is made. "
                       f"{_KEY_BACK}")
+
+
+def _given_key() -> bytes | None:
+    """The key this process was given (the environment or the unit's credential), None when it was given none."""
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or _credential_dir_path() is not None:
+        return _load_or_create_kek(create=False)
+    return None
 
 
 def use_credential() -> bool:
@@ -414,9 +530,13 @@ def use_credential() -> bool:
         if file_kek is None and not os.path.lexists(_new_master_key_path()):
             return False
     else:
-        if file_kek is None:
+        kek = file_kek
+        if kek is None:
+            kek = _given_key()      # taken away after this process was given it: written back, never a new one
+        if kek is None:
             check_may_make_key()
-        _write_credential(file_kek if file_kek is not None else secrets.token_bytes(_KEY_LEN))
+            kek = secrets.token_bytes(_KEY_LEN)
+        _write_credential(kek)
     _remove_key_files()
     return True
 
@@ -783,11 +903,11 @@ def opens_value(kek: bytes, name: str, stored: str) -> bool:
 
 def resealed(kek: bytes, name: str, stored: str, current: bytes | None) -> str | None:
     """What a stored value becomes when `kek` replaces the `current` master key: a set-aside value that `kek` opens is
-    taken back, one that only `current` opens (entered again since) is sealed anew; None when it stays as it is."""
+    taken back, one that only `current` opens (set aside or not) is sealed anew; None when it stays as it is."""
     if opens_value(kek, name, stored):
         return taken_back(stored) if set_aside(stored) else None
-    if current is not None and not set_aside(stored) and opens_value(current, name, stored):
-        return _encrypt_with_kek(kek, name, _decrypt_with(current, name, stored))
+    if current is not None and opens_value(current, name, stored):
+        return _encrypt_with_kek(kek, name, _decrypt_with(current, name, taken_back(stored)))
     return None
 
 
@@ -810,6 +930,8 @@ def write_anew_key(*, keep_unfinished: bool) -> None:
     """`key-start-anew`: the key file of the new master key, the unfinished rotation's when `keep_unfinished`, else a
     new one. The new key file of a rotation is dropped."""
     kek = (_unfinished_key() if keep_unfinished else None) or secrets.token_bytes(_KEY_LEN)
+    if _read_root_file(_master_key_path()).strip():
+        _keep(_master_key_path())
     _write_root_file(_master_key_path(), base64.b64encode(kek) + b"\n", 0o640)
     _drop_new_kek()
 
@@ -981,6 +1103,18 @@ def install_kek(kek: bytes) -> str:
     _check_rotatable_env()
     if len(kek) != _KEY_LEN:
         raise SecretsError("Invalid 32-byte master key")
+    moved = keep_unusable_key() if key_unusable() else []      # a broken key is replaced like a lost one
+    try:
+        return _put_in_place(kek)
+    except Exception:
+        for path, kept in moved:
+            if not os.path.lexists(path):
+                os.replace(kept, path)
+        raise
+
+
+def _put_in_place(kek: bytes) -> str:
+    """install_kek's work, once no unusable key file is in the way."""
     if not key_here() and os.path.lexists(_new_master_key_path()):
         # the lost key of an unfinished rotation: `kek` is taken for the old one, and the rotation is ended with it
         if finish_key_rotation(committed=False, current=kek):
@@ -1012,10 +1146,13 @@ def _reseal_for(kek: bytes) -> None:
         return
     if not os.path.lexists(conninfo.database_xml_path()):
         return
+    from .. import datastore_mode
     from . import key_anew, store
     from .store.repos import secrets as secrets_repo
 
     current = _load_or_create_kek(create=False) if key_here() else None
+    if current is None and datastore_mode.read_mode().mode == datastore_mode.HOME:
+        return      # the Hub does not use this database yet, and no key is replaced
     try:
         with store.get("helper").write.helper() as tx:
             secrets_repo.lock_encrypted(tx)

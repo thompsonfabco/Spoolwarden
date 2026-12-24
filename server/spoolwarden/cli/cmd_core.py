@@ -18,18 +18,18 @@ from .common import GroupMissing, _err_line, _input_ended
 from .registry import ArgSpec, CommandSpec
 
 
-def cmd_status(client_factory, station_pairing: str | None = None) -> int:
+def cmd_status(client_factory, station_pairing: str | None = None, master_key: str | None = None) -> int:
     """Check services, inventory, key, certificate, and hardware."""
     with database_ask.once():
         database_ask.ask()
-        return _status(client_factory, station_pairing)
+        return _status(client_factory, station_pairing, master_key)
 
 
-def _status(client_factory, station_pairing: str | None) -> int:
+def _status(client_factory, station_pairing: str | None, master_key: str | None) -> int:
     with output.wait("Checking…", programs=True):
         cfg, database_away = status_rows.checks_settings()
         rows = list(status_rows.rows(cfg=cfg, client_factory=client_factory, station_pairing=station_pairing,
-                                     device_names=not output.json_mode() and context._is_root()))
+                                     device_names=not output.json_mode() and context._is_root(), master_key=master_key))
     hub = "server" in modules.enabled(cfg)
     # the start steps are read from what the database holds: none are claimed without it
     steps_known = hub and not database_away
@@ -342,7 +342,8 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None =
 def _handle_status(args, *, client_factory=None, **_kw) -> int:
     if getattr(args, "history", False):
         return history_cli.run_status_history(context._server_api(), days=args.days)
-    return cmd_status(client_factory or context._default_client, station_pairing=args.station_pairing)
+    return cmd_status(client_factory or context._default_client, station_pairing=args.station_pairing,
+                      master_key=args.master_key)
 
 
 def _handle_update(args, **_kw) -> int:
@@ -376,6 +377,7 @@ COMMANDS: tuple[CommandSpec, ...] = (    # this module's commands, in the order 
         help="check services, the built-in inventory, key, certificate",
         args=(
             ArgSpec(("--station-pairing",), {"help": _argparse.SUPPRESS}),
+            ArgSpec(("--master-key",), {"help": _argparse.SUPPRESS}),
             ArgSpec(("--history",), {"action": "store_true", "help": "show check changes in the last 7 or 30 days"}),
             ArgSpec(("--days",), {"type": int, "default": 7, "choices": (7, 30), "help": "how many days back for --history (7 or 30)"}),
         ),

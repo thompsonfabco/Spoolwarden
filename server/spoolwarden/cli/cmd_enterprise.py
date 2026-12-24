@@ -146,7 +146,8 @@ def _restart_web_for_its_key() -> bool:
         output.error(hostlayout.still_starting(hostlayout.WEB_UNIT))
         return True
     except (OSError, subprocess.SubprocessError):
-        _err_line("Restart filament-kit-web.service so that it gets its new key.")
+        if os.path.exists(f"{hostlayout.SYSTEMD_DIR}/{hostlayout.WEB_UNIT}"):     # else: no web feature, no unit
+            _err_line("Restart filament-kit-web.service so that it gets its new key.")
     return False
 
 
@@ -159,12 +160,21 @@ def _rotate_master_key(args, users) -> int:
         return stop
     committed = False
     try:
-        with get_store("helper").write.helper() as tx:
-            count = users.rotate_secrets_master_key(tx=tx)
-            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
-        committed = True
-    finally:
-        secrets_store.finish_key_rotation(committed=committed)
+        if secrets_store.key_unusable():
+            secrets_store.check_may_make_key()      # names the way on
+        # a rotation that was cut off is ended first, on its own: inside the next transaction it would wait for it
+        secrets_store.finish_key_rotation(committed=False)
+        secrets_store.check_may_make_key()
+        try:
+            with get_store("helper").write.helper() as tx:
+                count = users.rotate_secrets_master_key(tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+            committed = True
+        finally:
+            secrets_store.finish_key_rotation(committed=committed)
+    except secrets_store.SecretsError as e:
+        _err_line(f"{e}; the key was not rotated. See: sudo spoolwarden status")
+        return output.FAILED
     late = _restart_web_for_its_key()
     output.emit({"rotated": True, "secrets_count": count})
     output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
@@ -921,7 +931,7 @@ COMMANDS: tuple[CommandSpec, ...] = (    # every `enterprise` subcommand the CLI
     _ent("key-export", "write the master key wrapped under a passphrase you choose (root)", (ArgSpec(("--out",), {"required": True, "metavar": "FILE", "help": "the file to write (never an existing one)"}),)),
     _ent("key-import", "make the master key in a key-export file this Hub's (root)", (ArgSpec(("file",), {"help": "the file key-export wrote"}), _YES)),
     _ent("key-start-anew", "new master key when the old one is lost for good (root)", ()),
-    _ent("key-mode", "show or choose where the master key is kept (root)", (ArgSpec(("mode",), {"nargs": "?", "choices": ("auto", "credential", "file"), "help": "auto, credential or file"}),)),
+    _ent("key-mode", "show or choose where the master key is kept (root)", (ArgSpec(("mode",), {"nargs": "?", "choices": ("auto", "credential", "file"), "help": "auto, credential or file"}), ArgSpec(("--status-word",), {"action": "store_true", "help": argparse.SUPPRESS}))),
     _ent("clear-allowlist", "clear the enterprise admin IP allowlist (root)", (_YES,)),
     _ent("devices", "show or set how paired devices sign in under multi-user login (root to change)", (ArgSpec(("--legacy",), {"choices": ("allow", "block"), "help": "devices paired before multi-user sign-in: allow or block"}), ArgSpec(("--role",), {"action": "append", "metavar": "KIND=ROLE", "help": "the role a kind of device gets"})), requires_root=False),
     _ent("revoke-all-sessions", "revoke all active enterprise sessions (root)", (_YES,)),

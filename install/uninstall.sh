@@ -1062,7 +1062,11 @@ if [ "$PURGE" -eq 1 ]; then
         rm -rf "$d"
     done
     rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-master-key"
+    rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-master-key.unusable"*
     rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-web-key"
+    # what a key write that was cut off left beside them
+    rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-master-key."*.tmp \
+        "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-web-key."*.tmp
     systemctl daemon-reload 2>/dev/null || true
     # END enterprise-db purge
     # STEP release

@@ -13,6 +13,7 @@ set -euo pipefail
 
 BIN=/opt/filament-kit/venv/bin/filament-kit
 STATION_DIR=/etc/filament-kit-station
+ENTERPRISE_DIR=${STATION_DIR%-station}/enterprise     # in the Hub's settings folder, beside the station's
 KIT_OPT=/opt/filament-kit
 MODE_RECORD=/etc/spoolwarden-authority/datastore-mode.xml
 
@@ -217,10 +218,20 @@ if [ "$(id -u)" -eq 0 ]; then
         fi
     fi
     # `status`: the station's pairing folder is closed to the service user, so root looks and status gets the answer
-    # (one line, never the token). With no folder there is no pairing to find, and status says so itself.
-    if [ "${1:-}" = status ] && [ -d "$STATION_DIR" ]; then
-        state="$("$BIN" station pairing-state 2>/dev/null)" || state=failed
-        run_as_user "$@" "--station-pairing=$state"
+    # (one line, never the token). With no folder there is no pairing to find, and status says so itself. The same for
+    # the master key, whose credential only root can open: one word on its state, never the key. With no word, status
+    # looks itself and says nothing about what it cannot see.
+    if [ "${1:-}" = status ]; then
+        seen=()
+        if [ -d "$STATION_DIR" ]; then
+            state="$("$BIN" station pairing-state 2>/dev/null)" || state=failed
+            seen+=("--station-pairing=$state")
+        fi
+        if [ -d "$ENTERPRISE_DIR" ]; then
+            word="$("$BIN" enterprise key-mode --status-word 2>/dev/null)" || word=""
+            case "$word" in "" | *[!a-z0-9:]*) ;; *) seen+=("--master-key=$word") ;; esac
+        fi
+        run_as_user "$@" ${seen[@]+"${seen[@]}"}
     fi
     run_as_user "$@"
 fi

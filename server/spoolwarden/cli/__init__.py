@@ -22,6 +22,7 @@ from .. import (
     __version__,
     address_cli,
     alerts_cli,
+    cli_credentials,
     config,
     database_ask,
     datastore_mode,
@@ -506,6 +507,8 @@ def _database_unreachable(exc: BaseException) -> int:
         output.emit({"ok": False, "error": message, "fix": fix})
         return output.FAILED
     reason = str(getattr(exc, "reason", "") or "")
+    if os.environ.get(cli_credentials.FILE_MISSING_ENV):     # the server may well be running
+        reason = "credential_unreadable"
     if reason not in ("", "connect_failed", "no_answer"):
         why, fix = database_ask.say_unread(reason)
         message = f"{why}: what the Hub keeps in the database was not read"

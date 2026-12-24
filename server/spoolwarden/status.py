@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
+from . import address_texts, cli_credentials, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -805,7 +805,8 @@ def device_warning(*, paired: bool = False, readers: bool = False) -> Row | None
 
 
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
-         station_pairing: str | None = None, device_names: bool = False, waiting: bool = True) -> Iterator[Row]:
+         station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
+         master_key: str | None = None) -> Iterator[Row]:
     """`spoolwarden status`, row by row, each filed under its group (the Overview's headings).
     `live_key` False: the Anthropic key is only looked at, not tried.
     `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing.
@@ -865,7 +866,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from _marked(alerts_rows(cfg), settings=True)
         yield from _marked(siem_rows(cfg), settings=True)
     if "enterprise" in on or _converted():
-        yield from _marked(enterprise_db_rows(cfg), settings=True)
+        yield from _marked(enterprise_db_rows(cfg, master_key) if master_key else enterprise_db_rows(cfg),
+                           settings=True)
     if "enterprise" in on or datastore_mode.enterprise_auth_forced():
         yield from _marked(admin_sign_in_rows(cfg), settings=True)
 
@@ -1334,11 +1336,19 @@ def _bound_today() -> bool:
         return False
 
 
-def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
+def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -> Iterator[Row]:
     """With the Enterprise module on, or on a converted Hub: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
     Nothing is imported or yielded otherwise."""
     cfg = cfg if cfg is not None else config.load()
     if "enterprise" not in modules.enabled(cfg) and not _converted():
+        return
+    from .enterprise import key_anew
+    for one in key_anew.status_rows(master_key):      # the master key, and what it does not open
+        state = FAIL if one["state"] == "fail" else INFO
+        yield Row(state, one["text"], one["fix"], group="Hub", key=one["key"])
+    if os.environ.get(cli_credentials.FILE_MISSING_ENV):      # not a database that is down
+        from .database_ask import say_unread
+        yield Row(FAIL, *say_unread("credential_unreadable"), group="Hub", key="hub.enterprise-db")
         return
     try:
         from .enterprise.store import health
@@ -1361,9 +1371,6 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
-    from .enterprise import key_anew
-    for one in key_anew.status_rows():      # what waits to be entered again since `key-start-anew`
-        yield Row(INFO, one["text"], one["fix"], group="Hub", key=one["key"])
     for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
         raw_state = str(one.get("state") or "fail")
         state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL

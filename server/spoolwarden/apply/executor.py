@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import contextlib
+import importlib
 import json
 import os
 import re
@@ -878,12 +879,16 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
     return moved or changed
 
 
-def _require_key_or_none(ex: _Exec) -> None:
-    """Before anything is changed: ApplyError when the master key is missing and would have to be made again."""
+def _require_key_or_none(ex: _Exec, client_follows: bool = False) -> None:
+    """Before anything is changed: ApplyError when the master key is missing and would have to be made again.
+    `client_follows`: this apply installs the database client later and asks again then, so a database that cannot be
+    asked only for want of it is not an answer yet."""
     from ..enterprise import secrets_store
     try:
         secrets_store.check_may_make_key(root=ex.root)
     except (secrets_store.SecretsError, OSError) as e:
+        if client_follows and isinstance(e.__cause__, ImportError):
+            return
         raise ApplyError(str(e)) from e
 
 
@@ -895,7 +900,9 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
-        ex.cmd(["systemctl", "try-restart", "filament-kit.service", "filament-kit-web.service"])
+        # a server without the web feature has no web unit, and systemctl fails on a unit it does not know
+        web = [WEB_UNIT] if _under(ex.root, f"/etc/systemd/system/{WEB_UNIT}").exists() else []
+        ex.cmd(["systemctl", "try-restart", "filament-kit.service", *web])
     except (subprocess.CalledProcessError, OSError) as e:
         raise ApplyError(f"enterprise master key: {e}") from e
     return changed
@@ -1177,6 +1184,9 @@ def _step(ex: _Exec, a: Action) -> None:
     elif k == "enterprise_egress_dropin":
         _enterprise_egress_dropin(ex, arg)
     elif k == "enterprise_key_mode":
+        if not ex.dry:
+            importlib.invalidate_caches()   # enterprise_deps may only now have installed the database client
+            _require_key_or_none(ex)
         _enterprise_key_mode(ex)
     elif k == "enterprise_db_prep":
         _enterprise_db_prep(ex)
@@ -1243,7 +1253,7 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     check = _Exec(run, Path("."), Path(root))
     if not check.dry and any(a.kind == "enterprise_key_mode" for a in actions):
         try:
-            _require_key_or_none(check)
+            _require_key_or_none(check, client_follows=any(a.kind == "enterprise_deps" for a in actions))
         except ApplyError as e:
             print(e)
             _fail(Action("enterprise_key_mode"), e)
