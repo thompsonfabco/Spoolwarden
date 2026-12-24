@@ -93,6 +93,7 @@ test_enterprise_pg_artifact_store.py
 test_enterprise_pg_audit_writer.py
 test_enterprise_pg_backup_restore.py
 test_enterprise_pg_break_glass.py
+test_enterprise_pg_catalog_reach.py
 test_enterprise_pg_cli.py
 test_enterprise_pg_concurrency.py
 test_enterprise_pg_ctx_catalog_grants.py
