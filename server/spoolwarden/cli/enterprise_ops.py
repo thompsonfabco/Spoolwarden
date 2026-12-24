@@ -135,6 +135,10 @@ def _enterprise_devices(args) -> int:
 
 
 def _enterprise_key_mode(args, secrets_store) -> int:
+    if getattr(args, "status_word", False):     # for the command wrapper's `status`: nothing is changed or audited
+        from ..enterprise import key_anew
+        print(key_anew.status_word())
+        return 0
     mode = getattr(args, "mode", None)
     if mode is not None:
         failed = ""

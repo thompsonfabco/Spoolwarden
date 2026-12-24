@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -75,16 +76,38 @@ def reseal(cur: Any, kek: bytes, current: bytes | None) -> None:
             cur.execute(row.sql, (new, *row.where))
 
 
-def status_rows() -> list[dict[str, str]]:
+def status_word() -> str:
+    """Root, for `status` run as the service user, who cannot open the credential: the key's state and the three
+    counts of `_count` as one word, as in "ok:0:0:0". Nothing of the key is in it."""
+    try:
+        counts = _count()
+    except Exception as exc:  # noqa: BLE001 - as in status_rows: the state is still told
+        log.debug("the stored secrets were not counted (%s)", type(exc).__name__)
+        counts = (0, 0, 0)
+    return ":".join([secrets_store.key_state() or "ok", *map(str, counts)])
+
+
+def _from_word(word: str) -> tuple[str, tuple[int, int, int]] | None:
+    """What `status_word` said: (the key's state, the counts); None for anything else."""
+    found = re.fullmatch(r"(ok|stops|missing):(\d+):(\d+):(\d+)", word)
+    if found is None:
+        return None
+    state, waiting, openable, unopened = found.groups()
+    return "" if state == "ok" else state, (int(waiting), int(openable), int(unopened))
+
+
+def status_rows(word: str | None = None) -> list[dict[str, str]]:
     """The Checks rows of the master key: it is missing or cannot be used; stored values it does not open; values
-    that wait to be entered again. None when there is nothing to say, or it cannot be told."""
+    that wait to be entered again. None when there is nothing to say, or it cannot be told. `word`: `status_word` as
+    root gave it, for a process that cannot look itself."""
     from ..station.page import catalogue_text
     out: list[dict[str, str]] = []      # the rows, in the order they are shown
 
     def row(state: str, key: str, text: str, fix: str) -> None:
         out.append({"state": state, "key": key, "text": text, "fix": fix})
     try:
-        lost = secrets_store.key_state()
+        seen = _from_word(word) if word else None
+        lost = seen[0] if seen else secrets_store.key_state()
         if lost == "stops":
             row("fail", "hub.master-key", catalogue_text(
                 "ent_master_key_stops", "The Hub's master key is missing or cannot be used: the Hub will not start "
@@ -97,7 +120,7 @@ def status_rows() -> list[dict[str, str]]:
                 fix=catalogue_text(
                 "ent_master_key_missing_fix", "sudo {command} enterprise key-import FILE puts it back. If it is lost "
                 "for good: sudo {command} enterprise key-start-anew"))
-        waiting, openable, unopened = _count()
+        waiting, openable, unopened = seen[1] if seen else _count()
     except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
         log.debug("the stored secrets were not counted (%s)", type(exc).__name__)
         return out

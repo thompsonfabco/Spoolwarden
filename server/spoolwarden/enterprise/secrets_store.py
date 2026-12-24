@@ -372,6 +372,17 @@ def keep_unusable_key() -> list[tuple[Path, Path]]:
     return moved
 
 
+def _credential_hidden() -> bool:
+    """Whether this process cannot see if the credential is there: its folder is root's alone."""
+    try:
+        os.lstat(credential_path())
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def key_state() -> str:
     """For `status` and `key-mode`: "stops" when the Hub will not start again without the key that is missing or
     cannot be used, "missing" when a key was made and is not here, else "" (also when it cannot be told)."""
@@ -397,6 +408,8 @@ def key_state() -> str:
                 return ""
             if _read_root_file(_master_key_path()).strip():
                 return "stops"
+            if _credential_hidden():        # it cannot be looked at, which is not "missing"
+                return ""
             return "missing" if _settings_trace(Path("/")) else ""
     except Exception as exc:  # noqa: BLE001 - a status view: what cannot be read is not reported as lost
         log.debug("the master key's state could not be told (%s)", type(exc).__name__)
@@ -446,8 +459,10 @@ def _sealed_in_database() -> int:
         return 0
     if not _is_root():      # only root can write where the key is kept, and only root may ask here
         return 0
-    if datastore_mode.read_mode().mode == datastore_mode.HOME:
-        # the owner's own server, set up before Enterprise is on: the Hub's store refuses until then
+    mode = datastore_mode.read_mode()
+    if mode.mode in datastore_mode.FILE_MODES or mode.reason == "record_missing":
+        # the owner's own server before the Hub uses it (HOME; LEGACY_SPLIT or no record yet, on the apply that turns
+        # Enterprise on): the Hub's store refuses an empty database, so it is not asked
         from .store import datastore_probe
         return datastore_probe.count_sealed(conninfo.database_xml_path())
     from . import store

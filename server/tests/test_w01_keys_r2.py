@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import apply, cli, cli_credentials, datastore_mode, enterprise_removal, output, status
+from spoolwarden import apply, cli, cli_credentials, datastore_mode, enterprise_removal, hostlayout, output, status
 from spoolwarden.apply import systemd_units
 from spoolwarden.cli import cmd_datastore, cmd_enterprise, context, enterprise_ops
 from spoolwarden.enterprise import acme_client, secrets_store, users
@@ -283,7 +283,7 @@ def test_the_key_restart_names_the_web_unit_only_where_there_is_one(bare, monkey
     ran: list = []      # commands the refresh ran
     apply.refresh_enterprise_key_mode(run=ran.append, root=bare / "root")
     (restart,) = [c for c in ran if "try-restart" in c]
-    assert "filament-kit.service" in restart and (systemd_units.WEB_UNIT in restart) == web
+    assert hostlayout.HUB_UNIT in restart and (systemd_units.WEB_UNIT in restart) == web
 
 
 def test_a_rotation_says_nothing_of_a_web_unit_that_is_not_there(monkeypatch, tmp_path, capsys):

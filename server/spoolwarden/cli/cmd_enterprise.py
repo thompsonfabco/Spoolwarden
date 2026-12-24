@@ -931,7 +931,7 @@ COMMANDS: tuple[CommandSpec, ...] = (    # every `enterprise` subcommand the CLI
     _ent("key-export", "write the master key wrapped under a passphrase you choose (root)", (ArgSpec(("--out",), {"required": True, "metavar": "FILE", "help": "the file to write (never an existing one)"}),)),
     _ent("key-import", "make the master key in a key-export file this Hub's (root)", (ArgSpec(("file",), {"help": "the file key-export wrote"}), _YES)),
     _ent("key-start-anew", "new master key when the old one is lost for good (root)", ()),
-    _ent("key-mode", "show or choose where the master key is kept (root)", (ArgSpec(("mode",), {"nargs": "?", "choices": ("auto", "credential", "file"), "help": "auto, credential or file"}),)),
+    _ent("key-mode", "show or choose where the master key is kept (root)", (ArgSpec(("mode",), {"nargs": "?", "choices": ("auto", "credential", "file"), "help": "auto, credential or file"}), ArgSpec(("--status-word",), {"action": "store_true", "help": argparse.SUPPRESS}))),
     _ent("clear-allowlist", "clear the enterprise admin IP allowlist (root)", (_YES,)),
     _ent("devices", "show or set how paired devices sign in under multi-user login (root to change)", (ArgSpec(("--legacy",), {"choices": ("allow", "block"), "help": "devices paired before multi-user sign-in: allow or block"}), ArgSpec(("--role",), {"action": "append", "metavar": "KIND=ROLE", "help": "the role a kind of device gets"})), requires_root=False),
     _ent("revoke-all-sessions", "revoke all active enterprise sessions (root)", (_YES,)),
