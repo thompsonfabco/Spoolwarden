@@ -170,7 +170,7 @@ def test_a_burst_of_wakes_cannot_stop_the_build_s_path_unit_for_good():
     assert _values(unit.split("[Service]")[0], "StartLimitIntervalSec") == ["0"]
 
 
-T = 1_800_000_000.0     # the time the made-up failed run started
+T = 1_800_000_030.0     # half a minute past, so a rounded clock keeps the minute; the time the made-up failed run started
 CATALOG_NEXT = "Sat 2027-01-16 00:00:00 UTC"    # what systemd says of the catalog's timer
 
 
@@ -302,6 +302,16 @@ def _hub_loop(monkeypatch) -> watch.Loop:
     return loop
 
 
+def _ticks_until_read(loop) -> None:
+    """Rounds until one reads the database again: a restarted server is not reached by the pool at once."""
+    deadline = time.monotonic() + 60
+    loop.tick()
+    while loop._away and time.monotonic() < deadline:
+        time.sleep(0.5)
+        loop.tick()
+    assert not loop._away
+
+
 def test_the_hub_wakes_a_recorded_build_once_for_each_return_of_the_database(
         moved_pg, pg_cluster, woken, monkeypatch):
     from spoolwarden.profiles import builds
@@ -313,15 +323,20 @@ def test_the_hub_wakes_a_recorded_build_once_for_each_return_of_the_database(
     loop.tick()
     loop.tick()
     assert len(woken) == 1              # once, however many rounds
-    for returns in (2, 3):              # the database flaps
+    # the database flaps; the second time it had answered a moment before, so the round's question counts as answered
+    for returns, just_heard in ((2, False), (3, True)):
         pg_cluster.stop(mode="fast")
+        if just_heard:
+            database_ask.heard()
+        else:
+            database_ask._HEARD.clear()
         try:
             loop.tick()
             loop.tick()
             assert len(woken) == returns - 1    # nothing while it is away
         finally:
             pg_cluster.start()
-        loop.tick()
+        _ticks_until_read(loop)
         loop.tick()
         assert len(woken) == returns
     builds._set_state(handled={"started": time.time()})    # a build has handled the request
@@ -330,7 +345,7 @@ def test_the_hub_wakes_a_recorded_build_once_for_each_return_of_the_database(
         loop.tick()
     finally:
         pg_cluster.start()
-    loop.tick()
+    _ticks_until_read(loop)
     loop.tick()
     assert len(woken) == 3
 

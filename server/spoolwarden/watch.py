@@ -915,6 +915,8 @@ class Loop:
                 self.build_wake(self._away)
                 self._away = False
             except Exception as e:  # noqa: BLE001 - tried again in the next round
+                # the request could not be read: away, also when the question was counted as answered (heard just now)
+                self._away = True
                 log.warning("the pending profile build could not be woken: %s", type(e).__name__)
 
     def _record_outage(self, asked) -> None:
