@@ -508,6 +508,18 @@
    "_Plan | int"
   ]
  },
+ "pg_release.py::apt_major": {
+  "reason": "regular expression",
+  "values": [
+   "^\\s*\\|?Depends:\\s*postgresql-(\\d+)\\s*$"
+  ]
+ },
+ "pg_release.py::distro_major": {
+  "reason": "regular expression",
+  "values": [
+   "^(ID|VERSION_ID)=\"?([^\"\\n]*)\"?\\s*$"
+  ]
+ },
  "profiles/builds.py::<module>": {
   "reason": "regular expression",
   "values": [

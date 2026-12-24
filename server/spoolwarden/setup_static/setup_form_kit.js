@@ -42,7 +42,7 @@ export function dropAllSecrets() {
 
 document.addEventListener("sw:lock", () => { if (SW.lock && SW.lock.state === "locked") dropAllSecrets(); });
 
-export async function change(box, path, body, done, clear) {
+export async function change(box, path, body, done, clear, failed) {
   let out = null;
   const sent = sentWith(document.activeElement);
   await needCode(async () => {
@@ -50,7 +50,7 @@ export async function change(box, path, body, done, clear) {
     let r;
     try { r = await api(path, { ...body, code: theCode() }); } catch (e) {
       if (e.locked) { SW.result(box, null); throw e; }
-      say(box, e.message, false);
+      if (!(failed && await failed(e))) say(box, e.message, false);
       return;
     }
     for (const inp of clear || []) inp.value = "";

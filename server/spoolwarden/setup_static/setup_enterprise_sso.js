@@ -189,7 +189,20 @@ export function entActivityPanel(data, out, reload, entActFilters) {
     if (webhookSecret._control.value) body.webhook_secret = webhookSecret._control.value;
     return body;
   };
-  const siemSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => change(siemBox, "enterprise/siem", siemPayload(), () => say(siemBox, SW.t("ent_siem_saved"), true), [webhookSecret._control]) });
+  // a save sends only what was changed in this form, with the policy version it was opened with (X0009): a field nobody
+  // touched is never saved over another administrator's change, and a save from before theirs is refused
+  const opened = siemPayload();
+  const siemChanges = () => {
+    const body = Object.fromEntries(Object.entries(siemPayload()).filter(([k, v]) => v !== opened[k]));
+    return Number.isInteger(data.siem_version) ? { ...body, policy_version: data.siem_version } : body;
+  };
+  const siemRefused = async (e) => {
+    if (!(e.status === 409 && e.data && e.data.code === "policy_changed")) return false;
+    await reload();
+    say(siemBox, SW.t("ent_policy_changed"), false);
+    return true;
+  };
+  const siemSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => change(siemBox, "enterprise/siem", siemChanges(), () => { say(siemBox, SW.t("ent_siem_saved"), true); reload(); }, [webhookSecret._control], siemRefused) });
   const siemTest = SW.btn(SW.t("ent_siem_test_btn"), { cls: "btn--ghost", run: () => coded(siemBox, async () => {
     working(siemBox, SW.t("common_checking"));
     const r = await api("enterprise/siem/test", { ...siemPayload(), code: theCode() });

@@ -98,12 +98,12 @@ class DatastorePanelTest {
         assertEquals(listOf("Database: all well (Enterprise: part in PostgreSQL, part in files) · The move was abandoned"), shown(abandoned))
     }
 
-    @Test fun aMoveShowsItsStepItsCountAndWhatToDo() {
+    @Test fun aMoveShowsItsStepItsCountAndSaysToWait() {
         assertEquals(
             listOf(
                 "Mode: Moving to PostgreSQL",
                 "The database is being moved (maintenance window).",
-                "What to do: " + context.getString(R.string.datastore_status_action_migrating).replace("`", ""),
+                "The move is running. Wait for it to end.",
                 "Step: Importing into PostgreSQL",
                 "Imported: 4 of 11",
                 "Reported: 5 s ago",
@@ -144,8 +144,8 @@ class DatastorePanelTest {
             assertFalse(action, lines.any { "HUB-" in it || "%" in it || "{" in it })
             assertTrue(action, lines[2].startsWith("What to do: "))
         }
-        assertEquals(20, DATASTORE_REASONS.size)
-        assertEquals(27, DATASTORE_ACTIONS.size)
+        assertEquals(21, DATASTORE_REASONS.size)
+        assertEquals(28, DATASTORE_ACTIONS.size)
     }
 
     @Test fun theInventoryServiceIsNamed() {
@@ -258,7 +258,7 @@ class DatastorePanelTest {
     }
 
     @Test fun thePrinterNoLongerPromisesAPresetAtTheNextBuild() {
-        val said = PrinterHelp.message(ApiError(409, "no_preset", "x"))
+        val said = PrinterHelp.message(ApiError(409, "no_preset", "x", noHubMessage = true))
         assertFalse(said, "next preset build" in said)
         assertTrue(said, "nothing was changed" in said)
     }

@@ -52,6 +52,8 @@ def _record(database_name: str) -> dm.Record:
     if record is None or not (renamed or state.mode == dm.RECOVERY_REQUIRED):
         raise _refuse(f"the record says {state.mode}", reason="recovery_required",
                       action="only a RECOVERY_REQUIRED record is re-bound; nothing was changed")
+    if record.reason == dm.RESTORE_INTERRUPTED:
+        raise _refuse("a database restore is unfinished", reason=record.reason, action=dm.action_text(record.reason))
     if record.reason == "migration_interrupted":
         raise _refuse("a conversion stopped", reason="migration_interrupted",
                       action=state.action)
@@ -156,9 +158,14 @@ def _write_database_name(name: str) -> None:
 
 
 def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = False,
-               confirmed: tuple[int, int] | None = None) -> dm.Record:
+               confirmed: tuple[int, int] | None = None, hold: bool = False, above: int = 0,
+               mark: Any = None, replaced: bool = False) -> dm.Record:
     """Bind `database_name` as the dataset of the record `expected`: raise its epoch above the higher of its own and
-    the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier.
+    the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier; with `hold`
+    (a restore) the record stays RECOVERY_REQUIRED instead, for the restore to release. A restore also gives `above`,
+    the epoch of the database it keeps, and `mark` (restore/marks.Mark), set on the database in the transaction that raises its epoch.
+    `replaced`: the database is a loaded backup that takes the record's place (remote_restore), not a renamed one, so the
+    record's own database may still exist.
 
     The database may be older than the record (a restored or promoted copy). The caller holds the transition lock and
     has established that this database is the intended one; here only the cutover id must match the record's (and,
@@ -177,7 +184,8 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
         cur.execute("SET LOCAL lock_timeout = '2s'")
         system, cutover, generation, found = _read(cur)
         _same_dataset(cutover, expected)
-        _renamed_away(cur, database_name, expected)
+        if not replaced:
+            _renamed_away(cur, database_name, expected)
         if confirmed is not None and (found, generation) != confirmed:
             raise _refuse("the database changed since it was confirmed",
                           action="nothing was re-bound; run `sudo spoolwarden datastore rebind` again")
@@ -185,15 +193,22 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
             _same_cluster(system, expected)
         # The function only adds one, so it is called once for every step up to the new epoch.
         cur.execute("SELECT max(sw_meta.raise_datastore_epoch()) FROM pg_catalog.generate_series(1, %s)",
-                    (max(expected.epoch - found, 0) + 1,))
+                    (max(max(expected.epoch, above) - found, 0) + 1,))
         epoch = cur.fetchone()[0]
+        if mark is not None:
+            from .restore import marks
+
+            cur.execute(marks.statement(database_name, mark))
     if database_name != conninfo.load_config().dbname:
         _write_database_name(database_name)
     with dm.record_lock():
         if dm.read_mode().record != expected:
             raise changed
-        new = replace(dm.transition(expected, dm.ENTERPRISE_PG, database_name=database_name, epoch=epoch,
-                                    system_identifier=system), generation=generation)
+        kept = ({"reason": dm.RESTORE_INTERRUPTED, "earlier_mode": expected.earlier_mode or dm.ENTERPRISE_PG}
+                if hold else {})    # a restore binds, and releases the mode itself
+        new = replace(dm.transition(expected, dm.RECOVERY_REQUIRED if hold else dm.ENTERPRISE_PG,
+                                    database_name=database_name, epoch=epoch, system_identifier=system, **kept),
+                      generation=generation)
         dm.write_record(new)
     return new
 

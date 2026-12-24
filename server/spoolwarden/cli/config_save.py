@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts_api, config, datastore_mode, library, locations_cli, modules, output, storage, storage_api, voice_cli
+from .. import (alerts_api, config, datastore_mode, library, locations_cli, modules, output, safe_fs, storage,
+                storage_api, voice_cli)
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
 from ..inventory_backends import configured_client
@@ -115,6 +116,17 @@ class _ConfigSaveMixin:
         self.ui.error(f"{progress}{fields['message']} ({exc.reason}). {exc.action}{kept} Your changes are still here.")
         self.rc = self.rc or output.FAILED
 
+    def _put_back(self, written: dict, previous: dict) -> bool:
+        """This save's settings taken back; False, and said so, when another saver holds them too long."""
+        try:
+            config.put_back(written, previous)
+        except safe_fs.LockWaitExpired:
+            self.ui.error("the save failed part way and could not be undone, because another task holds the settings. "
+                          "The new settings were saved; anything else may be missing. Check them and save again.")
+            self.rc = self.rc or output.FAILED
+            return False
+        return True
+
     def save(self) -> None:
         if not self.staged:
             self.ui.say("Nothing to save.")
@@ -156,11 +168,12 @@ class _ConfigSaveMixin:
         try:
             self.write_secrets(done)
         except datastore_mode.DatastoreRefused as exc:
-            config.put_back(new, now)
-            self._secret_refused(exc, done)
+            if self._put_back(new, now):
+                self._secret_refused(exc, done)
             return
         except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-            config.put_back(new, now)
+            if not self._put_back(new, now):
+                return
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""
             self.ui.error(f"not everything was saved: {str(e).rstrip('.')}. The settings are as before{kept}. Your changes are still here.")
             return
@@ -168,8 +181,8 @@ class _ConfigSaveMixin:
             try:
                 self._apply_share_corrections_change(new, bool(self.staged["share_corrections"]), self._delete_waiting)
             except datastore_mode.DatastoreRefused as exc:
-                config.put_back(new, now)
-                self._secret_refused(exc, done)
+                if self._put_back(new, now):
+                    self._secret_refused(exc, done)
                 return
         if "printer_edits" in self.staged:
             from ..helper import ops_storage
