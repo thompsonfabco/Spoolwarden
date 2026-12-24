@@ -107,10 +107,11 @@ def _odd(answers: dict) -> dict:
 PAGE = r"""
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function seen(look, what) { for (let i = 0; i < 300; i++) { const v = look(); if (v) return v; await wait(30); } throw new Error("waited for " + what + "; " + document.body.innerText.slice(0, 400)); }
-const real = window.fetch, say = { body: null, status: 200, fail: false, calls: 0 };
+const real = window.fetch, say = { body: null, status: 200, fail: false, hang: false, calls: 0 };
 window.fetch = async (url, init) => {
   if (!String(url).includes("datastore-status")) return real(url, init);
   say.calls++;
+  if (say.hang) return new Promise(() => {});
   if (say.fail) throw new TypeError("not reached");
   return new Response(JSON.stringify(say.body), { status: say.status, headers: { "Content-Type": "application/json" } });
 };
@@ -137,6 +138,9 @@ say.fail = true; await panel.refresh(); out.silentStopped = snap();
 say.fail = false; say.body = CASES.home; await panel.refresh();
 say.fail = true; sleepFor(8 * 3600); out.sleptSilent = await resume("unreached");
 say.fail = false; out.sleptRead = await resume("ok");
+// the healthy line says its age while the read after a sleep is still under way
+say.hang = true; sleepFor(8 * 3600); document.dispatchEvent(new Event("visibilitychange")); await wait(50); out.sleptOld = snap();
+say.hang = false; Date.now = later;
 sleepFor(8 * 3600); window.dispatchEvent(new Event("pageshow")); await wait(100);
 Date.now = later;
 say.status = 403; say.body = { error: "you may not" }; await panel.refresh(); out.refused = snap();
@@ -225,6 +229,7 @@ def _check(page: dict, answers: dict) -> None:
     assert TEXTS["datastore_expected"] not in page["silentStopped"]["text"]
     assert re.search(r"said 8 h ago", page["sleptSilent"]["text"]) and page["sleptSilent"]["state"] == "unreached"
     assert page["sleptRead"]["state"] == "ok" and "ago" not in page["sleptRead"]["text"]
+    assert page["sleptOld"]["state"] == "ok" and re.search(r"Read 8 h ago", page["sleptOld"]["text"])
     for got in (page["refused"], page["refused503"]):
         assert got["state"] == "silent" and TEXTS["datastore_no_word"] in got["text"]
         assert TEXTS["datastore_unreached_now"] not in got["text"]
