@@ -46,3 +46,20 @@ def test_status_text_has_header_and_rows_without_the_database(monkeypatch, capsy
     assert cmd_core.cmd_status(None) == output.FAILED
     text = capsys.readouterr().out
     assert "Spoolwarden" in text and "row without database" in text
+
+
+@pytest.mark.parametrize("target, source, key", [
+    ("spoolwarden.inventory.save_records.problems", "save_rows", "hub.saves"),
+    ("spoolwarden.bridge.settlement.damaged", "settlement_rows", "printers.settlement"),
+    ("spoolwarden.status.library_rows", "_library_safe", "filament-catalog.unreadable"),
+    ("spoolwarden.profiles.builds.status", "_profile_rows", "slicer-presets.build"),
+    ("spoolwarden.enterprise.siem.status", "siem_rows", "hub.siem-forwarding"),
+    ("spoolwarden.status._oauth_state", "web_rows", "web.connectors"),
+])
+def test_a_row_the_database_refused_names_no_error_class(monkeypatch, target, source, key):
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    monkeypatch.setattr(status.datastore_mode, "enterprise_auth_forced", lambda: True)   # the SIEM row is made
+    monkeypatch.setattr(status, "library_rows", lambda: iter(()))     # the presets' rows begin with the catalog's
+    monkeypatch.setattr(target, _away)
+    row, = [r for r in getattr(status, source)() if r.key == key]
+    assert row.state == status.FAIL and "database does not answer" in row.text and "Unreachable" not in row.text

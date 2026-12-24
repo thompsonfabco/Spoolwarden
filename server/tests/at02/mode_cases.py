@@ -53,7 +53,8 @@ def _child(role, path, expect):
     denied = expect in (dm.MIGRATING, dm.RECOVERY_REQUIRED, dm.ENTERPRISE_PG)
     if role == "cli":
         from spoolwarden import cli
-        assert cli.main(["datastore", "show"]) == int(not dm.read_mode().ok)
+        # 1 also on PostgreSQL: no Hub runs here
+        assert cli.main(["datastore", "show"]) == int(expect == dm.ENTERPRISE_PG or not dm.read_mode().ok)
         if denied:
             assert cli.main(["catalog", "rollback", "--yes", "--json"]) == 1
     elif role in ("inventory", "moonraker"):
