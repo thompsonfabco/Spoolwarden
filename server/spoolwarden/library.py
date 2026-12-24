@@ -1295,7 +1295,7 @@ def _token_from_hub() -> str | None:
     from . import hub_jobs
     from .station.page import catalogue_text
     try:
-        reply = hub_jobs.ask({"op": hub_jobs.TOKEN})
+        reply = hub_jobs.ask_once_up({"op": hub_jobs.TOKEN})
     except hub_jobs.Unreachable:
         raise LibraryError(catalogue_text(
             "catalog_token_hub_unreachable",

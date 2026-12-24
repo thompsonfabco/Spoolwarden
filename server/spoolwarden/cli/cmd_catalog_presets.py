@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .. import config, datastore_mode, inventory, library, modules, output, secret_input, spools_cli, steps
+from .. import config, datastore_mode, inventory, library, modules, output, procguard, secret_input, spools_cli, steps
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from . import context
@@ -76,6 +76,7 @@ def cmd_library_status() -> int:
 @_catalog_command
 def cmd_library_update(scheduled: bool) -> int:
     """Update the Filament Catalog from the signed release."""
+    procguard.close_to_account()      # this run holds the GitHub token: its crash report would too
     cfg = config.load()
     try:
         if scheduled:

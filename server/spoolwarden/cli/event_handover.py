@@ -57,6 +57,8 @@ class HandoverSink(event_sink.NullSink):
             return None
         try:
             reply = hub_jobs.ask({"op": hub_jobs.EVENTS, "events": self.items})
+        except hub_jobs.Unanswered:      # the Hub has them: posting them again could record them twice
+            raise
         except hub_jobs.Unreachable:
             return None
         ids = reply.get("ids")
@@ -93,6 +95,9 @@ def finish(sink: HandoverSink, api_factory) -> None:
         reason = sink.send_to_job_socket()
         if reason is None:
             reason = sink.send(api_factory()) if sink.items else ""
+    except hub_jobs.Unanswered:
+        _say_unconfirmed(len(sink.items))
+        return
     except Exception as e:  # noqa: BLE001 - the notice is the point; a failure here must not hide the command's own result
         log.warning("command line events not handed over: %s", type(e).__name__)
         if type(e).__name__ == "SecretsError":      # the Hub answered: it is this command that has no key
@@ -127,3 +132,12 @@ def _say_unlisted(unlisted: list[str]) -> None:
         output.err("Warning: " + catalogue_text("cli_events_unlisted_not_recorded",
                                                 "the change was made, but this event is not in the log: {kinds}",
                                                 kinds=", ".join(other)))
+
+
+def _say_unconfirmed(count: int) -> None:
+    """The Hub got the entries and did not answer: whether it records them is not known."""
+    output.err("Warning: " + catalogue_text("cli_events_unconfirmed",
+                                            "the change was made, but the Hub did not answer in time about {count} event log entries: they may or may not be recorded",
+                                            count=str(count)))
+    output.err("Fix: " + catalogue_text("cli_events_unconfirmed_fix",
+                                        "look later with sudo {command} events; the command is not repeated"))

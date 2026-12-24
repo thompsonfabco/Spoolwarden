@@ -3308,6 +3308,8 @@
   "cli_database_unreachable_fix": "starten Sie PostgreSQL und führen Sie den Befehl erneut aus",
   "cli_events_not_recorded": "die Änderung wurde vorgenommen, aber {count} Einträge des Ereignisprotokolls wurden nicht aufgezeichnet: {reason}",
   "cli_events_not_recorded_fix": "prüfen Sie, ob der Hub läuft (sudo {command} status); der Befehl wird nicht wiederholt, die Einträge fehlen daher weiter",
+  "cli_events_unconfirmed": "die Änderung wurde vorgenommen, aber der Hub hat zu {count} Einträgen des Ereignisprotokolls nicht rechtzeitig geantwortet: ob sie aufgezeichnet wurden, ist nicht bekannt",
+  "cli_events_unconfirmed_fix": "sehen Sie später mit sudo {command} events nach; der Befehl wird nicht wiederholt",
   "cli_events_reason_down": "der Hub läuft nicht oder antwortet nicht",
   "cli_events_reason_key": "dieser Befehl konnte den Schlüssel des Hubs nicht lesen ({detail})",
   "catalog_token_hub_no_database": "das gespeicherte GitHub-Token wurde nicht verwendet: der Hub konnte es nicht aus der Datenbank lesen",

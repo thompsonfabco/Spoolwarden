@@ -57,6 +57,14 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
+def _test_run_stays_dumpable(monkeypatch):
+    """The Hub's start and the catalog update close their process to the account (procguard); not the test run itself,
+    whose tests read its `/proc` and fork into user namespaces."""
+    from spoolwarden import procguard
+    monkeypatch.setattr(procguard, "close_to_account", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _restore_app_logger():
     """main() gives the spoolwarden logger, and the station's start-up the intake-station logger, its own handler and
     stops propagation; put both back after every test so later caplog-based tests still see records, whatever order
