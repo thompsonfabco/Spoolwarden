@@ -52,11 +52,10 @@ def effective_audit_keep_days(
     Takes `siem.retention_days` when it is non-zero, else `events.keep_days`,
     raising any value below the Enterprise 365-day floor to 365 and capping at 3650.
     """
+    from ... import policy      # the one rule
     base = config.keep_days(config.load()) if events_keep_days is None else int(events_keep_days)
-    days = base
-    if siem_retention_days is not None and int(siem_retention_days) > 0:
-        days = int(siem_retention_days)
-    return max(AUDIT_KEEP_FLOOR_DAYS, min(AUDIT_KEEP_CAP_DAYS, days))
+    pol = {"siem": {"retention_days": siem_retention_days or 0}}
+    return policy.effective_audit_keep_days(pol, events_keep_days=base)[0]
 
 
 def _manifest_partitioned_tables() -> list[tuple[str, str, int | None]]:
@@ -191,12 +190,20 @@ def _list_child_partitions(cur: Any, schema: str, table: str) -> list[tuple[str,
     return out
 
 
-def _effective_db_audit_keep_days(cur: Any) -> int:
-    cur.execute("SELECT audit_keep_days FROM policy.document ORDER BY version DESC LIMIT 1")
-    row = cur.fetchone()
-    if row is not None and row[0] is not None:
-        return max(AUDIT_KEEP_FLOOR_DAYS, min(AUDIT_KEEP_CAP_DAYS, int(row[0])))
-    return effective_audit_keep_days()
+def _effective_db_audit_keep_days(cur: Any) -> int | None:
+    """The audit retention by the settings that hold now: the newest policy document and `events.keep_days`, not the
+    `audit_keep_days` column an earlier save wrote. None when either cannot be read: nothing is deleted then."""
+    try:
+        from ... import policy
+        cur.execute("SELECT document FROM policy.document ORDER BY version DESC LIMIT 1")
+        row = cur.fetchone()
+        if row is None:
+            raise LookupError("there is no policy document")
+        return effective_audit_keep_days(config.keep_days(config.load()),
+                                         policy._parse_xml(row[0])["siem"]["retention_days"])
+    except Exception:  # noqa: BLE001
+        log.error("the audit retention could not be read: no audit record is removed", exc_info=True)
+        return None
 
 
 def _siem_active_targets(cur: Any) -> frozenset[str]:
@@ -610,6 +617,8 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
 
         for schema, table, manifest_ret in _manifest_partitioned_tables():
             if (schema, table) == ("audit", "event"):
+                if audit_keep is None:
+                    continue
                 keep_days = audit_keep
             elif manifest_ret is not None and manifest_ret > 0:
                 keep_days = manifest_ret

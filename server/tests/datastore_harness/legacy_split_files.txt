@@ -402,3 +402,4 @@ test_w01_savers_pg.py
 test_w01_savers_split.py
 test_w01_print_file_cleanup.py
 test_orca_only_builds.py
+test_w01_retention_prune_pg.py
