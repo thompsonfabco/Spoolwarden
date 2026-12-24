@@ -21,7 +21,8 @@ import pytest
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from test_library import BUNDLED, FIXTURE, _next, reindex
 
-from spoolwarden import audit_read, cli, config, datastore_mode, event_sink, events, hub_jobs, library, pairing, release
+from spoolwarden import audit_read, cli, config, datastore_mode, event_sink, events, hub_jobs, library, moved_store
+from spoolwarden import pairing, release
 from spoolwarden.cli import cmd_catalog_presets, context
 from spoolwarden.enterprise import secrets_store
 from spoolwarden.enterprise.store.repos import intake_state_c
@@ -60,7 +61,7 @@ class Source:
         ctx.load_cert_chain(tls / "cert.pem", tls / "key.pem")
         self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.url = f"https://127.0.0.1:{self.httpd.server_address[1]}/"
+        self.url = f"https://localhost:{self.httpd.server_address[1]}/"
 
     def close(self):
         self.httpd.shutdown()
@@ -118,7 +119,9 @@ def no_key_here(monkeypatch, *, hub_too: bool = False) -> None:
 
 
 def store_token(value: str = TOKEN) -> None:
-    library.write_token(value)
+    """As root stores it (`catalog token`): only the helper's role may add a sealed secret."""
+    with moved_store.write(process="helper") as tx:
+        intake_state_c.set_secret(tx, "S26", value)
 
 
 @pytest.fixture
