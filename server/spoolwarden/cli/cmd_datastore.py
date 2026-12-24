@@ -373,6 +373,10 @@ def _migrate_stopped(why: str, *, resume: bool = True) -> int:
     from ..enterprise.store.conversion_freeze import load_run, run_file
 
     _err_line(why)
+    if datastore_status.is_running():     # another command's run: neither --resume nor --abandon is for this one
+        _err_line("Another command is carrying the move to PostgreSQL on: wait for it to end, then look at "
+                  "`sudo spoolwarden datastore show`.")
+        return 1
     record = datastore_mode.read_mode()
     committed = record.mode == datastore_mode.ENTERPRISE_PG
     if not committed and os.path.lexists(run_file()):

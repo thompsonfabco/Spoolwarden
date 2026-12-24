@@ -201,6 +201,9 @@ def _station_rows(url: str) -> Iterator[Row]:
     from . import cli
     try:
         state = cli.StationClient(url, backoff=0).state()
+    except moved_store.Unreachable:    # its pairing is in the database: not asked, so nothing is said of the station
+        yield _unread_row("The Weigh Station", "weigh-station.answering", "Weigh Station")
+        return
     except cli.StationUnreachable:
         yield Row(FAIL, f"Weigh Station not answering at {url}",
                   "check the Weigh Station machine: sudo systemctl status filament-kit-station"
@@ -246,7 +249,11 @@ def _satellite_rows(cfg: dict) -> Iterator[Row]:
     from . import station_client, tagsources
     addr_say = address_texts.say
     url = (cfg.get("station") or {}).get("url")
-    seen = station_client.station_https(url) if url else None
+    try:
+        seen = station_client.station_https(url) if url else None
+    except moved_store.Unreachable:
+        seen = None
+        yield _unread_row("The Weigh Station's certificate", "devices.station-https", "Devices")
     # a station on this machine is called as it answers (pinned HTTPS once it has given its
     # fingerprint, plain HTTP before) and the not-on-HTTPS row is never shown for it; the changed-certificate row is
     if seen == "plain" and not _loopback(url):
@@ -262,7 +269,12 @@ def _satellite_rows(cfg: dict) -> Iterator[Row]:
     elif seen == "changed":
         yield Row(FAIL, station_client.TEXT_STATION_CERT_CHANGED, station_client.TEXT_STATION_CERT_FIX,
                   key="devices.station-certificate")
-    for n, issue in enumerate(tagsources.issues(cfg), 1):
+    try:
+        issues = tagsources.issues(cfg)
+    except moved_store.Unreachable:    # the kept certificates are in the database
+        issues = []
+        yield _unread_row("The tag sources' certificates", "devices.tag-source-certificate", "Devices")
+    for n, issue in enumerate(issues, 1):
         if issue["kind"] == "plain":      # the texts are tagsources' constants: the design's words, the catalogue's keys
             yield Row(FAIL, issue["text"], issue["fix"] or "", key=f"devices.tag-source-https-{n}")
         else:

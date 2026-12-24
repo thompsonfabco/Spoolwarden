@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 from typing import Iterator
@@ -31,6 +32,8 @@ POOLED_LIMIT = 5.0  # seconds a connection a pool already has may take to answer
 HEARD_WITHIN = 15.0  # seconds for which an answer of the server still says that it is there
 _HEARD: list[float] = []  # the monotonic time of the last answer this process had
 _LAST: list[datetime] = []  # the database's clock as this process last read it
+START_ASK_EVERY = 5.0  # seconds a starting service takes its "the database is away" as said before asking again
+_START: list["_Start"] = []  # a starting service, and after that while its database stays away; every thread shares it
 
 
 class Ask:
@@ -80,6 +83,87 @@ def once() -> Iterator[Ask]:
         yield opened
     finally:
         _ASK.reset(token)
+
+
+class _Start:
+    """What the threads of a starting service share about the database."""
+
+    def __init__(self) -> None:
+        self.away_at: float | None = None  # the monotonic time it last did not answer, None while it is there
+        self.asking = threading.Lock()  # one question at a time
+        self.asker: int | None = None  # the thread putting it, whose own connect is not refused
+        self.over = False  # the service listens: this goes as soon as the database answers
+
+
+@contextlib.contextmanager
+def starting() -> Iterator[None]:
+    """The start of a service, for every thread of the process: once one plain question finds no answer, each caller
+    is refused at once instead of waiting out its own connect timeout, one caller after the other, and the question is
+    put again every START_ASK_EVERY seconds. A database that is still away when the start ends (`started`) is treated
+    so until it answers."""
+    _START[:] = [_Start()]
+    try:
+        yield
+    finally:
+        _START.clear()
+
+
+def started() -> None:
+    """The service listens. With the database there, each caller connects and waits as before from now on."""
+    for held in _START[:]:
+        held.over = True
+        if held.away_at is None:
+            _START.clear()
+
+
+def _unanswered(held: _Start) -> bool:
+    """A new connection gets no answer: not a server that refuses in words of its own (D697)."""
+    from .enterprise.store.errors import RoleCheckError, StoreUnavailable
+    held.asker = threading.get_ident()
+    try:
+        _question()
+    except StoreUnavailable as exc:
+        reason = getattr(exc, "reason", "")
+        said = str(exc)
+        return not (isinstance(exc, RoleCheckError) or reason in _ANSWERED or reason in _WHOLE
+                    or reason in datastore_mode.REASONS
+                    or "FATAL:" in said and "the database system is" not in said)
+    except Exception:  # noqa: BLE001 - nothing was asked (the mode, no settings): each step finds that itself
+        return False
+    finally:
+        held.asker = None
+    return False
+
+
+def _start_check(held: _Start) -> None:
+    from .enterprise.store.errors import Unreachable
+    if held.away_at is None or held.asker == threading.get_ident():     # there, or the question's own connect
+        return
+    if time.monotonic() - held.away_at >= START_ASK_EVERY and held.asking.acquire(blocking=False):
+        try:
+            held.away_at = time.monotonic() if _unanswered(held) else None
+            if held.away_at is None and held.over:
+                _START.clear()
+        finally:
+            held.asking.release()
+    if held.away_at is not None:     # also while another thread asks: nobody waits behind the question
+        raise Unreachable("the database does not answer", reason="no_answer")
+
+
+def _start_missed(held: _Start, exc: BaseException) -> None:
+    """A step failed without the server's answer: the question says whether the database is away."""
+    from .enterprise.store.errors import RoleCheckError, StoreUnavailable
+    reason = getattr(exc, "reason", "")
+    if (not isinstance(exc, StoreUnavailable) or isinstance(exc, RoleCheckError) or reason in _ANSWERED
+            or reason in _WHOLE or reason in datastore_mode.REASONS):
+        return
+    if not held.asking.acquire(blocking=False):     # the question runs already (its own failure comes here too)
+        return
+    try:
+        if held.away_at is None and _unanswered(held):
+            held.away_at = time.monotonic()
+    finally:
+        held.asking.release()
 
 
 def away() -> bool:
@@ -223,6 +307,8 @@ def timed_out(reason: str) -> bool:
 
 def check() -> None:
     """Called before a connection is made or taken from a pool."""
+    for start in _START[:]:
+        _start_check(start)
     if away():
         from .enterprise.store.errors import Unreachable
         raise Unreachable("the database does not answer", reason="no_answer")
@@ -233,6 +319,8 @@ def check() -> None:
 
 def missed(exc: BaseException) -> None:
     """Remember what could not be read, and whether the database did not answer."""
+    for start in _START[:]:
+        _start_missed(start, exc)
     held = _ASK.get()
     if held is None:
         return
