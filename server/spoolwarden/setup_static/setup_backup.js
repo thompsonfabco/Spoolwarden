@@ -391,7 +391,7 @@ function restorePart() {
   const way = S.restore_database;
   if (way === "closed") return [words("settings__restore-closed", "settings_restore_closed")];
   if (way === "remote") return [words("settings__restore-closed", "settings_restore_remote")];
-  const before = way === "same" ? "settings_restore_pg_before" : way === "new" ? "settings_restore_pg_command" : null;
+  const before = way === "same" ? "settings_restore_pg_before" : way === "new" ? "settings_restore_pg_new" : null;
   return [before && words("settings__restore-before", before), restoreSteps()].filter(Boolean);
 }
 
@@ -402,6 +402,10 @@ export function backupsGroup() {
   const stalled = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_stalled") });
   stalled.classList.add("backups__stalled");
   stalled.hidden = true;
+  // a restore of the database that is not finished, in `datastore verify`'s words
+  const unfinished = SW.banner({ kind: "warn", inline: true, text: "" });
+  unfinished.classList.add("backups__unfinished");
+  unfinished.hidden = true;
   let said = null;
   const el = setGroup("backups", { desc: SW.t("settings_backups_desc"), badges: [badge("settings_backups_nightly", feature && feature.on ? "on" : "off")], body: [] });
   const body = el.querySelector(".group__body");
@@ -412,6 +416,8 @@ export function backupsGroup() {
       said = null;
       warn.hidden = !!r.password_set;                // "the zip is not encrypted" holds only while no password is set
       stalled.hidden = r.backups_stalled !== true;
+      unfinished.hidden = !r.restore_unfinished;
+      unfinished.querySelector(".banner__text").textContent = r.restore_unfinished ? hubText(r.restore_unfinished) : "";
       list.replaceChildren(passwordPane(r, async (text) => {
         said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus();
         callLoadGroup("security", { quiet: true });
@@ -450,7 +456,7 @@ export function backupsGroup() {
       }
     });
   } });
-  body.append(warn, stalled,
+  body.append(warn, stalled, unfinished,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
     h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), ...restorePart()));

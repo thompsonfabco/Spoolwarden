@@ -147,6 +147,7 @@ function mountCommandPoller(container, commandId, onReconcile, isStopped) {
   return clear;
 }
 
+// `commandId` is the attempt's command a person has to settle with it (an uncertain one), else nothing
 async function openReconcileModal(attempt, commandId, opener, onDone) {
   const target = SW.field({
     type: "select",
@@ -154,14 +155,15 @@ async function openReconcileModal(attempt, commandId, opener, onDone) {
     label: SW.t("prod_reconcile_target"),
     options: RECONCILE_TARGETS.map(v => ({ value: v, label: v })),
   });
-  const runId = SW.field({ name: "run_identity", label: SW.t("prod_reconcile_run_id"), optional: true, value: attempt.run_identity || "" });
-  const cmdOutcome = SW.field({
+  const runId = SW.field({ name: "run_identity", label: SW.t("prod_reconcile_run_id"), optional: true, value: attempt.run_identity || "",
+    hint: SW.t(attempt.run_identity ? "prod_reconcile_run_hint" : "prod_reconcile_run_none") });
+  const cmdOutcome = commandId ? SW.field({
     type: "select",
     name: "command_outcome",
     label: SW.t("prod_reconcile_cmd_outcome"),
-    optional: true,
-    options: [{ value: "", label: SW.t("common_optional") }, ...CMD_OUTCOMES.map(v => ({ value: v, label: v }))],
-  });
+    options: [{ value: "", label: "—" }, ...CMD_OUTCOMES.map(v => ({ value: v, label: v }))],
+    check: v => (v ? null : SW.t("prod_reconcile_cmd_required")),
+  }) : null;
   const evidence = SW.field({
     type: "textarea",
     name: "evidence",
@@ -172,14 +174,14 @@ async function openReconcileModal(attempt, commandId, opener, onDone) {
     kind: "entry",
     title: SW.t("prod_reconcile_title"),
     text: SW.t("prod_reconcile_text"),
-    fields: [target, runId, cmdOutcome, evidence],
+    fields: [target, runId, cmdOutcome, evidence].filter(Boolean),
     confirm: SW.t("prod_action_reconcile"),
     opener,
-    run: async ([targetState, runIdentity, outcome, ev]) => {
+    run: async (values) => {
+      const [targetState, runIdentity] = values, ev = values[values.length - 1];
       const body = { revision: Number(attempt.revision || 1), target_state: targetState, evidence: ev.trim() };
       if (runIdentity.trim()) body.run_identity = runIdentity.trim();
-      if (commandId) body.command_id = commandId;
-      if (outcome) body.command_outcome = outcome;
+      if (commandId) Object.assign(body, { command_id: commandId, command_outcome: values[2] });
       await api(`production/attempts/${encodeURIComponent(attempt.attempt_id || attempt.id)}/reconcile`, body);
       SW.toast(SW.t("prod_reconcile_done"), "ok");
       if (onDone) await onDone();
@@ -524,6 +526,7 @@ function renderAttempt(job, plate, attempt, query, reload, pollers, isStopped) {
   const jobId = job.id || job.job_id;
   const attemptCmd = (job.commands || []).find(c => c.attempt_id === attemptId);
   const latestCmdId = attemptCmd?.command_id || attemptCmd?.id || attempt.latest_command_id;
+  const uncertainCmd = (job.commands || []).find(c => c.attempt_id === attemptId && c.state === "uncertain");
   let dispatching = false;
   item.append(
     h("div", {}, h("span", { class: "mono" }, attemptId), " ", stateBadge(attempt.state), " · ", stamp(attempt.updated_at || attempt.created_at)),
@@ -559,7 +562,7 @@ function renderAttempt(job, plate, attempt, query, reload, pollers, isStopped) {
       item.append(SW.btn(SW.t("prod_action_reconcile"), {
         cls: "btn--danger btn--solid",
         action: "reconcile",
-        run: e => openReconcileModal(attempt, latestCmdId, e.currentTarget, reload),
+        run: e => openReconcileModal(attempt, uncertainCmd?.command_id || uncertainCmd?.id, e.currentTarget, reload),
       }));
     } else {
       item.append(permNote("production.execution.reconcile"));
@@ -823,6 +826,7 @@ export function renderReconciliationView(root) {
         const recId = item.reconciliation_id || item.question_id || item.id;
         return h("li", {},
           h("span", { class: "mono" }, recId), " · ", item.idempotency_key || item.submission_key || "", " · ", stateBadge(item.latest_resolution || item.recovery_state || item.status || "unresolved"), " ",
+          item.job_id ? h("a", { href: link({ view: "job", id: item.job_id }) }, SW.t("prod_recon_job")) : null, " ",
           canReconcile ? SW.btn(SW.t("prod_action_reconcile"), {
             action: "resolve-submission",
             run: async e => {

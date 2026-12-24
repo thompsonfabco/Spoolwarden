@@ -77,14 +77,15 @@ def _run(request, proof, body):
         if not target_state or not evidence:
             raise ValueError
         run_identity = _text(body["run_identity"], 160).strip() if body.get("run_identity") is not None else None
-        if run_identity == "":
-            raise ValueError
+        run_identity = run_identity or None     # nothing typed means the run the Hub recorded
         command_id = _uuid(body["command_id"]) if body.get("command_id") is not None else None
         command_outcome = (
             _text(body["command_outcome"], 64).strip() if body.get("command_outcome") is not None else None
         )
-        if command_outcome == "":
-            raise ValueError
+        if command_outcome == "" or (command_id is None) != (command_outcome is None):
+            raise ValueError    # a command is settled only with its outcome
+        if run_identity is None and target_state != "not_started":     # read in the caller's own read scope
+            run_identity = _scoped(proof, lambda tx: production_dispatch.stored_run_identity(tx, attempt_id))
         with store.get("service").write.user(token, expected_user_id=actor) as (tx, _):
             result = production_dispatch.reconcile_attempt(
                 tx,

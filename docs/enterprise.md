@@ -989,10 +989,15 @@ exists, every process refuses to open the Enterprise store (`503 ent_db_unavaila
 
 With Print Management, a restore holds every open attempt, claim and material reservation as `uncertain`, and job intake stays closed. `sudo spoolwarden datastore verify` names a restore that is not finished, with the command that ends it, and fails.
 
+Do these steps in this order.
+
 1. Run `sudo spoolwarden print-management admission-anchor --recover`.
-2. On the Production page, open each held job and look at the printer. Press **Reconcile** on the attempt and record what you saw.
-3. Then, under the same attempt, choose for its filament: **Release** gives the grams back (a print that has ended or never started); **Keep** holds them for the print until its usage is confirmed (a print that started). A running or paused print can only be kept, a print that never started only released. Neither changes the spool's recorded weight. Both need `production.execution.reconcile`, ask for evidence and are recorded.
-4. Run `sudo spoolwarden print-management admission-anchor --clear-recovery-hold --evidence "..."`, then `sudo spoolwarden print-management admission-anchor --open-intake`.
+2. On the Production page, show the jobs in state `recovery_held`, open each one and look at the printer.
+3. Press **Reconcile** on the attempt and record what you saw. The run identity is filled in with the run the Hub recorded; leave it unless the printer shows another run. Where the form asks for the **Command outcome**, say whether the printer took the command. `not_started` is refused for a print that had started.
+4. Under the same attempt, choose for its filament: **Release** gives the grams back (a print that has ended or never started); **Keep** holds them for the print until its usage is confirmed (a print that started). A running or paused print can only be kept, a print that never started only released. Neither changes the spool's recorded weight. Both need `production.execution.reconcile`, ask for evidence and are recorded.
+5. Run `sudo spoolwarden print-management admission-anchor --clear-recovery-hold --evidence "..."`, then `sudo spoolwarden print-management admission-anchor --open-intake`. The Hub now takes new jobs. The jobs from before the restore are still held.
+6. Open the **Reconciliation** tab of the Production page. Each entry there is one submitted job; **Open the job** shows which. Press **Reconcile** on the entry, choose `retained_original` (the job is still wanted) or `already_fulfilled` (it must not be made again) and record why. This needs `production.submissions.reconcile`. It is refused while a print of the job still runs or its kept grams are not confirmed; do it after that. The tab lists the newest 100 submissions made without a project.
+7. A job that was waiting for a printer is then `held`. Open it and press **Release** to queue it again.
 
 ### Never-wider rules and `--allow-wider`
 

@@ -171,12 +171,20 @@ def test_a_hub_with_a_remote_database_server_refuses_the_upload(app, monkeypatch
     assert post(client(app), "state", {}).json()["restore_database"] == "remote"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a database restore is POSIX-only")
 def test_a_database_backup_on_a_hub_not_on_postgresql_yet_is_left_to_the_command(app, monkeypatch):
+    from types import SimpleNamespace
+
     from spoolwarden.enterprise.store.restore import command
     z = backup.create().read_bytes()
     monkeypatch.setattr(command, "page_restore", lambda: "new")
     assert _upload(app, z).status_code == 200        # any other backup is taken as before
-    monkeypatch.setattr(command, "_manifest", lambda _found: object())
+    monkeypatch.setattr(command, "_manifest", lambda _found: object())      # a database backup, nothing against it
+    monkeypatch.setattr(command, "database_hub", lambda: True)
+    monkeypatch.setattr(command.conninfo, "load_config", lambda: SimpleNamespace(mode="local"))
+    monkeypatch.setattr(command.restore_load, "newer_schema", lambda _m: "")
+    monkeypatch.setattr(command.key_check, "check_key", lambda _m: None)
+    monkeypatch.setattr(command, "_refuse_before_the_stop", lambda _m, new_machine: None)
     r = _upload(app, z)
     assert r.status_code == 409 and "spoolwarden restore <file>" in r.text and "old Hub off" in r.text
     assert not backup.pending().exists()
