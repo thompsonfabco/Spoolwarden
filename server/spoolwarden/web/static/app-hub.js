@@ -1,5 +1,6 @@
 // Hub at a glance, undo/activity history, CSV downloads, and Checked-out filter.
 import { BASE, HUB_PAGE, SW, act, api, fill, h, needsHub, openHere, resultLine, tt } from "./app-core.js";
+import { databaseStatus } from "./shared/datastore-status.js";
 
 let hubCache = null;
 Object.defineProperty(globalThis, "hubCache", { get: () => hubCache, set: (v) => { hubCache = v; }, configurable: true });
@@ -20,11 +21,14 @@ export function whenText(v) {
 export const gettingStartedText = (g) => (g && !g.hidden && !g.finished && g.total > g.done) ? tt("hub_getting_started_line", { done: g.done, total: g.total }) : "";
 
 export function hubSheet(opener, reuse) {
-  const body = h("div", { class: "hubglance" });
+  const body = h("div", { class: "hubglance" }), rest = h("div");
+  // the database's state stands by itself: it is told while the rest of the sheet cannot be read
+  const database = databaseStatus({ load: () => SW.api("datastore-status"), box: "settings__group", title: "settings__title" });
+  body.append(database, rest);
   const dlg = SW.sheet({ title: tt("hub_screen_title"), body,
     foot: SW.btn(SW.t("status_done"), { cls: "btn--primary", action: "done", run: () => dlg.close() }) });
   openHere(dlg, opener, reuse);
-  fill(body, tt("hub_screen_title"), async () => {
+  fill(rest, tt("hub_screen_title"), async () => {
     const d = await hubInfo(true);
     if (!d) return h("p", { class: "muted" }, tt("hub_unavailable"));
     const group = (title, ...kids) => h("section", { class: "settings__group" }, h("h2", { class: "settings__title" }, title), ...kids.filter(Boolean),

@@ -846,6 +846,10 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
+        split = datastore_mode.read_mode()
+        if split.ok and split.mode == datastore_mode.LEGACY_SPLIT:
+            yield Row(INFO, "part of this Hub's data is in its own files, the rest in PostgreSQL",
+                      "run: sudo spoolwarden datastore migrate", group="Hub", key="datastore.split")
         yield from _marked(storage_rows(api_up), settings=True)
         yield from _marked(alerts_rows(cfg), settings=True)
         yield from _marked(siem_rows(cfg), settings=True)

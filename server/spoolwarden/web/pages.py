@@ -118,10 +118,15 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
     Hub settings are lost too; with `refused` (a database mode refusal's refusal_fields) the page names that reason and
     the command that clears it instead. `damaged_policy`: the stored policy cannot be read, so the page names the
     command that repairs it. `busy`: the database answers but is busy, so the page says to try again."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     from ..station.page import catalogue_text
 
     cat = catalogue(files)
+    mode = ""
+    if refused:     # which mode refuses, beside the reason and what to do
+        held = datastore_mode.read_mode().mode
+        mode = (f"<p>{html.escape(text(cat, 'datastore_mode_label'))}: "
+                f"{html.escape(text(cat, 'datastore_mode_' + held.lower()))}</p>")
     title = cat.get("ent_db_panel_title") or catalogue_text("ent_db_panel_title", "Database")
     msg = cat.get("ent_db_unavailable_banner") or catalogue_text(
         "ent_db_unavailable_banner",
@@ -141,6 +146,6 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
     else:
         msg = datastore_mode.db_unavailable_text(msg)
     return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)
-            + f"<h1>{html.escape(title)}</h1><p role=alert>{html.escape(msg)}</p>"
+            + f"<h1>{html.escape(title)}</h1><p role=alert>{datastore_status.code_html(msg)}</p>{mode}"
             f"<p><a class='btn btn--primary' href=''>{html.escape(text(cat, 'common_try_again'))}</a></p>"
             "</main></body></html>")

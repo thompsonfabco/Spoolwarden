@@ -167,7 +167,7 @@ def test_the_advice_that_names_one_command_has_its_own_id(way):
     ("schema_mismatch", ("unchecked", "unchecked", "failed", "unchecked")),
     ("write_unavailable", ("unchecked", "unchecked", "ok", "unchecked")),
     ("privilege_missing", ("unchecked", "unchecked", "ok", "failed")),
-    ("listener_pending", ("unchecked", "failed", "ok", "ok")),
+    ("listener_pending", ("unchecked", "unchecked", "ok", "ok")),
     ("inventory_unavailable", ("failed", "ok", "ok", "ok")),
     ("database_unreachable", ("unchecked",) * 4),
     ("database_binding_mismatch", ("unchecked",) * 4),
@@ -1534,3 +1534,37 @@ def test_the_web_unit_s_own_sign_in_is_not_waited_for_without_end(rec, monkeypat
     code, body = Away(full).ask()
     assert time.monotonic() - start < 5
     assert code == 200 and set(body) == PUBLIC and body["reason"] == ds.UNANSWERED, body
+
+
+# ---- the Hub's own words: D793 and F115 ----
+
+def test_the_advice_for_a_running_move_begins_with_wait():
+    assert dm.ACTIONS["migrating"].startswith("wait ")
+
+
+@posix_only
+def test_a_split_hub_is_told_of_the_move_by_show_ready_and_the_overview(rec, monkeypatch, capsys):
+    rec(dm.LEGACY_SPLIT)
+    monkeypatch.setattr(ds, "ask_hub", lambda: None)
+    assert cmd_datastore._handle_show(argparse.Namespace()) == 0
+    assert f"to do: {dm.SPLIT_ACTION}" in capsys.readouterr().out
+    assert readiness.probe() == {"ready": True, "mode": dm.LEGACY_SPLIT, "action": dm.SPLIT_ACTION}
+    row = next(row for row in status.rows(config.load(), None, live_key=False) if row.key == "datastore.split")
+    assert (row.state, row.fix) == (status.INFO, "run: sudo spoolwarden datastore migrate")
+    cat = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
+    assert cat["datastore_status_action_legacy_split"].replace("{command}", cat["command_name"]) == dm.SPLIT_ACTION
+
+
+@posix_only
+def test_a_waiting_listener_is_not_told_as_failed(rec, capsys):
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    data = ds.view(ready=lambda: {"ready": False, "reason": "listener_pending"})
+    assert data["components"]["listener"] == "unchecked"
+    assert any("listener waiting" in line for line in ds.detail_lines(data))
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.HOME, dm.ENTERPRISE_PG])
+def test_no_other_hub_is_told_of_the_move(rec, mode):
+    rec(mode, **({"cutover_id": "a" * 32} if mode == dm.ENTERPRISE_PG else {}))
+    assert not any(line.startswith("to do:") for line in dm.show_lines(dm.read_mode()))

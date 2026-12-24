@@ -12,6 +12,7 @@ import { hubHasHistory, hubFilamentLine } from "./setup_history.js";
 import { ovLowCard, ovStorageFix, AX_PLACES, axDialog, openPlace } from "./setup_overview_alerts.js";
 import { corrSaved, corrCount } from "./setup_corrections.js";
 import { gettingStartedCard } from "./setup_start.js";
+import { databaseStatus } from "./shared/datastore-status.js";
 
 const SW = globalThis.SW;
 let pageHeadHook = () => {};
@@ -406,6 +407,7 @@ export function overviewTab() {
   const histNote = h("div", { class: "overview__history", role: "status" });      // "Could not read the history", with Try again
   Object.assign(ovHist, { days: 7, data: null, state: "loading", token: ovHist.token + 1 });
   let checkedAt = Date.now();
+  const database = databaseStatus({ load: () => api("datastore-status"), title: "card__title" });
   const show = (r) => {
     checkedAt = Date.now();
     const view = checksView(r.rows);
@@ -439,6 +441,7 @@ export function overviewTab() {
   let open = SW.lock.state !== "locked";
   const again = SW.btn(SW.t("overview_run_checks"), { cls: "btn--ghost", icon: "refresh", run: async () => {
     SW.busy(again, SW.t("common_checking"));
+    database.refresh();
     try { await read(open); } finally { SW.idle(again); }
   } });
   // the strips come from `health`; a refusal leaves them out and the table stays
@@ -480,5 +483,5 @@ export function overviewTab() {
     environment: S.modules?.some(m => m.name === "environment_monitoring" && m.on)
       ? environmentCard() : null,
   });
-  return [banner, reader, workbenchSearch(), widgets, note, layout];
+  return [database, banner, reader, workbenchSearch(), widgets, note, layout];
 }
