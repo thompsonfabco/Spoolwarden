@@ -152,7 +152,7 @@ def test_isolated_webhook_restore_preserves_dormant_settings_and_revokes_pending
 ], ids=["in-the-dump", "dump-without-it", "dump-of-a-split-hub", "no-dump"])
 def test_coverage_knows_an_inventory_kept_in_the_database(mode, tables, coverage):
     """A Hub that keeps its data in PostgreSQL has no inventory file in its backups."""
-    held = SimpleNamespace(native_inventory=None, spoolman=None, enterprise_db=None, enterprise_db_xml=b"")
+    held = SimpleNamespace(native_inventory=None, enterprise_db=None, enterprise_db_xml=b"")
     if mode is not None:
         dump = DumpManifest(sha256="0" * 64, pg_major=16, schema_version=1, compatible_from=1, row_counts=tables,
                             chain_head=ChainHeadRecord(0, 0, bytes(32), 0, None), partition_ranges={}, mode=mode,
