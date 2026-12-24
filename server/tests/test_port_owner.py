@@ -777,7 +777,7 @@ def test_the_unit_is_checked_before_the_start_and_again_before_the_arming(root_s
 
 def test_a_start_that_fails_names_the_program_on_the_port_when_there_is_one(root_side, monkeypatch):
     def fails(actions):
-        raise apply.ApplyError("wait_http", "did not answer", "see the log")
+        raise apply.ApplyError("did not answer", fix="see the log")
 
     looks = [takeover.PortLook("free"), takeover.PortLook("other", "foreign", "nginx, process 12")]
     monkeypatch.setattr(takeover, "_look", lambda: looks.pop(0))

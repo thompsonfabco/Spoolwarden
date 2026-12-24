@@ -433,7 +433,7 @@ def test_enable_puts_the_old_settings_back_when_the_listener_does_not_start(list
     listener.printers = {"a": _klipper("a", "a.test")}
 
     def broken(actions):
-        raise apply.ApplyError("wait_http", "did not answer", "see the log")
+        raise apply.ApplyError("did not answer", fix="see the log")
 
     monkeypatch.setattr(apply, "execute", broken)
     with pytest.raises(takeover.TakeoverError, match="did not start"):
