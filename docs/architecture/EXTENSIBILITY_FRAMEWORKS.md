@@ -291,7 +291,7 @@ systemctl enable "$remote"
 systemctl restart "$remote"
 ```
 
-`192.168.1.21` stands for the Hub and `192.168.1.50` for a printer host; list every printer host on the `IPAddressAllow` line. The certificate and key files must be readable by `spoolwarden-inventory`. The new unit holds copies, so run these commands again after an update, `features apply` or a move of the datastore.
+`192.168.1.21` stands for the Hub and `192.168.1.50` for a printer host; list every printer host on the `IPAddressAllow` line. That line adds to what the copied files already allow: `localhost` (the unit's own `IPAddressAllow`) and, with a database on another host, the database host (the drop-in `41-enterprise-db-remote.conf`); leave both in place. The certificate and key files must be readable by `spoolwarden-inventory`. The new unit holds copies, so run these commands again after an update, `features apply` or a move of the datastore.
 
 Use your actual Hub address and issue its server certificate for the DNS name that the client will verify. Restrict access to the TLS listener to the printer hosts. On each printer host, give its TLS client a separate client-auth certificate and private key. The following stunnel client configuration keeps the Moonraker connection local and verifies the Hub name and certificate chain.
 
