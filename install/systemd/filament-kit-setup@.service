@@ -12,6 +12,8 @@ ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
+# a backup check or download that still works asks for more (spoolwarden/progress.py)
+NotifyAccess=main
 RuntimeMaxSec=120
 # Root writes settings in the kit folder and the database epoch in the authority folder. A restore pins
 # the page's upload in the root-only backups folder (backup.pin_upload). Never add a folder the server's

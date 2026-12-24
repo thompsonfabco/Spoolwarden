@@ -264,6 +264,7 @@ ENTERPRISE_PER_FILE = {
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
 # Reviewed network uses outside the Enterprise egress wrapper, with their destination or purpose.
 OUTSIDE = {
+    "progress.py": "the systemd notify socket of its own unit (AF_UNIX): asks for more time while work moves",
     "operations_assurance.py": "opt-in Hub diagnostics for the configured inventory endpoint",
     "webhook_transport.py": "validated HTTPS webhook delivery to a public destination pinned after DNS resolution",
     "webhooks.py": "HTTPException classification for outbound webhook delivery",
