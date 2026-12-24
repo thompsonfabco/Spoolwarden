@@ -79,7 +79,7 @@ export function presetsTab() {
       const status = group(SW.t("presets_build_title"),
         h("dl", { class: "kv" }, kvRow(SW.t("presets_field_last_build"), when(st.last_build)), kvRow(SW.t("updates_installed"), when(st.installed_build)),
           kvRow(SW.t("presets_lines_label"), SW.t("presets_built_lines", { count: st.lines }))),
-        st.waiting_for_desktop ? note("warn", SW.t("presets_waiting")) : null, pcFailure(st.pc_failure), ...(st.problems || []).map((p) => note("bad", String(p))),
+        st.waiting_for_desktop ? note("warn", SW.t("presets_waiting")) : null, st.build_wait ? note("warn", SW.t(st.build_wait)) : null, pcFailure(st.pc_failure), ...(st.problems || []).map((p) => note("bad", String(p))),
         st.note ? h("p", { class: "muted", textContent: st.note }) : null, buildBtn, gen.el);
       const own = catalogGroup();
       if (!st.uncovered_filaments.length) return [status, note("ok", SW.t("presets_all_done")), own];

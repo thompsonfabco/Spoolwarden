@@ -3554,6 +3554,10 @@
     <string name="presets_pc_failure">Slicer Sync failed: %1$s</string>
     <!-- 1=time 2=text -->
     <string name="presets_pc_failure_at">Slicer Sync failed (%1$s): %2$s</string>
+    <string name="presets_wait_orca_off">Slicer Sync found no Bambu Studio on its PC, and Orca Slicer presets are off on this Hub. For Bambu Lab printers, run on the Hub: sudo spoolwarden config set presets_orca on. For other printers, list them in a file and run: sudo spoolwarden config set slicer_printers --file printers.json (the user guide shows the file). Slicer Sync then sends Orca Slicer\'s presets at its next run</string>
+    <string name="presets_wait_orca">Slicer Sync found no Bambu Studio on its PC. Waiting for it to send Orca Slicer\'s presets</string>
+    <string name="presets_slot_needs_studio">Slicer Sync found no Bambu Studio on its PC, so there is no preset to set a Bambu AMS slot with. Install Bambu Studio on that PC, or open it once if it is installed, and let Slicer Sync run.</string>
+    <string name="presets_wait_sync">Slicer Sync has not sent all its presets yet. Waiting for its next run; if this stays, see the Slicer Sync log on that PC</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
     <string name="presets_result_build_requested">Build requested. The Hub builds the presets within a minute or two.</string>
