@@ -239,6 +239,7 @@ class _Exec:
         self.resources = resources
         self.root = root
         self.pg_prep: dict = {}
+        self.ran_before: list[str] = []    # units running when the apply began, started again after a late refusal
 
     def cmd(self, cmd: list[str]) -> None:
         if self.dry:

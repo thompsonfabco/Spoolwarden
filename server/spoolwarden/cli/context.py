@@ -582,8 +582,23 @@ def _plan_error(cfg: dict, saved: dict | None = None) -> str | None:
     return None
 
 
+def _key_error(cfg: dict, before: dict) -> str | None:
+    """Why switching Enterprise on is refused for want of the master key, asked before the switch is saved."""
+    if "enterprise" not in modules.enabled(cfg) - modules.enabled(before):
+        return None
+    try:
+        apply.require_key_before_change()
+    except apply.ApplyError as e:
+        return str(e)
+    return None
+
+
 def _save_and_apply(cfg: dict, notes=(), *, before: dict) -> int:
     """`before` is `cfg` as it was read: only what differs is saved, over the settings as they are now."""
+    err = _key_error(cfg, before)
+    if err:
+        _err_line(f"{err}\nNothing was changed.")
+        return 1
     with config.editing():
         cfg = config.with_changes(config.load(), before, cfg)
         err = _plan_error(cfg)
