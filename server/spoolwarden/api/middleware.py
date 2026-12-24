@@ -100,6 +100,10 @@ def _rights_refused(exc: BaseException | None) -> bool:
 
 def _db_unavailable_response(exc: BaseException | None = None) -> JSONResponse:
     """503 `ent_db_unavailable`, with the reason, the mode and the action when the Hub settings are lost too."""
+    switch = datastore_mode.switch_on_refusal()
+    if switch is not None:    # a switch-on runs or did not finish: the mode refusal's answer, not the outage's
+        told = datastore_mode.refusal_fields(switch)
+        return _err(503, told["code"], told["message"], reason=told["reason"], mode=told["mode"], action=told["action"])
     fields = datastore_mode.db_unavailable_fields()
     if _rights_refused(exc):    # the web unit's approval page tells the rights apart by it
         from ..enterprise.store.errors import RIGHTS_REASON

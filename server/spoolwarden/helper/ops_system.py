@@ -161,12 +161,6 @@ def _module(req: dict) -> dict:
             raise Refused(409, str(exc)) from None
         finally:
             config.MODULE_NOTICE_BY_PAGE.reset(mark)
-    if switch_on:    # this change's event waits in the service spool, whose folder the job may not have made yet
-        from spoolwarden.apply import executor
-        try:
-            executor._ensure_service_spool_parent()
-        except (executor.ApplyError, datastore_mode.DatastoreRefused) as exc:
-            log.warning("the job makes the service spool folder: %s", exc)
     _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
                            names=",".join(sorted(answers)) if answers else None)
     try:

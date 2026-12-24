@@ -35,7 +35,7 @@ def current_setup_code_grant() -> str:
 def _root_recovery_hint() -> str:
     """Keep the network refusal separate from the command the owner can run on the Hub."""
     from .. import datastore_mode, enterprise
-    if datastore_mode.switching_on():    # nothing to recover: the Hub is back when the switch-on has finished
+    if datastore_mode.switch_on_refusal():    # nothing to recover: the switch-on's own sentence names what to do
         return ""
     try:
         if not enterprise.auth_enabled():
@@ -50,6 +50,8 @@ def _root_recovery_hint() -> str:
 
 
 def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False) -> str:
+    if datastore_mode.switch_on_refusal():
+        return datastore_mode.db_unavailable_text("")
     from ..station.page import catalogue_text
     if rights or exc is not None and _rights_refused(exc):
         from ..enterprise.store import refused
@@ -94,7 +96,12 @@ def db_unavailable_page_text(exc: BaseException | None = None) -> str:
 
 
 def db_unavailable_body(exc: BaseException | None = None) -> dict[str, str]:
-    """The JSON body of every 503 `ent_db_unavailable` of the setup page and console; a busy `exc` adds its reason."""
+    """The JSON body of every 503 `ent_db_unavailable` of the setup page and console; a busy `exc` adds its reason.
+    For a switch-on it is the mode refusal's body."""
+    switch = datastore_mode.switch_on_refusal()
+    if switch is not None:
+        fields = datastore_mode.refusal_fields(switch)
+        return {"error": fields["message"], **fields}
     reason = _busy_reason(exc)
     if reason:
         return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_busy_banner(), "reason": reason}

@@ -178,6 +178,8 @@ is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 | `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. |
 | `migrating` | The Hub is in maintenance while data moves. |
 | `recovery_required` | The owner must check the database mode before work can resume. |
+| `enterprise_starting` | Enterprise is being switched on. The Hub is back when that has finished. |
+| `enterprise_unfinished` | Switching Enterprise on did not finish; run `sudo spoolwarden modules apply`. |
 | `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. |
 | `restore_interrupted` | A restore of the database is not finished: see [An interrupted restore](#an-interrupted-restore). |
 

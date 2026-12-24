@@ -334,6 +334,11 @@ class IntakeStateMixin:
                 headers={"Cache-Control": "no-store", "Retry-After": "2"},
             )
 
+        switch = datastore_mode.switch_on_refusal()
+        if switch is not None:
+            fields = datastore_mode.refusal_fields(switch)
+            return JSONResponse({"error": fields["code"], **fields}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
         damaged = _policy_unreadable(exc)
         if not damaged and exc is not None:
             from ...enterprise.store import errors as store_errors, refused as store_refused

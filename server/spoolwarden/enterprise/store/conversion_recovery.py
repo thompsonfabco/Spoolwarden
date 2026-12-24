@@ -4,10 +4,12 @@ the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
 import stat
+import subprocess
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -24,7 +26,9 @@ from . import conversion_files as files
 from . import conversion_freeze as freezer
 from . import conversion_import, conversion_preflight, conversion_replay, conversion_seals, conversion_validate
 
-_START_DATABASE = "start the database, then run this again"  # what to do when the database is down
+_START_DATABASE = ("start the database (the Hub's own: sudo spoolwarden enterprise db start), "
+                   "then run this again")    # what to do when the database is down
+log = logging.getLogger(__name__)              # a database a resume could not start
 REPORT = "report.json"                          # the last validation's findings, in the run's folder
 
 
@@ -226,6 +230,22 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         return done
 
 
+def _start_own_database() -> None:
+    """The Hub's own database does not start at boot while Enterprise is off, so a resume starts it. A server elsewhere
+    is left alone; a start that fails is said by the connection that follows."""
+    from . import cluster
+
+    try:
+        db_cfg = cluster.read_database_config()
+        if db_cfg is None or db_cfg.get("mode") != "local":
+            return
+        info = cluster.cluster_info()
+        if info is not None and not info.running:
+            cluster.start_cluster(major=info.major)
+    except (cluster.ClusterError, subprocess.CalledProcessError, OSError, ValueError) as exc:
+        log.warning("the Hub's own database was not started: %s", exc)
+
+
 def _unfinished_run() -> freezer.Conversion:
     run = freezer.load_run()
     if run is None:
@@ -240,6 +260,7 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
     they were. `freezing` goes to `conversion_freeze.freeze`."""
     live = live or core.Source.installed()
     with dm.transition_lock() as lock, datastore_status.running():
+        _start_own_database()
         if activate is not None and _cutover(probe) == dm.DB_ROW:     # activated: only the record is left to write
             from . import activation
 
