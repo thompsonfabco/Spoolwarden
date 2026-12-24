@@ -680,6 +680,7 @@ def _swap_in_archive(
     ent_dump: Path | None = None
     db_replaced = meta_replaced = False
     started = []
+    held = ExitStack()     # the settings' save locks, from before their folder is swapped until it stands or is back
     try:
         _guard_import_report(m)    # the backup and service stop may have taken some time
         guard_native_stores()
@@ -708,6 +709,10 @@ def _swap_in_archive(
                     _carry_enterprise_db(_enterprise_db_files(), new)
                 guard_native_stores()    # extraction can outlast a change of mode
                 _verify_slots(slots)
+                if name == "etc/filament-kit":
+                    # A save under way ends first; one that starts after the swap waits on the new folder's own lock.
+                    held.enter_context(config.editing())
+                    held.enter_context(config.editing(new))
                 slot.publish()
                 swapped.append((target, slot.old if slot.previous else None))
             if fault == FAULT_POINT:
@@ -742,7 +747,7 @@ def _swap_in_archive(
                 except ValueError as exc:
                     raise BackupError("could not rotate the restored inventory generation") from exc
         _carry_event_ids(last_event)
-    except (BackupError, datastore_mode.DatastoreRefused, *bio.RESTORE_ERRORS) as e:     # a refusal at the swap rolls back too
+    except (BackupError, datastore_mode.DatastoreRefused, safe_fs.LockWaitExpired, *bio.RESTORE_ERRORS) as e:     # a refusal at the swap rolls back too
         try:
             for slot in reversed(started):
                 slot.rollback()
@@ -760,6 +765,7 @@ def _swap_in_archive(
             bio.replace(meta_old, meta_target)
         elif meta_replaced:
             bio.unlink(meta_target)
+        held.close()     # `features apply` below saves settings itself
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
         if isinstance(e, datastore_mode.DatastoreRefused):
             why = _refusal_text(e)
@@ -771,6 +777,8 @@ def _swap_in_archive(
                 "sudo spoolwarden features apply"
             )
         return None
+    finally:
+        held.close()
     return swapped, db_target, [p for p in (db_old, meta_old) if p is not None], ent_dump
 
 

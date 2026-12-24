@@ -1353,6 +1353,7 @@
   "flash_writing_percent": "Writing the firmware… {percent} %",
   "flash_refresh_boards": "Refresh boards",
   "hub_bad_origin": "The Hub refused this change because the page was opened under a different address. Reload the page and try again.",
+  "hub_settings_busy": "Another change is still being saved, so the Hub gave up waiting. Reload the page to see what was saved, then try again.",
   "hub_forbidden_name": "Open the Hub page by the Hub's own name or address, for example {address}. Other names can be added in Settings > Network and addresses.",
   "hub_forbidden_network": "This Hub page only opens from the home network.",
   "hub_nav_switched_off": "switched off",
