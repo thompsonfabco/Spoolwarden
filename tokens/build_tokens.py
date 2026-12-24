@@ -65,7 +65,7 @@ SIZE_ORDER = ["ctl", "top", "rail", "tab", "row", "gap", "drawer", "hairline", "
 # Groups that hold values for one platform only: type.android and elevation.android (version 2) are Android's, not CSS.
 PLATFORM_ONLY = ("android",)
 # Catalogue keys that only the web pages read: strings.xml leaves them out.
-WEB_ONLY_KEYS = ("nav_hyphenation",)
+WEB_ONLY_KEYS = ()
 MOTION_ORDER = ["t-fast", "t", "t-slow", "ease"]
 
 

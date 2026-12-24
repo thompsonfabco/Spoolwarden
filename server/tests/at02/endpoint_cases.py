@@ -277,7 +277,7 @@ def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_t
                 mode, = (row for row in result["rows"] if row["key"] == "hub.datastore-mode")
                 database, = (row for row in result["rows"] if row["key"] == "hub.enterprise-db")
                 generation = dm.read_mode().record.generation
-                assert mode["state"] == "ok" and mode["text"] == f"database mode: ENTERPRISE_PG (generation {generation})"
+                assert mode["state"] == "ok" and mode["text"] == f"database mode: PostgreSQL (generation {generation})"
                 assert database["state"] == "fail" and database["text"].startswith("Enterprise database unreachable since ")
                 assert database["fix"] == "Check the database service: sudo spoolwarden enterprise db status"
 

@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 enum class DatastoreFailure { OldHub, Unreached, Refused, NoWord, NotRead, WrongCertificate, NoPermission }
 
 /** How the app stands with the Hub when the panel is drawn. */
-enum class HubReach { Serving, Refusing, Unreached, WrongCertificate, NoPermission }
+enum class HubReach { Serving, Refusing, Busy, Unreached, WrongCertificate, NoPermission }
 
 /** What the Database panel draws from: [answer] is the last status read, at [loadedAt] (epoch millis). */
 data class DatastoreUi(
@@ -100,7 +100,7 @@ internal val DATASTORE_REASONS: Map<String, Int> = mapOf( // reason code -> its 
     "write_unavailable" to R.string.datastore_status_reason_write_unavailable,
     "listener_pending" to R.string.datastore_status_reason_listener_pending,
     "inventory_unavailable" to R.string.datastore_status_reason_inventory_unavailable,
-    "hub_unanswered" to R.string.datastore_status_reason_hub_unanswered,
+    "hub_unanswered" to R.string.ent_db_busy,
     "conversion_stopped" to R.string.datastore_status_reason_conversion_stopped,
 )
 
@@ -118,7 +118,7 @@ internal val DATASTORE_ACTIONS: Map<String, Int> = mapOf( // action id -> what t
     "migration_interrupted.resume" to R.string.datastore_status_action_migration_interrupted_resume,
     "migration_interrupted.abandon" to R.string.datastore_status_action_migration_interrupted_abandon,
     "migration_interrupted.database" to R.string.datastore_status_action_migration_interrupted_database,
-    "restore_interrupted" to R.string.datastore_status_action_restore_interrupted,
+    "restore_interrupted" to R.string.datastore_app_action_restore_interrupted,
     "record.sealed_source" to R.string.datastore_status_action_record_sealed_source,
     "record.stale_dataset" to R.string.datastore_status_action_record_stale_dataset,
     "database_unreachable" to R.string.datastore_status_action_database_unreachable,
@@ -129,7 +129,7 @@ internal val DATASTORE_ACTIONS: Map<String, Int> = mapOf( // action id -> what t
     "write_unavailable" to R.string.datastore_status_action_write_unavailable,
     "listener_pending" to R.string.datastore_status_action_listener_pending,
     "inventory_unavailable" to R.string.datastore_status_action_inventory_unavailable,
-    "hub_unanswered" to R.string.datastore_status_action_hub_unanswered,
+    "hub_unanswered" to R.string.datastore_app_action_busy,
     "conversion_stopped" to R.string.datastore_status_action_conversion_stopped,
     "conversion_stopped.resume" to R.string.datastore_status_action_conversion_stopped_resume,
     "conversion_stopped.abandon" to R.string.datastore_status_action_conversion_stopped_abandon,
@@ -272,7 +272,7 @@ fun datastorePanel(
 ): DatastorePanel? {
     val newer = ui.answer != null && ui.loadedAt > unreachedAt
     val failure = ui.failure ?: when (reach) {
-        HubReach.Serving, HubReach.Refusing -> null
+        HubReach.Serving, HubReach.Refusing, HubReach.Busy -> null
         HubReach.Unreached -> DatastoreFailure.Unreached.takeIf { !newer }
         HubReach.WrongCertificate -> DatastoreFailure.WrongCertificate
         HubReach.NoPermission -> DatastoreFailure.NoPermission
@@ -286,7 +286,7 @@ fun datastorePanel(
     if (answer == null) {
         val word = when (failure) {
             DatastoreFailure.Unreached -> R.string.datastore_unreached
-            DatastoreFailure.NoWord -> R.string.datastore_no_word
+            DatastoreFailure.NoWord -> if (reach == HubReach.Busy) R.string.ent_db_busy else R.string.datastore_no_word
             DatastoreFailure.WrongCertificate -> R.string.datastore_certificate
             DatastoreFailure.NoPermission -> R.string.datastore_permission
             else -> return null
@@ -295,21 +295,23 @@ fun datastorePanel(
     }
     val read = ((nowMillis - ui.loadedAt) / 1000).coerceAtLeast(0)
     if (failure == null) {
-        val refusing = reach == HubReach.Refusing
+        val refusing = reach == HubReach.Refusing || reach == HubReach.Busy
         val quiet = quietLine(answer).takeIf { !refusing }
         if (quiet != null) {
             if (read < OLD_AFTER_S) return DatastorePanel(quiet)
             return DatastorePanel(HubText.Joined(listOf(quiet, HubText.Words(R.string.datastore_read, listOf(age(read))))))
         }
         val head = buildList {
-            if (refusing) add(note(R.string.hub_refusing_now))
+            if (reach == HubReach.Refusing) add(note(R.string.hub_refusing_now))
+            // the answer's own reason says it when the status is the busy one
+            if (reach == HubReach.Busy && answer.reason != "hub_unanswered") add(note(R.string.ent_db_busy))
             if (answer.unclear || answer.mode !in DATASTORE_MODES) add(note(R.string.datastore_no_word))
             if (read >= OLD_AFTER_S) add(note(R.string.datastore_old_read, age(read)))
         }
         return DatastorePanel(lines = head + answerLines(answer, read))
     }
     val why = when (failure) {
-        DatastoreFailure.NoWord -> R.string.datastore_no_word
+        DatastoreFailure.NoWord -> if (reach == HubReach.Busy) R.string.ent_db_busy else R.string.datastore_no_word
         DatastoreFailure.WrongCertificate -> R.string.datastore_certificate
         DatastoreFailure.NoPermission -> R.string.datastore_permission
         else -> R.string.datastore_unreached_now

@@ -7181,6 +7181,8 @@
   "datastore_web_days": "{count} days ago",
   "datastore_public_ok": "Database mode: {mode}. The Hub shows this phone no more than that.",
   "datastore_public": "The Hub shows this phone only what it tells anyone.",
+  "datastore_app_action_busy": "try again in a moment",
+  "datastore_app_action_restore_interrupted": "run `sudo {command} datastore verify` on the Hub: it names the restore command that goes on",
   "datastore_todo": "What to do: {action}",
   "datastore_unknown_reason": "The Hub gave a reason this app does not know ({code}).",
   "datastore_unknown_action": "Update this app, or look on the Hub page.",

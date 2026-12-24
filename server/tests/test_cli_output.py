@@ -96,7 +96,7 @@ def test_status_is_grouped_as_the_overview_with_a_header_and_a_summary(cfg, caps
     assert headings[:-1] == ["Hub", "Label Reader", "Devices", "Filament Catalog"]
     assert re.fullmatch(r"\d+ needs? a look - \d+ OK - \d+ notes?", headings[-1])
     # The hub.datastore-mode row adds the third OK to this HOME installation.
-    assert any(line.startswith("  + OK            database mode: HOME") for line in lines)
+    assert any(line.startswith("  + OK            database mode: Files on this Hub") for line in lines)
     assert headings[-1] == "2 need a look - 3 OK - 5 notes"
     assert lines[-3:] == ["", headings[-1], ""]
 
@@ -106,6 +106,7 @@ def test_a_row_is_glyph_word_text_and_a_fix_line_is_under_the_text(cfg, capsys):
     lines = lines_of(out)
     row = next(i for i, x in enumerate(lines) if "inventory service not answering" in x)
     assert lines[row].startswith("  ! needs a look  inventory service not answering: ")
+    assert not re.search(r"\w_unreachable|\bHOME\b", out)     # no code word in the list
     cont = row + 1
     while lines[cont].startswith(" " * 18) and "Fix:" not in lines[cont]:
         cont += 1                       # the wrapped rest of the text lines up with the text

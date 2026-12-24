@@ -242,8 +242,9 @@ private fun NavGraphBuilder.hubSharedRoutes(env: NavGraphEnv) {
 @Composable
 internal fun DatastoreReread(api: Any?, reach: HubReach, read: () -> Unit) {
     val owner = LocalLifecycleOwner.current
-    val answering = reach == HubReach.Serving || reach == HubReach.Refusing
-    LaunchedEffect(api, answering, reach == HubReach.Refusing, owner) {
+    val refusing = reach == HubReach.Refusing || reach == HubReach.Busy
+    val answering = reach == HubReach.Serving || refusing
+    LaunchedEffect(api, answering, refusing, owner) {
         if (answering) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { read() }
     }
 }

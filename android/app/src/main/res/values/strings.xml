@@ -1087,6 +1087,7 @@
     <string name="nav_devices">Devices</string>
     <string name="nav_everyday">Everyday</string>
     <string name="nav_flash_device">Flash a device</string>
+    <string name="nav_hyphenation">Over-view Print-ers Ana-lyt-ics Re-cent-ly add-ed De-vices de-vice Slic-er pre-sets Fea-tures Set-tings Up-dates En-ter-prise</string>
     <string name="nav_label">Sections</string>
     <string name="nav_logs">Logs</string>
     <!-- 1=section -->
@@ -8907,6 +8908,8 @@
     <!-- 1=mode -->
     <string name="datastore_public_ok">Database mode: %1$s. The Hub shows this phone no more than that.</string>
     <string name="datastore_public">The Hub shows this phone only what it tells anyone.</string>
+    <string name="datastore_app_action_busy">try again in a moment</string>
+    <string name="datastore_app_action_restore_interrupted">run `sudo spoolwarden datastore verify` on the Hub: it names the restore command that goes on</string>
     <!-- 1=action -->
     <string name="datastore_todo">What to do: %1$s</string>
     <!-- 1=code -->

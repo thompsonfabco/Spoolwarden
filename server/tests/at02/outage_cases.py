@@ -257,7 +257,7 @@ def test_status_and_report_end_in_time(hub, how, tmp_path):
     hub.stop() if how == "stopped" else hub.hang(how)
     text, _, took = _cli("status")
     print(f"MEASURED status {how}: {took:.1f} s")
-    assert took < STATUS_LIMIT and "Shop" in text and "database mode: ENTERPRISE_PG" in text
+    assert took < STATUS_LIMIT and "Shop" in text and "database mode: PostgreSQL" in text
     assert "alerts.xml" not in text
     _, out, took = _cli("--json", "status")
     print(f"MEASURED status --json {how}: {took:.1f} s")
