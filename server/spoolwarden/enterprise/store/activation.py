@@ -68,7 +68,7 @@ def _release_waiting(cur: Any, run_id: str) -> None:
             kinds[table] = {r[0] for r in cur.fetchall()}
         stored = row.get("stored_at") if table == "audit.event" else None
         if stored is not None and (stored.year, stored.month) not in months:
-            event_import._ensure_event_month_partition(cur, stored, "sw_backup")
+            event_import._ensure_event_month_partition(cur, stored, event_import._backup_role_name(cur))
             months.add((stored.year, stored.month))
         columns = list(row)
         values = [Jsonb(row[c]) if c in kinds[table] and row[c] is not None else row[c] for c in columns]
