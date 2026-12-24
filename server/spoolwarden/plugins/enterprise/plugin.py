@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from spoolwarden import pg_release
 from spoolwarden.core.hooks import DefaultAuthorizationProvider, PluginRegistryView
 from spoolwarden.core.plugins import ApplyHookSpec, HubPlugin, HubTabSpec, ModuleMeta
 
@@ -212,7 +213,7 @@ META = ModuleMeta(
     description="Multi-user logins, custom roles, LDAP/LDAPS and SAML SSO, user activity tracking, and certificate management.",
     units=("filament-kit-egress.timer", "filament-kit-db-maint.timer", "filament-kit-ldap-sync.timer"),
     depends=("server",),
-    apt=("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5"),
+    apt=pg_release.BASE_PACKAGES,   # apply.plan adds the versioned ones
     opt_in=True,
 )
 

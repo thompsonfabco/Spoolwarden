@@ -325,7 +325,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 
 ### Local cluster configuration
 
-`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18) without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
+`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18; a newer Ubuntu: the version its `postgresql` package depends on, among 16, 17 and 18). A Hub that already has this cluster keeps its version, also after an Ubuntu upgrade without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
 
 - **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
   - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).
@@ -688,7 +688,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 - **Admin allow-list:** restricts administrator actions and unauthenticated setup-code requests to listed CIDRs. Clear with `sudo spoolwarden enterprise clear-allowlist`.
 - **Inventory on port 7912:** served only while a registered Klipper printer or a listed API client needs it. Whenever it is served, it binds all interfaces (`0.0.0.0`), for printers and for API clients alike. Access is the printer registry plus the API client list, nothing else. While Enterprise is on, the status row "Klipper compatibility port open to N printers and clients" fails. To close the port, remove the printers (Hub console, `#inventory/klipper`, then `sudo spoolwarden klipper-compat --pending`) and the API clients (Settings > Inventory > API clients or `sudo spoolwarden inventory api-clients`).
 - **Outbound firewall:** `20-enterprise-egress.conf` restricts `filament-kit.service` to private ranges plus resolved IPs of enabled LDAP, OIDC, ACME and SIEM endpoints (never "any"). DNS changes are not detected automatically; refresh with `sudo spoolwarden enterprise egress`. Use `--proxy host:port` (`--no-proxy` to clear) to route OIDC, ACME and SIEM through an HTTP CONNECT proxy (LDAP still connects directly; literal private/loopback/link-local addresses remain refused).
-- **Enterprise packages:** `features apply` installs PostgreSQL packages via `apt` (`postgresql-common`, `postgresql-16`, `postgresql-client-16`, `libpq5`) and hash-pinned Python wheels (`psycopg`, `psycopg-pool`, `PyJWT`, `signxml`, `ldap3`, `cryptography`, etc.) from `enterprise-requirements.txt` with `--require-hashes`.
+- **Enterprise packages:** `features apply` installs PostgreSQL packages via `apt` (`postgresql-common`, `postgresql-<version>`, `postgresql-client-<version>`, `libpq5`; the version of the Hub's cluster, else this Ubuntu's default: 16 on 24.04, 18 on 26.04) and hash-pinned Python wheels (`psycopg`, `psycopg-pool`, `PyJWT`, `signxml`, `ldap3`, `cryptography`, etc.) from `enterprise-requirements.txt` with `--require-hashes`.
 
 ### Audit trail, hash chain and retention
 

@@ -2004,7 +2004,7 @@ def test_the_disk_need_is_measured_from_the_data_the_release_the_program_and_the
     after = pf.disk_needs(lib=lib, opt=opt, state=state, db_bytes=3 * M, release_dir=rel, packages=[], program=False)
     assert [w for w, _, _ in after] == ["the new inventory and the backup"]            # after the install only the data is left
     assert pf.missing_packages({"server"}, installed=lambda n: n == "curl") == ["python3-venv", "avahi-daemon", "libnss-mdns"]
-    assert "postgresql-16" in pf.missing_packages({"server", "enterprise"}, installed=lambda n: False)
+    assert "libpq5" in pf.missing_packages({"server", "enterprise"}, installed=lambda n: False)
     assert "ffmpeg" not in pf.missing_packages({"server", "spoolman"}, installed=lambda n: False)
 
 
@@ -2018,7 +2018,7 @@ def test_the_package_budgets_cover_every_apt_package_of_the_release(server_env):
             found[name] = pkgs
     assert {k: set(v) for k, v in found.items()} == {k: set(v) for k, v in pf.MODULE_PACKAGES.items()}
     every = {n for v in pf.MODULE_PACKAGES.values() for n in v} | set(pf.BASE_PACKAGES)
-    assert every == set(pf.APT_PACKAGE_MIB)
+    assert every | {"postgresql", "postgresql-client"} == set(pf.APT_PACKAGE_MIB)   # budgets of the versioned ones
     base = re.search(r"apt-get [^\n]*install -y ([^<\n]*?) </dev/null", INSTALL_SH.read_text(encoding="utf-8"))
     assert tuple(base[1].split()) == pf.BASE_PACKAGES
 

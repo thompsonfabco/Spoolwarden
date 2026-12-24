@@ -107,7 +107,7 @@ if AS_ROOT:
                 "Missing PostgreSQL 16-18 prerequisites ("
                 + ", ".join(missing)
                 + "); install apt packages: "
-                + ", ".join(cluster.PG_APT_PACKAGES)
+                + ", ".join(pg_release.packages(pg_release.package_major()))
             )
 
         created_users: list[str] = []
