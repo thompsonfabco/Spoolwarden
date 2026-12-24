@@ -29,7 +29,7 @@ def pg_db(pg_cluster, pg_template_db, tmp_path, monkeypatch):
         assert migrate.run_migrations(owner, to_version=_OLD, pre_dump=False) == _OLD
         etc = tmp_path / "etc"
         etc.mkdir(exist_ok=True)
-        monkeypatch.setenv("FK_ETC", str(etc))
+        monkeypatch.setenv("SPOOLWARDEN_ETC", str(etc))
         sw_pg.write_database_xml(etc, pg_cluster, name)
         monkeypatch.setattr(helper_client, "root_process", lambda: True)
         try:
