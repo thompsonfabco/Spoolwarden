@@ -484,7 +484,7 @@ def test_changed_role_or_schema_state_refuses_a_new_connection(bound, pg_role_co
 @pytest.mark.parametrize("drift", list(_DRIFT))
 def test_changed_role_or_schema_state_refuses_a_new_connection_of_a_running_store(bound, pg_role_conn, drift):
     # The store is open before the change. Its one pooled connection is in use, so the next reader needs another.
-    change, undo, *_ = _DRIFT[drift]
+    change, undo, refusal, reason, _ = _DRIFT[drift]
     admin = pg_role_conn("postgres", autocommit=True)
     ver, compat = admin.execute("SELECT version, compatible_from FROM ops.schema_state").fetchone()
     values = dict(req=pool._required_schema_version(), ver=ver, compat=compat)
@@ -496,9 +496,9 @@ def test_changed_role_or_schema_state_refuses_a_new_connection_of_a_running_stor
             admin.execute(change.format(**values))
             try:
                 assert _identity_rows(admin) != before
-                with pytest.raises(StoreUnavailable) as caught, connector.connection():
+                with pytest.raises(refusal) as caught, connector.connection():
                     pass
-                assert caught.value.reason == "PoolTimeout"
+                assert caught.value.reason == reason    # the refusal of the new connection, not the wait
                 assert connector._pool.get_stats()["connections_num"] > opened, "no new connection was tried"
             finally:
                 admin.execute(undo.format(**values))

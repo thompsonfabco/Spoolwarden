@@ -295,7 +295,7 @@ def open_owner_connection(
     `allow_restore_pending=True` (used by `db migrate --no-render`). The row matters after a disaster-mode
     `--abandon`, which removes the file and keeps the row.
     """
-    from . import conninfo
+    from . import conninfo, refused
 
     if not allow_restore_pending and conninfo.read_restore_pending_file(restore_pending_path()) is not None:
         raise RestorePendingError("a restore has not finished")
@@ -307,6 +307,9 @@ def open_owner_connection(
     try:
         conn = psycopg.connect(**kwargs)
     except Exception as exc:  # noqa: BLE001
+        refusal = refused.login_off(str(exc))
+        if refusal is not None:
+            raise refusal from exc
         raise StoreUnavailable(f"cannot connect to Enterprise database as owner: {exc}") from exc
     if allow_restore_pending:
         return conn

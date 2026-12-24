@@ -47,12 +47,23 @@ def _root_recovery_hint() -> str:
             "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
 
 
-def _db_unavailable_banner() -> str:
+def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False) -> str:
     from ..station.page import catalogue_text
+    if rights or exc is not None and _rights_refused(exc):
+        from ..enterprise.store import refused
+        return refused.sign_in_words()
     return catalogue_text(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     ) + _root_recovery_hint()
+
+
+def _rights_refused(exc: BaseException) -> bool:
+    try:
+        from ..enterprise.store.errors import rights_refused
+    except ImportError:
+        return False
+    return rights_refused(exc)
 
 
 def _busy_reason(exc: BaseException | None) -> str | None:
@@ -77,7 +88,7 @@ def db_unavailable_page_text(exc: BaseException | None = None) -> str:
     """The banner as a page shows it: with the reason and the action when the Hub settings are lost too."""
     if _busy_reason(exc):
         return _db_busy_banner()
-    return datastore_mode.db_unavailable_text(_db_unavailable_banner())
+    return datastore_mode.db_unavailable_text(_db_unavailable_banner(exc))
 
 
 def db_unavailable_body(exc: BaseException | None = None) -> dict[str, str]:
@@ -85,7 +96,7 @@ def db_unavailable_body(exc: BaseException | None = None) -> dict[str, str]:
     reason = _busy_reason(exc)
     if reason:
         return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_busy_banner(), "reason": reason}
-    return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner(),
+    return {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner(exc),
             **datastore_mode.db_unavailable_fields()}
 
 

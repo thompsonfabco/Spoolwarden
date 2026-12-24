@@ -150,7 +150,7 @@ def test_a_server_that_goes_in_mid_round_is_asked_once_more_and_is_away(monkeypa
 
 
 @pytest.mark.parametrize("error, word", [(RestorePendingError(), "restore"), (SchemaIncompatibleError("new"), "schema"),
-                                         (RoleCheckError("role", check="superuser"), "superuser"),
+                                         (RoleCheckError("role sw has SUPERUSER", check="role_privileges"), "SUPERUSER"),
                                          (StoreUnavailable(reason="policy_missing"), "policy_missing")])
 def test_an_answer_about_the_whole_database_silences_the_round_and_is_no_outage(monkeypatch, caplog, error, word):
     server, sink = _Server(monkeypatch), _Sink()

@@ -714,9 +714,12 @@ def _is_store_unavailable(exc: BaseException) -> bool:
         return False
 
 
-def _db_unavailable_text() -> str:
+def _db_unavailable_text(rights: bool = False) -> str:
     from ..station.page import catalogue_text
 
+    if rights:    # the database answers: the text must not say that it is away
+        from ..enterprise.store import refused
+        return datastore_mode.db_unavailable_text(refused.sign_in_words())
     cat = pages.catalogue(_shared())
     if "ent_db_unavailable_banner" in cat:
         return datastore_mode.db_unavailable_text(pages.text(cat, "ent_db_unavailable_banner"))
@@ -735,7 +738,11 @@ def _db_page(path: str, exc: BaseException | None = None, *, busy: bool = False)
         except ImportError:
             pass
     if not busy:
-        return _page(_db_unavailable_text(), 503, path=path)
+        try:
+            from ..enterprise.store.errors import rights_refused
+        except ImportError:
+            rights_refused = lambda _exc: False  # noqa: E731 - no Enterprise store, no rights to refuse
+        return _page(_db_unavailable_text(rights_refused(exc)), 503, path=path)
     page = _page(_say("ent_db_busy"), 503, path=path)
     page.headers["Retry-After"] = "2"
     page.headers["Cache-Control"] = "no-store"
@@ -838,10 +845,10 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                         return _page([fields["message"], fields["action"]], 503, path=request.url.path)
                     log.exception("login: the administrator sign-in could not be checked")
                     refused = "signin_admin_unreachable"
-            if refused == "ent_db_unavailable_banner":
+            if refused in ("ent_db_unavailable_banner", "ent_db_rights_banner"):
                 lockout.release(attempt)
                 log.warning("login: Enterprise database unavailable reported by Hub")
-                return _page(_db_unavailable_text(), 503, path=request.url.path)
+                return _page(_db_unavailable_text(refused == "ent_db_rights_banner"), 503, path=request.url.path)
             if refused == "ent_db_unconfirmed":    # not a wrong sign-in: it may have gone through
                 lockout.release(attempt)
                 log.warning("login: the Hub did not confirm a change of the administrator sign-in")

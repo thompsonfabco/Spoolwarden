@@ -96,9 +96,10 @@ def _check(req: dict) -> dict:
             "admin_level": bool(admin_level),
             "expires_at": float(expires_at.timestamp()),
         }
-    except store_errors.StoreUnavailable:
+    except store_errors.StoreUnavailable as exc:
         if _break_glass_active():
-            return {"db_unavailable": True}
+            rights = {"db_rights": True} if store_errors.rights_refused(exc) else {}
+            return {"db_unavailable": True, **rights}
         raise
 
 

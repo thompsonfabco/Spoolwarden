@@ -396,6 +396,8 @@ async def handle_submit(request) -> JSONResponse:
         return _reply({"error": exc.error_code}, exc.status_code)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except store.ConstraintViolation as exc:
         if exc.constraint == "production_file_cleaned":    # submitted for a file whose bytes were cleaned up
             return _reply({"error": "file_cleaned"}, 409)

@@ -70,7 +70,8 @@ run_as_root() { exec "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
 # The service user is not a member of `spoolwarden-db` (the Enterprise database socket folder's group; only the service
 # units are given it), so a command that opens the Enterprise database as the user is given the group for that one call.
 # `-G` replaces the user's supplementary groups, so they are listed again (once each) with `spoolwarden-db` added.
-# In ENTERPRISE_PG the command also needs the keys systemd hands the Hub's unit (the master key, the certificates or
+# With the Enterprise database on (ENTERPRISE_PG, or LEGACY_SPLIT before the move) the command also needs the keys
+# systemd hands the Hub's unit (the master key, the certificates or
 # password files of a remote server): spoolwarden.cli_credentials gives this one call those, and then starts runuser.
 run_as_user() {
     local svc=filament-kit groups=() have g seen=" "
@@ -83,7 +84,7 @@ run_as_user() {
         done
         groups=(-g "$svc" "${groups[@]}")
     fi
-    if grep -qs '<mode>ENTERPRISE_PG</mode>' "$MODE_RECORD"; then
+    if grep -qsE '<mode>(ENTERPRISE_PG|LEGACY_SPLIT)</mode>' "$MODE_RECORD"; then
         exec "$KIT_OPT/venv/bin/python" -I -m spoolwarden.cli_credentials "$svc" -- \
             runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
     fi

@@ -192,7 +192,12 @@ SERVER_WAIT_NO_TERMINAL = 120      # a small machine just after a package instal
 
 
 class ApplyError(Exception):
-    """A step failed; the `FAIL` and `fix:` lines are already printed."""
+    """A step failed; the `FAIL` and `fix:` lines are already printed. `fix` is the error's own remedy, printed as
+    the `fix:` line in place of the step's general one."""
+
+    def __init__(self, message: str, *, fix: str = "") -> None:
+        super().__init__(message)
+        self.fix = fix  # what mends this error, empty when the step's hint does
 
 
 _UNIT_LINE = re.compile(r"[\x20-\x7e]*")

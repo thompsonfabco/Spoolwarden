@@ -115,11 +115,13 @@ def test_all_12_enterprise_db_check_states_match_contract_strings(
     }
 
     # 4. Role check failed
-    r_role = health._row_from_snapshot(_base_snapshot(role_failed="bypassrls"))
+    why = "role sw_service_w has forbidden privilege(s): BYPASSRLS"    # the refused check's own words
+    r_role = health._row_from_snapshot(_base_snapshot(role_failed="role_privileges", role_why=why))
     assert r_role == {
         "state": "fail",
-        "text": "Enterprise database role check failed (bypassrls)",
-        "fix": "Re-apply database roles and permissions: sudo spoolwarden modules apply",
+        "text": f"The Enterprise database answers, but a rights check refused: {why}",
+        "fix": "Ask the database administrator to take that right away (ALTER ROLE <role> NOSUPERUSER NOCREATEROLE "
+               "NOCREATEDB NOREPLICATION NOBYPASSRLS), then try again.",
         "key": "hub.enterprise-db",
     }
 
@@ -231,7 +233,8 @@ def test_status_row_maps_store_exceptions_and_marker_files(
     # RoleCheckError
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(RoleCheckError("superuser")))
     r2 = health.status_row()
-    assert r2["state"] == "fail" and r2["text"] == "Enterprise database role check failed (superuser)"
+    assert r2["state"] == "fail"
+    assert r2["text"] == "The Enterprise database answers, but a rights check refused: superuser"
 
     # RestorePendingError
     err = RestorePendingError("pending")

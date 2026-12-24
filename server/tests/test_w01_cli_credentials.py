@@ -240,8 +240,9 @@ def _record(mode):
 @posix
 @pytest.mark.skipif(BASH is None, reason="the wrapper is a bash script")
 @pytest.mark.parametrize("args", [["printer", "list"], ["--plain", "pair"], ["status"]], ids=" ".join)
-def test_in_enterprise_pg_the_wrapper_starts_the_command_through_the_key_helper(tmp_path, args):
-    got = _route(tmp_path, args, record=_record(datastore_mode.ENTERPRISE_PG))
+@pytest.mark.parametrize("mode", [datastore_mode.ENTERPRISE_PG, datastore_mode.LEGACY_SPLIT])
+def test_with_the_database_on_the_wrapper_starts_the_command_through_the_key_helper(tmp_path, args, mode):
+    got = _route(tmp_path, args, record=_record(mode))
     user = hostlayout.HUB_USER
     assert got.startswith(f"KEYS -I -m spoolwarden.cli_credentials {user} -- runuser -u {user} -- ")
     assert got.endswith(" ".join(args))
@@ -249,7 +250,7 @@ def test_in_enterprise_pg_the_wrapper_starts_the_command_through_the_key_helper(
 
 @posix
 @pytest.mark.skipif(BASH is None, reason="the wrapper is a bash script")
-@pytest.mark.parametrize("mode", [datastore_mode.HOME, datastore_mode.LEGACY_SPLIT, None])
+@pytest.mark.parametrize("mode", [datastore_mode.HOME, None])
 def test_in_every_other_mode_the_wrapper_runs_the_command_as_before(tmp_path, mode):
     got = _route(tmp_path, ["printer", "list"], record=None if mode is None else _record(mode))
     assert got.startswith("AS-USER ")

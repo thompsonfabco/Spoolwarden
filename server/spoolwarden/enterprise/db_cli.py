@@ -27,25 +27,16 @@ RESTORE_INCOMPLETE_MSG = (
 )
 
 
-_RIGHTS_FIXES = {    # RoleCheckError.check -> the catalogue text of what to do; any other check has the general one
-    "role_privileges": "cli_ent_db_fix_privileges",
-    "role_membership": "cli_ent_db_fix_membership",
-    "owns_nothing": "cli_ent_db_fix_owns",
-    "current_user": "cli_ent_db_fix_login",
-    "process_role": "cli_ent_db_fix_role_names",
-    "role_missing": "cli_ent_db_fix_role_names",
-}
-
-
 def unavailable_message(exc: Exception) -> str:
     """What a command says of a StoreUnavailable other than an unfinished restore. Only some of them mean that the
     database is away: a refused rights check, another schema or a busy pool come from a database that answers."""
     from ..locations_cli import text as say
-    from .store.errors import CommitUnknown, RoleCheckError, SchemaIncompatibleError, StoreBusy, UNCONFIRMED_TEXT
+    from .store import refused
+    from .store.errors import CommitUnknown, SchemaIncompatibleError, StoreBusy, UNCONFIRMED_TEXT, role_refusal
 
-    if isinstance(exc, RoleCheckError):
-        fix = say(_RIGHTS_FIXES.get(exc.check, "cli_ent_db_fix_other"), command="spoolwarden")
-        return say("cli_ent_db_rights_refused", why=str(exc), fix=fix)
+    rights = role_refusal(exc)
+    if rights is not None:
+        return f"{refused.what_of(str(rights))}. {refused.fix_of(rights.check)}"
     if isinstance(exc, SchemaIncompatibleError):
         return say("cli_ent_db_schema_refused", why=str(exc), command="spoolwarden")
     if isinstance(exc, CommitUnknown):

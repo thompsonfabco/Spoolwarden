@@ -331,7 +331,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
   - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).
   - `unix_socket_directories = '/run/spoolwarden-db'` and `unix_socket_permissions = 0770`.
-  - `max_locks_per_transaction = 256` (a restore rebuilds every table in one transaction; an installed cluster takes it at its next restart, and an external server needs the same setting).
+  - `max_locks_per_transaction = 256` (a restore rebuilds every table in one transaction; an installed cluster takes it at its next restart, a restore into an external server is its operator's, so the Hub asks nothing of it).
   - `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4` (`pg_use_reserved_connections` granted `WITH INHERIT TRUE` to `sw_helper_w` and `sw_owner`).
   - `password_encryption = 'scram-sha-256'`, `wal_level = replica`, `max_wal_senders = 0`, `max_replication_slots = 0`, `archive_mode = off`, `shared_preload_libraries = ''`, `jit = off`.
   - `timezone = 'UTC'`, `log_timezone = 'UTC'`, `log_connections = on`, `log_disconnections = on`, `log_statement = 'none'`, `log_min_duration_statement = -1`, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`.
@@ -339,7 +339,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 - **`/etc/postgresql/<major>/spoolwarden/pg_hba.conf`** (`root:postgres` `0640`): allows only local `peer map=spoolwarden` for the nine login roles and `local all postgres peer`, followed by explicit `local all all reject`, `host all all 0.0.0.0/0 reject`, and `host all all ::/0 reject`.
 - **`/etc/postgresql/<major>/spoolwarden/pg_ident.conf`**: maps `filament-kit` to `sw_service_r`/`sw_service_w`, `filament-kit-web` to `sw_web_r`, `spoolwarden-inventory` to `sw_inventory_r`/`sw_inventory_w`, and `root` to `sw_helper_r`/`sw_helper_w`/`sw_owner`/`sw_backup`.
 - **No password or remote login for `postgres`:** do not set a password on the local `postgres` account or expose TCP.
-- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service`, `filament-kit-setup@.service` and the two inventory services.
+- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service`, `filament-kit-setup@.service` and the two inventory services. This stops the kernel's core files only. Ubuntu's apport does not follow it: a crash report it writes under `/var/crash` holds the process's memory, database passwords included, readable by the service account and root.
 - **Full-disk encryption:** PostgreSQL does not encrypt its data directory on disk; enable full-disk encryption (LUKS) on the Hub host.
 
 ### Hardening checklist
@@ -514,14 +514,16 @@ roles to the `hostssl` line and reloads PostgreSQL. Put the credentials of the n
 - `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
 - Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
 - `sslrootcert` may name a file only root can read. Each `sudo spoolwarden features apply` checks it and copies its certificates to `/etc/filament-kit/enterprise/db-ca.pem`, which every Spoolwarden service trusts instead; run it again after you change the CA file. The connection is refused while that copy is missing or damaged.
+- The units read their credentials when they start. After you change a password or renew a client certificate, replace the file and run `sudo spoolwarden features apply`. Until then `sudo spoolwarden status` names the units still running with the older one.
 - Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r`, `backup` and `inventory_r` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w`, `inventory_w` and `owner` use `target_session_attrs=read-write`.
-- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The preset build and Filament Catalog update jobs receive the same as `filament-kit.service`, whose account they run as. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
+- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. A `<process>.pass` file is one `.pgpass` line, `host:port:database:role:password` (write a `:` or `\` inside a field as `\:` or `\\`). `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The preset build and Filament Catalog update jobs receive the same as `filament-kit.service`, whose account they run as. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
   - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;
   - authentication would allow `password` or `md5`;
   - any configured role is a superuser or has `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`;
   - any runtime role is a member of another configured role or owns any database object;
   - two processes share the same login role, or `current_user` differs from the configured role;
+  - a configured login role may not log in, or may not connect to the database (`GRANT CONNECT ON DATABASE <database> TO <role>`);
   - the server is older than PostgreSQL 16 or the database encoding is not `UTF8`.
 
 ### Confinement and trust change for remote mode
@@ -547,7 +549,8 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Unreachable (`fail`) | Database unreachable since timestamp; Enterprise sign-in paused (`503`) | `sudo spoolwarden enterprise db status` |
 | Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden enterprise db migrate` |
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
-| Role check failed (`fail`) | Start-up self-check failed a role, ownership, encoding or TLS rule | `sudo spoolwarden modules apply` |
+| Rights refused (`fail`) | The database answers, but a role, ownership, encoding or TLS rule is not met; the row names the cause | Do what the row says, on the database server or in `database.xml` |
+| Older credential in use (`warn`, its own row) | A unit started before a password or certificate file was changed | `sudo spoolwarden features apply` |
 | Ignored recovery files (`fail`) | Legacy files cannot disable sign-in or network policy | See the break-glass runbook below |
 | Database mode refused (`fail`) | The database mode does not allow the store to be opened; the reason code is shown | Follow the action in the row |
 | Restore incomplete (`fail`) | A restore stopped mid-way; store stays closed | `sudo spoolwarden enterprise db restore --resume` (or `--abandon`) |
@@ -562,7 +565,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 Beside that row, a note (`hub.enterprise-db-roles`, `info`) says when a remote database lacks roles that this version adds,
 until its administrator runs the new role script (`sudo spoolwarden enterprise db dba-script`). The note never replaces the
 row above: the state shown is still the worst one. A second note (`hub.enterprise-db-locks`) says when a restore of the
-database would be refused because `max_locks_per_transaction` is too low, and what to change.
+database would be refused because `max_locks_per_transaction` is too low, and what to change (local database only).
 
 ### Other database rows in Checks
 

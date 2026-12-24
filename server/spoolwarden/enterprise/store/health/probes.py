@@ -193,6 +193,31 @@ def _missing_optional_roles(store: Any, db_cfg: dict[str, Any]) -> list[str]:
     return [name for name in names if name not in present]
 
 
+def _stale_units() -> str:
+    """The units running with an older database credential: what cli_credentials found as root for this command, or
+    this process's own look when it is root's (`enterprise db status`)."""
+    from .... import cli_credentials
+    named = os.environ.get(cli_credentials.STALE_ENV)
+    if named is None and getattr(os, "geteuid", lambda: -1)() == 0:
+        named = " ".join(cli_credentials.stale_units())
+    return named or ""
+
+
+def _login_role_refused(store: Any, db_cfg: dict[str, Any]) -> Any:
+    """A login role other than this process's own that the server's catalogue shows to be refused (None when there is
+    none, or it cannot be read): this process connects with its own role and would not see it."""
+    from .. import conninfo, refused
+
+    try:
+        ctx_cm = store.read.helper() if _default_process() == "helper" else store.read.task("status")
+        with ctx_cm as tx:
+            return refused.login_role_refused(tx.cur, {**conninfo.DEFAULT_ROLES, **(db_cfg.get("roles") or {})})
+    except datastore_mode.DatastoreRefused:
+        raise  # The mode may have changed since the successful health check.
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _lock_limit_safe(store: Any) -> tuple[int, int] | None:
     """(max_locks_per_transaction, server major), or None when it cannot be read."""
     from ..restore import locks
@@ -258,6 +283,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
     pool_used = 0
     pool_max = 0
     role_failed: str | None = None
+    role_why: str | None = None    # the refused check's own words: the role and the right
     schema_old: tuple[int, int] | None = None
     schema_new: tuple[int, int] | None = None
     unreachable_since: str | None = None
@@ -278,6 +304,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
             restore_step = restore_step or str(info.get("restore_step") or info.get("restore_incomplete") or "unknown")
         if info.get("role_check_failed"):
             role_failed = str(info.get("role_check_failed"))
+            role_why = str(info.get("role_check_detail") or "") or None
         bad_schema = info.get("schema_incompatible")
         if isinstance(bad_schema, dict):        # the store answered with a schema it refused: read as the refusal below
             raise SchemaIncompatibleError(str(info.get("error") or "schema_incompatible"),
@@ -306,6 +333,9 @@ def _collect_health_snapshot() -> dict[str, Any]:
                 bloat_percent = _read_ops_note_float(store, "db_bloat_percent")
             roles_missing = _missing_optional_roles(store, db_cfg)
             lock_limit = _lock_limit_safe(store)
+            refusal = _login_role_refused(store, db_cfg)
+            if refusal is not None:
+                role_failed, role_why = refusal.check, str(refusal)
             if schema_version is not None:
                 if schema_version < req_ver:
                     schema_old = (schema_version, req_ver)
@@ -325,6 +355,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
         restore_step = restore_step or str(getattr(exc, "step", None) or "unknown")
     except RoleCheckError as exc:
         role_failed = str(getattr(exc, "check", None) or str(exc) or "unknown")
+        role_why = str(exc) or None
     except SchemaIncompatibleError as exc:
         actual = getattr(exc, "actual", None)
         required = getattr(exc, "required", req_ver)
@@ -383,6 +414,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "restore_incomplete": restore_step is not None,
         "break_glass": bg_active,
         "role_failed": role_failed,
+        "role_why": role_why,
         "schema_old": schema_old,
         "schema_new": schema_new,
         "unreachable_since": unreachable_since,
@@ -397,4 +429,5 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "lock_limit": lock_limit,
         "ca_problem": ca_problem,
         "ca_differs": ca_differs,
+        "stale_units": _stale_units(),
     }

@@ -409,4 +409,5 @@ test_w01_print_file_cleanup.py
 test_w01_t08_4_pg.py
 test_orca_only_builds.py
 test_w01_f120_moved_conditions.py
+test_w01_remote_told.py
 test_w01_retention_prune_pg.py

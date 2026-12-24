@@ -375,6 +375,7 @@ class SetupPage:
         if not isinstance(reply, dict):
             return
         request.state.setup_code_db_unavailable = bool(reply.get("db_unavailable"))
+        request.state.setup_code_db_rights = bool(reply.get("db_rights"))
         grant_ref = reply.get("grant_ref")
         if isinstance(grant_ref, str) and grant_ref:
             request.state.setup_code_grant_ref = grant_ref
@@ -387,6 +388,7 @@ class SetupPage:
         request.state.setup_code_admin_level = False
         request.state.setup_code_grant_checked = None
         request.state.setup_code_db_unavailable = False
+        request.state.setup_code_db_rights = False
         _SETUP_CODE_GRANT.reset(grant_tok)
 
     async def code_grant(self, request: Request) -> str | None:
@@ -400,7 +402,8 @@ class SetupPage:
             return grant
         if not grant or grant != getattr(state, "setup_code_grant_ref", None):
             if getattr(state, "setup_code_db_unavailable", False):
-                raise Refused(503, _db_unavailable_banner(), code="ent_db_unavailable")
+                banner = _db_unavailable_banner(rights=getattr(state, "setup_code_db_rights", False))
+                raise Refused(503, banner, code="ent_db_unavailable")
             return await self._refuse_grant(request, "no grant for this request")
         if not getattr(state, "setup_code_admin_level", False):
             return await self._refuse_grant(request, "the grant is not administrator-level")

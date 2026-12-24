@@ -101,3 +101,15 @@ def test_the_setup_page_that_cannot_open_tells_a_stopped_move(app, rec):
         assert RESUME not in reader.get("/setup").text
     reply = reader.get("/setup")
     assert reply.status_code == 503 and f"<code>sudo spoolwarden {RESUME}</code>" in reply.text
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_the_public_answer_says_running_or_stopped_in_one_word_and_nothing_more(rec, running):
+    """D813: a client that is not signed in learns that the move runs or has stopped, no phase, time or path."""
+    _moving(rec)
+    with ds.running():
+        ds.publish("import", run="a" * 8, done=3, total=10)
+        answer = ds.withheld() if running else None
+    answer = answer or ds.withheld()
+    assert set(answer) == {"format", "available", "mode", "reason", "action", "action_id"}
+    assert answer["reason"] == ("migrating" if running else "conversion_stopped")

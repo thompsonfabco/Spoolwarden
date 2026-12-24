@@ -113,7 +113,8 @@ def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | 
 
 
 def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None, *, damaged_policy: bool = False,
-                   busy: bool = False) -> str:
+                   busy: bool = False,
+                   rights: bool = False) -> str:
     """Standalone HTTP 503 page shown while the Enterprise database is unavailable, with the reason and the action when the
     Hub settings are lost too; with `refused` (a database mode refusal's refusal_fields) the page names that reason and
     the command that clears it instead. `damaged_policy`: the stored policy cannot be read, so the page names the
@@ -139,6 +140,9 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
             "sudo {command} enterprise policy repair",
         )
         msg = msg.replace("{command}", cat.get("command_name") or "spoolwarden")
+    elif rights:
+        from ..enterprise.store import refused as store_refused
+        msg = cat.get("ent_db_rights_banner") or store_refused.sign_in_words()
     elif busy:
         msg = cat.get("ent_db_busy") or catalogue_text("ent_db_busy", "Enterprise database is busy. Try again.")
     elif refused:
