@@ -352,13 +352,35 @@ def test_every_open_use_holds_the_file(shop, monkeypatch):
 
 
 @_LINUX
+def test_nothing_goes_once_the_days_are_set_back_to_zero(shop):
+    """Set to 0 while a run is going: the files it has not yet taken stay."""
+    shop.order()
+    _age(shop.root, 100)
+    _keep(shop.db, 30)
+    write = file_cleanup.store.get("service").write
+    with write.task(file_cleanup.TASK) as tx:
+        assert file_cleanup.retention.begin(tx)
+    shop.db.execute("UPDATE production.file_retention SET keep_days=0")
+    with write.task(file_cleanup.TASK) as tx:
+        assert not file_cleanup.retention.take(tx, shop.digest, True)
+    assert _cleaned(shop.db) == []
+
+
+@_LINUX
 def test_a_lost_file_is_never_called_cleaned(shop, monkeypatch):
     _events(monkeypatch)
     _age(shop.root, 100)
     _keep(shop.db, 30)
+    _file().chmod(0o600)
+    _file().write_bytes(_DATA[:-1])   # cut short: damaged, not old
+    assert file_cleanup.preview(30) == {"files": 0, "bytes": 0}
+    _sweep(shop.db)
+    assert _cleaned(shop.db) == [] and _file().exists()
+    with file_cleanup.store.get("service").write.task(file_cleanup.TASK) as tx:
+        assert not file_cleanup.retention.take(tx, shop.digest, False), "the database holds no bytes of it"
     _file().unlink()
     assert file_cleanup.preview(30) == {"files": 0, "bytes": 0}
-    file_cleanup.run()
+    _sweep(shop.db)
     assert _cleaned(shop.db) == []
     with shop.db.transaction(), shop.db.cursor() as cur:
         assert artifact_snapshot.reconcile_restored_blobs(cur, _file().parent) == [(shop.digest, "missing_blob")]
