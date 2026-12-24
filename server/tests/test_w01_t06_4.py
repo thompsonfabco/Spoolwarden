@@ -175,7 +175,7 @@ def test_a_frozen_run_is_imported_only_from_a_split_installation(connection, sou
         {"state/kept": "ab"}, True)
 
 
-@pytest.mark.parametrize("ident, outcome", [(4, "pruned"), (5, "pruned"), (6, "stops")])
+@pytest.mark.parametrize("ident, outcome", [(4, "pruned"), (5, "pruned"), (6, "named")])
 def test_an_event_missing_below_the_retention_anchor_is_reported(ident, outcome):
     answers = {"chain_head": (10,), "audit.event WHERE": None, "prune_log": (5,)}
 
@@ -187,9 +187,8 @@ def test_an_event_missing_below_the_retention_anchor_is_reported(ident, outcome)
     done = ci.Imported()
     sink = ci._Sink(Answers(), RUN, FIRST, done)
     event = core.Row("audit.event", (ident,), {"id": ident})
-    if outcome == "stops":
-        with pytest.raises(ci.ImportStopped):
-            sink._event_is_missing(event)
+    if outcome == "named":     # D787: nothing stops here, the validation's records name it
+        assert not sink._event_is_missing(event) and done.pruned == []
     else:
         assert not sink._event_is_missing(event) and done.pruned == [ident]
 

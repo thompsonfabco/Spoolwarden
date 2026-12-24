@@ -451,7 +451,7 @@ async function showTrail(place, box) {
   const items = [...last.matchAll(TRAIL_BREAK)].map(([, first, end, before, from, to, kind]) => {
     const values = { first: first || before, last: end, from: from === "start" ? SW.t("features_trail_start") : from, to };
     const where = SW.t(first ? "features_trail_break" : "features_trail_none", values);
-    return h("li", { textContent: `${where}: ${SW.t(`features_trail_kind_${kind}`)}` });
+    return h("li", { textContent: [where, SW.t(`features_trail_kind_${kind}`)].join(": ") });
   });
   if (!word || !items.length) return;
   const field = SW.field({ label: SW.t("features_trail_field", { code: word[1] }), mono: true, name: "trail_word" });

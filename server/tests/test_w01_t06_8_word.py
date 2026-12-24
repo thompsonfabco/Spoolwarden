@@ -244,7 +244,7 @@ def test_a_gap_a_release_imported_over_passes(history, superuser):
     trail_word.give(_stop(history)[1], "owner")
     with pytest.MonkeyPatch.context() as release:      # the release looked at no gap and wrote no record
         release.setattr(event_import, "append_pruned", lambda *_a, **_kw: None)
-        release.setattr(cv, "_verdict", lambda *_a: type("Ok", (), {"ok": True})())
+        release.setattr(cv, "_verdict", lambda *_a: type("Ok", (), {"ok": True, "breaks": ()})())
         history.on()
     trail_word.clear()
     _upgraded_from_the_release(superuser)

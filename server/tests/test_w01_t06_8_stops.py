@@ -81,7 +81,7 @@ def test_a_damaged_file_event_is_taken_as_it_is_and_listed(history, damage):
     ident = history.filed()
     history.filed()
     _edit(history, ident, lambda block: block.replace("phone", "tablet") if damage == "changed"
-          else block.replace(" entry-hash=", " was=").replace(" entry_hash=", " was="))
+          else block.replace(' hash="', ' was="'))
     _passes_with_the_word(history, damage)
 
 
@@ -103,7 +103,8 @@ def test_a_file_event_the_database_cannot_take_is_named_and_the_conversion_agree
     _trail(history)
     store = EventStore(history.folder)
     if kind == "refused":
-        ident = store.write("device.paired", PARTY, {"type": "hub"}, {"Not A Name": "x"})["id"]
+        ident = history.filed()
+        _edit(history, ident, lambda block: block.replace('name="kind"', 'name="Not A Name"'))
     else:
         ident = store.write("audit.pruned", PARTY, {"type": "hub"}, {"partition": "events-files"})["id"]
     history.filed()
@@ -113,14 +114,18 @@ def test_a_file_event_the_database_cannot_take_is_named_and_the_conversion_agree
 
 
 def test_a_chain_head_that_names_no_event_is_listed(history, superuser):
-    _trail(history)
-    superuser.execute("UPDATE audit.chain_head SET chain_hash = decode(repeat('ab', 32), 'hex')")
-    history.filed()
-    words, code = _stop(history)
-    assert "; head: " in words or "; link: " in words, words
-    trail_word.give(code, "owner")
+    history.off()
     history.on()
-    assert "not explained" in _notes(history)
+    history.stored()
+    history.off()
+    superuser.execute("UPDATE audit.chain_head SET chain_hash = decode(repeat('ab', 32), 'hex')")
+    assert [b["kind"] for b in _verdict(history).breaks] == ["head"]
+    _done, report = history.convert()
+    assert f"; head: {trail_word.KINDS['head']}" in report.way_on, report.way_on
+    trail_word.give(CODE.search(report.way_on)[1], "root")
+    report = cv.validate(history.connection, RUN, history.source, events.ADAPTERS)
+    assert not [f for f in report.findings if f.table.startswith("audit.")], report.findings
+    assert any("not explained" in line for line in report.holes), report.holes
 
 
 def test_a_prune_log_entry_no_record_shows_is_listed(history, superuser):
@@ -170,11 +175,12 @@ def test_a_month_put_back_after_it_was_named_lost_converts(history, superuser):
     history.off()
     history.filed(now=_ago(70))
     history.filed(now=_ago(1))
-    month = sorted(history.folder.glob("20*.xml"))[0]
+    month = sorted(history.folder.glob("20*.xml"))[-1]
     aside = month.read_bytes()
     month.unlink()
     _new_database(superuser)
     history.on()
+    history.stored()
     assert "are named by the event files" in _notes(history)
     month.write_bytes(aside)
     history.off()
