@@ -320,7 +320,7 @@ COUNT | N6 | android/ | 3
 COUNT | N7 | android/ | 69
 COUNT | N7 | android/app/src/main/ | 36
 COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
-COUNT | N1 | docs/ | 156
+COUNT | N1 | docs/ | 161
 COUNT | N2 | docs/ | 1
 COUNT | N3 | docs/ | 0
 COUNT | N4 | docs/ | 9
@@ -331,7 +331,7 @@ COUNT | N1 | get.sh | 6
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 85
-COUNT | N4 | install/ | 39
+COUNT | N4 | install/ | 41
 COUNT | N6 | install/ | 35
 COUNT | N7 | install/ | 26
 COUNT | N7 | install/install.sh | 4
