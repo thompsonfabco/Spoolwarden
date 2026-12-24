@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 
-from .. import config, hostaddr, klipper_cli, menu_ui, output, secret_input
+from .. import config, hostaddr, klipper_cli, menu_ui, moonraker_takeover, output, secret_input
 from ..bridge import registry
 from ..inventory_backends import configured_client
 from . import common, context
@@ -272,6 +272,8 @@ def _printer_do_auth_or_remove(p, letter: str) -> bool:
                 output.error(str(e))
                 return False
             output.out(f"{word} {name}.")
+            for note in moonraker_takeover.take_notes():     # what the Klipper listener did, or what still has access
+                output.note(note)
             return True
     return False
 

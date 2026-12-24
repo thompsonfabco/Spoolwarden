@@ -265,12 +265,33 @@ Hub ZIP backups and nightly archives capture the selected native database throug
 
 For Moonraker on the same host, set the `[spoolman]` server to `http://127.0.0.1:7913`. The native service accepts the spool WebSocket connection and extrusion reports in millimetres. Set each filament's diameter in millimetres and density in grams per cubic centimetre before sending length reports. The service reads both values and updates the spool in a single transaction. For a printer on another host, run a second inventory process as the inventory service user against the same database. Supply a specific Hub LAN address, a server certificate and key, and a dedicated CA for authorized Moonraker clients. Each client certificate signed by that CA can check spool IDs and report consumed length for any spool. Keep the CA signing key offline. The ordinary Hub service stays on loopback.
 
+Run that process as a unit made from the installed inventory unit and its drop-ins. In `ENTERPRISE_PG` the store is reached with the `database.xml` credential and the database group, which those drop-ins give. A command typed by hand or a bare transient unit has neither, and the listener answers 503. Run the following as root:
+
 ```sh
-/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service \
-  /var/lib/spoolwarden-inventory/inventory.db --moonraker-bind 192.168.1.21 --port 7914 \
-  --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
-  --client-ca /etc/spoolwarden-inventory/moonraker-ca.pem
+# remote-listener-unit
+units=/etc/systemd/system
+base=filament-kit-inventory.service
+remote=spoolwarden-inventory-remote.service
+grep -v '^Before=' "$units/$base" > "$units/$remote"
+mkdir -p "$units/$remote.d"
+rm -f "$units/$remote.d/"*.conf
+for f in "$units/$base.d/"*.conf; do
+  if [ -e "$f" ]; then cp "$f" "$units/$remote.d/"; fi
+done
+start=$(grep '^ExecStart=' "$units/$base")
+cat > "$units/$remote.d/90-remote.conf" <<UNIT
+[Service]
+ExecStart=
+$start --moonraker-bind 192.168.1.21 --port 7914 --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key --client-ca /etc/spoolwarden-inventory/moonraker-ca.pem
+IPAddressAllow=192.168.1.21 192.168.1.50
+UNIT
+chmod 644 "$units/$remote" "$units/$remote.d/"*.conf
+systemctl daemon-reload
+systemctl enable "$remote"
+systemctl restart "$remote"
 ```
+
+`192.168.1.21` stands for the Hub and `192.168.1.50` for a printer host; list every printer host on the `IPAddressAllow` line. That line adds to what the copied files already allow: `localhost` (the unit's own `IPAddressAllow`) and, with a database on another host, the database host (the drop-in `41-enterprise-db-remote.conf`); leave both in place. The certificate and key files must be readable by `spoolwarden-inventory`. The new unit holds copies, so run these commands again after an update, `features apply` or a move of the datastore.
 
 Use your actual Hub address and issue its server certificate for the DNS name that the client will verify. Restrict access to the TLS listener to the printer hosts. On each printer host, give its TLS client a separate client-auth certificate and private key. The following stunnel client configuration keeps the Moonraker connection local and verifies the Hub name and certificate chain.
 

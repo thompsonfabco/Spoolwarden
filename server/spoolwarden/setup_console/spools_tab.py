@@ -30,6 +30,7 @@ from spoolwarden.inventory_identity import authority_id
 from spoolwarden.inventory_port import inventory_provider
 
 import json
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -168,6 +169,8 @@ def routes(page) -> list[tuple]:
             raise Refused(400, f"filter must be one of {', '.join(filters())}", field="filter")
         low = low_g()
         words = q.lower().split()
+        # A search for one spool number finds that spool even when it is emptied; no list shows the others.
+        named = int(words[0].lstrip("#")) if len(words) == 1 and re.fullmatch(r"#?[0-9]{1,18}", words[0]) else None
         rows = []
         cfg = config.load()
         if sort not in ("id_asc", "id_desc"):
@@ -175,14 +178,14 @@ def routes(page) -> list[tuple]:
         if (expected is not None or filament_id is not None) and authority_id(cfg) != expected:
             raise Refused(409, "Inventory authority changed. Reload the inventory.")
         client = configured_client(cfg, default=Spoolman)
-        for s in sorted(inventory_provider(client).list_spools(), key=lambda x: x.get("id") or 0,
+        for s in sorted(inventory_provider(client).list_spools(archived=named is not None), key=lambda x: x.get("id") or 0,
                         reverse=sort == "id_desc"):
             if visible is not None and not visible(s):
                 continue
             if filament_id is not None and (s.get("filament") or {}).get("id") != filament_id:
                 continue
             v = view(s, low)
-            if v["state"] == "empty" or not all(w in _words(s, v) for w in words):
+            if (named is None or v["id"] != named) and (v["state"] == "empty" or not all(w in _words(s, v) for w in words)):
                 continue
             if flt in ("sealed", "opened") and v["state"] != flt or flt == "loaded" and not v["loaded"] or flt == "low" and not v["low"]                     or flt == "checked_out" and not v.get("checked_out"):
                 continue
