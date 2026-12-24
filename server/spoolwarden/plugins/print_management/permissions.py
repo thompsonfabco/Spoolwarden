@@ -96,6 +96,7 @@ _ROUTE_RULES = (
     ("GET", re.compile(r"/file-retention"), "production.jobs.view", 1),
     ("POST", re.compile(r"/file-retention"), "production.settings.manage", 2),
     ("GET", re.compile(r"/reservations"), "production.reservations.view", 1),
+    ("POST", re.compile(r"/reservations/[^/]+/reconcile"), "production.execution.reconcile", 2),
     ("GET", re.compile(r"/reconciliation"), "production.reservations.view", 1),
     ("POST", re.compile(r"/reconciliation/[^/]+/resolve"), "production.reservations.resolve", 2),
     ("GET", re.compile(r"/meters"), "production.meters.view", 1),

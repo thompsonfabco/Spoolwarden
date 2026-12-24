@@ -262,3 +262,50 @@ def test_stage4_6_js_routes_exist_in_hub_api():
             if not any(pat.match(raw_path) for pat in hub_patterns):
                 missing.append((fname, raw_path))
     assert not missing, f"JS calls routes missing from hub_api.hub_routes(None): {missing}"
+
+
+def test_a_held_reservation_is_released_from_the_job_view(hub, tmp_path):
+    """D860: the job view offers release and keep for a reservation a restore holds, and sends the choice."""
+    script = """
+    await until(() => window.S && window.api, "Hub ready");
+    window.S.modules.push({name:"print_management", on:true});
+    window.S.enterprise = {
+      user:{id:"admin-1", role:"administrator"},
+      permissions:{"production.jobs.view":1, "production.execution.reconcile":2}
+    };
+    const rawApi = window.api;
+    const posted = [];
+    let held = true;
+    const attempt = (id, state) => ({attempt_id:id, plate_id:"p-1", state, revision:2,
+      uncertain_reservations: held || id !== "a-1" ? [{reservation_id:"r-" + id, channel:0, reserved_g:148.5}] : []});
+    window.api = async (path, body) => {
+      if (!path.startsWith("production/")) return rawApi(path, body);
+      if (path === "production/reservations/r-a-1/reconcile") {
+        posted.push(body);
+        held = false;
+        return {outcome:"ok"};
+      }
+      if (path === "production/jobs/j-1") return {job_id:"j-1", plates:[{plate_id:"p-1"}], commands:[],
+        attempts:[attempt("a-1", "cancelled"), attempt("a-2", "running"), attempt("a-3", "not_started"),
+                  attempt("a-4", "uncertain")]};
+      return {state:"ENABLED", profile:"manual_core", printers:[], more:false};
+    };
+
+    location.hash = "#production?view=job&id=j-1";
+    const item = id => document.querySelector(`[data-attempt-id="${id}"]`);
+    const offered = id => [...item(id).querySelectorAll('[data-action^="reservation-"]')].map(b => b.dataset.action);
+    await until(() => item("a-4"), "job view rendered");
+    const offers = ["a-1", "a-2", "a-3", "a-4"].map(offered);
+    item("a-1").querySelector('[data-action="reservation-release"]').click();
+    const dialog = await until(() => document.querySelector("dialog[open]"), "confirmation");
+    const evidence = dialog.querySelector('[name="evidence"]');
+    evidence.value = "spool is on the shelf";
+    evidence.dispatchEvent(new Event("input", {bubbles:true}));
+    [...dialog.querySelectorAll("button")].find(b => b.textContent.trim() === "Release").click();
+    await until(() => posted.length && !offered("a-1").length, "released");
+    return {offers, posted};
+    """
+    result = _drive(hub, tmp_path, script, width=390, look="console")
+    assert result["offers"] == [["reservation-release", "reservation-keep"], ["reservation-keep"],
+                                ["reservation-release"], []]
+    assert result["posted"] == [{"choice": "release", "evidence": "spool is on the shelf"}]

@@ -451,6 +451,7 @@ PLUGIN = HubPlugin(
         RouteSpec("POST", "/api/production/v1/plates/{id}/assign", _assignment),
         RouteSpec("POST", "/api/production/v1/plates/{id}/unassign", _assignment),
         RouteSpec("GET", "/api/production/v1/reservations", _assignment),
+        RouteSpec("POST", "/api/production/v1/reservations/{id}/reconcile", _dispatch),
         RouteSpec("GET", "/api/production/v1/rules", _rules),
         RouteSpec("POST", "/api/production/v1/rules", _rules),
         RouteSpec("POST", "/api/production/v1/rules/{id}/simulate", _rules),

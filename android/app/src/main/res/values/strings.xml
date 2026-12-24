@@ -125,6 +125,16 @@
     <string name="prod_reconcile_cmd_outcome">Command outcome</string>
     <string name="prod_reconcile_evidence">Evidence</string>
     <string name="prod_reconcile_done">Attempt reconciled.</string>
+    <!-- 1=grams 2=channel -->
+    <string name="prod_reservation_held">%1$s g of filament are held for this print (channel %2$s).</string>
+    <string name="prod_reservation_after_attempt">Reconcile the attempt first, then release or keep this filament.</string>
+    <string name="prod_reservation_release">Release</string>
+    <string name="prod_reservation_keep">Keep</string>
+    <!-- 1=grams -->
+    <string name="prod_reservation_release_text">%1$s g are no longer set aside. The spool’s recorded weight does not change: if the print used filament, correct the spool’s weight yourself.</string>
+    <!-- 1=grams -->
+    <string name="prod_reservation_keep_text">%1$s g stay set aside for this print until its usage is confirmed. The spool’s recorded weight does not change now.</string>
+    <string name="prod_reservation_done">Filament reservation settled.</string>
     <string name="prod_qa_title">Record QA inspection</string>
     <string name="prod_qa_text">Record accepted and rejected part counts for this attempt.</string>
     <string name="prod_qa_accepted">Accepted count</string>

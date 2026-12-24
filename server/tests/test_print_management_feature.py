@@ -41,7 +41,7 @@ def test_discovery_and_rollback():
         ("POST", "/api/production/v1/jobs/{id}/hold"), ("POST", "/api/production/v1/jobs/{id}/release"),
         ("POST", "/api/production/v1/attempts/{id}/quality"), ("POST", "/api/production/v1/submission-reconciliation/{id}/resolve"),
         ("POST", "/api/production/v1/plates/{id}/assign"), ("POST", "/api/production/v1/plates/{id}/unassign"),
-        ("GET", "/api/production/v1/reservations"),
+        ("GET", "/api/production/v1/reservations"), ("POST", "/api/production/v1/reservations/{id}/reconcile"),
         ("GET", "/api/production/v1/circuits"), ("POST", "/api/production/v1/circuits"),
         ("PATCH", "/api/production/v1/circuits/{id}"), ("POST", "/api/production/v1/circuits/{id}/bindings"),
         ("GET", "/api/production/v1/jobs/{id}"), ("GET", "/api/production/v1/submission-reconciliation"),
