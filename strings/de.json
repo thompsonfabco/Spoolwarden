@@ -2926,7 +2926,7 @@
   "presets_not_installed": "Noch nicht auf deinem PC installiert",
   "presets_pc_failure": "Slicer Sync ist fehlgeschlagen: {text}",
   "presets_pc_failure_at": "Slicer Sync ist fehlgeschlagen ({time}): {text}",
-  "presets_wait_orca_off": "Slicer Sync hat auf seinem PC kein Bambu Studio gefunden, und die Orca-Slicer-Presets sind auf diesem Hub ausgeschaltet. Für Bambu-Lab-Drucker auf dem Hub ausführen: sudo spoolwarden config set presets_orca on. Andere Drucker in einer Datei auflisten und ausführen: sudo spoolwarden config set slicer_printers --file printers.json (die Datei zeigt das Benutzerhandbuch). Slicer Sync sendet dann beim nächsten Lauf die Presets von Orca Slicer",
+  "presets_wait_orca_off": "Slicer Sync hat auf seinem PC kein Bambu Studio gefunden, und die Orca-Slicer-Presets sind auf diesem Hub ausgeschaltet. Für Bambu-Lab-Drucker auf dem Hub ausführen: sudo {command} config set presets_orca on. Andere Drucker in einer Datei auflisten und ausführen: sudo {command} config set slicer_printers --file printers.json (die Datei zeigt das Benutzerhandbuch). Slicer Sync sendet dann beim nächsten Lauf die Presets von Orca Slicer",
   "presets_wait_orca": "Slicer Sync hat auf seinem PC kein Bambu Studio gefunden. Warte darauf, dass es die Presets von Orca Slicer sendet",
   "presets_slot_needs_studio": "Slicer Sync hat auf seinem PC kein Bambu Studio gefunden, daher gibt es kein Preset, mit dem ein Bambu-AMS-Slot gesetzt werden kann. Bambu Studio auf diesem PC installieren oder, falls es installiert ist, einmal öffnen und Slicer Sync laufen lassen.",
   "presets_wait_sync": "Slicer Sync hat noch nicht alle Presets gesendet. Warte auf den nächsten Lauf; bleibt das so, im Slicer-Sync-Protokoll auf diesem PC nachsehen",
