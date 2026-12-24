@@ -38,7 +38,11 @@ LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/
 ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service")
 _RETIRED_ENTERPRISE_KEY_UNITS = ("filament-kit-backup.service",)
 ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
-ENTERPRISE_DB_UNITS = ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service")
+# The jobs under the service account: they read and write what the Hub keeps in the database, as the Hub does (F100).
+HUB_JOB_DB_UNITS = ("filament-kit-build.service", "filament-kit-library.service")
+# Every unit but the inventory ones that gets the database drop-in.
+ENTERPRISE_DB_UNITS = ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service",
+                       *HUB_JOB_DB_UNITS)
 # The inventory units: their own drop-ins, beside the tuple above (that one also tells whether Enterprise was on).
 INVENTORY_DB_UNITS = (hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT)
 ENTERPRISE_DB_DROPIN = "/etc/systemd/system/{unit}.d/40-enterprise-db.conf"
@@ -370,11 +374,13 @@ def enterprise_db_dropin_text(unit: str, *, major: int | None = 16, local: bool 
     """Render 40-enterprise-db.conf for a Hub unit (design §7.1, §7.5, §13.3)."""
     if not local:
         text = "[Service]\nLimitCORE=0\n"
-    elif unit in ("filament-kit.service", "filament-kit-web.service"):
+    elif unit in ("filament-kit.service", "filament-kit-web.service", *HUB_JOB_DB_UNITS):
         pg_unit = f"postgresql@{int(major or 16)}-spoolwarden.service"
+        # the two jobs only come after the database: a timer or a PC's request must not start one stopped by hand
+        wants = "" if unit in HUB_JOB_DB_UNITS else f"Wants={pg_unit}\n"
         text = (
             "[Unit]\n"
-            f"Wants={pg_unit}\n"
+            f"{wants}"
             f"After={pg_unit}\n"
             "[Service]\n"
             "SupplementaryGroups=spoolwarden-db\n"

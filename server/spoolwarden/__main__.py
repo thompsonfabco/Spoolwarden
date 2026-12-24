@@ -233,6 +233,8 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
         from . import status
         return status.collect()
     loop = watch.Loop(inventory=sm, watcher=watcher, rows=check_rows)
+    from .profiles import builds
+    loop.build_wake = builds.wake_pending
     if ctx is not None:
         from .core.maintenance import MaintenanceLoop
 
