@@ -34,9 +34,9 @@ def test_x0375_the_command_line_says_it_too(env, monkeypatch):  # noqa: F811
     from spoolwarden import address_cli, modules
     from spoolwarden.cli import cmd_features, context
     seen = []
-    monkeypatch.setattr(context, "_save_and_apply", lambda cfg, notes=(): seen.extend(notes) or 0)
+    monkeypatch.setattr(context, "_save_and_apply", lambda cfg, notes=(), **_: seen.extend(notes) or 0)
     monkeypatch.setattr(address_cli, "after_features", lambda *a, **k: None)
     cfg = config.load()
     cfg["modules"] = {n: n in ("server", "enterprise") for n in modules.MODULES}
-    assert cmd_features._features_report(cfg, frozenset({"server"}), {"enterprise"}) == 0
+    assert cmd_features._features_report(cfg, frozenset({"server"}), {"enterprise"}, read=cfg) == 0
     assert any("backups stop" in n for n in seen)

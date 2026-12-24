@@ -609,6 +609,47 @@ def editing():
     return _save_lock(_xml_file().parent)
 
 
+def _lay(now: dict, before: dict, after: dict, ours: bool) -> None:
+    """Put on `now` what `after` changes against `before`; with `ours` only where `now` still holds what `before` says."""
+    for key in before.keys() | after.keys():
+        had, has = key in before, key in after
+        if had and has and before[key] == after[key]:
+            continue
+        old, new = before.get(key), after.get(key)
+        if isinstance(new, dict) and isinstance(now.get(key), dict) and (not had or isinstance(old, dict)):
+            _lay(now[key], old or {}, new, ours)
+        elif ours and (key in now) != had or ours and had and now[key] != old:
+            continue
+        elif has:
+            now[key] = copy.deepcopy(new)
+        else:
+            now.pop(key, None)
+
+
+def with_changes(now: dict, before: dict, after: dict) -> dict:
+    """`now` with the fields that `after` changed against `before`; every other field as it is in `now`."""
+    out = copy.deepcopy(now)
+    _lay(out, before, after, False)
+    return out
+
+
+def save_changes(before: dict, after: dict, **kw) -> dict:
+    """For a saver that read the settings (`before`) long before it saves (`after`): only what it changed is laid over
+    the settings as stored now, so a change saved meanwhile stays. Returns what was saved."""
+    with editing():
+        cfg = with_changes(load(), before, after)
+        save(cfg, **kw)
+        return cfg
+
+
+def put_back(written: dict, previous: dict) -> None:
+    """Undo a save (`previous` -> `written`): the fields it changed, and only where they still hold what it wrote."""
+    with editing():
+        cfg = load_raw()
+        _lay(cfg, written, previous, True)
+        save(cfg)
+
+
 def unused_file_keys() -> list[str]:
     """ENTERPRISE_PG: the database keys a settings file holds with another value than the one in effect, so an edit of
     the file that does nothing. [] in the file modes."""

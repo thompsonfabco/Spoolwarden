@@ -280,15 +280,17 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
         raise PortError(why)
     if n == NEW_INSTALL_PORT and "remote" in modules.enabled(cfg) and REMOTE_EXCLUDES_HUB_443:
         raise PortError(TEXT_REMOTE_ON_443, "choose another port, or switch Remote access off first")
-    before = copy.deepcopy(cfg)
-    cfg["port"] = n
     run = run or apply.run_checked
     base = Path(root) if root else Path("/")
     ex = apply._Exec(run, config.paths().opt / "resources", base)
     on = modules.enabled(cfg)
     kept = {f: _read_bytes(base / f.lstrip("/")) for f in (HUB_DROPIN, apply.systemd_units.AVAHI_FILE)}      # the files as they were
+    before = cfg        # nothing to put back until the save below
     try:
-        config.save(cfg)
+        with config.editing():      # read again: only the port is this command's
+            before = config.load()
+            cfg = {**before, "port": n}
+            config.save(cfg)
         apply.write_hub_dropin(ex, n)
         apply.write_avahi(ex, n)
         if "station" in on:
@@ -298,7 +300,7 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
         if "web" in on:
             ex.cmd(["systemctl", "restart", apply.WEB_UNIT])
     except Exception as e:  # noqa: BLE001 - whatever failed after the config was written (ModuleError too) is put back
-        _put_back(before, kept, ex, base)
+        _put_back(before, n, kept, ex, base)
         raise RuntimeError(f"the port was not changed: {e}. The old port {current} and its files are back") from e
     if not ex.dry:
         apply._firewall_note(cfg, set(on))
@@ -313,13 +315,13 @@ def _read_bytes(path):
         return None
 
 
-def _put_back(before: dict, kept: dict, ex, base) -> None:
+def _put_back(before: dict, port: int, kept: dict, ex, base) -> None:
     """A port change that failed part way: the config, the drop-in and the advert as they were, the units told again
     (a failure here is only said by the original error: the files are already right)."""
-    from . import apply, config, modules
+    from . import apply, config, modules, safe_fs
     try:
-        config.save(before)
-    except OSError:
+        config.put_back({**before, "port": port}, before)
+    except (OSError, safe_fs.LockWaitExpired):
         pass
     for dest, data in kept.items():
         path = base / dest.lstrip("/")

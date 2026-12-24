@@ -912,21 +912,22 @@ def _unfit_text(target: str, on: list[str]) -> str:
 def _modules_fit(target: str) -> bool:
     """Before installing `target`: refuse when a module it does not know is on, and drop such a module's false
     entry from the settings (the newer release wrote it when it was switched off). False on refusal."""
-    try:
-        raw, unknown = _unknown_to(target)
-    except (OSError, ValueError, ReleaseError) as e:
-        print(f"error: cannot check the settings' modules for the rollback: {e}", file=sys.stderr)
-        return False
-    mods = raw.get("modules") if isinstance(raw, dict) else None
-    on = [n for n in unknown if mods[n]]
-    if on:
-        output.err(f"error: {_unfit_text(target, on)}")
-        return False
-    if unknown:
-        for n in unknown:
-            del mods[n]
-        config.save(raw)
-        print(f"Removed {', '.join(unknown)} (off) from the settings' modules: Spoolwarden {target} does not know it.")
+    with config.editing():
+        try:
+            raw, unknown = _unknown_to(target)
+        except (OSError, ValueError, ReleaseError) as e:
+            print(f"error: cannot check the settings' modules for the rollback: {e}", file=sys.stderr)
+            return False
+        mods = raw.get("modules") if isinstance(raw, dict) else None
+        on = [n for n in unknown if mods[n]]
+        if on:
+            output.err(f"error: {_unfit_text(target, on)}")
+            return False
+        if unknown:
+            for n in unknown:
+                del mods[n]
+            config.save(raw)
+            print(f"Removed {', '.join(unknown)} (off) from the settings' modules: Spoolwarden {target} does not know it.")
     return True
 
 

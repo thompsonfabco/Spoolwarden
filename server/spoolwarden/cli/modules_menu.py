@@ -245,12 +245,14 @@ def _apply_features(ui, cfg: dict, chosen, explicit, on, raw_apply) -> tuple[boo
             return False, 0
         if raw_apply is not None:
             return raw_apply(chosen, got), 0
-        err = context._plan_error(new)
-        if err:
-            output.error(f"{err}\nNothing was applied.")
-            return False, 1
         try:
-            config.save(new)
+            with config.editing():      # only what this screen changed, over the settings as they are now
+                new = config.with_changes(config.load(), cfg, new)
+                err = context._plan_error(new)
+                if err:
+                    output.error(f"{err}\nNothing was applied.")
+                    return False, 1
+                config.save(new)
         except modules.ModuleError as exc:
             output.error(str(exc))
             return False, 1

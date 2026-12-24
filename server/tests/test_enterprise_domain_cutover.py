@@ -257,11 +257,11 @@ def test_effective_audit_keep_days_and_siem_retention_validation():
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 0}), events_keep_days=90)
     assert days == 365 and notice == "retention raised to 365 days by the Enterprise module"
 
-    # Smaller of events.keep_days and siem.retention_days when non-zero.
+    # siem.retention_days decides when non-zero, shorter or longer than events.keep_days (F104).
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 365}), events_keep_days=500)
     assert days == 365 and notice is None
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 600}), events_keep_days=400)
-    assert days == 400 and notice is None
+    assert days == 600 and notice is None
 
     # Cap at 3650.
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 5000}), events_keep_days=9999)
