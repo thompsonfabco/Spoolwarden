@@ -1389,7 +1389,7 @@ def test_check_start_names_restore_resume_while_a_restore_is_open(rec_dir, monke
     from spoolwarden.enterprise.store.restore import journal, situation
 
     # as root finds a restore that both words go on with: which word does is asked of the databases
-    both = situation.Decision((situation.RESUME, situation.ABANDON))
+    both = situation.Verdict((situation.RESUME, situation.ABANDON))
     monkeypatch.setattr(situation, "decide_now", lambda *_a: both)
 
     assert dm._RESTORE_JOURNAL_NAME == journal.NAME
