@@ -63,8 +63,8 @@ def _hub_unit(auth):
     ("cert", {"db_r.crt", "db_r.key", "db_w.crt", "db_w.key"}), ("scram-sha-256", {"db_r.pass", "db_w.pass"})])
 def test_every_credential_of_the_hubs_unit_is_read_from_it(auth, files):
     text = _hub_unit(auth)
-    loads, defaults = cli_credentials.parse_unit(text)
-    assert set(loads) == files | {secrets_store.CREDENTIAL_NAME} and not defaults
+    loads, defaults, unknown = cli_credentials.parse_unit(text)
+    assert set(loads) == files | {secrets_store.CREDENTIAL_NAME} and not defaults and not unknown
     assert set(loads) == set(re.findall(r"^\w*Credential\w*=([^:\s]+):", text, re.M))
     assert loads[secrets_store.CREDENTIAL_NAME] == (str(secrets_store.credential_path()), True)
     assert not any(encrypted for name, (_path, encrypted) in loads.items() if name in files)
@@ -80,7 +80,7 @@ def test_no_unit_is_given_a_credential_in_a_way_the_command_line_does_not_read()
 
 
 def test_later_lines_win_and_an_empty_one_clears():
-    loads, defaults = cli_credentials.parse_unit(
+    loads, defaults, _unknown = cli_credentials.parse_unit(
         "# /etc/x\n[Service]\nLoadCredential=a:/one\nLoadCredential=\nLoadCredential=b:/two\n"
         "LoadCredentialEncrypted=b:/three\nSetCredential=b:gone\nEnvironment=X=Credential\n")
     assert loads == {"b": ("/three", True)} and defaults == {"b": "gone"}
@@ -88,17 +88,20 @@ def test_later_lines_win_and_an_empty_one_clears():
 
 @pytest.mark.parametrize("line", ["ImportCredential=db.*", "SetCredentialEncrypted=a:abc", "LoadCredential=a",
                                   "LoadCredential=../a:/x"])
-def test_a_credential_line_that_is_not_understood_is_refused(line):
-    with pytest.raises(cli_credentials.Refused) as refused:
-        cli_credentials.parse_unit(f"[Service]\n{line}\n")
-    assert line in refused.value.what and refused.value.fix == "sudo spoolwarden modules apply"
+def test_a_credential_line_that_is_not_understood_names_its_drop_in(line):
+    dropin = f"/etc/systemd/system/{HUB}.d/50-own.conf"    # the file the line is in
+    loads, _defaults, unknown = cli_credentials.parse_unit(
+        f"# {dropin}\n[Service]\n{line}\nLoadCredential=b:/two\n")
+    assert loads == {"b": ("/two", False)} and len(unknown) == 1
+    assert dropin in unknown[0].what and line.split(":")[0] in unknown[0].what
+    assert dropin in unknown[0].fix and "daemon-reload" in unknown[0].fix
 
 
 @posix
 def test_the_files_the_unit_names_are_read_and_a_default_stands_in_for_a_gone_one(tmp_path):
     (tmp_path / "a").write_bytes(b"\x00one")
     text = f"LoadCredential=a:{tmp_path / 'a'}\nLoadCredential=b:{tmp_path / 'none'}\nSetCredential=b:dflt\n"
-    assert cli_credentials.read_credentials(text) == {"a": b"\x00one", "b": b"dflt"}
+    assert cli_credentials.read_credentials(text) == ({"a": b"\x00one", "b": b"dflt"}, [])
 
 
 @posix
@@ -106,10 +109,9 @@ def test_the_files_the_unit_names_are_read_and_a_default_stands_in_for_a_gone_on
                                       ("enterprise_master_key", "sudo spoolwarden enterprise key-import FILE")])
 def test_a_key_that_is_gone_or_cannot_be_read_names_the_file_and_one_fix(tmp_path, name, fix):
     for path, said in ((tmp_path / "none", "is not there"), (tmp_path, "cannot be read")):
-        with pytest.raises(cli_credentials.Refused) as refused:
-            cli_credentials.read_credentials(f"LoadCredential={name}:{path}\n")
-        assert said in refused.value.what and str(path) in refused.value.what
-        assert refused.value.fix.startswith(fix)
+        files, (refused,) = cli_credentials.read_credentials(f"LoadCredential={name}:{path}\n")
+        assert not files and said in refused.what and str(path) in refused.what
+        assert refused.fix.startswith(fix)
 
 
 @posix
@@ -120,20 +122,32 @@ def test_an_encrypted_key_is_decrypted_by_systemd_and_a_failure_is_a_sentence(tm
                     '*) echo "Failed to decrypt" >&2; exit 1 ;; esac\n', encoding="utf-8")
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    assert cli_credentials.read_credentials(f"LoadCredentialEncrypted=k:{tmp_path / 'cred'}\n") == {
-        "k": b"decrypt:sealed"}
-    with pytest.raises(cli_credentials.Refused) as refused:
-        cli_credentials.read_credentials(f"LoadCredentialEncrypted=other:{tmp_path / 'cred'}\n")
-    assert "does not decrypt" in refused.value.what and "Failed to decrypt" in refused.value.what
+    assert cli_credentials.read_credentials(f"LoadCredentialEncrypted=k:{tmp_path / 'cred'}\n") == (
+        {"k": b"decrypt:sealed"}, [])
+    _files, (refused,) = cli_credentials.read_credentials(f"LoadCredentialEncrypted=other:{tmp_path / 'cred'}\n")
+    assert "does not decrypt" in refused.what and "Failed to decrypt" in refused.what
 
 
 @posix
-def test_a_refusal_is_two_plain_lines_and_the_command_is_not_run(tmp_path, monkeypatch, capsys):
+def test_a_missing_file_is_two_plain_lines_and_the_command_still_runs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli_credentials, "unit_text", lambda: f"LoadCredential=db_r.key:{tmp_path / 'none'}\n")
+    ran = []    # the commands handed to exec
+    monkeypatch.setattr(os, "execvpe", lambda *a: ran.append(a[1]))
+    cli_credentials.main(["daemon", "--", "true", "--json"])
+    got = capsys.readouterr()
+    assert ran == [["true", "--json"]] and got.out == ""
+    assert got.err.startswith("Warning: a key the Hub is given is not there: ") and got.err.count("\n") == 2
+
+
+@posix
+def test_a_refusal_is_two_plain_lines_and_the_command_is_not_run(monkeypatch, capsys):
+    def unreadable():
+        raise cli_credentials.Refused("the unit cannot be read", "sudo spoolwarden modules apply")
+    monkeypatch.setattr(cli_credentials, "unit_text", unreadable)
     monkeypatch.setattr(os, "execvpe", lambda *a: pytest.fail("the command ran"))
     assert cli_credentials.main(["daemon", "--", "true", "--json"]) == 1
     got = capsys.readouterr()
-    assert got.err.startswith("Error: a key the Hub is given is not there: ") and got.err.count("\n") == 2
+    assert got.err.startswith("Error: the unit cannot be read.") and got.err.count("\n") == 2
     assert json.loads(got.out)["ok"] is False
 
 
