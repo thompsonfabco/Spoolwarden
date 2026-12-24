@@ -33,6 +33,14 @@ from .context import (
 )
 
 
+def _own_page(value: str | None) -> str:
+    """`value` when it is a path on this Hub that a sign-in may return to, else "". A browser drops tabs and line
+    breaks from an address and reads a backslash as a slash, so any of them could name another host."""
+    if not value or len(value) > 256 or not value.startswith("/") or value.startswith("//"):
+        return ""
+    return "" if any(c == "\\" or c <= " " or c == "\x7f" for c in value) else value
+
+
 async def login_page(ctx: EnterpriseRouteCtx, request: Request):
     from ...setup_page import HEADERS
     q = request.query_params
@@ -41,6 +49,8 @@ async def login_page(ctx: EnterpriseRouteCtx, request: Request):
         for k in ("mfa_token", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
         if (v := q.get(k))
     }
+    if back := _own_page(q.get("next")):
+        preserved["next"] = back
     qs = f"?{urlencode(preserved)}" if preserved else ""
     target = f"/setup{qs}#login"
     body = (
@@ -237,7 +247,8 @@ async def client_login(ctx: EnterpriseRouteCtx, request: Request):
         "role": sess["role"],
         "source": sess.get("source") or "local",
     }
-    denied = ctx.admin_login_denied(request, pol, user_view, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, user_view, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     # the validated view leaves out the IdP logout binding: take it from the stored session, so the client's
@@ -275,7 +286,8 @@ async def change_password_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     try:
@@ -309,7 +321,8 @@ async def mfa_enroll_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     if getattr(principal, "source", "local") != "local":
@@ -350,7 +363,8 @@ async def mfa_confirm_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     if getattr(principal, "source", "local") != "local":
@@ -436,7 +450,8 @@ async def mfa_disable_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     try:

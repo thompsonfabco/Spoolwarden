@@ -32,7 +32,7 @@ from defusedxml import ElementTree as SafeET
 
 from ... import moved_store, config, datastore_mode
 from ...envnames import env_for_old
-from . import cluster, restore
+from . import cluster, migrate, restore
 from .restore import leftovers
 from .errors import StoreError
 from .types import DrillResult, RestoreResult
@@ -433,7 +433,8 @@ def _bootstrap_throwaway_cluster(
             ],
             as_postgres=as_postgres,
             label="bootstrap",
-            input_text=restore.drill_identity_guard(run_id) + bootstrap_sql.read_text(encoding="utf-8"),
+            input_text=restore.drill_identity_guard(run_id) + migrate._substitute_custom_roles(
+                bootstrap_sql.read_text(encoding="utf-8"), migrate._configured_roles()),
         )
     except BaseException:
         # a start that failed, timed out or was interrupted may still have left a server on this data dir
@@ -629,7 +630,7 @@ def _drill(
             host=host,
             port=port,
             dbname="spoolwarden",
-            user="sw_owner",
+            user=migrate._configured_roles()["owner"],
             application_name="spoolwarden-drill",
         )
         drill_marker = drill_dir / "restore-pending.xml"

@@ -62,11 +62,16 @@ def snapshot_lock(state_dir: Path, *, wait: bool = True):
 
 
 def query_db_artifacts(cur) -> list[tuple[str, int | None]]:
-    """Return sorted distinct ``(digest, byte_length)`` pairs from ``production.artifact``."""
-    cur.execute("SELECT to_regclass('production.artifact')")
-    if cur.fetchone()[0] is None:
+    """Return sorted distinct ``(digest, byte_length)`` pairs from ``production.artifact``, without the files whose
+    bytes were cleaned up: they are neither expected nor lost."""
+    cur.execute("SELECT to_regclass('production.artifact'), to_regclass('production.artifact_blob_cleaned')")
+    artifacts, cleaned = cur.fetchone()
+    if artifacts is None:
         return []
-    cur.execute("SELECT DISTINCT digest, byte_length FROM production.artifact ORDER BY digest, byte_length")
+    keep = "" if cleaned is None else (" WHERE NOT EXISTS(SELECT 1 FROM production.artifact_blob_cleaned c "
+                                       "WHERE c.digest=a.digest)")
+    cur.execute("SELECT DISTINCT a.digest, a.byte_length FROM production.artifact a" + keep
+                + " ORDER BY a.digest, a.byte_length")
     return [(str(digest), None if byte_length is None else int(byte_length)) for digest, byte_length in cur.fetchall()]
 
 

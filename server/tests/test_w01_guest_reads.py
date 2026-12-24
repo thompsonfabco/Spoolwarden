@@ -39,7 +39,7 @@ FAKE_LACKS = {("GET", "/setup/api/analytics")}
 class _Hub:
     """The paired Hub's API as the web unit calls it: it answers nothing, so only the web unit's own reads run."""
 
-    def get(self, path, *, bearer=None):
+    def get(self, path, *, bearer=None, timeout=None):
         return {"events": [], "conditions": []}
 
     def raw(self, path, **_kw):

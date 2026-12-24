@@ -93,6 +93,7 @@ test_enterprise_pg_artifact_store.py
 test_enterprise_pg_audit_writer.py
 test_enterprise_pg_backup_restore.py
 test_enterprise_pg_break_glass.py
+test_enterprise_pg_catalog_reach.py
 test_enterprise_pg_cli.py
 test_enterprise_pg_concurrency.py
 test_enterprise_pg_ctx_catalog_grants.py
@@ -117,6 +118,7 @@ test_enterprise_pg_production_event_paging.py
 test_enterprise_pg_production_memberships.py
 test_enterprise_pg_readiness_scope.py
 test_enterprise_pg_remote.py
+test_enterprise_pg_remote_hub.py
 test_enterprise_pg_repos.py
 test_enterprise_pg_reservations.py
 test_enterprise_pg_restore_scope.py
@@ -126,6 +128,7 @@ test_enterprise_pg_schema.py
 test_enterprise_pg_schema_gate.py
 test_enterprise_pg_setup_control_proof.py
 test_enterprise_pg_siem.py
+test_enterprise_pg_user_delete.py
 test_enterprise_policy_eval.py
 test_enterprise_policy_rbac.py
 test_enterprise_policy_repair_pg.py
@@ -304,6 +307,8 @@ test_w01_at05_1.py
 test_w01_at06_5.py
 test_w01_at06_7.py
 test_w01_dump_speed.py
+test_w01_key_anew.py
+test_w01_keys.py
 test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
@@ -354,6 +359,7 @@ test_w01_t06_8_usage.py
 test_w01_t07_2.py
 test_w01_t08_1_pg.py
 test_w01_t07_8.py
+test_w01_unit_rights.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
@@ -382,8 +388,15 @@ test_w01_t07_9_pg.py
 test_w01_remote_ca.py
 test_w01_remote_ca_r2.py
 test_w01_t06_8_credit.py
+test_w01_t09_1.py
 test_w01_scoped_import.py
 test_w01_restore_ends.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
 test_w01_restore_load_pg.py
+test_import_once_pg.py
+test_w01_catalog_token.py
+test_w01_retention_policy.py
+test_w01_savers_pg.py
+test_w01_savers_split.py
+test_w01_print_file_cleanup.py

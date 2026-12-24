@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -407,6 +408,8 @@ def load_config(path: Path | None = None) -> DatabaseConfig:
 # The database.xml paths whose absence this process has already reported (one event per path until it is back).
 _MISSING_REPORTED: set[str] = set()
 _MISSING_LOCK = threading.Lock()
+_PASSFILES: dict[tuple[str, int, int, int], int] = {}    # a credential as first seen -> the memory copy's descriptor
+_PASSFILES_LOCK = threading.Lock()                        # guards _PASSFILES
 
 
 def _enterprise_on() -> bool:
@@ -481,7 +484,7 @@ def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) ->
         for prefix in _SYSTEMD_CRED_PREFIX.get(role_key, (role_key,)):
             candidate = cred_base / f"{prefix}.{suffix}"
             if not _is_missing_credential(candidate):
-                return str(candidate)
+                return _private_passfile(candidate) if suffix == "pass" else str(candidate)
     base_dir = Path(cfg.credentials_dir) if cfg.credentials_dir else credentials_dir_path()
     path = base_dir / f"{role_key}.{suffix}"
     try:
@@ -492,6 +495,29 @@ def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) ->
     except OSError:
         pass                            # not there: the connection reports it
     return str(path)
+
+
+def _private_passfile(path: Path) -> str:
+    """The password file of a unit's credential in a form libpq takes. systemd hands a service that is not root's a
+    root file with an ACL for the service, so the mode shows a group read bit, and libpq refuses such a password file.
+    Its content is then handed to libpq in memory that only this process can open. A file anybody else may read, or
+    that is neither root's nor the service's, is left for libpq to refuse."""
+    try:
+        info = os.stat(path)
+        mode = stat.S_IMODE(info.st_mode)
+        if not mode & 0o077 or mode & 0o037 or info.st_uid not in (0, os.geteuid()):
+            return str(path)
+        seen = (str(path), info.st_dev, info.st_ino, info.st_mtime_ns)
+        with _PASSFILES_LOCK:
+            if seen not in _PASSFILES:
+                content = path.read_bytes()
+                fd = os.memfd_create("passfile", os.MFD_CLOEXEC)    # never on a disk; gone with the process
+                os.write(fd, content)
+                os.fchmod(fd, 0o400)
+                _PASSFILES[seen] = fd
+            return f"/proc/self/fd/{_PASSFILES[seen]}"
+    except (OSError, AttributeError):    # not Linux, or unreadable: libpq says what it finds
+        return str(path)
 
 
 def resolve_prepare_threshold(

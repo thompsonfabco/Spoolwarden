@@ -74,7 +74,8 @@ class Data:
 
         found = self.connection.execute("SELECT key, value_enc FROM ops.sealed_secret WHERE store = %s ORDER BY key",
                                         (store,)).fetchall()
-        return {key: secrets_store.decrypt_secret(f"sealed:{store}:{key}", value) for key, value in found}
+        return {key: secrets_store.decrypt_secret(f"sealed:{store}:{key}", value) for key, value in found
+                if not secrets_store.set_aside(value)}
 
 
 class Out:

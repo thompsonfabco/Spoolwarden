@@ -392,7 +392,9 @@ def test_render_remote_dropins_cert_auth() -> None:
     web_path = Path("/etc/systemd/system/filament-kit-web.service.d/41-enterprise-db-remote.conf")
     helper_path = Path("/etc/systemd/system/filament-kit-setup@.service.d/41-enterprise-db-remote.conf")
 
-    assert set(dropins.keys()) == {kit_path, web_path, helper_path}
+    jobs = {Path(f"/etc/systemd/system/filament-kit-{job}.service.d/41-enterprise-db-remote.conf")    # the Hub account's jobs
+            for job in ("build", "library")}
+    assert set(dropins.keys()) == {kit_path, web_path, helper_path, *jobs}
 
     kit = dropins[kit_path]
     assert "LoadCredential=db_r.crt:/etc/filament-kit/enterprise/db/service_r.crt\n" in kit

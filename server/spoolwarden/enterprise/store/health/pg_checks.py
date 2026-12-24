@@ -49,13 +49,13 @@ def effective_audit_keep_days(
 ) -> int:
     """Compute effective Enterprise audit retention in days (revision 5 §6.3, D-07).
 
-    Takes the smaller of `events.keep_days` and `siem.retention_days` (when non-zero),
+    Takes `siem.retention_days` when it is non-zero, else `events.keep_days`,
     raising any value below the Enterprise 365-day floor to 365 and capping at 3650.
     """
     base = config.keep_days(config.load()) if events_keep_days is None else int(events_keep_days)
     days = base
     if siem_retention_days is not None and int(siem_retention_days) > 0:
-        days = min(base, int(siem_retention_days))
+        days = int(siem_retention_days)
     return max(AUDIT_KEEP_FLOOR_DAYS, min(AUDIT_KEEP_CAP_DAYS, days))
 
 

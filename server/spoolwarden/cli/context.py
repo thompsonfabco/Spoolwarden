@@ -579,14 +579,17 @@ def _plan_error(cfg: dict, saved: dict | None = None) -> str | None:
     return None
 
 
-def _save_and_apply(cfg: dict, notes=()) -> int:
-    err = _plan_error(cfg)
-    if err:
-        _err_line(f"{err}\nNothing was changed.")
-        return 1
-    for note in notes:
-        print(note)
-    config.save(cfg)
+def _save_and_apply(cfg: dict, notes=(), *, before: dict) -> int:
+    """`before` is `cfg` as it was read: only what differs is saved, over the settings as they are now."""
+    with config.editing():
+        cfg = config.with_changes(config.load(), before, cfg)
+        err = _plan_error(cfg)
+        if err:
+            _err_line(f"{err}\nNothing was changed.")
+            return 1
+        for note in notes:
+            print(note)
+        config.save(cfg)
     return _run_apply(pairing=False)
 
 

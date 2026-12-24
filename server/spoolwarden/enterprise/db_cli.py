@@ -19,12 +19,40 @@ from typing import Any, Callable
 
 from .. import output
 
-DB_UNAVAILABLE_MSG = (
-    "the Enterprise database is unavailable; restore it first (sudo spoolwarden enterprise db status)"
+DB_UNAVAILABLE_MSG = (    # no answer from the database; a restore is not what mends that
+    "the Enterprise database is unavailable (see why: sudo spoolwarden enterprise db status)"
 )
 RESTORE_INCOMPLETE_MSG = (
     "a restore has not finished: sudo spoolwarden enterprise db restore --resume (or --abandon)"
 )
+
+
+_RIGHTS_FIXES = {    # RoleCheckError.check -> the catalogue text of what to do; any other check has the general one
+    "role_privileges": "cli_ent_db_fix_privileges",
+    "role_membership": "cli_ent_db_fix_membership",
+    "owns_nothing": "cli_ent_db_fix_owns",
+    "current_user": "cli_ent_db_fix_login",
+    "process_role": "cli_ent_db_fix_role_names",
+    "role_missing": "cli_ent_db_fix_role_names",
+}
+
+
+def unavailable_message(exc: Exception) -> str:
+    """What a command says of a StoreUnavailable other than an unfinished restore. Only some of them mean that the
+    database is away: a refused rights check, another schema or a busy pool come from a database that answers."""
+    from ..locations_cli import text as say
+    from .store.errors import CommitUnknown, RoleCheckError, SchemaIncompatibleError, StoreBusy, UNCONFIRMED_TEXT
+
+    if isinstance(exc, RoleCheckError):
+        fix = say(_RIGHTS_FIXES.get(exc.check, "cli_ent_db_fix_other"), command="spoolwarden")
+        return say("cli_ent_db_rights_refused", why=str(exc), fix=fix)
+    if isinstance(exc, SchemaIncompatibleError):
+        return say("cli_ent_db_schema_refused", why=str(exc), command="spoolwarden")
+    if isinstance(exc, CommitUnknown):
+        return UNCONFIRMED_TEXT
+    if isinstance(exc, StoreBusy):
+        return say("cli_ent_db_busy")
+    return DB_UNAVAILABLE_MSG
 
 
 def _cli_actor_name() -> str:
@@ -163,8 +191,9 @@ def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> i
         err_line(RESTORE_INCOMPLETE_MSG)
         return 1
     if isinstance(exc, StoreUnavailable):
-        output.emit({"ok": False, "error": "ent_db_unavailable", "message": DB_UNAVAILABLE_MSG})
-        err_line(DB_UNAVAILABLE_MSG)
+        message = unavailable_message(exc)
+        output.emit({"ok": False, "error": "ent_db_unavailable", "message": message})
+        err_line(message)
         return 1
     msg = str(exc) or type(exc).__name__
     output.emit({"ok": False, "error": msg})

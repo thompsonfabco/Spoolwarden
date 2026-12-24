@@ -71,6 +71,7 @@ TOTAL_LIMIT = 256 * 2**20       # bytes downloaded by one update
 ARCHIVE_LIMIT = 64 * 2**20      # the compressed library tarball
 TAR_SUFFIXES = (".tar.gz", ".tgz")
 TOKEN_FILE = "github_token"     # in /etc/filament-kit: optional, for a private repository (testing)
+TOKEN_CANNOT_OPEN = "the stored GitHub token cannot be opened: set it again"     # said of one that no key here opens
 PRIVATE_STATUSES = (401, 403, 404)
 _clock = time.monotonic
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400, "off": None}
@@ -1167,7 +1168,7 @@ def _release_dir(url: str) -> str | None:
     return url.rsplit("/", 1)[0] + "/"
 
 
-def _auth_headers(url: str) -> dict:
+def _auth_headers(url: str, token_of=None) -> dict:
     """Extra request headers for `url`: the GitHub token (if any) only for the hosts release.py sends it to
     (release.TOKEN_HOSTS over https on port 443: one policy for the updater, get.sh and the library), never for
     any other host; GitHub's asset API also needs Accept: application/octet-stream to return the file itself."""
@@ -1178,7 +1179,7 @@ def _auth_headers(url: str) -> dict:
         out["Accept"] = "application/octet-stream"
     if not release._host_ok_for_token(url):
         return out
-    token = _token()
+    token = (token_of or _token)()
     if token:
         out["Authorization"] = "Bearer " + token
         out.setdefault("Accept", "application/octet-stream")
@@ -1252,20 +1253,63 @@ def remove_token() -> bool:
 
 
 def _token() -> str | None:
-    """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header."""
+    """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header. LibraryError
+    for one that is stored and cannot be had: it is never taken for no token."""
     if _token_in_database():
-        from . import moved_store
         try:
-            with moved_store.reading() as tx:
-                t = (_token_db().secret(tx, "S26") or "").strip()
-        except ValueError:      # stored, but it does not open: never sent as no token
-            raise LibraryError("the stored GitHub token cannot be opened: set it again") from None
-        return t if t and t.isprintable() and " " not in t else None
+            return stored_token()
+        except ValueError:      # stored, but it does not open here
+            if key_here():
+                raise LibraryError(TOKEN_CANNOT_OPEN) from None
+            return _token_from_hub()        # the catalog job has no master key: the Hub opens it
     try:
         t = _token_path().read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return None
     return t if t and t.isprintable() and " " not in t else None
+
+
+def stored_token() -> str | None:
+    """The token the database holds, opened with this process's master key; ValueError when it does not open."""
+    from . import moved_store
+    with moved_store.reading() as tx:
+        return _usable_token(_token_db().secret(tx, "S26"))
+
+
+def _usable_token(value) -> str | None:
+    t = value.strip() if isinstance(value, str) else ""
+    return t if t and t.isprintable() and " " not in t else None
+
+
+def key_here() -> bool:
+    """This process can use the enterprise master key."""
+    from .enterprise import secrets_store
+    try:
+        secrets_store.keyed_digester(b"")
+    except secrets_store.SecretsError:
+        return False
+    return True
+
+
+def _token_from_hub() -> str | None:
+    from . import hub_jobs
+    from .station.page import catalogue_text
+    try:
+        reply = hub_jobs.ask({"op": hub_jobs.TOKEN})
+    except hub_jobs.Unreachable:
+        raise LibraryError(catalogue_text(
+            "catalog_token_hub_unreachable",
+            "the stored GitHub token was not used: the Hub, which opens it, could not be reached")) from None
+    if reply.get("ok") is True:
+        return _usable_token(reply.get("token"))
+    why = reply.get("why")
+    if why == "cannot_open":
+        raise LibraryError(TOKEN_CANNOT_OPEN)
+    if why == "no_key":
+        raise LibraryError(catalogue_text(
+            "catalog_token_hub_no_key", "the stored GitHub token was not used: the Hub has no key to open it"))
+    raise LibraryError(catalogue_text(
+        "catalog_token_hub_no_database", "the stored GitHub token was not used: the Hub could not read it from the database"))
 
 
 def _check_url(url: str) -> str:
@@ -1332,6 +1376,21 @@ class _Fetcher:
         self.start = _clock()
         self.total = 0
         self.missing_ok: set[str] = set()       # names whose 404 means "not there" (get returns None)
+        self.token_problem: str | None = None   # why a stored token could not be had; the download goes on without it
+        self._token: list = []                  # the answer of the one time the token was asked for
+
+    def token(self) -> str | None:
+        if not self._token:
+            try:
+                self._token.append(_token())
+            except LibraryError as e:
+                self.token_problem = str(e)
+                self._token.append(None)
+        return self._token[0]
+
+    def told(self, text: str | None) -> str | None:
+        """`text` (an error or a note) with why the token was not used, when it was not."""
+        return "; ".join(x.rstrip(".") for x in (text, self.token_problem) if x) if self.token_problem else text
 
     def remaining(self) -> float:
         left = DEADLINE - (_clock() - self.start)
@@ -1342,7 +1401,7 @@ class _Fetcher:
     def get(self, url: str, name: str, limit: int) -> bytes:
         timeout = max(1.0, min(TIMEOUT, self.remaining()))
         budget = TOTAL_LIMIT - self.total
-        headers = {"User-Agent": "spoolwarden", **_auth_headers(url)}
+        headers = {"User-Agent": "spoolwarden", **_auth_headers(url, self.token)}
         req = urllib.request.Request(url, headers=headers)
         try:
             with self.opener(req, timeout=timeout) as r:
@@ -1646,8 +1705,8 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
         raise LibraryError(str(e)) from None
     now = time.time() if now is None else now
     _guard_release_change()
-    if release._host_ok_for_token(base):
-        _token_path()
+    if release._host_ok_for_token(base) and not _token_in_database():
+        _token_path()         # the guard on the old file: a moved token is not read there
     with _locked(_guard_release_change):
         database = _in_database()
         cur_root, cur_idx, cur_source = _current()
@@ -1666,11 +1725,11 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
             held = rolled_back_from()
             if scheduled and held is not None and idx["library_version"] <= held:
                 _record_check(now, None)
-                return UpdateResult(False, cur_version, 0, None, note=note, held_from=held)
+                return UpdateResult(False, cur_version, 0, None, note=fetch.told(note), held_from=held)
             read_before = cur_idx.get("signed_rows") == new_rows and cur_idx.get("read_by") == __version__
             if idx["library_version"] == cur_version and (new_rows == cur_rows or read_before):
                 _record_check(now, None)
-                return UpdateResult(False, cur_version, 0, None, note=note)
+                return UpdateResult(False, cur_version, 0, None, note=fetch.told(note))
             signed = archive is not None and table is not None
             step("Putting it in place")
             _guard_release_change()
@@ -1717,7 +1776,7 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
                 _record_check(now, None, tx)
                 event_sink.emit("catalog.changed", {"type": "hub"},
                                 {"what": "updated", "version": str(idx["library_version"])})
-            return UpdateResult(True, idx["library_version"], downloaded, None, note=note)
+            return UpdateResult(True, idx["library_version"], downloaded, None, note=fetch.told(note))
         except Exception as e:  # noqa: BLE001 - every failure must clean up and be recorded, never half-swap
             if tmp is not None:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -1733,6 +1792,7 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
                 error = f"cannot write the library ({type(e).__name__})"
             else:
                 error = f"update failed unexpectedly ({type(e).__name__})"
+            error = fetch.told(error)
             _guard_release_change()
             _record_check(now, error)
             return UpdateResult(False, cur_version, downloaded, error, getattr(e, "http_status", None))

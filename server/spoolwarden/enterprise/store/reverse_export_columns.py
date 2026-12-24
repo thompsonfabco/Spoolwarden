@@ -225,6 +225,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
         "approval_id reference_id artifact_id owner_id project_key reviewer_id configuration_digest "
         "configuration_revision policy_revision approved_at expires_at"),
     "production.artifact_blob": _c("digest byte_length chunk_count created_at"),
+    "production.artifact_blob_cleaned": _c("digest byte_length cleaned_at"),
     "production.artifact_blob_hold": _c("digest expected_byte_length reason detected_at resolved_at resolved_by evidence"),
     "production.artifact_chunk": _c("digest seq data chunk_sha256"),
     "production.artifact_reference": _c(
@@ -287,6 +288,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
     "production.external_run": _c(
         "run_id printer_id owner_id registry_generation project_id pool_id source_family started_at last_state "
         "ended_at"),
+    "production.file_retention": _c("singleton keep_days counted_until run_at run_files run_bytes"),
     "production.gateway_client_binding": _c(
         "service_account_id owner_id client_kind allowed_endpoints allowed_projects allowed_profiles "
         "allowed_operations require_mtls max_requests_per_min revision enabled created_at revoked_at"),

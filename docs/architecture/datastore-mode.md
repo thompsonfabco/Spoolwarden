@@ -244,21 +244,80 @@ Show a Checks row in every mode with generation, reason and one recovery action,
 
 | Reason | Operator message | Action |
 |---|---|---|
-| `record_missing` | The database mode record is missing. | Restart the Hub, or run `sudo spoolwarden modules apply`. |
-| `record_unreadable` | The database mode record cannot be read or is damaged. | Run `sudo spoolwarden datastore verify`. Once the cause is fixed, run `sudo spoolwarden datastore revalidate`. |
-| `identity_mismatch` | The database does not match this Hub's recorded identity or generation. | Run `sudo spoolwarden datastore verify` and follow what it says. |
-| `stale_dataset` | The database is an older copy than the one this installation last used. | Run `sudo spoolwarden datastore verify` and follow what it says. |
-| `sealed_source` | This store's content has moved to PostgreSQL. It is sealed. | Use the verified target. This store has moved to PostgreSQL. |
-| `cutover_row` | The database holds a cutover row, but this installation's record does not say `ENTERPRISE_PG`. | This installation was moved to PostgreSQL and its record was lost. `sudo spoolwarden datastore verify` shows the facts. Revalidation refuses while the row exists. |
-| `migrating` | The database is being moved (maintenance window). | When no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit). |
-| `recovery_required` | The database mode needs a check by the owner before anything is written. | `sudo spoolwarden datastore verify` shows the facts. When they are right, run `sudo spoolwarden datastore revalidate`. |
-| `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. | Check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`. |
-| `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. | The advice names the command that works: `--resume` once the database is activated, `--abandon` when the sources no longer match the conversion's copy, and both only when the boot check could not tell. `datastore revalidate` refuses this record. |
+| `record_missing` | The database mode record is missing. | restart the Hub, or run `sudo spoolwarden modules apply` |
+| `record_unreadable` | The database mode record cannot be read or is damaged. | run `sudo spoolwarden datastore verify`; once the cause is fixed, `sudo spoolwarden datastore revalidate` |
+| `identity_mismatch` | The database does not match this Hub's recorded identity or generation. | run `sudo spoolwarden datastore verify` and follow what it says |
+| `stale_dataset` | The database is an older copy than the one this installation last used. | run `sudo spoolwarden datastore verify` and follow what it says |
+| `sealed_source` | This store's content has moved to PostgreSQL. It is sealed. | use the verified target: this store has moved to PostgreSQL |
+| `cutover_row` | The database holds a cutover row, but this installation's record does not say `ENTERPRISE_PG`. | this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore verify` shows the facts; revalidate refuses while the row exists |
+| `migrating` | The database is being moved (maintenance window). | when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit) |
+| `recovery_required` | The database mode needs a check by the owner before anything is written. | `sudo spoolwarden datastore verify` shows the facts; when they are right, `sudo spoolwarden datastore revalidate` |
+| `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. | check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate` |
+| `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. | end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record. The advice names the command that works: `--resume` once the database is activated, `--abandon` when the sources no longer match the conversion's copy, and both only when the boot check could not tell. |
 | `restore_interrupted` | A restore of the database is not finished. | The only ways on are `sudo spoolwarden restore --resume` and `sudo spoolwarden restore --abandon`. A restore of the database writes this before its first rename and keeps the mode it began in; resume or abandon writes the final mode after its own checks. Updates and removal refuse, as do `datastore revalidate` and `datastore rebind`. |
 
 For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source` and `stale_dataset`. For `sealed_source`, `sudo spoolwarden datastore verify` lists the seals. When an older record was put back on a Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it. `datastore revalidate` refuses while a seal exists. With a seal in a store folder under a `HOME` or `LEGACY_SPLIT` record, `/api/ready` answers 503 with `RECOVERY_REQUIRED`, `sealed_source` and this action before any restart of the check unit. For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, run `sudo spoolwarden datastore rebind`.
 
 Keep diagnostic wording consistent on the Hub page, phone web app, Android and CLI. Only the local administrative tools may change the binding. Client interfaces display the recovery action without gaining root capabilities.
+
+### Status for the interfaces
+
+One versioned projection (`datastore_status.py`) answers `datastore show`, `status`, `GET /api/datastore-status` (paired devices and web sessions with the right to see the Checks), its web unit twin `GET /intake/api/datastore-status`, and the setup console's `GET /setup/api/datastore-status`.
+
+The conversion publishes its last durable checkpoint in `/etc/spoolwarden-authority/datastore-status.json`, mode 0644 root: every account reads it and only root writes it. It is replaced atomically, is at most 4096 bytes and holds exactly these fields:
+
+| Field | Content |
+|---|---|
+| `format` | 1. A file of any other format reads as unavailable. |
+| `run` | The run ID, or empty when no run has published. |
+| `phase` | Empty, `freeze`, `snapshot`, `import`, `check`, `seal`, `activate`, `archive`, `finished`, `abandoning` or `abandoned`. |
+| `done`, `total` | Imported domains of all domains during `import`, else null. |
+| `observed` | When the checkpoint was written, UTC. |
+| `mode`, `generation`, `reason`, `action` | The mode record at that time; it follows the next record write. |
+| `cutover` | The first 16 hex digits of the SHA-256 of the record's cutover ID, or empty without one. |
+| `backup_at` | When the backup the conversion verified was made, in epoch seconds, or null. |
+| `components` | `inventory`, `listener`, `schema`, `privileges`; all `unchecked` in the file. |
+
+`finished` and `abandoned` are written only by the step that ends the run and are never inferred from the mode. A checkpoint that cannot be written, or that no reader would take, is logged, leaves the file as it was and does not stop the conversion. `snapshot` is written when the copying starts, `check` covers the whole check of the import, and `abandoned` is written before the run file goes. A `migrate --resume` that finds nothing left writes the end the file lacks; `--abandon` writes only the end of an abandoned run, or of one in a file mode. A damaged file, one of another format, one with `done` above `total`, or one whose generation or cutover is not the record's gives `"progress": "unavailable"`. A record write takes along only the file of the record just before it.
+
+**A run that ended without finishing or abandoning.** The commands that carry a run on exclude each other with `datastore-run.lock` beside the record (0600, root): a second one is refused while it is held. The process carrying the run on also holds a lock on the record's folder, the sign readers look for; any account can take that one, so it never refuses a command. The kernel drops both with the process. When the run file or an unfinished checkpoint is there and nobody holds the lock, the reason is `conversion_stopped` and the action names the word that goes on. A recovery record, and a readiness reason that says the database does not answer or is not the bound one, stay as they are.
+
+A reader overlays the live record, and in `ENTERPRISE_PG` the answer of `/api/ready`, on the checkpoint:
+
+| Field | Content |
+|---|---|
+| `format`, `available`, `mode`, `generation` | See below for `"available": false`. |
+| `reason`, `message`, `action`, `action_id` | All empty when healthy. |
+| `progress` | `none`, `available` or `unavailable`. `run`, `phase`, `done`, `total`, `observed` and `observed_age_s` come with `available` only. |
+| `observed_age_s` | Seconds since the checkpoint was written, never below 0. Clients show this, not `observed`. |
+| `backup_age_s` | Age of the last backup in seconds, or null. |
+| `components` | `ok`, `failed` or `unchecked`, following the order of the readiness check. An external inventory is `unchecked`. |
+
+**The public answer.** A caller without the right to see the Checks, and any caller with a token when no sign-in can be read (the record is not healthy, or the database does not answer or is not the bound one), gets exactly `format`, `available` (false), `mode`, `reason`, `action` and `action_id`: what `/api/ready` tells anyone, and nothing more. All three routes send it, the setup console to the home network only. A request without a token stays 401. A status request has one limit for its whole wait, 2.2 seconds, below the web unit's 2.5. A lookup that is later says `database_unreachable`, or another refusal, only when the running readiness check or one at most 10 seconds old does, and otherwise `hub_unanswered`. The setup console checks the caller's address and the Host name before it asks anything, from the files alone (in `ENTERPRISE_PG` from the last known copy, and behind a proxy of the last known network policy by the forwarded address). A role without the right stays 403 while its rights can be read. The web unit sends the Hub's public answer without its own sign-in, and the Hub's refusal of the unit only after it; a sign-in of its own that does not answer in time or cannot be read gives `hub_unanswered`. A file mode with a seal beside its stores is told as `RECOVERY_REQUIRED` with `sealed_source`, as `/api/ready` tells it.
+
+A client translates with the catalogue keys `datastore_status_reason_<reason>`, `datastore_status_action_<action_id, with . as _>`, `datastore_status_phase_<phase>` and `datastore_status_unavailable`. The `action_id` is the reason code, except `migration_interrupted.resume`, `.abandon` and `.database` for the advice that names one command, and `record.sealed_source` and `record.stale_dataset` for an installation-wide recovery record. The texts carry `{command}` (the command name) and, for `inventory_unavailable`, `{unit}`: the client fills the first with the product's command and the second with the answer's `unit` field, which only that reason has (the public answer too).
+
+The status alone adds these:
+
+| Action id | Operator message | Action |
+|---|---|---|
+| `hub_unanswered` | The Hub did not answer. | run `sudo spoolwarden status` on the Hub, start the Hub if it is stopped, then look again |
+| `conversion_stopped` | The move to PostgreSQL stopped before it ended. | go on with `sudo spoolwarden datastore migrate --resume`, or end it with `--abandon` |
+| `conversion_stopped.resume` | The move to PostgreSQL stopped before it ended. | go on with `sudo spoolwarden datastore migrate --resume` |
+| `conversion_stopped.abandon` | The move to PostgreSQL stopped before it ended. | end it with `sudo spoolwarden datastore migrate --abandon`, then start a new one |
+
+The readiness check adds these reasons to the ones above:
+
+| Readiness reason | Operator message | Readiness action |
+|---|---|---|
+| `database_unreachable` | The database does not answer. | check the database connection and run `sudo spoolwarden datastore verify` |
+| `database_binding_mismatch` | The database that answers is not the one this installation is bound to. | run `sudo spoolwarden datastore verify` and follow what it says |
+| `schema_mismatch` | The database schema does not fit this release. | update this Hub, or finish the database update: sudo spoolwarden update |
+| `privilege_missing` | The Hub's database account lacks rights it needs. | rights of the database were changed: run `sudo spoolwarden modules apply` |
+| `restore_pending` | A database restore is unfinished. | finish the restore: sudo spoolwarden enterprise db restore --resume (or --abandon) |
+| `write_unavailable` | The database takes no writes. | the database takes no writes: make it writable (a standby or a read-only setting) |
+| `listener_pending` | The printer listener has not yet taken the new settings. | wait a few seconds for the printer listener to restart with the new settings; if it stays pending, run `sudo spoolwarden modules apply` |
+| `inventory_unavailable` | The inventory service does not answer. | check `systemctl status filament-kit-inventory.service` and run `sudo spoolwarden datastore verify` |
 
 ## 5. Commit inventory mutations and receipts together
 
@@ -347,7 +406,7 @@ Rows name the code that reaches each boundary. Python paths are relative to `ser
 |---|---|---|
 | W01 | Hub, web and CLI → `events/sink.store` → `core/hooks.StorageProvider`, `EnterpriseStorageProvider`, `_use_pg` | Change the shared provider and health result to agree with the core reader. Decide mode outside the fallback handler. A refused selection must never reuse a cached answer. |
 | W02 | Hub and helper → `enterprise/store/pool.py:448,463,469,603` | Extend shared connection checks with installation identity and epoch. Retain role, flags, schema and pending-restore checks on their existing paths. |
-| W03 | `filament-kit.service` → `api/context.py:80`, `__main__.py:64,88` | Guard startup migration, webhook delivery and mapping recovery. Catch refusal explicitly, preserve the reason and keep diagnostics available. |
+| W03 | The Hub unit → `api/context.py:80`, `__main__.py:64,88` | Guard startup migration, webhook delivery and mapping recovery. Catch refusal explicitly, preserve the reason and keep diagnostics available. |
 | W04 | Hub watcher, maintenance loop and Enterprise scheduler → `__main__.py:175–194,232–236`, `core/maintenance.py:116–120,213–220`, `bridge/usage.py:1201–1205,1292–1303` | Guard every write, including retries and mapping snapshots. Report refusals in job results and Checks. Settlement retains the inventory refusal reason. |
 | W05 | All event producers → `event_sink._write`, `StoreSink.write`, `webhooks.enqueue`, `events/sqlite_backend.py` | Change the shared sink to propagate mode refusal through both append and enqueue. Guard notes, high-water state, history and queue writes. Only eligible audit events may buffer in `enterprise/store/audit_spool.py`. Drain to a verified destination. |
 | W06 | Hub API and setup console → `api/middleware.py:244–250`, `setup_console/spools_tab.py:123–137` | Preserve native datastore 503 and its reason through both interfaces. The station, Android app and PC clients must not receive a generic 502 for that refusal. |

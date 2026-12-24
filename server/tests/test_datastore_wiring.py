@@ -225,7 +225,7 @@ def _make_release_tarball(path: Path, version: str = "9.9.9") -> Path:
     import io
     import tarfile
     payload = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
-               b'<schema version="78" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>')
+               b'<schema version="80" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>')
     with tarfile.open(path, "w:gz") as tf:
         info = tarfile.TarInfo(name=f"spoolwarden-{version}/schema.xml")
         info.size = len(payload)

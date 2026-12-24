@@ -318,12 +318,12 @@ COUNT | N4 | android/ | 6
 COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
 COUNT | N7 | android/ | 68
-COUNT | N7 | android/app/src/main/ | 44
-COUNT | N7 | android/app/src/main/res/values/strings.xml | 52
-COUNT | N1 | docs/ | 170
+COUNT | N7 | android/app/src/main/ | 36
+COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
+COUNT | N1 | docs/ | 156
 COUNT | N2 | docs/ | 1
-COUNT | N3 | docs/ | 3
-COUNT | N4 | docs/ | 15
+COUNT | N3 | docs/ | 0
+COUNT | N4 | docs/ | 9
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
 COUNT | N7 | docs/ | 91
@@ -331,9 +331,9 @@ COUNT | N1 | get.sh | 6
 COUNT | N4 | get.sh | 46
 COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 85
-COUNT | N4 | install/ | 41
-COUNT | N6 | install/ | 36
-COUNT | N7 | install/ | 27
+COUNT | N4 | install/ | 39
+COUNT | N6 | install/ | 35
+COUNT | N7 | install/ | 26
 COUNT | N7 | install/install.sh | 4
 COUNT | N7 | install/migrate_preflight.py | 0
 COUNT | N1 | pc-sync/ | 89
@@ -347,47 +347,52 @@ COUNT | N3 | printer-pack/ | 0
 COUNT | N4 | printer-pack/ | 169
 COUNT | N6 | printer-pack/ | 11
 COUNT | N7 | printer-pack/ | 104
-COUNT | N1 | release-notes/ | 10
-COUNT | N4 | release-notes/ | 1
+COUNT | N1 | release-notes/ | 0
+COUNT | N4 | release-notes/ | 0
 COUNT | N7 | release-notes/ | 0
 COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
-COUNT | N1 | server/spoolwarden/ | 331
+# +9: F100: the installed job units' names (drop-ins, db upgrade stop list, the status rows)
+# +1: F107: the Hub's job socket is in the Hub unit's runtime directory
+COUNT | N1 | server/spoolwarden/ | 341
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
 COUNT | N4 | server/spoolwarden/ | 97
 COUNT | N5 | server/spoolwarden/ | 29
-COUNT | N6 | server/spoolwarden/ | 404
+COUNT | N6 | server/spoolwarden/ | 403
 # +2: a stored configuration key kept in the bootstrap files (config.py) and an import of the adapter module (inventory/save_intent.py)
 # +1: T06-1's inventory import reads the stored attempt error "spoolman_failed" of the old store format
-COUNT | N7 | server/spoolwarden/ | 502
+COUNT | N7 | server/spoolwarden/ | 501
 COUNT | N7 | server/spoolwarden/api/ | 19
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N4 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N6 | server/spoolwarden/bridge/klipper/ | 30
-COUNT | N7 | server/spoolwarden/bridge/klipper/ | 79
-COUNT | N7 | server/spoolwarden/cli/ | 74
+COUNT | N7 | server/spoolwarden/bridge/klipper/ | 78
+COUNT | N7 | server/spoolwarden/cli/ | 69
 COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
 COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
 COUNT | N7 | server/spoolwarden/inventory_migration.py | 0
 COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
 COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
 COUNT | N7 | server/spoolwarden/setup_console/ | 78
-COUNT | N7 | server/spoolwarden/setup_static/ | 20
-COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
+COUNT | N7 | server/spoolwarden/setup_static/ | 17
+COUNT | N7 | server/spoolwarden/shared_static/strings.js | 32
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
-COUNT | N7 | server/spoolwarden/web/ | 41
+COUNT | N7 | server/spoolwarden/web/ | 38
 # +1: the installed Hub unit name in the first-enable plan of test_w01_t07_8.py
-COUNT | N1 | server/tests/ | 844
+# +19: F100: the installed unit names in test_w01_unit_rights.py
+COUNT | N1 | server/tests/ | 863
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1015
-COUNT | N5 | server/tests/ | 48
+# +4: F100: test_w01_unit_rights.py names the units and their folders
+COUNT | N4 | server/tests/ | 1019
+COUNT | N5 | server/tests/ | 49
 COUNT | N6 | server/tests/ | 296
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
 # +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
+# +1: the command line's API client of a test Hub (server/tests/fakes/command_hub.py)
 COUNT | N7 | server/tests/ | 1970
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
@@ -407,14 +412,14 @@ COUNT | N1 | station/ | 4
 COUNT | N4 | station/ | 1
 COUNT | N6 | station/ | 6
 COUNT | N7 | station/ | 0
-COUNT | N7 | strings/ | 210
+COUNT | N7 | strings/ | 128
 COUNT | N1 | tests/ | 19
 COUNT | N4 | tests/ | 1
 COUNT | N6 | tests/ | 2
-COUNT | N7 | tests/ | 5
+COUNT | N7 | tests/ | 4
 COUNT | N1 | tests/allowlists/ | 8
 COUNT | N2 | tests/allowlists/ | 1
-COUNT | N7 | tests/allowlists/ | 9
+COUNT | N7 | tests/allowlists/ | 8
 COUNT | N7 | tests/test_update_migration.py | 0
 COUNT | N1 | tools/ | 89
 COUNT | N4 | tools/ | 100

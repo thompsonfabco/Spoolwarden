@@ -50,7 +50,7 @@ ROOT_OP_MAX_AGE_LIMIT_S = 86400
 # whenever ldap_sso is on and this is above 0). One place to change the default.
 DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
 
-# Local audit retention in days; 0 = unset: effective retention uses events.keep_days with the 365-day Enterprise floor.
+# Local audit retention in days (it may be longer than events.keep_days); 0 = unset: events.keep_days decides, with the 365-day Enterprise floor.
 SIEM_RETENTION_DEFAULT_DAYS = 0
 AUDIT_KEEP_FLOOR_DAYS = 365
 AUDIT_KEEP_CAP_DAYS = 3650
@@ -292,7 +292,7 @@ def effective_audit_keep_days(
     events_keep_days: int | None = None,
 ) -> tuple[int, str | None]:
     """Compute effective Enterprise audit retention (§6.3, D-07):
-    `min(events.keep_days, siem.retention_days if > 0)`, raised to floor 365 (with notice) and capped at 3650."""
+    `siem.retention_days` when > 0, else `events.keep_days`, raised to floor 365 (with notice) and capped at 3650."""
     if events_keep_days is None:
         from ... import moved_store
         try:
@@ -304,7 +304,7 @@ def effective_audit_keep_days(
             events_keep_days = 400
     base_days = int(events_keep_days)
     siem_days = int(((pol or {}).get("siem") or {}).get("retention_days", 0) or 0)
-    raw = min(base_days, siem_days) if siem_days > 0 else base_days
+    raw = siem_days if siem_days > 0 else base_days
     if raw < AUDIT_KEEP_FLOOR_DAYS:
         return AUDIT_KEEP_FLOOR_DAYS, AUDIT_KEEP_RAISED_NOTICE
     return min(raw, AUDIT_KEEP_CAP_DAYS), None

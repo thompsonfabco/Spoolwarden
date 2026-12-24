@@ -227,16 +227,16 @@ async def _scim_gate(ctx: EnterpriseRouteCtx, request: Request):
     page = ctx.page
     try:
         await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
-        if not page._lan(request):
+        if not await anyio.to_thread.run_sync(page._lan, request):
             return JSONResponse({"detail": HOME_ONLY}, 403)
-        if not page._host_ok(request):
+        if not await anyio.to_thread.run_sync(page._host_ok, request):
             return JSONResponse({"detail": BAD_HOST}, 403)
         ent_on, _damaged = await anyio.to_thread.run_sync(sign_in_gate)
         if not ent_on:
             return JSONResponse({"error": "enterprise_disabled"}, 404)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
-        if allowlist and not page._admin_ip_allowed(request, allowlist):
+        if allowlist and not await anyio.to_thread.run_sync(page._admin_ip_allowed, request, allowlist):
             return JSONResponse({"detail": "admin_ip_denied"}, 403)
         if not (pol.get("toggles") or {}).get("scim_enabled"):
             return JSONResponse({"detail": "SCIM is disabled"}, 404)

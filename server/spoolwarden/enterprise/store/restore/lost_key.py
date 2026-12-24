@@ -129,7 +129,8 @@ def report(read: Rows) -> list[str]:
     return lines
 
 
-def _switch_off(cur, secrets: set[str]) -> list[str]:
+def _switch_off(cur, secrets: set[str], *, actor: str = "restore",
+                reason: str = "restored without sealed secrets: sign-in providers off") -> list[str]:
     """The toggles switched off in a new policy version; nothing else of the policy is changed."""
     wanted = [toggle for toggle, secret, _text in _PROVIDERS if secret in secrets]
     if not wanted:
@@ -141,8 +142,7 @@ def _switch_off(cur, secrets: set[str]) -> list[str]:
         for toggle in off:
             policy["toggles"][toggle] = False
         try:
-            policy_mod.save_policy(policy, actor_type="restore", actor_id="restore", actor_name="restore",
-                                   reason="restored without sealed secrets: sign-in providers off", tx=tx)
+            policy_mod.save_policy(policy, actor_type=actor, actor_id=actor, actor_name=actor, reason=reason, tx=tx)
         except policy_mod.PolicyError as e:
             raise Refused("policy", f"the sign-in providers could not be switched off ({e}); the Hub was not "
                           "changed.") from None

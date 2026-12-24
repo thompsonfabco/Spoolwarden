@@ -867,6 +867,8 @@ def write_record(rec: Record, path: Path | None = None) -> None:
         raise RecordWriteError(e.errno or errno.EIO, f"the record's folder was not synced, so the record may not "
                                f"survive a power loss: {p.parent}: {e.strerror or e}", str(p.parent)) from e
     _cache.pop(str(p), None)
+    from . import datastore_status
+    datastore_status.follow(p)      # the published status names the record it belongs to
 
 
 def _follow_mode(mode: str) -> None:
@@ -1366,7 +1368,8 @@ def clear_leftover(*, path: Path | None = None) -> Record | None:
                                    "an earlier installation; `sudo spoolwarden datastore verify` lists the seals",
                                    mode=rec.mode)
         os.unlink(p)
-        from . import safe_fs
+        from . import datastore_status, safe_fs
+        datastore_status.forget(p)      # the earlier installation's conversion is no status of this one
         safe_fs.fsync_dir(p.parent)
         _cache.pop(str(p), None)
         if p == record_path():

@@ -110,6 +110,11 @@ async def _automation(request):
     return await handle(request)
 
 
+async def _file_cleanup(request):
+    from .file_cleanup_api import handle
+    return await handle(request)
+
+
 async def _work_orders(request):
     from .work_orders_api import handle
     return await handle(request)
@@ -183,6 +188,12 @@ def _status(_args):
         return 1
     if result["state"] == "DRAINING":
         result["end_drain"] = service.END_DRAIN_COMMAND
+    from . import file_cleanup
+
+    try:
+        result["print_files"] = file_cleanup.current()
+    except Exception:  # noqa: BLE001 - the status still prints when the database cannot say
+        result["print_files"] = None
     print(json.dumps(result))
     return 0
 
@@ -315,6 +326,11 @@ def _admission_anchor(args):
 def _expire_uploads():
     from .artifact_store import sweep_expired
     sweep_expired()
+
+
+def _clean_files():
+    from .file_cleanup import run
+    run()
 
 
 def _retain_receipts():
@@ -492,6 +508,8 @@ PLUGIN = HubPlugin(
         RouteSpec("POST", "/api/production/v1/webhooks/{id}/replay", _webhooks, auth_policy="public"),
         *(RouteSpec("GET", "/api/production/v1/" + path, _private_read) for path in
           ("jobs", "artifacts/{id}", "artifacts/{id}/download", "events")),
+        RouteSpec("GET", "/api/production/v1/file-retention", _file_cleanup),
+        RouteSpec("POST", "/api/production/v1/file-retention", _file_cleanup),
         RouteSpec("GET", "/api/production/v1/gateway/endpoints", _endpoint),
         RouteSpec("POST", "/api/production/v1/gateway/endpoints", _endpoint),
         RouteSpec("PATCH", "/api/production/v1/gateway/endpoints/{id}", _endpoint),
@@ -506,10 +524,13 @@ PLUGIN = HubPlugin(
     ),
     event_specs=(Kind("extension.print_management.service_status", ("info",), ("state", "reason", "projection_id"),
                       choices=(("state", ("available", "degraded", "unavailable")),
-                               ("reason", ("ready", "draining", "storage_unavailable", "recovery_required")))),),
+                               ("reason", ("ready", "draining", "storage_unavailable", "recovery_required")))),
+                 Kind("extension.print_management.files_cleaned", ("info",), ("files", "bytes"))),
     maintenance_tasks=(MaintenanceTask("print_management.usage_reconciliation", 300, _usage_tick),
                        MaintenanceTask("print_management.upload_cleanup", 900, _expire_uploads),
                        MaintenanceTask("print_management.receipt_retention", 3600, _retain_receipts),
+                       # Looks hourly; the database lets one run a day through.
+                       MaintenanceTask("print_management.file_cleanup", 3600, _clean_files),
                        MaintenanceTask("print_management.dispatch_reconcile", 300, _reconcile_tick),
                        MaintenanceTask("print_management.reservation_reconciliation", 300, _assignment_reconcile_tick),
                        MaintenanceTask("print_management.service_schedules", 300, _service_schedules_tick),

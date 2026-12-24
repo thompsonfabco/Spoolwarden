@@ -326,6 +326,55 @@ def _set_database_key(key: str, raw: str) -> int:
     return 0
 
 
+_KEEP_DAYS_KEY = "print_files.keep_days"  # Print Management's setting that lives in its database, not the settings.
+
+
+def _print_files_ready() -> str | None:
+    """Why the print file setting cannot be read or changed here, or None."""
+    if "print_management" not in modules.enabled(config.load()):
+        return "Print Management is not installed."
+    return None
+
+
+def _set_keep_days(raw: str) -> int:
+    """How many days after their last use print files are removed; 0 keeps them for ever."""
+    from ..enterprise import store
+    from ..enterprise.store.errors import StoreError
+    from ..enterprise.store.repos import production_retention
+    from ..plugins.print_management import file_cleanup
+
+    days = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 5 else None
+    if days is None or not file_cleanup.valid(days):
+        output.error(f"nothing was saved: {_KEEP_DAYS_KEY}: expected {file_cleanup.LIMITS}, counted in days since "
+                     "a file was last used.")
+        return output.USAGE
+    if why := _print_files_ready():
+        output.error(f"nothing was saved: {why}")
+        return output.FAILED
+    try:
+        with store.get("helper").write.helper() as tx:
+            row = production_retention.read_as_helper(tx)
+            before = row[0] if row else 0
+            if days != before:
+                production_retention.save_as_helper(tx, days)
+    except StoreError as e:
+        _not_saved(e, _KEEP_DAYS_KEY)
+        return output.FAILED
+    if days == before:
+        output.emit({"ok": True, "key": _KEEP_DAYS_KEY, "changed": False})
+        output.result(f"Unchanged: {_KEEP_DAYS_KEY}.")
+        return 0
+    context._hub_audit(f"setting {_KEEP_DAYS_KEY} changed")
+    _changed_event(_KEEP_DAYS_KEY)
+    after = ("Print files are kept for ever." if not days else
+             f"Print files are removed {days} days after their last use, by the daily clean-up. A removed file "
+             "cannot be brought back.")
+    output.emit({"ok": True, "key": _KEEP_DAYS_KEY, "changed": True, "next": after})
+    output.result(f"Saved: {_KEEP_DAYS_KEY}. Read it back with: spoolwarden config get {_KEEP_DAYS_KEY}")
+    output.result(after)
+    return 0
+
+
 def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
     """Change one setting, checked as the menu checks it."""
     key = _KEY_ALIASES.get(key, key)
@@ -347,6 +396,8 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
         except (OSError, UnicodeError) as e:
             output.error(f"nothing was saved: {file} could not be read ({getattr(e, 'strerror', None) or 'not UTF-8 text'}).")
             return output.USAGE
+    if key == _KEEP_DAYS_KEY:
+        return _root_needed(words) or _set_keep_days(raw)
     if key in setting_keys.KEYS:
         return _root_needed(words) or _set_database_key(key, raw)
     item, rc = _refuse_key(key)
@@ -441,9 +492,28 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
     return 0
 
 
+def _get_keep_days() -> int:
+    from ..enterprise.store.errors import StoreError
+    from ..plugins.print_management import file_cleanup
+
+    if why := _print_files_ready():
+        output.error(why)
+        return output.FAILED
+    try:
+        value = file_cleanup.current()["keep_days"]
+    except StoreError:
+        output.error(f"{_KEEP_DAYS_KEY} could not be read: the database does not answer.")
+        return output.FAILED
+    output.emit({"ok": True, "key": _KEEP_DAYS_KEY, "value": value})
+    output.result(str(value))
+    return 0
+
+
 def cmd_config_get(key: str) -> int:
     """Print one setting's value as `config set` takes it: text as it is, anything else as JSON."""
     key = _KEY_ALIASES.get(key, key)
+    if key == _KEEP_DAYS_KEY:
+        return _get_keep_days()
     if key in setting_keys.KEYS or key in setting_keys.READ_ONLY:
         value = setting_keys.value_of(config.load(), key)
     else:
