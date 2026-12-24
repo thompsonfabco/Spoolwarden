@@ -7,10 +7,11 @@ import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
+from test_backup import kit  # noqa: F401  (a fixture: a Hub's folders that back up and restore)
 
 STOP = 73  # the exit code of a child ended at its cut
 IMPORT = "8efe3008-fde2-4e3b-b9a0-e8e7305f35db"  # the import of every case
@@ -543,6 +544,54 @@ def test_an_older_inventory_is_told_as_such_with_the_spools_really_there(sm, fol
         assert f"found in the spool list now: {there} of 5." in out["message"]
         assert _import(sm)["add"] == 0 and _count(sm) == there
     assert _import(sm, again=True)["add"] == 5 and _count(sm) == 6
+
+
+def test_after_a_real_restore_the_answer_gives_the_spools_really_there(kit, monkeypatch):
+    from fakes.local_inventory import Local
+    from starlette.testclient import TestClient
+    from test_backup import Runner
+
+    from spoolwarden import backup, event_sink, events
+    from spoolwarden.inventory_backends import NATIVE_URL
+    from spoolwarden.inventory import import_once, mutations, save_records, save_replay
+    from spoolwarden.native_inventory_service import create_app
+
+    monkeypatch.setattr(import_once, "PART", PART)
+    monkeypatch.setattr(save_replay, "_record_lines", lambda items: None)
+    monkeypatch.setattr(mutations, "_record_lines", lambda items: None)
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink(events.EventStore()))
+
+    @contextmanager
+    def hub():
+        save_records._kept.clear()
+        with TestClient(create_app(kit / "native" / "inventory.db"), base_url="http://localhost") as service:
+            client = Local(service)
+            client.base_url = NATIVE_URL    # the address a restore gives a new generation
+            yield client
+        save_records._kept.clear()
+
+    def backed_up(name: str) -> Path:
+        made = Path(backup.create())
+        return made.rename(made.with_name(f"{name}-{made.name}"))
+
+    from spoolwarden import csv_io
+    from spoolwarden.inventory_client import InventoryError
+
+    with hub() as sm:
+        _at_spool(sm, 2, InventoryError("gone"))        # the import stops after one spool
+        with pytest.raises(csv_io.CsvError):
+            _import(sm)
+    stopped = backed_up("stopped")
+    with hub() as sm:
+        assert _import(sm)["add"] == 4
+    for archive, there in ((backed_up("whole"), 5), (stopped, 1)):
+        assert backup.restore(archive, yes=True, run=Runner()) == 0
+        with hub() as sm:
+            held = _count(sm)                   # the backup's own spool, and what it kept of the import
+            out = _import(sm, dry_run=True)
+            assert (out.get("imported"), out["add"], out.get("before")) == ("changed", 0, there), out
+            assert f"found in the spool list now: {there} of 5." in out["message"]
+            assert _import(sm)["add"] == 0 and _count(sm) == held == 1 + there
 
 
 def test_the_answer_tells_how_often_and_when_the_file_was_imported(sm):
