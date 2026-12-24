@@ -79,6 +79,7 @@ import com.thompsonfabco.spoolwarden.ui.hub.HealthViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubReach
+import com.thompsonfabco.spoolwarden.ui.components.LocalHubBusy
 import com.thompsonfabco.spoolwarden.ui.components.LocalHubRefusing
 import com.thompsonfabco.spoolwarden.ui.rememberLocalNetworkAccess
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsConfigModel
@@ -190,7 +191,10 @@ internal fun SpoolwardenApp(
     ) { summaryTab, text -> sectionSummaries = sectionSummaries + (summaryTab to text) }
 
     // every "offline" text below says instead that the Hub refuses, while that is so
-    CompositionLocalProvider(LocalHubRefusing provides (connection is Connection.Refusing)) {
+    CompositionLocalProvider(
+        LocalHubRefusing provides (connection is Connection.Refusing),
+        LocalHubBusy provides ((connection as? Connection.Refusing)?.busy == true),
+    ) {
         AppScaffoldShell(
             env, paired, entry, destination, tab ?: Tab.Home, inPairing, settingsOverPairing, navVisible,
             drill, drillActive, listNav, sectionSummaries, topBarActions, { backDispatcher?.onBackPressed() }, { sheetOpen = true },
@@ -206,7 +210,7 @@ internal fun SpoolwardenApp(
 /** How the database panel is to take [connection]. */
 internal fun hubReach(connection: Connection): HubReach = when (connection) {
     is Connection.Online -> HubReach.Serving
-    is Connection.Refusing -> HubReach.Refusing
+    is Connection.Refusing -> if (connection.busy) HubReach.Busy else HubReach.Refusing
     is Connection.CertChanged -> HubReach.WrongCertificate
     Connection.NeedsLocalNetwork -> HubReach.NoPermission
     Connection.Offline, Connection.Checking, Connection.Unpaired -> HubReach.Unreached

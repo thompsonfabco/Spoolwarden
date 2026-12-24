@@ -34,7 +34,7 @@ def test_bound_server_keeps_status_rows(monkeypatch, tmp_path):
 
     rows = {row.key: row for row in status.rows(config.DEFAULTS)}
     assert rows["hub.enterprise-db"] == db
-    assert rows["hub.datastore-mode"].text == "database mode: ENTERPRISE_PG (generation 17)"
+    assert rows["hub.datastore-mode"].text == "database mode: PostgreSQL (generation 17)"
     for key in ("devices.paired", "devices.out-of-date", "label-reader.reads-today",
                 "printers.hardware-data", "printers.klipper-hardware-data"):
         row = rows[key]

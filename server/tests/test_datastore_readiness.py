@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 from spoolwarden import cli, config, datastore_mode as dm, status
 from spoolwarden.api import routes_core
 from spoolwarden.enterprise.store import datastore_epoch
+from spoolwarden.station.page import catalogue_text
 
 
 def test_epoch_warning_is_part_of_the_single_mode_row(monkeypatch):
@@ -25,7 +26,7 @@ def test_epoch_warning_is_part_of_the_single_mode_row(monkeypatch):
 
     (row,) = [r for r in status.rows(config.DEFAULTS) if r.key == "hub.datastore-mode"]
     assert row.state == status.FAIL and "nightly.dump" in row.text
-    assert dm.ENTERPRISE_PG in row.text and "generation 17" in row.text
+    assert "PostgreSQL" in row.text and "generation 17" in row.text
     assert "datastore verify" in row.fix
 
 
@@ -40,8 +41,8 @@ def test_checks_explain_unavailable_mode(monkeypatch, mode, reason):
     monkeypatch.setattr(dm, "read_mode", lambda: state)
     (row,) = status.datastore_rows()
     assert row.key == "hub.datastore-mode" and row.state == status.FAIL
-    assert mode in row.text and "generation 8" in row.text
-    assert reason in row.text and dm.REASONS[reason] in row.text
+    assert catalogue_text(f"datastore_mode_{mode.lower()}", mode) in row.text and "generation 8" in row.text
+    assert reason not in row.text and dm.REASONS[reason] in row.text
     assert row.fix == state.action
     if mode == dm.MIGRATING:
         assert "maintenance" in row.text

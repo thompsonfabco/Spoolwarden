@@ -5,9 +5,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -38,6 +38,14 @@ class Endpoints(stored: List<String>, private val port: Int) {
 
     /** True when that other answer says the Hub is moving its database: it takes no requests until the move ends. */
     @Volatile var moving = false
+        private set
+
+    /** True when that other answer says the database is busy: the same request may work in a moment. */
+    @Volatile var busy = false
+        private set
+
+    /** The action id of a move that has stopped, when that other answer names one; else empty. */
+    @Volatile var stopped = ""
         private set
 
     /**
@@ -77,6 +85,8 @@ class Endpoints(stored: List<String>, private val port: Int) {
                             winner = host
                             serving = it.code == HTTP_OK
                             moving = it.moving
+                            busy = it.busy
+                            stopped = it.stopped
                         }
                         is FingerprintMismatch -> mismatches[host] = e
                         else -> throw e
@@ -107,13 +117,25 @@ class Endpoints(stored: List<String>, private val port: Int) {
     private data class Answer(
         val code: Int, // the HTTP status
         val moving: Boolean, // a 503 whose reason is a move under way
+        val busy: Boolean, // a 503 of a database that is busy
+        val stopped: String, // the action id of a stopped move, or empty
     )
 
-    /** The body's reason is a move under way; an unreadable body says nothing. */
-    private fun saysMoving(response: Response): Boolean = runCatching {
-        val body = Json.parseToJsonElement(response.peekBody(REFUSAL_BYTES).string()).jsonObject
-        body["reason"]?.jsonPrimitive?.contentOrNull == REASON_MOVING
-    }.getOrDefault(false)
+    /** A 503's body says why; any other answer, and an unreadable body, say nothing. */
+    private fun answerOf(response: Response): Answer {
+        val body = if (response.code != HTTP_UNAVAILABLE) {
+            null
+        } else {
+            runCatching { Json.parseToJsonElement(response.peekBody(REFUSAL_BYTES).string()).jsonObject }.getOrNull()
+        }
+        fun word(name: String): String = (body?.get(name) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        return Answer(
+            response.code,
+            moving = word("reason") == REASON_MOVING,
+            busy = word("error") == ERROR_UNAVAILABLE && word("reason") in BUSY_REASONS,
+            stopped = word("stopped"),
+        )
+    }
 
     /** What [host] answered, or null when it gave no answer. */
     private suspend fun reachable(client: OkHttpClient, host: String): Answer? {
@@ -128,7 +150,7 @@ class Endpoints(stored: List<String>, private val port: Int) {
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onResponse(call: Call, response: Response) {
-                    cont.resume(response.use { Answer(it.code, it.code == HTTP_UNAVAILABLE && saysMoving(it)) })
+                    cont.resume(response.use { answerOf(it) })
                 }
 
                 override fun onFailure(call: Call, e: IOException) {
@@ -144,5 +166,7 @@ class Endpoints(stored: List<String>, private val port: Int) {
         const val HTTP_UNAVAILABLE = 503 // the answer of a Hub that may not use its database now
         const val REFUSAL_BYTES = 4096L // more than any refusal's body
         const val REASON_MOVING = "migrating" // the Hub's reason for a move under way
+        const val ERROR_UNAVAILABLE = "ent_db_unavailable" // the error code of a database that cannot be used now
+        val BUSY_REASONS = setOf("pool_exhausted", "conflict") // the reasons of one that is only busy
     }
 }

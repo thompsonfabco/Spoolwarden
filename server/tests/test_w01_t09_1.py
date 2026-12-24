@@ -472,6 +472,21 @@ def test_the_hub_s_route_answers_a_paired_device_only(api, rec):
 
 
 @posix_only
+def test_a_refusal_names_the_action_of_a_stopped_move_in_a_field_of_its_own(rec):
+    from spoolwarden import api as hub_api
+
+    api = TestClient(hub_api.create_app(sm=object()), raise_server_exceptions=False)
+    rec(dm.MIGRATING, 2, earlier_mode=dm.LEGACY_SPLIT)
+    with ds.running():
+        ds.publish("import", run="a" * 32, done=2, total=5, backup_at=0)
+        moving = api.get("/api/info")
+    stopped = api.get("/api/info")
+    assert moving.status_code == stopped.status_code == 503 and "stopped" not in moving.json()
+    assert stopped.json()["stopped"].split(".")[0] == ds.STOPPED and stopped.json()["stopped"] in ds.ACTIONS
+    assert {k: v for k, v in stopped.json().items() if k != "stopped"} == moving.json()    # nothing changed, one added
+
+
+@posix_only
 def test_without_the_right_only_the_mode(api, rec, monkeypatch):
     short = _public(dm.LEGACY_SPLIT)
     monkeypatch.setattr(middleware, "_device_caller",

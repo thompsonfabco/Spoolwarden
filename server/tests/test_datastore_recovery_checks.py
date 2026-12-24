@@ -33,7 +33,7 @@ def test_ignored_files_have_a_separate_recovery_action(folder, monkeypatch, xml,
     assert next(rows).key == "hub.service-checks"
     mode = next(rows)
     assert mode.key == "hub.datastore-mode" and mode.state == status.OK
-    assert mode.text == ("database mode: HOME" if os.name == "nt" else "database mode: HOME (generation 1)")
+    assert mode.text == ("database mode: Files on this Hub" if os.name == "nt" else "database mode: Files on this Hub (generation 1)")
     row = next(rows)
     assert row.key == "hub.ignored-emergency-files" and row.state == status.FAIL
     assert "ignored" in row.text and "private detail" not in row.text and str(folder) not in row.text

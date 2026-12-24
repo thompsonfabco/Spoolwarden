@@ -978,7 +978,8 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         if (denied := datastore_mode.refusal_from(e)) is not None:
             yield _refusal_row(denied, "hub.inventory", "Hub")
         else:
-            yield Row(FAIL, f"inventory service not answering: {e}", f"sudo systemctl start {NATIVE_UNIT}",
+            why = "it could not be reached" if re.fullmatch(r"[a-z]+(_[a-z]+)+", str(e)) else e     # not a code word
+            yield Row(FAIL, f"inventory service not answering: {why}", f"sudo systemctl start {NATIVE_UNIT}",
                       group="Hub", key="hub.inventory")
     except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
         refused = str(e)
@@ -1278,11 +1279,11 @@ def datastore_rows() -> Iterator[Row]:
         except Exception:  # noqa: BLE001 - keep the mode when the separate backup check fails
             warning = "could not check the backup epoch"
     gen = f" (generation {f['generation']})" if f.get("generation") else ""
-    text = f"database mode: {f['mode']}{gen}"
+    text = f"database mode: {catalogue_text('datastore_mode_' + f['mode'].lower(), f['mode'])}{gen}"
     if f["state"] != "ok":
         if f["state"] == "maintenance":
             text += " (maintenance)"
-        text += f": {f['reason']}: {f['message']}"
+        text += f": {f['message']}"
     from . import datastore_status
     shown = datastore_status.view()     # the files only: the Hub collects these rows too
     stopped = shown["reason"] == datastore_status.STOPPED     # no run goes on, and somebody has to end it

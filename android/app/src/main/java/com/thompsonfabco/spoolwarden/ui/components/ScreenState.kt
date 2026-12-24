@@ -104,13 +104,21 @@ internal fun NeedsHubReason(modifier: Modifier = Modifier) {
 /** True while the Hub answers but refuses requests: what says "offline" then says that instead. */
 internal val LocalHubRefusing = staticCompositionLocalOf { false }
 
+/** True while that refusal is a busy database: trying again is then all there is to do. */
+internal val LocalHubBusy = staticCompositionLocalOf { false }
+
 @Composable
 internal fun offlineTitle(): String =
     stringResource(if (LocalHubRefusing.current) R.string.hub_refusing_title else R.string.common_offline_title)
 
 @Composable
-internal fun offlineText(): String =
-    stringResource(if (LocalHubRefusing.current) R.string.hub_refusing_text else R.string.common_offline_text)
+internal fun offlineText(): String = stringResource(
+    when {
+        LocalHubBusy.current -> R.string.ent_db_busy
+        LocalHubRefusing.current -> R.string.hub_refusing_text
+        else -> R.string.common_offline_text
+    },
+)
 
 @Composable
 internal fun offlineNotice(age: String): String =

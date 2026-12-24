@@ -263,6 +263,9 @@ def _datastore_refusal_response(e: Exception) -> JSONResponse | None:
     fields = datastore_mode.refusal_fields(refused)
     partial = getattr(e, "partial", None)       # an add that stopped part-way keeps the spools it already made
     extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+    from ..datastore_status import stopped_action_id
+    if stopped := stopped_action_id(fields["reason"]):      # a field of its own: the others stay as an older app reads them
+        extra["stopped"] = stopped
     resp = _err(503, fields["code"], fields["message"], reason=fields["reason"], mode=fields["mode"],
                 action=fields["action"], **extra)
     resp.headers["Cache-Control"] = "no-store"

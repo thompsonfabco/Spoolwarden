@@ -4,6 +4,7 @@ import os
 import pytest
 
 from spoolwarden import cli, config, datastore_mode as dm, hub_ready, status
+from spoolwarden.station.page import catalogue_text
 
 
 def _assert_not_ready(monkeypatch, reason):
@@ -16,7 +17,7 @@ def _assert_not_ready(monkeypatch, reason):
     (failure,) = hub_ready.wait(config.DEFAULTS)
     assert failure.key == "hub.datastore-mode"
     assert failure.state == status.FAIL
-    assert dm.RECOVERY_REQUIRED in failure.text and reason in failure.text
+    assert catalogue_text("datastore_mode_recovery_required", "") in failure.text and dm.REASONS[reason] in failure.text
 
 
 def test_restore_refuses_recovery_required(monkeypatch):

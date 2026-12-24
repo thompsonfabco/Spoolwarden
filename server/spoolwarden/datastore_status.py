@@ -493,13 +493,18 @@ def _as_of_now(state: dm.ModeState, reason: str, action: str, ident: str, last: 
     return (STOPPED, ACTIONS[stopped], stopped) if stopped else (reason, action, ident)
 
 
+def stopped_action_id(reason: str) -> str:
+    """The action id of a move that has stopped although the refusal says it is under way, else empty."""
+    if reason != "migrating":
+        return ""
+    state = told()
+    return _stopped(state, reason, _mine(state, load()[1]), None) or ""
+
+
 def stopped_move(reason: str) -> tuple[str, str] | None:
     """(sentence, action) for a refusal that says the database is being moved although the move has stopped, else
     None: the refusal's own words then stand."""
-    if reason != "migrating":
-        return None
-    state = told()
-    ident = _stopped(state, reason, _mine(state, load()[1]), None)
+    ident = stopped_action_id(reason)
     return (REASONS[STOPPED], ACTIONS[ident]) if ident else None
 
 
