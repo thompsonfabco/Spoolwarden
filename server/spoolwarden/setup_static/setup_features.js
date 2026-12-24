@@ -429,7 +429,7 @@ export function modulesCard() {
 
 // ----- breaks in the event trail: the list the last apply stopped with, and the word to go on past exactly it -----
 // the lines `trail_word.listing` writes into the apply log
-const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to (\S+)/g;
+const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to (\S+)/g;    // one listed break
 const TRAIL_CODE = /--trail-word ([0-9A-F]{5}-[0-9A-F]{5})/;    // the line that gives the word
 
 async function applyLog() {

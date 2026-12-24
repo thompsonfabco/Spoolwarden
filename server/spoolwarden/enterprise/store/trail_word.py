@@ -17,7 +17,7 @@ WORD_AGE_S = 3600                   # a word nothing used is dropped after this
 UNEXPLAINED = "events-unexplained"  # record partition: a break the word let pass
 PASSED = "events-passed"            # record partition: file events that were not taken into the trail
 LOST = "events-lost"                # record partition: events a note or a head names and the trail does not hold
-MEANING = "These events may have been removed by someone, and nobody can tell afterwards."
+MEANING = "These events may have been removed by someone, and nobody can tell afterwards."    # said before the word is given
 BEFORE_MIGRATION, FIRST_MIGRATION = 38, 40   # the last schema of the released version, and the first after it
 
 
