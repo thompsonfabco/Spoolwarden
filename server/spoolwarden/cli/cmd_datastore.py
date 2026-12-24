@@ -26,7 +26,10 @@ def _require_root() -> bool:
 def _handle_show(args, **_kw) -> int:
     state = datastore_status.told()     # as /api/ready: a seal beside a file mode's stores is told
     status = datastore_status.view(ready=datastore_status.ask_hub)
-    print("\n".join(datastore_mode.show_lines(state) + datastore_status.detail_lines(status)))
+    lines = datastore_mode.show_lines(state)
+    if status["reason"] == datastore_status.STOPPED:    # the mode's own "wait" is untrue of a run that has stopped
+        lines = [line for line in lines if not line.startswith("fix: ")]
+    print("\n".join(lines + datastore_status.detail_lines(status)))
     return 0 if state.ok and not status["reason"] else 1
 
 

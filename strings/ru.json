@@ -7385,7 +7385,7 @@
   "datastore_status_action_stale_dataset": "выполните `sudo {command} datastore verify` и следуйте указаниям",
   "datastore_status_action_sealed_source": "используйте проверенное место назначения: это хранилище перенесено в PostgreSQL",
   "datastore_status_action_cutover_row": "эта установка была переведена на PostgreSQL, а её запись потеряна: `sudo {command} datastore verify` покажет факты; revalidate отказывает, пока строка существует",
-  "datastore_status_action_migrating": "дождитесь окончания переноса. Только если перенос не идёт: `sudo {command} datastore migrate --resume` или `--abandon`, либо `sudo systemctl restart {check_unit}` (служб не запускает)",
+  "datastore_status_action_migrating": "дождитесь окончания переноса",
   "datastore_status_action_recovery_required": "`sudo {command} datastore verify` покажет факты; если они верны — `sudo {command} datastore revalidate`",
   "datastore_status_action_cutover_unreadable": "проверьте роли базы данных и таблицу перехода, затем выполните `sudo {command} datastore revalidate`",
   "datastore_status_action_migration_interrupted": "завершите перенос командой `sudo {command} datastore migrate --resume` или `--abandon`; `datastore revalidate` эту запись не принимает",

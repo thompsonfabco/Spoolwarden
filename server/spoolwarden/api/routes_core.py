@@ -56,9 +56,12 @@ async def info(request: Request):
 
 
 async def ready(request: Request):
-    from .. import readiness
+    from .. import datastore_status, readiness
 
     body = await run_in_threadpool(readiness.probe)
+    stopped = await run_in_threadpool(datastore_status.stopped_move, str(body.get("reason", "")))
+    if stopped:     # the reason word stays; only what to do is the stopped run's
+        body = {**body, "action": stopped[1]}
     return JSONResponse(body, status_code=200 if body["ready"] else 503, headers={"Cache-Control": "no-store"})
 
 

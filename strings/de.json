@@ -7095,7 +7095,7 @@
   "datastore_status_action_stale_dataset": "`sudo {command} datastore verify` ausführen und den Hinweisen folgen",
   "datastore_status_action_sealed_source": "das geprüfte Ziel verwenden: dieser Speicher ist nach PostgreSQL umgezogen",
   "datastore_status_action_cutover_row": "diese Installation wurde auf PostgreSQL umgestellt und ihr Eintrag ging verloren: `sudo {command} datastore verify` zeigt die Fakten; revalidate lehnt ab, solange die Zeile besteht",
-  "datastore_status_action_migrating": "warten Sie, bis die Umstellung beendet ist. Nur wenn keine Umstellung läuft: `sudo {command} datastore migrate --resume` oder `--abandon`, oder `sudo systemctl restart {check_unit}` (startet keinen Dienst)",
+  "datastore_status_action_migrating": "warten Sie, bis die Umstellung beendet ist",
   "datastore_status_action_recovery_required": "`sudo {command} datastore verify` zeigt die Fakten; wenn sie stimmen, `sudo {command} datastore revalidate`",
   "datastore_status_action_cutover_unreadable": "die Datenbankrollen und die Umstellungstabelle prüfen, dann `sudo {command} datastore revalidate` ausführen",
   "datastore_status_action_migration_interrupted": "die Umstellung mit `sudo {command} datastore migrate --resume` oder `--abandon` beenden; `datastore revalidate` lehnt diesen Eintrag ab",

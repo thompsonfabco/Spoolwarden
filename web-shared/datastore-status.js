@@ -33,8 +33,10 @@ function understood(a) {
   if (a.progress === "available") return known("datastore_status_phase_" + a.phase, {}, "") !== "" && number(a.observed_age_s);
   return a.progress === "none" || a.progress === "unavailable";
 }
-const running = (a) => a.reason !== STOPPED
-  && (a.reason === "migrating" || (a.progress === "available" && !ENDED.includes(a.phase)));
+// the server tells a move that runs as "migrating", or with no reason at all; a move that has stopped has another reason
+const running = (a) => a.reason === "migrating" || (!a.reason && a.progress === "available" && !ENDED.includes(a.phase));
+// a sentence of the catalogue begins in lower case (the command line writes it after "fix:"); a page starts it large
+const capital = (s) => (s.startsWith("`") ? s : s.slice(0, 1).toLocaleUpperCase() + s.slice(1));
 const quiet = (a) => !a.reason && !running(a) && (!a.available || (a.progress !== "unavailable" && !PARTS.some((p) => a.components[p] === "failed")));
 
 // a command with Copy, as the pages show every command
@@ -49,7 +51,7 @@ function command(text) {
 }
 // a sentence whose `quoted` parts are code, and under it each whole command of `source` with Copy
 function advice(sentence, source) {
-  const parts = sentence.split("`").map((piece, i) => (i % 2 ? h("code", { text: piece }) : piece));
+  const parts = capital(sentence).split("`").map((piece, i) => (i % 2 ? h("code", { text: piece }) : piece));
   const quoted = source.split("`").filter((_, i) => i % 2).filter((c) => /^(sudo|systemctl) /.test(c));
   const commands = quoted.length ? quoted : (source.match(/sudo [^();,`]+/g) || []).map((c) => c.trim());
   return [h("p", { class: "datastore__advice" }, parts), ...commands.map(command)];
@@ -121,26 +123,28 @@ export function databaseStatus({ load, box = "card", heading = "" }) {
   function paint() {
     ages = [];
     const nodes = [];
-    let state = "ok";
+    let state = "ok", moving = false;    // moving: a move runs, or ran when the Hub fell silent a short while ago
     if (trouble) {
       state = trouble;
       nodes.push(line(t(trouble === "unreached" ? (last ? "datastore_unreached_now" : "datastore_unreached") : "datastore_no_word"), "datastore__reason"));
       if (last) {
         const { a, at } = last;
         nodes.push(aged(ages, "p", "muted", () => t("datastore_said", { age: age(elapsed(at)) })));
+        moving = trouble === "unreached" && running(a) && elapsed(at) < EXPECTED_S;
         if (trouble === "unreached" && running(a)) nodes.push(aged(ages, "p", "", () => (elapsed(at) < EXPECTED_S ? t("datastore_expected") : "")));
         nodes.push(...body(ages, a, at));
       }
     } else {
       const { a, at } = answer;
-      state = !understood(a) ? "unknown" : quiet(a) ? "ok" : "look";
+      moving = understood(a) && running(a);
+      state = !understood(a) ? "unknown" : quiet(a) ? "ok" : moving ? "moving" : "look";
       nodes.push(...body(ages, a, at), readLine(ages, at));
       if (understood(a) && a.reason === UNANSWERED && last && running(last.a)) {
         nodes.push(aged(ages, "p", "", () => (elapsed(last.at) < EXPECTED_S ? t("datastore_expected") : "")));
       }
     }
     if (state !== "ok") {
-      nodes.unshift(h("h2", { class: heading, text: t("datastore_title") }), status("needs_look", { small: true }));
+      nodes.unshift(h("h2", { class: heading, text: t("datastore_title") }), status(moving ? "running" : "needs_look", { small: true }));
       nodes.push(h("div", { class: "actions" }, btn(t("common_try_again"), { action: "datastore-again", run: read })));
     }
     root.className = "datastore" + (state === "ok" ? "" : " " + box);

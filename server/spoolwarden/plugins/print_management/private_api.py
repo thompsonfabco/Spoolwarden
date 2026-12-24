@@ -104,6 +104,8 @@ def _read(request):
         return _reply({"error": "snapshot_required"}, 409)
     except ValueError:
         return _reply({"error": "invalid_request"}, 422)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except modules.ModuleError:
         return _reply({"error": "unavailable"}, 503)
     if result is None:

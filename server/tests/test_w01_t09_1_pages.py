@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]                  # the repository
 TEXTS = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))    # the English catalogue
 SHOTS = os.environ.get("SW_SHOTS_DIR")                      # set: also save a picture of each look (made-up data only)
 LOOKS = [(390, "light"), (390, "dark"), (1280, "light"), (1280, "dark")]    # the widths and schemes asked for
-RUNNING = ("running_migrating", "running_import")           # the cases in which a move is running
+RUNNING = ("running_migrating", "running_import", "running_unanswered", "public_migrating")    # a move goes on
+SHOWN = os.environ.get("SW_SHOTS_CASE", "running_import")    # the case the pictures show
 QUIET = ("home", "legacy_split", "enterprise_ok")           # the cases that are one line (plus the split Hub's offer)
 
 
@@ -68,7 +69,9 @@ def answers(tmp_path_factory) -> dict:
             out["running_migrating"] = ds.view()
             ds.publish("import", run="a" * 8, done=3, total=10)
             out["running_import"] = ds.view()
+            out["running_unanswered"] = ds.unanswered()
         out["stopped"] = ds.view()
+        out["stopped_public"] = ds.withheld()
         for way, text in dm.WAY_OUT_ACTIONS.items():
             held = dm.ModeState(dm.RECOVERY_REQUIRED, "migration_interrupted", record_action=text)
             with pytest.MonkeyPatch.context() as patch:     # root's note of the one command is beside the record
@@ -203,15 +206,21 @@ def _check(page: dict, answers: dict) -> None:
             assert got["codes"] == (["sudo spoolwarden datastore migrate"] if split else []), name
             assert split or got["text"] == TEXTS["datastore_ok"].replace("{mode}", mode), name
             continue
-        assert got["state"] == "look" and got["title"] == TEXTS["datastore_title"] and "all well" not in got["text"], name
+        moving = name in RUNNING
+        assert got["state"] == ("moving" if moving else "look") and got["title"] == TEXTS["datastore_title"], name
+        assert "all well" not in got["text"], name
+        assert (TEXTS["status_running"] if moving else TEXTS["status_needs_look"]) in got["text"], name
+        if moving:      # a move that runs is waited for: no command to copy, and no "Needs a look"
+            assert got["codes"] == [] and TEXTS["status_needs_look"] not in got["text"], name
+            assert f"{TEXTS['datastore_web_todo']} Wait for the move to end" in got["text"], name
         if answer["reason"]:
             assert _words("datastore_status_reason_" + answer["reason"]) in got["text"], name
         assert TEXTS["datastore_web_todo"] in got["text"], name
         assert bool(got["codes"]) == bool(re.search(r"sudo |systemctl ", answer["action"])), name
         for command in got["codes"]:
             assert command in answer["action"], (name, command)
-    assert cases["running_migrating"]["text"].count("Wait for") + cases["running_migrating"]["text"].count("wait for") >= 1
-    assert TEXTS["datastore_web_wait"] in cases["running_import"]["text"] or "wait for the move" in cases["running_import"]["text"]
+    for name in ("stopped", "stopped_public"):
+        assert "sudo spoolwarden datastore migrate --resume" in cases[name]["codes"], name
     assert TEXTS["datastore_status_phase_import"] in cases["running_import"]["text"]
     assert "3 of 10" in cases["running_import"]["text"]
     assert TEXTS["datastore_web_wait"] not in cases["stopped"]["text"]
@@ -224,6 +233,8 @@ def _check(page: dict, answers: dict) -> None:
             assert got["state"] != "ok" and "all well" not in got["text"], name
     assert TEXTS["datastore_unreached_now"] in page["silentRunning"]["text"]
     assert TEXTS["datastore_expected"] in page["silentRunning"]["text"]
+    assert TEXTS["status_running"] in page["silentRunning"]["text"]
+    assert TEXTS["status_needs_look"] in page["silentRunningLater"]["text"]
     assert TEXTS["datastore_expected"] not in page["silentRunningLater"]["text"]
     assert re.search(r"said 2 h ago", page["silentRunningLater"]["text"])
     assert TEXTS["datastore_expected"] not in page["silentStopped"]["text"]
@@ -242,7 +253,7 @@ def _check(page: dict, answers: dict) -> None:
 @pytest.mark.parametrize("width,scheme", LOOKS)
 def test_the_setup_page_shows_every_state_of_the_database(answers, hub, tmp_path, width, scheme):
     cases = {**answers, **_odd(answers)}
-    page = _drive(hub, tmp_path, _script(cases, CONSOLE_OPEN, "running_import"), width, scheme, "setup")
+    page = _drive(hub, tmp_path, _script(cases, CONSOLE_OPEN, SHOWN), width, scheme, "setup")
     _check(page, answers)
 
 
@@ -252,7 +263,7 @@ def test_the_setup_page_shows_every_state_of_the_database(answers, hub, tmp_path
 def test_the_web_app_shows_every_state_of_the_database(answers, served_web, tmp_path, width, scheme):
     cases = {**answers, **_odd(answers)}
     opening = WEB_OPEN.replace("__TITLE__", json.dumps(TEXTS["hub_screen_title"]))
-    page = _drive(served_web.url, tmp_path, _script(cases, opening, "running_import"), width, scheme, "web")
+    page = _drive(served_web.url, tmp_path, _script(cases, opening, SHOWN), width, scheme, "web")
     _check(page, answers)
 
 
@@ -274,11 +285,14 @@ def test_the_setup_page_that_cannot_open_still_says_mode_reason_and_what_to_do(a
     assert reply.status_code == 503 and "`" not in reply.text
     assert f"Mode: {TEXTS['datastore_mode_' + mode.lower()]}" in reply.text
     assert dm.REASONS[reason].replace("'", "&#x27;") in reply.text
-    assert "<code>sudo spoolwarden datastore " in reply.text
+    command = "<code>sudo spoolwarden datastore " in reply.text     # none for a move not known to have stopped
+    assert command == (mode == dm.RECOVERY_REQUIRED)
 
 
 def test_the_web_app_s_page_in_its_place_has_the_commands_to_copy(tmp_path, monkeypatch):
+    """A refusal of a move that has stopped: the command that ends it, not "wait"."""
     monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.MIGRATING, "migrating"))
+    monkeypatch.setattr(ds, "stopped_move", lambda reason: (ds.REASONS[ds.STOPPED], ds.ACTIONS[ds.STOPPED]))
     refused = {"message": dm.REASONS["migrating"], "action": dm.ACTIONS["migrating"]}
     body = pages.db_unavailable(shared_files.load(), "/intake", refused)
     assert "`" not in body and "<code>sudo spoolwarden datastore migrate --resume</code>" in body

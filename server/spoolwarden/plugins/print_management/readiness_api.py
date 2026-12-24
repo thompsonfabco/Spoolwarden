@@ -69,5 +69,7 @@ async def handle(request):
         return _reply({"error": "invalid_request"}, 422)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (store.StoreError, modules.ModuleError, OSError):
         return _reply({"error": "unavailable"}, 503)

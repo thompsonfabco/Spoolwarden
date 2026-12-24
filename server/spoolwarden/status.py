@@ -1256,7 +1256,10 @@ def datastore_rows() -> Iterator[Row]:
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
     if stopped:
         fix = shown["action"]
-    yield Row(FAIL if warning or stopped or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+    level = FAIL if warning or stopped or f["state"] != "ok" else OK
+    if f["state"] == "maintenance" and not warning and not stopped and datastore_status.is_running():
+        level = INFO    # a move that runs is no fault
+    yield Row(level, text, fix, group="Hub", key="hub.datastore-mode")
 
 
 def settings_file_rows() -> Iterator[Row]:
