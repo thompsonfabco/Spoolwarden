@@ -297,6 +297,7 @@ test_t06_1_events.py
 test_t06_1_intake.py
 test_t06_1_payload.py
 test_t06_1_state.py
+test_update_event_after_swap.py
 test_w00_drain_authority.py
 test_w00_drain_manifest.py
 test_w00_drain_restore.py
