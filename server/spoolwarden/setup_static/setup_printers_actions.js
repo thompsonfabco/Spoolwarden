@@ -157,7 +157,7 @@ export function forgetPrinter(p, box, kind) {
     : destroy("printers_forget_title", "printers_forget_body_" + kind, "printers_forget", { name: p.name });
   return asking(box, () => freshPrinterPath(p, "forget"), o, undefined,
     (r) => say(box, SW.t(kind === "dismiss" ? "printers_dismissed" : "printers_forgotten", { name: p.name })
-      + (r && r.listener ? " " + SW.t("printers_listener_note", { note: hubText(r.listener) }) : ""), true));
+      + (r && r.listener ? " " + SW.t("printers_listener_note", { note: r.listener }) : ""), true));
 }
 export const renamePrinter = (p, box) => asking(box, printerPath(p, "rename"), {
   kind: "entry", title: SW.t("printers_rename_title"), confirm: SW.t("common_rename"),
@@ -196,7 +196,7 @@ export function usePrinter(p, box) {
   return asking(box, printerPath(p, "connect"), { kind: "entry", title: SW.t("printers_use_title", { name: p.name }),
     text: SW.t("printers_use_body", { host: p.host, port: p.port }), confirm: SW.t("printers_use"), fields: [key] },
   ([k]) => ({ api_key: k.trim() }),
-  (r) => say(box, r && r.listener ? SW.t("printers_listener_note", { note: hubText(r.listener) }) : "Saved.", true));
+  (r) => say(box, r && r.listener ? SW.t("printers_listener_note", { note: r.listener }) : "Saved.", true));
 }
 
 const reporting = new Set();

@@ -663,9 +663,10 @@ return { name: focused.getAttribute("aria-label"), inSheet: !!detail.closest("di
     assert page["said"].startswith(T("printers_added_connecting")), page
 
 
-def test_the_console_shows_what_the_klipper_listener_did_for_a_new_printer(printers_hub, tmp_path):
+@pytest.mark.parametrize("note", ["The Klipper compatibility listener admits this printer now.",
+                                  "k31 could not be found. To end that, run: sudo spoolwarden klipper-compat --follow"])    # as sent: a printer's name, a command
+def test_the_console_shows_what_the_klipper_listener_did_for_a_new_printer(printers_hub, tmp_path, note):
     url, _ = printers_hub
-    note = "The Klipper compatibility listener admits this printer now."
     page = _drive(url, tmp_path, ADD_PRE + """
 const plain = window.fetch;
 window.fetch = (u, o) => {       // the Hub's answer to the Klipper add carries the listener's note
@@ -685,7 +686,7 @@ await until(() => said("Fresh Klipper"), "its line");
 return { said: said("Fresh Klipper") };
 """.replace("__NOTE__", note))
     assert page["said"].startswith(T("printers_added_connecting")), page
-    assert T("printers_listener_note", note=note) in page["said"], page
+    assert page["said"].endswith(T("printers_listener_note", note=note)), page
 
 
 def test_page_menu_downloads_printers_csv_after_unlock(printers_hub, tmp_path):

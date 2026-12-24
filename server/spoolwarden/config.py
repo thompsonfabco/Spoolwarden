@@ -570,6 +570,7 @@ _SAVE_LOCKS: dict[Path, object] = {}
 
 
 SAVE_LOCK = ".config-save.lock"     # in the settings folder: root's, shared by every saver (F-102)
+LISTENER_LOCK = ".listener.lock"    # beside it, opened the same way: held by whoever changes the Klipper listener's printers
 
 
 def _open_save_lock(path: Path):
@@ -594,19 +595,25 @@ def _open_save_lock(path: Path):
     return os.fdopen(fd, "r+b")
 
 
-def _save_lock(etc_dir: Path):
+def _save_lock(etc_dir: Path, name: str = SAVE_LOCK):
     from . import locks
     with _SAVE_LOCKS_GUARD:
-        lock = _SAVE_LOCKS.get(etc_dir)
+        lock = _SAVE_LOCKS.get(etc_dir / name)
         if lock is None:
-            lock = locks.ProcessLock(etc_dir / SAVE_LOCK, opener=_open_save_lock)
-            _SAVE_LOCKS[etc_dir] = lock
+            lock = locks.ProcessLock(etc_dir / name, opener=_open_save_lock)
+            _SAVE_LOCKS[etc_dir / name] = lock
         return lock
 
 
 def editing():
     """Held around a read of the settings, a change and its `save`, so that of two changes at once none is lost."""
     return _save_lock(_xml_file().parent)
+
+
+def listener_change():
+    """Held by moonraker_takeover from its read of the registry and the policy to the write of the new one. A lock of its
+    own: the listener's restart is inside it, and savers of other settings do not wait for that."""
+    return _save_lock(_xml_file().parent, LISTENER_LOCK)
 
 
 def _lay(now: dict, before: dict, after: dict, ours: bool) -> None:

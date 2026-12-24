@@ -922,3 +922,59 @@ def test_the_apps_forget_leaves_the_printer_before_it_waits(env, hub, monkeypatc
     reply = client.delete("/api/printers/a")
     assert reply.status_code == 200 and order == ["left", "answered"]
     assert "192.168.50.18" in reply.json()["listener"]
+
+
+@pytest.mark.parametrize("first", ["the forget's job", "--follow"])
+def test_of_two_changes_at_once_the_later_one_sees_the_earlier(hub, monkeypatch, first):
+    """One run is held between the list it worked out and its write while a printer is registered and a second run starts:
+    the second waits, so the printer keeps its access whichever of the job and `--follow` came first."""
+    hub.raw = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}}
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.30"]}
+    hub.printers = {"a": _klipper("a", "a.test")}       # the printer at .19 was forgotten
+    job = lambda change: lambda: takeover.follow_printers(config.load(), [change])
+    command = lambda: takeover.follow_now(config.load())
+    real = takeover._apply_policy
+    held, release = threading.Event(), threading.Event()
+
+    def apply_policy(cfg, policy):
+        if not held.is_set():       # the first run only
+            held.set()
+            assert release.wait(10)
+        return real(cfg, policy)
+
+    monkeypatch.setattr(takeover, "_apply_policy", apply_policy)
+    one = threading.Thread(target=job(("gone", False)) if first == "the forget's job" else command)
+    one.start()
+    assert held.wait(10)
+    hub.printers = {**hub.printers, "b": _klipper("b", "b.test")}
+    two = threading.Thread(target=command if first == "the forget's job" else job(("b", True)))
+    two.start()
+    two.join(1)     # time for a run that does not wait to get through
+    release.set()
+    one.join(10)
+    two.join(10)
+    assert not one.is_alive() and not two.is_alive()
+    assert _admitted(hub) == ["192.168.50.18", "192.168.50.30"]
+
+
+def test_the_names_are_looked_up_before_the_lock_is_taken(hub, monkeypatch):
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.19"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
+    look, free = socket.getaddrinfo, []
+
+    def lookup(host, port, *args, **kw):
+        def another():      # another run: can it have the lock now?
+            lock = config.listener_change()
+            free.append(lock.acquire(blocking=False))
+            if free[-1]:
+                lock.release()
+
+        if host in hub.names:
+            thread = threading.Thread(target=another)
+            thread.start()
+            thread.join(10)
+        return look(host, port, *args, **kw)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    takeover.follow_printers(config.load(), [("b", True)])
+    assert free == [True, True] and _admitted(hub) == ["192.168.50.18", "192.168.50.19"]
