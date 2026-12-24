@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, cli_credentials, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
+from . import address_texts, cli_credentials, config, database_ask, datastore_mode, datastore_status, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -60,8 +60,19 @@ def _marked(source: Iterable[Row], settings: bool = False) -> Iterator[Row]:
     the settings (`settings`) and they could not be read."""
     before = database_ask.misses()
     for r in source:
+        r = _ended_move(r)
         yield _unread(r) if database_ask.misses() != before or settings and database_ask.short() else r
         before = database_ask.misses()
+
+
+def _ended_move(row: Row) -> Row:
+    """`row`, or, when it tells of a move that runs although the move has stopped, the row with the stopped run's words.
+    Some rows get their words from a module's own answer, past `datastore_status.refusal_fields`."""
+    running, wait = datastore_mode.REASONS["migrating"], datastore_mode.ACTIONS["migrating"]
+    said = datastore_status.stopped_move("migrating") if running in row.text or row.fix == wait else None
+    if not said:
+        return row
+    return replace(row, text=row.text.replace(running, said[0]), fix=said[1])
 
 
 def _in(group: str, source: Iterable[Row]) -> Iterator[Row]:
@@ -524,7 +535,7 @@ def _library_safe() -> Iterator[Row]:
     try:
         yield from library_rows()
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, f"Filament Catalog: {fields['message']} ({exc.reason})", fields["action"],
                   group="Filament Catalog", key="filament-catalog.unreadable")
     except moved_store.Unreachable:
@@ -619,7 +630,7 @@ def _profile_rows() -> Iterator[Row]:
     try:
         st = builds.status()
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, f"Slicer presets: {fields['message']} ({exc.reason})", fields["action"],
                   key="slicer-presets.build")
         return
@@ -711,7 +722,7 @@ class RefusalRow(Row):
 
 
 def _refusal_row(exc, key: str, group: str = "") -> Row:
-    fields = datastore_mode.refusal_fields(exc)
+    fields = datastore_status.refusal_fields(exc)
     return RefusalRow(FAIL, f"{fields['message']} ({exc.reason})", fields["action"], group=group, key=key)
 
 
@@ -1154,7 +1165,7 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
         bad = alerts.problem()
         worst = alerts.worst(alerts.filesystems())
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
         bad = worst = None
     except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
@@ -1181,7 +1192,7 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         low = low_spools(cfg)
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.running-low")
         return
     if low:
@@ -1392,7 +1403,7 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
         from . import datastore_mode
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:             # the database mode refused: the row names that reason and its action
-            fields = datastore_mode.refusal_fields(refused)
+            fields = datastore_status.refusal_fields(refused)
             yield Row(FAIL, fields["message"], fields["action"] or "", group="Hub", key="hub.enterprise-db")
             return
         from .enterprise.store import errors as store_errors, refused as store_refused

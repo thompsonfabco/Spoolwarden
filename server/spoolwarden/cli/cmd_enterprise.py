@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from .. import backup, backup_crypt, backup_io as bio, config, datastore_mode, demo, enterprise_removal, hostlayout, modules, output, safe_fs
+from .. import backup, backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, enterprise_removal, hostlayout, modules, output, safe_fs
 from . import context, enterprise_ops
 from .common import _err_line
 from .enterprise_ops import (
@@ -824,9 +824,9 @@ def _remove_enterprise(args) -> int:
         with datastore_mode.transition_lock():
             return _remove_enterprise_locked(args)
     except datastore_mode.TransitionBusy as exc:
-        return _remove_enterprise_refusal("transition_busy", f"{exc}. {exc.action}")
+        return _remove_enterprise_refusal("transition_busy", f"{exc}. {datastore_status.refusal_fields(exc)['action']}")
     except datastore_mode.DatastoreRefused as exc:
-        return _remove_enterprise_refusal("datastore_refused", f"{exc}. {exc.action}")
+        return _remove_enterprise_refusal("datastore_refused", f"{exc}. {datastore_status.refusal_fields(exc)['action']}")
 
 
 def _cmd_enterprise_core(args) -> int:

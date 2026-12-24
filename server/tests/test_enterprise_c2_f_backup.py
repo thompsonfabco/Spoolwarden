@@ -547,7 +547,7 @@ PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
                    "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
-                   "get_providers", "datastore_mode", "moved_store"}
+                   "get_providers", "datastore_mode", "datastore_status", "moved_store"}
 _VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
 BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
@@ -612,6 +612,8 @@ ATTRIBUTES = {
                        "SEAL_SUFFIX",       # a string: tells a seal from the files a sealed folder holds
                        # reads the mode record, looks for database.xml and reads the settings; writes nothing
                        "enterprise_auth_forced"},
+    # reads the mode record and the move's run file for the words of a refusal; opens no store and writes nothing
+    "datastore_status": {"refusal_fields"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},
