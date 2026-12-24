@@ -36,6 +36,7 @@ def _wrapped() -> Unreachable:
 
 
 def _told(text: str) -> None:
+    text = " ".join(text.split())    # the terminal wraps its lines
     assert WHY in text and "answers" in text and "unavailable" not in text, text
 
 
@@ -62,15 +63,16 @@ def test_events_says_what_the_database_did_without_a_traceback(monkeypatch, caps
     monkeypatch.setattr(alerts_cli, "show", fail)
     assert alerts_cli.run_events(SimpleNamespace(kind=None, since=None, follow=False)) == 1
     got = capsys.readouterr()
-    assert (WHY if error == "rights" else "database unreachable") in got.out + got.err
+    assert (WHY if error == "rights" else "database unreachable") in " ".join((got.out + got.err).split())
 
 
 @pytest.mark.parametrize(("remote", "fix"), [(True, "can be reached from this Hub"), (False, "start PostgreSQL")])
 def test_start_postgresql_is_said_only_of_the_hubs_own_server(monkeypatch, capsys, remote, fix):
     monkeypatch.setattr(conninfo, "load_config", lambda: SimpleNamespace(mode="remote" if remote else "local"))
     cli._database_unreachable(StoreUnavailable("no answer"))
-    got = capsys.readouterr()
-    assert fix in got.out + got.err and ("start PostgreSQL" in got.out + got.err) is not remote
+    said = capsys.readouterr()
+    text = " ".join((said.out + said.err).split())    # the terminal wraps its lines
+    assert fix in text and ("start PostgreSQL" in text) is not remote
 
 
 def test_a_reader_of_unread_rows_is_told_the_refusal():

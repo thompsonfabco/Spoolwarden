@@ -239,7 +239,7 @@ def _database_xml(auth):
 def _run(monkeypatch, text, command):
     """The helper on `text`: (the files it mounts, the command and environment it execs)."""
     got = {}    # what was mounted and run
-    monkeypatch.setattr(cli_credentials, "unit_text", lambda: text)
+    monkeypatch.setattr(cli_credentials, "unit_text", lambda *_unit: text)
     monkeypatch.setattr(cli_credentials, "mount_credentials",
                         lambda files, uid, gid: got.update(files=files) or Path("/run/x"))
     monkeypatch.setattr(os, "execvpe", lambda file, argv, env: got.update(argv=argv, env=env))

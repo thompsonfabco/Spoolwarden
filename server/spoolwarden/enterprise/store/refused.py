@@ -70,6 +70,8 @@ def membership_refused(role_key: str, user: str, members: Sequence[str],
     else:
         forbidden = {name for name in roles.values() if name != user}
     allowed = {"pg_use_reserved_connections"} if role_key in ("helper_w", "owner") else set()
+    if role_key == "owner":
+        allowed.add("pg_database_owner")    # the database's owner is a member of it without any grant
     for member in members:
         if member in forbidden:
             return RoleCheckError(f"role {user} is a member of configured role {member}", check="role_membership")
