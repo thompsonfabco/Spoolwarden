@@ -31,6 +31,8 @@ def test_the_documented_commands_give_the_remote_listener_the_units_database_acc
     subprocess.run(["sh", "-eu", "-c", script.replace("units=/etc/systemd/system\n", f"units={units}\n")], check=True,
                    env={**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"})
     remote = units / "spoolwarden-inventory-remote.service"
+    text = doc.split("list every printer host", 1)[1].split("\n", 1)[0]
+    assert "`localhost`" in text and "database host" in text
     assert "User=spoolwarden-inventory" in remote.read_text(encoding="utf-8")
     assert "Before=" not in remote.read_text(encoding="utf-8")
     assert (units / f"{remote.name}.d" / "40-enterprise-db.conf").read_text(encoding="utf-8") == dropin

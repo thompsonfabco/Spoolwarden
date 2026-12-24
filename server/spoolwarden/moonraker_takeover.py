@@ -75,8 +75,14 @@ FOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to admit 
                   f"To see what to set on the printer, run: {FOLLOW_COMMAND}")        # the answer when the root job does the work
 UNFOLLOWING_NOTE = ("The Klipper compatibility listener is being changed to stop admitting this printer; it takes a few seconds. "
                     f"If another printer cannot be found just then, the address stays admitted until you run: {FOLLOW_COMMAND}")   # the answer when the root job stops admitting the printer
-FORGET_WAIT_S = 15            # seconds a removal waits for the job to take the address off the policy
+FORGET_WAIT_S = 3             # seconds a removal that asks the helper looks for the change, counted from the forget
+FORGET_GRACE_S = 0.5          # what its answer waits beyond that for a look that is under way, so it comes within 4 s
 FORGET_LOOK_S = 0.5           # the pause between two looks at the policy while it waits
+FORGET_STEP = f"when every registered Klipper printer can be found at one address, run: {FOLLOW_COMMAND}"    # the only step a forget advises: it cuts no printer off
+FORGET_UNSEEN = (f"The forgotten printer's address may still have access to the spools on port {PORT}. "
+                 f"If so, {FORGET_STEP}")     # a forget's sentence when the policy could not be looked at in time
+NOTHING_OPEN = "The printer list of the Klipper compatibility listener holds only registered printers and NFC readers."    # said when a forget left nothing open
+LAST_GONE = "The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."   # said when the listener keeps none
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
@@ -1101,8 +1107,14 @@ def follow_now(cfg: dict) -> EnableResult | None:
 
 
 def take_notes() -> list[str]:
-    """The sentences follow_registration left on this thread since the last call (the interface shows them)."""
+    """The sentences follow_registration left on this thread since the last call (the interface shows them). After a
+    removal that asked the helper this waits for the answer, within the forget's time."""
     notes, _NOTES.items = getattr(_NOTES, "items", []), []
+    look, _NOTES.look = getattr(_NOTES, "look", None), None
+    if look:
+        thread, said, end = look
+        thread.join(max(0.0, end - time.monotonic()))
+        notes += [FORGET_UNSEEN] if thread.is_alive() else said
     return notes
 
 
@@ -1127,7 +1139,8 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     no registered printer has any more (a removed printer, the old address of a moved one), plus the addresses of the
     printers that came: ONE policy write and one restart for all the changes, none when it does not change. The addresses
     on the policy that are NFC readers stay. `offer` False (a printer that only moved) leaves the offer out. When a
-    registered printer has no single address to compare, nothing is dropped. The addresses are read from the registry,
+    registered printer has no single address to compare, nothing is dropped. A batch of removals alone never switches the
+    listener off while a Klipper printer is registered: no proof was asked for it. The addresses are read from the registry,
     never from the caller. An id that is not a registered Klipper printer (any more) is skipped with a note."""
     from .bridge import registry
 
@@ -1161,8 +1174,11 @@ def follow_printers(cfg: dict, changes: Sequence[tuple[str, bool]], *, offer: bo
     if tuple(kept) == current:
         return notes
     if not kept:
+        if known and not came:
+            return notes + [f"The Klipper compatibility listener was left as it is: taking off {', '.join(current)} would switch "
+                            f"it off while a Klipper printer is registered. To end that access, {FORGET_STEP}"]
         disable(cfg)
-        return notes + ["The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."]
+        return notes + [LAST_GONE]
     policy = _apply_policy(cfg, Policy.parse({"bind": "0.0.0.0", "clients": kept}))
     for pid in admitted:
         if seen.get(pid) in policy.clients:
@@ -1199,13 +1215,12 @@ def take_handoff() -> str | None:
 
 
 def follow_registration(*, added: bool, printer_id: str | None = None, moved: bool = False) -> None:
-    """A Klipper printer was registered, moved (`moved`, with `added`), scanned in (`added`) or removed. As root the listener follows at once.
-    A removal asks the root helper (op klipper_listener) with or without a proof, since it only takes access away, and
-    then looks at the policy: an address that still has access is named with the command that ends it. For a new or
+    """A Klipper printer was registered, moved (`moved`, with `added`), scanned in (`added`) or removed. As root the listener
+    follows at once. A removal with the listener on goes to `_after_removal`: no proof is asked for it. For a new or
     moved printer a caller with a proof (the console's setup code, an Enterprise session: `registering`) asks the
     helper; one without (a paired app, the CLI as the Hub user) leaves the listener as it is and is handed to the
-    console's Klipper screen and the CLI line. With the listener off a new printer gets the one-line offer. Never raises. The sentences go to `take_notes`, the hand-off to
-    `take_handoff`."""
+    console's Klipper screen and the CLI line. With the listener off a new printer gets the one-line offer. Never raises.
+    The sentences go to `take_notes`, the hand-off to `take_handoff`."""
     from . import config
 
     batch = getattr(_NOTES, "batch", None)
@@ -1214,16 +1229,18 @@ def follow_registration(*, added: bool, printer_id: str | None = None, moved: bo
         return
     notes = _NOTES.items = []     # only the latest change is reported: an earlier one nobody took is dropped
     _NOTES.handoff = None
-    listening, wait = False, 0     # whether the listener is on; how long the job may take to follow
+    _NOTES.look = None
     try:
         cfg = config.load()
         if cfg.get("inventory_backend") != "native" or printer_id is None:
             return
-        proof = getattr(_NOTES, "proof", None) if added else {}
-        listening = cfg.get("native_moonraker") is not None
-        if hasattr(os, "geteuid") and os.geteuid() == 0 or not listening:
+        if not added and cfg.get("native_moonraker") is not None:
+            _after_removal(cfg, printer_id)
+            return
+        proof = getattr(_NOTES, "proof", None)
+        if hasattr(os, "geteuid") and os.geteuid() == 0 or cfg.get("native_moonraker") is None:
             notes.extend(follow_printer(cfg, printer_id, added=added, offer=not moved))     # root, or the offer: nothing to ask the helper
-        elif added and not proof:
+        elif not proof:
             from . import hub_view
 
             _NOTES.handoff = hub_view.CONSOLE_SCREENS["klipper"]
@@ -1238,41 +1255,74 @@ def follow_registration(*, added: bool, printer_id: str | None = None, moved: bo
             reply = helper_client.call("klipper_listener", fields, client=proof.get("client") or "",
                                        enterprise_session=proof.get("enterprise_session") or "")
             notes.extend(n for n in reply.get("notes") or [] if isinstance(n, str))
-            wait = 0 if added else FORGET_WAIT_S
     except Exception as exc:  # noqa: BLE001 - a listener that cannot follow never fails the registration
-        notes.append(f"The Klipper compatibility listener did not follow ({exc}). Run: {FOLLOW_COMMAND}")
-    if listening and not added:
-        _say_still_admitted(notes, wait)
+        notes.append(f"The Klipper compatibility listener did not follow ({exc}). Run: {FOLLOW_COMMAND}"
+                     if added else FORGET_UNSEEN)
 
 
-def _say_still_admitted(notes: list[str], wait: float) -> None:
-    """After a removal: look, for `wait` seconds at most, until the listener's policy holds no address that is neither a
-    registered Klipper printer's nor an NFC reader's; else add the sentence that names them and the command. Never raises."""
+def _after_removal(cfg: dict, pid: str) -> None:
+    """A forget with the listener on. Root changes the listener here. Anyone else asks the root helper in a thread of its
+    own and returns at once, so the Hub leaves the printer meanwhile; `take_notes` waits for the answer."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        failed = ""     # why the listener did not follow, as the sentence says it
+        try:
+            follow_printer(cfg, pid, added=False)
+        except Exception as exc:  # noqa: BLE001 - a listener that cannot follow never fails the removal
+            failed = f" (the Klipper compatibility listener did not follow: {exc})"
+        _NOTES.items.extend(_forgotten(failed, 0))
+        return
+    said: list[str] = []     # filled by the thread
+    end = time.monotonic() + FORGET_WAIT_S
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(_ask_and_look, pid, said, end), daemon=True)
+    thread.start()
+    _NOTES.look = (thread, said, end + FORGET_GRACE_S)
+
+
+def _ask_and_look(pid: str, said: list[str], end: float) -> None:
+    """Ask the helper to follow the removal of `pid`, then put what `_forgotten` says into `said`."""
+    failed = None     # None: the helper took the change
+    try:
+        from .enterprise.auth import helper_client
+
+        helper_client.call("klipper_listener", {"id": pid, "change": "remove"})
+    except Exception as exc:  # noqa: BLE001 - a listener that cannot follow never fails the removal
+        failed, end = f" (the Klipper compatibility listener did not follow: {exc})", 0
+    said.extend(_forgotten(failed, end))
+
+
+def _forgotten(failed: str | None, end: float) -> list[str]:
+    """What a forget says, from the listener's policy and the registry, looked at until `end`: the same for root and not.
+    A registered printer that cannot be found may hold any of the addresses left over, so then none is named. `failed` is
+    why the listener did not follow, None while the helper's job may still be at it. Never raises."""
     from .bridge import registry
 
     try:
-        own, end = None, time.monotonic() + wait
         while True:
             try:
                 policy, _ = read_admission(POLICY)
             except (OSError, ValueError):
-                return          # no policy the listener would serve from: no address has access
+                policy = None       # no policy the listener would serve from: no address has access
+            known = _klipper_printers(registry.load())     # again at each look: a printer added meanwhile is one of them
             if policy is None:
-                return
-            if own is None:
-                own = set(_resolved(_klipper_printers(registry.load())).values())
-            left = [c for c in policy.clients if c not in own and c not in policy.nfc_readers]
+                return [] if known else [LAST_GONE]
+            seen = _resolved(known)
+            left = [c for c in policy.clients if c not in seen.values() and c not in policy.nfc_readers]
             if not left:
-                return
+                return [NOTHING_OPEN]
+            lost = [_name(pid, known[pid]) for pid, ip in seen.items() if ip is None]
+            if lost:
+                return [f"{', '.join(lost)} could not be found at one address just now, so the Klipper compatibility listener "
+                        f"keeps every address it had{failed or ''}; one that only the forgotten printer used may still have access "
+                        f"to the spools on port {PORT}. To end that, {FORGET_STEP}"]
             if time.monotonic() >= end:
                 break
             time.sleep(FORGET_LOOK_S)
-        said = f"Still with access to the spools on port {PORT}: {', '.join(left)}. To end it, run: {FOLLOW_COMMAND}"
+        if failed is None:
+            return [f"The Klipper compatibility listener is still being changed: {', '.join(left)} can reach the spools on port "
+                    f"{PORT} until that is done. If it stays so, {FORGET_STEP}"]
+        return [f"Still with access to the spools on port {PORT}: {', '.join(left)}{failed}. To end it, {FORGET_STEP}"]
     except Exception:  # noqa: BLE001 - a check that cannot be made never fails the removal
-        said = f"The forgotten printer's address may still have access to the spools on port {PORT}. To end it, run: {FOLLOW_COMMAND}"
-    if UNFOLLOWING_NOTE in notes:
-        notes.remove(UNFOLLOWING_NOTE)      # it was not followed: that sentence would say otherwise
-    notes.append(said)
+        return [FORGET_UNSEEN]
 
 
 def _api_clients():

@@ -75,3 +75,5 @@ def test_a_search_for_its_number_finds_an_emptied_spool_and_no_list_shows_it(hub
     ids = lambda q: [s["id"] for s in c.get("/setup/api/spools", params=q).json()["spools"]]  # noqa: E731
     assert ids({"q": str(sid)}) == [sid] == ids({"q": f"#{sid}"})
     assert sid not in ids({}) and sid not in ids({"q": "shelf"}) and ids({"q": str(sid), "filter": "opened"}) == []
+    listed = spools["sealed"]     # a listed spool: its number finds it under its chip with or without "#"
+    assert ids({"q": str(listed), "filter": "sealed"}) == [listed] == ids({"q": f"#{listed}", "filter": "sealed"})

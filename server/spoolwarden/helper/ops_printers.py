@@ -136,6 +136,8 @@ def _klipper_listener(req: dict) -> dict:
         raise Refused(400, "the change is add or remove", field="change")
     if not isinstance(pid, str) or not pid:
         raise Refused(400, "give the id of the printer", field="id")
+    if not registry.SERIAL.fullmatch(pid):     # the registry's own id rule: the id becomes a line of the follow queue
+        raise Refused(400, "that is not a printer id", field="id")
     cfg = config.load()
     if cfg.get("inventory_backend") != "native":
         return {"notes": []}

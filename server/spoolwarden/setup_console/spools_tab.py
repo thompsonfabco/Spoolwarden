@@ -170,7 +170,7 @@ def routes(page) -> list[tuple]:
         low = low_g()
         words = q.lower().split()
         # A search for one spool number finds that spool even when it is emptied; no list shows the others.
-        named = int(words[0].lstrip("#")) if not flt and len(words) == 1 and re.fullmatch(r"#?[0-9]{1,18}", words[0]) else None
+        named = int(words[0].lstrip("#")) if len(words) == 1 and re.fullmatch(r"#?[0-9]{1,18}", words[0]) else None
         rows = []
         cfg = config.load()
         if sort not in ("id_asc", "id_desc"):
