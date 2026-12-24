@@ -1849,6 +1849,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "alerts_api.py": TRUSTED,
     "apply/egress.py": SYS,
     "apply/executor.py": SYS,
+    "apply/packages.py": SYS,
     "apply/station_sync.py": SYS,
     "apply/systemd_units.py": SYS,
     "cli/cmd_backup.py": OPERATOR,
