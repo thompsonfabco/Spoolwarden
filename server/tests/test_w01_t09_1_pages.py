@@ -117,7 +117,13 @@ window.fetch = async (url, init) => {
 const CASES = __CASES__;
 say.body = CASES.home;
 __OPEN__
-const panel = await seen(() => { const p = document.querySelector("section.datastore"); return p && p.dataset.state !== "loading" ? p : null; }, "the database panel");
+// the setup page draws its Overview again once its state has arrived: take the panel that stays
+let held = null, since = 0;
+const panel = await seen(() => {
+  const p = document.querySelector("section.datastore");
+  if (p !== held) { held = p; since = performance.now(); }
+  return p && p.dataset.state !== "loading" && performance.now() - since > 3000 ? p : null;
+}, "the database panel");
 const snap = () => ({ state: panel.dataset.state, text: panel.innerText.replace(/\s+/g, " ").trim(),
   codes: [...panel.querySelectorAll("figure.code pre code")].map((c) => c.textContent),
   copies: panel.querySelectorAll('figure.code [data-action="copy"]').length,
