@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, env  # noqa: F401
 
-from spoolwarden import apply, config, inventory_migration as mig, helper as setup_helper, moonraker_takeover as takeover
+from spoolwarden import apply, config, inventory_api_clients, inventory_migration as mig, helper as setup_helper, moonraker_takeover as takeover
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
 from spoolwarden.cli import printer_menu
@@ -955,6 +955,39 @@ def test_of_two_changes_at_once_the_later_one_sees_the_earlier(hub, monkeypatch,
     two.join(10)
     assert not one.is_alive() and not two.is_alive()
     assert _admitted(hub) == ["192.168.50.18", "192.168.50.30"]
+
+
+@pytest.mark.parametrize("first", ["the printer change", "the client change"])
+def test_a_printer_change_and_a_client_change_at_once_keep_both(hub, monkeypatch, tmp_path, first):
+    """One run is held in front of its write while the other starts: in either order the last drop-in the listener is
+    given admits the new printer and the new client."""
+    file = tmp_path / inventory_api_clients.FILE_NAME
+    monkeypatch.setattr(takeover, "_api_clients", lambda: inventory_api_clients.load(file))
+    hub.names = {"a.test": ["192.168.50.18"], "b.test": ["192.168.50.30"]}
+    hub.printers = {"a": _klipper("a", "a.test"), "b": _klipper("b", "b.test")}
+    printer = lambda: takeover.follow_printers(config.load(), [("b", True)])
+    client = lambda: inventory_api_clients.change("add", "192.168.50.40", name="Home Assistant", file=file)
+    held, release = threading.Event(), threading.Event()
+
+    def execute(actions):
+        if not held.is_set():       # the first run's first write
+            held.set()
+            assert release.wait(10)
+        hub.actions.extend(actions)
+
+    monkeypatch.setattr(apply, "execute", execute)
+    one = threading.Thread(target=printer if first == "the printer change" else client)
+    one.start()
+    assert held.wait(10)
+    two = threading.Thread(target=client if first == "the printer change" else printer)
+    two.start()
+    two.join(1)     # time for a run that does not wait to get through
+    release.set()
+    one.join(10)
+    two.join(10)
+    assert not one.is_alive() and not two.is_alive()
+    allowed = [a.arg[1] for a in hub.actions if a.kind == "install_file" and a.arg[0] == takeover.DROPIN][-1]
+    assert "192.168.50.30" in allowed and "192.168.50.40" in allowed, allowed
 
 
 def test_the_names_are_looked_up_before_the_lock_is_taken(hub, monkeypatch):
