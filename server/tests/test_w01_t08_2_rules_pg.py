@@ -403,11 +403,13 @@ def test_a_new_machine_confirmation_says_what_comes_back(monkeypatch, tmp_path):
             (command.bio, "open_zip", lambda _path: contextlib.nullcontext()),
             (command.bio, "extract_member", lambda *_a: None), (command.key_check, "check_key", lambda _m: None),
             (command.dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT)),
-            (command, "_certificate_lines", lambda: [])):
+            (command, "_certificate_lines", lambda: []), (command.conninfo, "load_config", lambda: None),
+            (command, "_require_local", lambda _cfg: None), (command.restore_load, "newer_schema", lambda _m: "")):
         monkeypatch.setattr(owner, name, value)
     said: list[str] = []      # every line shown before the question
     command.restore(tmp_path / "in.zip", yes=False, ask=lambda _prompt: "no", out=said.append)
     assert files.NEW_MACHINE_LINE in said and said[-1] == "Nothing changed."
+    assert command.restore_flow.OLD_HUB_LINE in said and "off" in command.restore_flow.OLD_HUB_LINE      # said before the answer is taken
 
 
 # ---------------------------------------------------------------- lists at random, sync bindings, claims, the limit

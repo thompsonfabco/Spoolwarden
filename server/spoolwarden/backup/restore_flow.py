@@ -13,7 +13,8 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .. import backup_crypt, backup_io as bio, config, datastore_mode, demo, events, modules, output, safe_fs
+from .. import (backup_crypt, backup_io as bio, config, datastore_mode, demo, events, modules, output,
+                safe_fs)
 from ..core.hooks import get_providers
 from ..inventory_database import verify_snapshot
 from ..hub_ready import COMMAND as HUB_READY
@@ -54,6 +55,7 @@ from .policy import (
     _has_data,
     _modules_here,
     _no_systemd,
+    _ids,
     _own,
     _put_password_file,
     _scratch_parent,
@@ -610,6 +612,11 @@ def _prepare_and_verify_restore(
     return work_zip, m, opened_with
 
 
+# said before a restore of another machine's backup is confirmed: both Hubs would otherwise drive the same printers
+OLD_HUB_LINE = ("Switch the old Hub off now and leave it off: two Hubs would both send work to the same printers, and what "
+                "is written on the old one after its backup is lost.")
+
+
 def _confirm_restore_prompt(
     m: Manifest, opened_with: str | None, *, with_host_files: bool, yes: bool, ask: Callable[[str], str], out,
 ) -> tuple[bool, bool, bool]:
@@ -638,6 +645,8 @@ def _confirm_restore_prompt(
         out("The Hub restarts and keeps its own setup code, certificate and database connection.")
     else:
         out("The Hub restarts, and afterwards the setup code is the one from the backup.")
+    if other_host:
+        out(OLD_HUB_LINE)
     if not yes:
         try:
             said = ask("Type restore to go on: ")
@@ -679,6 +688,7 @@ def _swap_in_archive(
     meta_target, meta_old = meta_db(), None
     ent_dump: Path | None = None
     db_replaced = meta_replaced = False
+    native_made = False    # the restore made the inventory service's folder: a rollback takes it away
     started = []
     held = ExitStack()     # the settings' save locks, from before their folder is swapped until it stands or is back
     try:
@@ -729,6 +739,8 @@ def _swap_in_archive(
                        for suffix in ("-wal", "-shm", "-journal")):
                     raise BackupError("native inventory has unfinished SQLite journal files")
             if m.inventory:
+                if selected_native:
+                    native_made = bio.make_native_folder(db_target.parent, run, _ids)
                 db_old = _put_spoolman_db(zf, db_target, m.inventory, native=selected_native)
                 db_replaced = True
                 if m.meta_inventory is not None and selected_native:
@@ -766,6 +778,8 @@ def _swap_in_archive(
             bio.replace(meta_old, meta_target)
         elif meta_replaced:
             bio.unlink(meta_target)
+        if native_made:
+            bio.remove_made_folder(db_target.parent)
         held.close()     # `features apply` below saves settings itself
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
         if isinstance(e, datastore_mode.DatastoreRefused):

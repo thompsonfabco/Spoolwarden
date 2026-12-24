@@ -276,6 +276,25 @@ def test_a_database_no_finished_restore_kept_is_not_dropped(hub):
             admin.execute(f'DROP DATABASE IF EXISTS "{kept}"')
 
 
+def test_the_word_of_the_boot_is_taken_after_the_hub_has_raised_its_epoch(hub, monkeypatch):
+    def killed(patch) -> None:    # just after the restore's first note, before it marks anything
+        _fail_once(patch, restore_journal, "save", 1, _lost(), after=True)
+
+    first = {"first note": (killed, ("U", "-", "-"), {_RESUME}, {_RESUME})}
+    _stop(hub, monkeypatch, first, "first note", new_machine=False)
+    _boot()
+    _decided({_RESUME})    # what the boot log names
+    with contextlib.closing(hub.raw(hub.epg.dbname, True)) as conn:    # the Hub starts: nothing holds it
+        conn.execute("SET session_replication_role = replica")
+        conn.execute("UPDATE sw_meta.datastore_singleton SET epoch = epoch + 1")
+    dm.forget_cache()
+    _decided({_RESUME})
+    rc, said = hub.word(command.abandon)
+    assert rc == 1 and "restore --resume" in said, said
+    rc, said = hub.word(command.resume)
+    assert rc == 0 and restore_journal.load() is None, said
+
+
 def test_a_restore_begun_without_marks_is_held_and_says_so(hub, monkeypatch):
     _stop(hub, monkeypatch, _SAME, "swapped", new_machine=False)
     with contextlib.closing(hub.raw("postgres", True)) as admin:

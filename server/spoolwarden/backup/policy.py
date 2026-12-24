@@ -96,6 +96,7 @@ SERVICE_READS = {
     "github_token": 0o640,
     "key.pem": 0o640,                              # root:filament-kit, as the kit writes them
     "local_intake_token": 0o640,                   # the local label reader's bearer token, when set
+    "orders.csv": 0o640,                           # the owner's order history, which the Hub reads
 }
 WORLD_READS = {
     "cert.pem": 0o644, "bambu_hardware.xml": 0o644, "bambu_hardware.xml.previous": 0o644,
@@ -428,6 +429,10 @@ def _policy(it, folder: tuple[int, int, int] | None = None) -> tuple[str, str, i
     """(owner, group, mode) a restored item gets here."""
     if it.kind == "root" and folder is not None:
         return str(folder[0]), str(folder[1]), folder[2] & 0o2755
+    if it.kind == "root" and it.root.startswith("etc/"):    # the restore makes it: as the owner and mode table says
+        made = bio.perms_lookup(it.root, "")    # None for a root the table does not name
+        if made is not None:
+            return made
     if it.kind != "root" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
         table_perm = bio.perms_lookup(it.root, it.path)
         if table_perm is not None:
@@ -460,6 +465,9 @@ def _policy(it, folder: tuple[int, int, int] | None = None) -> tuple[str, str, i
                 return "root", "filament-kit", SERVICE_READS[it.path]
             if it.path in WORLD_READS:
                 return "root", "root", WORLD_READS[it.path]
+        table_perm = bio.perms_lookup(it.root, it.path)    # the program's own files the two lists do not name
+        if table_perm is not None:
+            return table_perm
     return "root", "root", 0o600
 
 
