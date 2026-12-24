@@ -202,7 +202,7 @@ def _check(page: dict, answers: dict) -> None:
         if answer["reason"]:
             assert _words("datastore_status_reason_" + answer["reason"]) in got["text"], name
         assert TEXTS["datastore_web_todo"] in got["text"], name
-        assert got["codes"], name
+        assert bool(got["codes"]) == bool(re.search(r"sudo |systemctl ", answer["action"])), name
         for command in got["codes"]:
             assert command in answer["action"], (name, command)
     assert cases["running_migrating"]["text"].count("Wait for") + cases["running_migrating"]["text"].count("wait for") >= 1
@@ -252,17 +252,17 @@ def test_the_web_app_shows_every_state_of_the_database(answers, served_web, tmp_
 @posix_only
 @pytest.mark.parametrize("mode, fields, reason", [
     (dm.MIGRATING, {"earlier_mode": dm.LEGACY_SPLIT}, "migrating"), (dm.RECOVERY_REQUIRED, {}, "recovery_required")])
-def test_the_setup_page_that_cannot_open_still_says_mode_reason_and_what_to_do(app, monkeypatch, tmp_path, mode, fields,
-                                                                              reason):
+def test_the_setup_page_that_cannot_open_still_says_mode_reason_and_what_to_do(app, tmp_path, mode, fields, reason):
     """No sign-in and no rights: the page in place of the setup page."""
     reader = client(app)
     path = tmp_path / "authority" / dm.RECORD_NAME
-    monkeypatch.setattr(dm, "record_path", lambda: path)
-    dm.forget_cache()
-    dm.ensure_folder()
-    with dm.record_lock():
-        dm.write_record(dm.Record(mode, generation=1, **fields))
-    reply = reader.get("/setup")
+    with pytest.MonkeyPatch.context() as own:       # undone before the database harness looks at the record
+        own.setattr(dm, "record_path", lambda: path)
+        dm.forget_cache()
+        dm.ensure_folder()
+        with dm.record_lock():
+            dm.write_record(dm.Record(mode, generation=1, **fields))
+        reply = reader.get("/setup")
     dm.forget_cache()
     assert reply.status_code == 503 and "`" not in reply.text
     assert f"Mode: {TEXTS['datastore_mode_' + mode.lower()]}" in reply.text
