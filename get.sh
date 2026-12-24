@@ -196,16 +196,24 @@ if unknown_goes_on and not any(installed):
 if installed and all(installed) and wanted >= max(installed):
     sys.exit(0)  # the installed release runs on this database, so the oldest it allows is not above it
 query = "from spoolwarden.enterprise.store import migrate\nprint(migrate.read_minimum_release() or '')\n"
-try:
-    done = subprocess.run([venv + "/bin/python", "-I", "-c", query], capture_output=True, text=True, timeout=60,
-                          check=False)
-    problem = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["no reason given"])[-1]
-except (OSError, subprocess.SubprocessError) as exc:
-    problem = str(exc)
-if problem:
-    refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
-           f"so Spoolwarden {target} cannot be checked")
-minimum = done.stdout.strip()
+minimum = ""
+if not os.path.exists(os.path.join(os.path.dirname(venv), ".fk-installed")):
+    try:  # a half-written program is not run: install.sh kept what it answered while it was whole
+        with open(os.path.join(os.path.dirname(venv), "oldest-release"), encoding="ascii") as handle:
+            minimum = handle.read(64).strip()
+    except (OSError, ValueError):
+        pass
+if number(minimum) is None:
+    try:
+        done = subprocess.run([venv + "/bin/python", "-I", "-c", query], capture_output=True, text=True, timeout=60,
+                              check=False)
+        problem = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+    except (OSError, subprocess.SubprocessError) as exc:
+        problem = str(exc)
+    if problem:
+        refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
+               f"so Spoolwarden {target} cannot be checked")
+    minimum = done.stdout.strip()
 if number(minimum) is None:
     refuse(f"this Hub's database names no oldest release it allows, so Spoolwarden {target}, which is not "
            "newer than the installed one, is not installed")

@@ -6806,6 +6806,8 @@
   "check_saves_damaged_fix_db": "prüfen, ob die zuletzt hinzugefügten Spulen einmal in der Liste stehen und ihre Tags haben, dann die unten genannten Zeilen aus der Datenbanktabelle intake.save_record entfernen",
   "check_update_unfinished": "die Aktualisierung auf {version} wurde nicht abgeschlossen",
   "check_update_unfinished_fix": "abschließen mit: sudo {command} update",
+  "check_apply_cut": "der letzte Einrichtungslauf wurde nicht abgeschlossen",
+  "check_apply_cut_fix": "abschließen mit: sudo {command} features apply",
   "check_file_settings_unused": "Die Einstellungsdatei enthält Werte, die nicht verwendet werden: {keys}",
   "check_file_settings_unused_fix": "Der Hub verwendet die Werte aus der Datenbank. Eine Einstellung auf ihrer Seite ändern oder mit: sudo {command} config set KEY VALUE. Das nächste Speichern entfernt diese aus der Datei.",
   "check_acme_window": "remote.acme_window ist {value}, das nimmt der Erneuerungs-Timer nicht an; die Erneuerung ist daher an keine Uhrzeit gebunden.",

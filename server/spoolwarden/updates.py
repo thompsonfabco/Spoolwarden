@@ -577,7 +577,12 @@ def half_install() -> str | None:
     opt = config.paths().opt
     if (opt / ".fk-installed").exists() or not (opt / "venv").is_dir():
         return None
-    earlier = _read_state().get("previous")
+    try:    # the release that is half in place (install.sh writes it down and removes it once whole)
+        earlier = (opt / "installing-release").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        earlier = ""
+    if not release.VERSION_RE.fullmatch(earlier):
+        earlier = _read_state().get("previous")
     ok = isinstance(earlier, str) and release.VERSION_RE.fullmatch(earlier)
     return config.GET_COMMAND + (f" --version {earlier}" if ok else "")
 

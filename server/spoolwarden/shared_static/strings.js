@@ -6372,6 +6372,8 @@ window.SW_TEXT = Object.freeze({
   "check_saves_damaged_fix_db": "check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record",
   "check_update_unfinished": "the update to {version} did not finish",
   "check_update_unfinished_fix": "finish it: sudo spoolwarden update",
+  "check_apply_cut": "the last setup run did not finish",
+  "check_apply_cut_fix": "finish it: sudo spoolwarden features apply",
   "check_file_settings_unused": "The settings file holds values that are not used: {keys}",
   "check_file_settings_unused_fix": "The Hub uses the database's values. Change a setting on its page or with: sudo spoolwarden config set KEY VALUE. The next save takes these out of the file.",
   "check_acme_window": "remote.acme_window is {value}, which the renewal timer does not accept, so the renewal is not pinned to a time.",
