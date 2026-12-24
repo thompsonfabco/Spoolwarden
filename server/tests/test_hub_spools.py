@@ -472,3 +472,22 @@ out.cleaned = !$(".inventory-sheet");
     assert page["printed"] == page["visible"] and page["printed"]
     assert T("inv_report_remaining") in page["headers"]
     assert page["summary"] and page["cleaned"] and not page["privateTag"]
+
+
+def test_an_emptied_spool_is_found_by_its_number_and_counted_on_its_own_address(hub, stock, tmp_path):
+    page = _go(hub, tmp_path, r"""
+await type("#10");
+out.found = rows().map((r) => r.dataset.id); out.shown = text($(".spools-shown")); out.count = text($(".spools-count"));
+location.hash = "#spools/10";
+await type("no such words");
+out.alone = [rows().map((r) => r.dataset.id), text($(".spools-count")), text($(".spools-shown"))];
+await type("");
+out.listed = [rows().length, text($(".spools-count")), text($(".spools-shown"))];
+$$(".spools-foot .btn").find((b) => text(b) === "Show more").click();
+await settle(() => rows().length > 51, "more rows");
+out.all = [rows().length, text($(".spools-count")), text($(".spools-shown"))];
+""")
+    assert page["found"] == [str(EMPTY)] and page["shown"] == "Showing 1 of 1" and page["count"].startswith("1 ")
+    assert page["alone"][0] == [str(EMPTY)] and page["alone"][2] == "Showing 1 of 1" and page["alone"][1].startswith("1 ")
+    assert page["listed"] == [51, f"{TOTAL + 1} spools", f"Showing 51 of {TOTAL + 1}"]     # the 50 listed and the one asked for
+    assert page["all"] == [TOTAL + 1, f"{TOTAL + 1} spools", f"Showing {TOTAL + 1} of {TOTAL + 1}"]     # no row skipped

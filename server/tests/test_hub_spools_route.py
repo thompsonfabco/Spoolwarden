@@ -66,3 +66,12 @@ def test_a_tag_that_an_unfinished_save_has_reserved_is_not_linked(hub_app, spool
     assert r.status_code == 409 and r.json()["reason"] == "tag_save_pending", r.text
     assert stock.get("spool") == before
     assert post(hub_app, f"{spools['sealed']}/link", {"tag": "A:B:C:D:E:F:1", "dry_run": False}).status_code == 200
+
+
+def test_a_search_for_its_number_finds_an_emptied_spool_and_no_list_shows_it(hub_app, spools):  # noqa: F811
+    sid = spools["opened"]
+    assert post(hub_app, sid, {"empty": True, "dry_run": False}).status_code == 200
+    c = TestClient(hub_app[0], base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    ids = lambda q: [s["id"] for s in c.get("/setup/api/spools", params=q).json()["spools"]]  # noqa: E731
+    assert ids({"q": str(sid)}) == [sid] == ids({"q": f"#{sid}"})
+    assert sid not in ids({}) and sid not in ids({"q": "shelf"}) and ids({"q": str(sid), "filter": "opened"}) == []
