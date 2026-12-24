@@ -4,21 +4,11 @@ Print management webhooks are an **opt-in** extension (`print_management.extensi
 
 ## Opt-In Configuration
 
-Enable the extension alongside a print management profile:
+With the `enterprise` and `print_management` Features on, enable the extension alongside a print management profile:
 
-```json
-{
-  "modules": {
-    "server": true,
-    "enterprise": true,
-    "print_management": true
-  },
-  "print_management": {
-    "profile": "full_production",
-    "draining": false,
-    "extensions": ["webhooks"]
-  }
-}
+```bash
+sudo spoolwarden config set print_management.profile full_production
+sudo spoolwarden config set print_management.extensions '["webhooks"]'
 ```
 
 ## Versioned API (`API_VERSION = "1"`)

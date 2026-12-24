@@ -165,7 +165,7 @@ def display_routes(page):
         return (not (sessions.session_token(request.cookies) or trusted.cookie_token(request.cookies)) and
                 not any(k in request.headers for k in ("authorization", "x-setup-code")))
     async def view(request):
-        if not plain_display(request):
+        if not await anyio.to_thread.run_sync(plain_display, request):
             return HTMLResponse("Open this display in a separate signed-out browser.", 403, headers=headers)
         lang = await anyio.to_thread.run_sync(languages.language_for, request)
         lang = escape(lang, quote=True)
@@ -177,7 +177,7 @@ def display_routes(page):
                             'src="/setup/setup_display.js"></script></body></html>', headers=headers)
     async def api(request):
         denied = JSONResponse({"expired": True}, 401, headers=headers)
-        if not plain_display(request):
+        if not await anyio.to_thread.run_sync(plain_display, request):
             return denied
         grants = page.display_grants
         if request.method == "POST":

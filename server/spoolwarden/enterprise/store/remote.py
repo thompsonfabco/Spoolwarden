@@ -623,6 +623,8 @@ def render_remote_dropins(cfg: dict[str, Any]) -> dict[Path, str]:
 
     - `filament-kit.service`: `LoadCredential=` for `service_r` and `service_w` only + pinned `IPAddressAllow=`.
     - `filament-kit-web.service`: `LoadCredential=` for `web_r` only + pinned `IPAddressAllow=`.
+    - `filament-kit-build.service`, `filament-kit-library.service`: as `filament-kit.service`, whose account they
+      run as and whose rows they read and write.
     - `filament-kit-setup@.service`: network drop-in opening access strictly to `<pinned>/<prefixlen>`
       (root reads `helper_*`, `owner.*`, and `backup.*` credentials directly from `/etc/filament-kit/enterprise/db/`).
     """
@@ -677,6 +679,8 @@ def render_remote_dropins(cfg: dict[str, Any]) -> dict[Path, str]:
     return {
         systemd_dir / "filament-kit.service.d" / DROPIN_FILENAME: _check_unit_text("\n".join(kit_lines) + "\n"),
         systemd_dir / "filament-kit-web.service.d" / DROPIN_FILENAME: _check_unit_text("\n".join(web_lines) + "\n"),
+        **{systemd_dir / f"{unit}.d" / DROPIN_FILENAME: _check_unit_text("\n".join(kit_lines) + "\n")
+           for unit in ("filament-kit-build.service", "filament-kit-library.service")},
         systemd_dir / "filament-kit-setup@.service.d" / DROPIN_FILENAME: _check_unit_text("\n".join(helper_lines) + "\n"),
     }
 

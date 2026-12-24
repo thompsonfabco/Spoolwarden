@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
+from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -27,6 +27,11 @@ BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has 
 BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
 BACKUP_FIRST_DAY = timedelta(days=1)  # after the database is bound, no backup result yet is a note, not a fault
 _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks other than the state words
+
+
+BUILD_UNIT = "filament-kit-build.service"  # the preset build's unit, asked how its last run ended
+LIBRARY_UNIT = "filament-kit-library.service"  # the catalog update's unit, asked the same
+LIBRARY_TIMER = "filament-kit-library.timer"   # its timer: when the next try is
 
 
 @dataclass(frozen=True)
@@ -503,10 +508,7 @@ def _library_rows() -> Iterator[Row]:
     else:
         yield Row(INFO, f"Filament Catalog version {st['version']} ({source}), {n} local addition{'' if n == 1 else 's'}",
                   key="filament-catalog.version")
-    lc = st["last_check"]
-    if lc is not None and not lc["ok"]:
-        # a warning, not a failure: the last good version (or none) stays in use
-        yield Row(INFO, f"Filament Catalog update: {lc['error']}", key="filament-catalog.update")
+    yield from _catalog_update_rows(st["last_check"])
     if st.get("skipped"):          # .get: the CLI snapshot tests' fake status has no such key
         yield Row(INFO, f"Filament Catalog: {st['skipped']}", key="filament-catalog.skipped")
 
@@ -522,6 +524,80 @@ def _library_safe() -> Iterator[Row]:
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
         yield Row(INFO, f"Filament Catalog: could not be read ({e.__class__.__name__}: {e})", group="Filament Catalog",
                   key="filament-catalog.unreadable")
+
+
+def _catalog_update_rows(lc: dict | None) -> Iterator[Row]:
+    """The last catalog run when it failed: what, when and the next try. A run that could not record its own failure is
+    told from its unit, until a later good check."""
+    from . import cli
+    at = _when(lc.get("at")) if lc else 0.0
+    unit = None if cli._no_systemd() else _unit_failure(LIBRARY_UNIT)
+    if unit is not None and not (lc and lc["ok"] and unit[1] and at > unit[1]):
+        if lc is None or lc["ok"] or at < unit[0]:      # no record of the failed run's own
+            yield Row(FAIL, " ".join(["Filament Catalog update: " + catalogue_text(
+                          "check_catalog_unit_failed", "the update service stopped with an error") + ".",
+                          *_failed_at(unit[1]), _next_catalog_try()]),
+                      "sudo journalctl -u filament-kit-library -n 50", key="filament-catalog.update")
+            return
+    if lc is not None and not lc["ok"]:
+        # a warning, not a failure: the last good version (or none) stays in use
+        yield Row(INFO, " ".join([f"Filament Catalog update: {str(lc['error']).rstrip('.')}.", *_failed_at(at),
+                                  _next_catalog_try()]), key="filament-catalog.update")
+
+
+def _next_catalog_try() -> str:
+    """What happens after a failed catalog run."""
+    from . import cli, library
+    try:
+        off = library.schedule(config.load()) == "off"
+    except Exception:  # noqa: BLE001 - settings that cannot be read say nothing of the schedule
+        off = False
+    if off:
+        return catalogue_text("check_catalog_next_off", "Scheduled updates are off; to try again: sudo {command} "
+                                                        "catalog update")
+    when = "" if cli._no_systemd() else _unit_values(LIBRARY_TIMER, "NextElapseUSecRealtime").get(
+        "NextElapseUSecRealtime", "")
+    if not when:
+        return catalogue_text("check_catalog_next_none", "No next try is planned (the update timer is not running); "
+                                                         "now: sudo {command} catalog update")
+    return catalogue_text("check_catalog_next", "Next try by the daily timer: {time}; now: sudo {command} catalog update",
+                          time=when)
+
+
+def _when(at) -> float:
+    """A recorded time in epoch seconds, 0.0 when none is recorded."""
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+
+
+def _failed_at(at: float) -> list[str]:
+    """The sentence that says when a run failed; none when the time is not known."""
+    from . import cli
+    return [catalogue_text("check_failed_at", "Failed {time}.", time=cli._fmt_time(at))] if at else []
+
+
+def _unit_values(unit: str, *names: str) -> dict[str, str]:
+    """`systemctl show` of those properties; {} when systemd cannot be asked."""
+    try:
+        r = subprocess.run(["systemctl", "show", unit, "--property=" + ",".join(names)], capture_output=True, text=True,
+                           timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return dict(line.split("=", 1) for line in str(r.stdout).splitlines() if "=" in line)
+
+
+def _unit_failure(unit: str) -> tuple[float, float] | None:
+    """When systemd holds `unit` as failed (its last run ended with an error): when that run started and when it failed,
+    in epoch seconds (0.0: systemd does not say). None when it is not failed."""
+    values = _unit_values(unit, "ActiveState", "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
+    if values.get("ActiveState") != "failed":
+        return None
+
+    def epoch(name: str) -> float:
+        micro = values.get(name, "")    # since boot, on the clock of time.monotonic()
+        return time.time() - time.monotonic() + int(micro) / 1e6 if micro.isdigit() and int(micro) else 0.0
+
+    failed = epoch("InactiveEnterTimestampMonotonic")
+    return epoch("ExecMainStartTimestampMonotonic") or failed, failed
 
 
 def profile_rows() -> Iterator[Row]:
@@ -545,9 +621,18 @@ def _profile_rows() -> Iterator[Row]:
         return
     b = st.get("build")
     error = cli._attempt_failed(st)
+    last = st.get("last_attempt") or {}
+    at = _when(last.get("at"))
+    unit = None if cli._no_systemd() else _unit_failure(BUILD_UNIT)
+    if unit is not None and last.get("ok") is True and unit[1] and at > unit[1]:
+        unit = None             # a good build since, by the command: systemd still holds the unit as failed
+    if unit is not None and (error is None or at < unit[0]):    # it could not record the failure itself (F100)
+        error = catalogue_text("check_build_unit_failed", "the build service stopped with an error")
+        at = unit[1]
     if error is not None:
-        yield Row(FAIL, f"Slicer presets: last build failed: {error}; "
-                        + (f"using build {b['stamp']}" if b else "no good build yet"),
+        yield Row(FAIL, " ".join([f"Slicer presets: last build failed: {error}; "
+                                  + (f"using build {b['stamp']}." if b else "no good build yet."),
+                                  *_failed_at(at), _next_build_try()]),
                   "sudo journalctl -u filament-kit-build -n 50", key="slicer-presets.build")
     elif b:
         yield Row(OK, f"Slicer presets: build {b['stamp']}, {st.get('presets', 0)} Slicer presets for "
@@ -569,6 +654,22 @@ def _profile_rows() -> Iterator[Row]:
             yield Row(INFO, f"Slicer Sync{when}: {f['text']}", key="slicer-presets.sync-failure")
     else:
         yield Row(INFO, "Slicer Sync: not set up (see README: Pair your PC)", key="slicer-presets.sync")
+
+
+def _next_build_try() -> str:
+    """What happens after a failed build."""
+    from .profiles import builds
+    try:
+        waiting = builds.request_waiting()
+    except Exception:  # noqa: BLE001 - status reports, it does not crash
+        waiting = False
+    if waiting:
+        return catalogue_text("check_build_next_waiting", "The Hub tries it again when the database is back or when the "
+                                                          "Hub restarts; now: {build_command}",
+                              build_command=setting_keys.BUILD_COMMAND)
+    return catalogue_text("check_build_next_asked", "The next change from Slicer Sync or the Filament Catalog tries it "
+                                                    "again; now: {build_command}",
+                          build_command=setting_keys.BUILD_COMMAND)
 
 
 def _station_pairing_rows(state: str | None = None) -> Iterator[Row]:
@@ -724,6 +825,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
+    yield from _marked(settings_file_rows(), settings=True)
     yield from _marked(backup_rows())
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
@@ -1071,6 +1173,9 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     if st["failing"]:
         yield Row(FAIL, say("check_siem_failing", count=st["failures"], waiting=st["waiting"]),
                   say("check_siem_fix"), group="Hub", key="hub.siem-forwarding")
+    elif st["failures"]:    # not often enough yet to alert, but not working either
+        yield Row(INFO, say("check_siem_last_failed", waiting=st["waiting"], error=st["last_error"]), group="Hub",
+                  key="hub.siem-forwarding")
     else:
         yield Row(OK, say("check_siem_ok", waiting=st["waiting"]), group="Hub", key="hub.siem-forwarding")
     if st.get("cursor_error"):               # F-078: the position is only in memory
@@ -1135,10 +1240,33 @@ def datastore_rows() -> Iterator[Row]:
         if f["state"] == "maintenance":
             text += " (maintenance)"
         text += f": {f['reason']}: {f['message']}"
+    from . import datastore_status
+    shown = datastore_status.view()     # the files only: the Hub collects these rows too
+    stopped = shown["reason"] == datastore_status.STOPPED     # no run goes on, and somebody has to end it
+    if shown["progress"] == "unavailable" or shown.get("phase") not in (None, "finished", "abandoned"):
+        text += f", {datastore_status.detail_lines(shown)[0]}"
+    if stopped:
+        text += f", {shown['message']}"
     if warning:
         text += f", {warning}"
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
-    yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+    if stopped:
+        fix = shown["action"]
+    yield Row(FAIL if warning or stopped or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+
+
+def settings_file_rows() -> Iterator[Row]:
+    """A row only when a settings file holds database keys with other values than the database's (ENTERPRISE_PG): an
+    edit of the file that does nothing (`config.unused_file_keys`)."""
+    try:
+        keys = config.unused_file_keys()
+    except (datastore_mode.DatastoreRefused, OSError, ValueError):
+        return                      # the database and unreadable-settings rows say this
+    if keys:
+        shown = address_texts.clean_line(", ".join(keys))
+        yield Row(FAIL, catalogue_text("check_file_settings_unused", "The settings file holds values that are not used: {keys}", keys=shown),
+                  catalogue_text("check_file_settings_unused_fix", "The Hub uses the database's values. Change a setting on its page or with: sudo {command} config set KEY VALUE. The next save takes these out of the file."),
+                  group="Hub", key="hub.settings-file")
 
 
 def _converted() -> bool:
@@ -1358,6 +1486,11 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
               "sudo systemctl restart filament-kit-web; "
               + "journalctl -u filament-kit-web", key="web.unit")
     if "remote" in on:
+        window = str((cfg.get("remote") or {}).get("acme_window") or "")
+        if window and not remote.window_ok(window):
+            yield Row(FAIL, catalogue_text("check_acme_window", "remote.acme_window is {value}, which the renewal timer does not accept, so the renewal is not pinned to a time.", value=address_texts.clean_line(window)),
+                      catalogue_text("check_acme_window_fix", "Set it again: sudo {command} config set remote.acme_window 03:30"),
+                      key="web.acme-window")
         warn = remote.certificate_warning(remote.served_certificate())
         if warn:
             expired, text, fix = warn

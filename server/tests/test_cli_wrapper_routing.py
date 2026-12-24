@@ -43,7 +43,7 @@ USER_COMMANDS = [
 ]
 
 
-def _route(tmp_path, args, station=False, result=False, stdin=False, db_group=False, user_groups=None):
+def _route(tmp_path, args, station=False, result=False, stdin=False, db_group=False, user_groups=None, record=None):
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
     # runuser writes the options it was given before `--` to a file, and prints the command after it as the route
@@ -64,6 +64,14 @@ def _route(tmp_path, args, station=False, result=False, stdin=False, db_group=Fa
     text = text.replace("STATION_DIR=/etc/filament-kit-station",
                         f"STATION_DIR={tmp_path / ('station' if station else 'no-station')}")
     text = text.replace("KIT_OPT=/opt/filament-kit", f"KIT_OPT={tmp_path / 'no-opt'}")
+    mode_record = tmp_path / "datastore-mode.xml"   # the machine's own record is never read; absent unless `record`
+    text = text.replace("MODE_RECORD=/etc/spoolwarden-authority/datastore-mode.xml", f"MODE_RECORD={mode_record}")
+    if record is not None:
+        mode_record.write_bytes(record)
+        python = tmp_path / "no-opt" / "venv" / "bin" / "python"    # prints how the wrapper called the key helper
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text('#!/usr/bin/env bash\necho "KEYS $*"\n', encoding="utf-8", newline="\n")
+        python.chmod(0o755)
     script = tmp_path / "wrapper.sh"
     script.write_text(text, encoding="utf-8", newline="\n")
     env = {**os.environ, "PATH": f"{stubs}:{os.environ.get('PATH', '')}"}
@@ -75,7 +83,7 @@ def _route(tmp_path, args, station=False, result=False, stdin=False, db_group=Fa
 def test_the_wrapper_is_patched_where_the_test_expects():
     text = WRAPPER.read_text(encoding="utf-8")
     for line in ("BIN=/opt/filament-kit/venv/bin/filament-kit", "STATION_DIR=/etc/filament-kit-station",
-                 "KIT_OPT=/opt/filament-kit"):
+                 "KIT_OPT=/opt/filament-kit", "MODE_RECORD=/etc/spoolwarden-authority/datastore-mode.xml"):
         assert line in text, line
 
 

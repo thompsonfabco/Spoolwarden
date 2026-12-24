@@ -30,7 +30,7 @@ KEPT = (      # these work on the demo's own data, or only show: root keeps them
 
 
 @pytest.fixture(autouse=True)
-def fk_env(tmp_path, monkeypatch, mountable):
+def demo_env(tmp_path, monkeypatch, mountable):
     for name in ("etc", "state", "opt", "backups"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))

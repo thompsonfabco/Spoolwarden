@@ -406,7 +406,7 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
 def validate_frozen(connection: Any, run: Any, adapters=import_registry.ADAPTERS,
                     trail: Callable[[Any], bool] = _database_trail) -> Report:
     """`validate` inside `conversion_freeze.conversion(...)`; the run file is written first."""
-    run.set_phase("validate")
+    run.set_phase("check")
     return validate(connection, run.run_id, run.source, adapters, trail, accepted=tuple(run.accepted))
 
 

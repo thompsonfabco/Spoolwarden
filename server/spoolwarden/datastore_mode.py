@@ -97,8 +97,9 @@ WAY_OUT_ACTIONS = {                        # conversion_recovery.way_out -> the 
                 "--resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record",
 }
 RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason -> the action for the whole installation
-    "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; `datastore revalidate` refuses while one "
-                     "exists",
+    "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; when an older record was put back on a "
+                     "Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it; "
+                     "`datastore revalidate` refuses while a seal exists",
     "cutover_row": ACTIONS["cutover_row"],
     "cutover_unreadable": ACTIONS["cutover_unreadable"],
     "migration_interrupted": ACTIONS["migration_interrupted"],
@@ -711,6 +712,13 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     return state
 
 
+def pause_note(exc: Exception) -> tuple[str, str]:
+    """(reason, what to do) for a periodic job's log line when the mode or the database stops it."""
+    if isinstance(exc, DatastoreRefused):
+        return exc.reason, exc.action
+    return "database_unavailable", f"the database did not give it ({type(exc).__name__}); it is tried again"
+
+
 def refusal_fields(e: DatastoreRefused) -> dict[str, str]:
     """What an interface puts in a 503 answer for `e` (API, helper, setup page, native service): the reason's plain
     sentence, never the detail (which names paths: it goes to the log)."""
@@ -854,6 +862,8 @@ def write_record(rec: Record, path: Path | None = None) -> None:
         raise RecordWriteError(e.errno or errno.EIO, f"the record's folder was not synced, so the record may not "
                                f"survive a power loss: {p.parent}: {e.strerror or e}", str(p.parent)) from e
     _cache.pop(str(p), None)
+    from . import datastore_status
+    datastore_status.follow(p)      # the published status names the record it belongs to
 
 
 def _follow_mode(mode: str) -> None:
@@ -1278,7 +1288,8 @@ def clear_leftover(*, path: Path | None = None) -> Record | None:
                                    "an earlier installation; `sudo spoolwarden datastore verify` lists the seals",
                                    mode=rec.mode)
         os.unlink(p)
-        from . import safe_fs
+        from . import datastore_status, safe_fs
+        datastore_status.forget(p)      # the earlier installation's conversion is no status of this one
         safe_fs.fsync_dir(p.parent)
         _cache.pop(str(p), None)
         if p == record_path():

@@ -334,6 +334,6 @@ def is_admin_allowlist_path(path: str, method: str) -> bool:
 
 async def check_admin_allowlist(page, request: Request) -> JSONResponse | None:
     allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
-    if not page._admin_ip_allowed(request, allowlist):
+    if not await anyio.to_thread.run_sync(page._admin_ip_allowed, request, allowlist):
         return JSONResponse({"error": "admin_ip_denied"}, 403)
     return None

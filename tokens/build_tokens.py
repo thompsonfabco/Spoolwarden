@@ -398,12 +398,12 @@ def generate_window(data, night):
 
 
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
-RESERVED = {"product": "app_name", "command": "command_name"}
+RESERVED = {"product": "app_name", "command": "command_name", "check_unit": "check_unit_name"}
 STRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def load_strings(path):
-    """Catalogue as {key: text or {"one": text, "other": text}} with {product} and {command} filled in."""
+    """Catalogue as {key: text or {"one": text, "other": text}} with {product}, {command} and {check_unit} filled in."""
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     for key, entry in RESERVED.items():
