@@ -390,3 +390,4 @@ test_w01_t09_1.py
 test_w01_scoped_import.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
+test_w01_catalog_token.py

@@ -4031,6 +4031,9 @@
     <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
     <!-- 1=detail -->
     <string name="cli_events_reason_key">this command could not read the Hub\'s key (%1$s)</string>
+    <string name="catalog_token_hub_no_database">the stored GitHub token was not used: the Hub could not read it from the database</string>
+    <string name="catalog_token_hub_no_key">the stored GitHub token was not used: the Hub has no key to open it</string>
+    <string name="catalog_token_hub_unreachable">the stored GitHub token was not used: the Hub, which opens it, could not be reached</string>
     <!-- 1=detail -->
     <string name="cli_events_reason_refused">the Hub refused them (%1$s)</string>
     <!-- 1=kinds -->

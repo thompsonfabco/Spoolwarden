@@ -294,6 +294,7 @@ OUTSIDE = {
     "core/plugins.py": "plugin discovery (importlib)",
     "csv_io.py": "Spoolman export",
     "hostaddr.py": "this machine",
+    "hub_jobs.py": "the Hub's unix socket for the catalog update job",
     "hubport.py": "a free local port",
     "intake.py": "the Claude label reader (Anthropic API)",
     "klipper_cli.py": "Moonraker on the LAN",
