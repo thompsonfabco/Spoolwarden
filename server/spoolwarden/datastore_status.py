@@ -474,9 +474,7 @@ def _live(state: dm.ModeState, ready: Callable[[], dict | None] | None) -> tuple
 
 
 def _unit(reason: str) -> dict[str, str]:
-    """The field that fills `{unit}` or `{check_unit}` in the text of an action that names one."""
-    if reason == "migrating":
-        return {"check_unit": hostlayout.DATASTORE_CHECK_UNIT.removesuffix(".service")}
+    """The field that fills `{unit}` in the text of an action that names one."""
     return {"unit": hostlayout.INVENTORY_UNIT} if reason == "inventory_unavailable" else {}
 
 

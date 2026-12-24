@@ -578,6 +578,7 @@
     <string name="env_advice_inspect_spool">Inspect this spool and consult its material drying guidance.</string>
     <string name="env_advice_no_current_reminder">No current inspection reminder.</string>
     <string name="app_name">Spoolwarden</string>
+    <string name="check_unit_name">spoolwarden-datastore-check</string>
     <string name="command_name">spoolwarden</string>
     <string name="common_back">Back</string>
     <string name="common_cancel">Cancel</string>
@@ -8678,8 +8679,7 @@
     <string name="datastore_status_action_stale_dataset">run `sudo spoolwarden datastore verify` and follow what it says</string>
     <string name="datastore_status_action_sealed_source">use the verified target: this store has moved to PostgreSQL</string>
     <string name="datastore_status_action_cutover_row">this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore verify` shows the facts; revalidate refuses while the row exists</string>
-    <!-- 1=check_unit -->
-    <string name="datastore_status_action_migrating">when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart %1$s` (which starts no unit)</string>
+    <string name="datastore_status_action_migrating">when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit)</string>
     <string name="datastore_status_action_recovery_required">`sudo spoolwarden datastore verify` shows the facts; when they are right, `sudo spoolwarden datastore revalidate`</string>
     <string name="datastore_status_action_cutover_unreadable">check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`</string>
     <string name="datastore_status_action_migration_interrupted">end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record</string>

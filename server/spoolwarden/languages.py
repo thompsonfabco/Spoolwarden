@@ -379,8 +379,8 @@ def strings_js(code: str) -> bytes:
         raise LanguageError(404, "language_file_invalid", f"Language pack for {code} is not a JSON object")
 
     normalized = _normalize_strings(raw_data)
-    # {product} and {command} are filled in as the build does for English: the page has no value for them
-    for mark, key in (("{product}", "app_name"), ("{command}", "command_name")):
+    # {product}, {command} and {check_unit} are filled in as the build does for English: the page has no value for them
+    for mark, key in (("{product}", "app_name"), ("{command}", "command_name"), ("{check_unit}", "check_unit_name")):
         name = normalized.get(key)
         if isinstance(name, str):
             for entry, value in normalized.items():

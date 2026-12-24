@@ -3,7 +3,7 @@ when it runs. A line `Fix: <one of these>` below a secret's name stays in a clea
 there is hidden. `tests/test_advice_lines.py` reads the program and fails when this list and what it prints differ."""
 from __future__ import annotations
 
-from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, WEB_UNIT
+from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, LIBRARY_UNIT, WEB_UNIT
 
 ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Add --out <file.svg>.',
@@ -127,7 +127,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'stop the waiting: spoolwarden printer load <name> auto --stop',
     'sudo certbot renew; see the remote section of the guide',
     'sudo journalctl -u ' + BUILD_UNIT.removesuffix('.service') + ' -n 50',
-    'sudo journalctl -u filament-kit-library -n 50',
+    'sudo journalctl -u ' + LIBRARY_UNIT.removesuffix('.service') + ' -n 50',
     'sudo spoolwarden catalog update',
     'sudo spoolwarden config',
     'sudo spoolwarden datastore revalidate',

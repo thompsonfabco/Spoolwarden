@@ -520,6 +520,7 @@
   "env_advice_inspect_spool": "Проверьте катушку и рекомендации по сушке материала.",
   "env_advice_no_current_reminder": "Текущих напоминаний о проверке нет.",
   "app_name": "Spoolwarden",
+  "check_unit_name": "spoolwarden-datastore-check",
   "command_name": "spoolwarden",
   "common_back": "Назад",
   "common_cancel": "Отмена",
