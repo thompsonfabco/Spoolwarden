@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import socket
+import stat
 import struct
 import threading
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,8 @@ TOKEN, EVENTS = "token", "events"           # the two requests there are
 REQUEST_LIMIT = 256 * 1024                  # bytes of one request or reply
 SERVER_TIMEOUT = 10                         # seconds the Hub waits for a caller's line
 CLIENT_TIMEOUT = 30                         # seconds the job waits for the Hub's answer
+CALLERS_LIMIT = 8                           # requests served at once; a further caller is closed unanswered
+ACCEPT_RETRY = 1.0                          # seconds the Hub waits after it could not take a caller
 EVENTS_LIMIT = 100                          # events in one request
 WHATS = ("updated", "rolled_back", "entry_added", "entry_removed")      # what a catalog event may say happened
 FUTURE_SLACK = timedelta(minutes=5)         # how far ahead an event may be dated
@@ -128,19 +131,37 @@ class Server:
 
     def __init__(self, sock: socket.socket, path: Path):
         self._sock, self._path = sock, path
+        self._made = _identity(path)        # this Hub's own socket file: stop() removes no other
+        self._callers = threading.BoundedSemaphore(CALLERS_LIMIT)
         self._stopping = threading.Event()      # set by stop(): the accept loop ends
         self._thread = threading.Thread(target=self._accept, name="hub-jobs", daemon=True)
         self._thread.start()
 
     def _accept(self) -> None:
+        failing = False     # said once, not on every retry
         while not self._stopping.is_set():
             try:
                 conn, _ = self._sock.accept()
+                if not self._callers.acquire(blocking=False):
+                    conn.close()
+                    continue
+                self._start_serving(conn)
+                failing = False
             except TimeoutError:
                 continue
-            except OSError:
-                return
+            except (OSError, RuntimeError) as exc:      # out of descriptors or threads: it passes
+                if not failing:
+                    log.warning("a catalog job's caller could not be taken: %s", type(exc).__name__)
+                failing = True
+                self._stopping.wait(ACCEPT_RETRY)
+
+    def _start_serving(self, conn: socket.socket) -> None:
+        try:
             threading.Thread(target=self._serve, args=(conn,), name="hub-job", daemon=True).start()
+        except RuntimeError:
+            conn.close()
+            self._callers.release()
+            raise
 
     def _serve(self, conn: socket.socket) -> None:
         with conn:
@@ -152,12 +173,24 @@ class Server:
                 conn.sendall(json.dumps(reply).encode("utf-8") + b"\n")
             except (OSError, ValueError) as exc:
                 log.warning("a catalog job's request was not served: %s", type(exc).__name__)
+            finally:
+                self._callers.release()
 
     def stop(self) -> None:
         self._stopping.set()
         self._thread.join(timeout=5)
         self._sock.close()
-        self._path.unlink(missing_ok=True)
+        if self._made is not None and _identity(self._path) == self._made:
+            self._path.unlink(missing_ok=True)
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """Which file is at `path` now; None when there is none."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return (found.st_dev, found.st_ino) if stat.S_ISSOCK(found.st_mode) else None
 
 
 def start() -> Server | None:

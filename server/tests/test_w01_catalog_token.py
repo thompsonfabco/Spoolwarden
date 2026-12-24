@@ -6,6 +6,7 @@ covered here."""
 from __future__ import annotations
 
 import http.server
+import errno
 import logging
 import os
 import shutil
@@ -18,7 +19,9 @@ import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import anyio
 import pytest
+import uvicorn
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from test_library import BUNDLED, FIXTURE, _next, reindex
 
@@ -67,6 +70,10 @@ class Source:
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+async def _no_app(scope, receive, send):
+    """A server with nothing to serve: only its start and stop are looked at."""
 
 
 @pytest.fixture
@@ -343,18 +350,86 @@ def test_the_hub_itself_refuses_what_a_catalog_run_does_not_say(hub, data, ahead
     assert reply == {"ok": False, "why": why}
 
 
-def test_the_hub_s_lifespan_opens_the_socket(monkeypatch, pg):
-    import anyio
-
+def test_the_hub_opens_the_socket_once_it_listens(pg):
     from spoolwarden import __main__ as hub_main
-    from spoolwarden import webhooks
 
-    monkeypatch.setattr(webhooks, "start", lambda: threading.Event())
-    seen = types.SimpleNamespace(up=False)      # whether the socket answered while the app ran
+    seen = types.SimpleNamespace(up=False)      # whether the socket answered while the Hub listened
+    server = hub_main._Server(uvicorn.Config(_no_app, host="127.0.0.1", port=0, lifespan="off"), lambda: None)
 
     async def run():
-        async with hub_main.printer_lifespan(None)(types.SimpleNamespace(state=types.SimpleNamespace())):
-            seen.up = os.path.exists(hub_jobs.SOCKET)
+        server.config.load()
+        server.lifespan = server.config.lifespan_class(server.config)
+        await server.startup()
+        seen.up = hub_jobs.ask({"op": "token"})["ok"]
+        await server.shutdown()
 
     anyio.run(run)
     assert seen.up and not os.path.exists(hub_jobs.SOCKET)
+
+
+def test_a_hub_whose_port_is_taken_leaves_the_running_hub_s_socket(pg):
+    from spoolwarden import __main__ as hub_main
+
+    running = hub_jobs.start()
+    try:
+        with socket.create_server(("127.0.0.1", 0)) as taken, pytest.raises(SystemExit):
+            hub_main.serve(_no_app, types.SimpleNamespace(begin_stop=lambda: None), host="127.0.0.1",
+                           port=taken.getsockname()[1], lifespan="off")
+        assert hub_jobs.ask({"op": "token"})["ok"] is True
+    finally:
+        running.stop()
+
+
+def test_a_hub_that_stops_removes_only_its_own_socket(pg):
+    first = hub_jobs.start()
+    second = hub_jobs.start()
+    try:
+        first.stop()
+        assert hub_jobs.ask({"op": "token"})["ok"] is True
+    finally:
+        second.stop()
+    assert not os.path.exists(hub_jobs.SOCKET)
+
+
+class _OutOfDescriptors:
+    """The listening socket of a Hub that has no descriptor left for the first two callers."""
+
+    def __init__(self, sock):
+        self.sock, self.failures = sock, 2
+
+    def accept(self):
+        if self.failures:
+            self.failures -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        return self.sock.accept()
+
+    def close(self):
+        self.sock.close()
+
+
+def test_the_listener_goes_on_after_it_could_not_take_a_caller(monkeypatch, pg):
+    monkeypatch.setattr(hub_jobs, "ACCEPT_RETRY", 0.05)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(hub_jobs.SOCKET)
+    sock.listen(8)
+    sock.settimeout(0.5)
+    server = hub_jobs.Server(_OutOfDescriptors(sock), Path(hub_jobs.SOCKET))
+    try:
+        assert hub_jobs.ask({"op": "token"}) == {"ok": True, "token": None}
+    finally:
+        server.stop()
+
+
+def test_only_so_many_callers_are_served_at_once(monkeypatch, pg):
+    monkeypatch.setattr(hub_jobs, "CALLERS_LIMIT", 2)
+    server = hub_jobs.start()
+    idle = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(3)]
+    try:
+        for s in idle:
+            s.settimeout(3)             # less than the Hub waits for a caller's line
+            s.connect(hub_jobs.SOCKET)
+        assert idle[2].recv(1) == b""   # closed at once; the first two are still waited for
+    finally:
+        for s in idle:
+            s.close()
+        server.stop()
