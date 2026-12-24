@@ -859,11 +859,12 @@ class _PolicyRecorder:
 
 def _expected_policies(
     cur: Any, sql: Any, manifest: _Manifest, tbl: _TableEntry, cols: list[str], roles: dict[str, str],
-) -> dict[str, str]:
-    """The policies apply_manifest (non-additive) creates on `tbl`: name -> CREATE POLICY statement."""
+) -> _PolicyRecorder:
+    """What apply_manifest (non-additive) runs on `tbl`: its policies (`statements`, name -> CREATE POLICY statement)
+    and its GRANTs."""
     rec = _PolicyRecorder(cur)
     _render_table_grants_and_rls(rec, sql, manifest, tbl, cols, roles, {}, additive=False)
-    return rec.statements
+    return rec
 
 
 _GATE_PROBE_POLICY = "sw_rls_gate_probe"
@@ -889,10 +890,13 @@ def _policy_differs(conn: Any, schema: str, table: str, name: str, statement: st
     return got.get(name) != got.get(_GATE_PROBE_POLICY)
 
 
-def check_rls_gate(conn: Any) -> None:
+def check_rls_gate(conn: Any, *, policy_text_noted: bool = False) -> None:
     """Enforce the end-of-migrate RLS, manifest, partition ACL, and view barrier gate (§3.5).
 
     Raises ``RoleCheckError`` on any violation so the migration transaction rolls back.
+    ``policy_text_noted`` is True when the render's note says every policy still reads as it did after the last full
+    render, which passed this gate: check 5 then compares the names only. Its comparison of a policy's text creates the
+    policy anew, which locks the table against reads.
     """
     manifest = _load_manifest()
     violations: list[str] = []
@@ -1006,16 +1010,18 @@ def check_rls_gate(conn: Any) -> None:
         #    whose command, roles or expressions were changed under its own name
         from psycopg import sql
 
+        rendered: dict[tuple[str, str], list[str]] = {}  # each table's GRANTs, so check 8 does not render it again
         for key, tbl in manifest.tables.items():
             if key not in base_tables_now:
                 continue
-            expected = _expected_policies(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
+            rec = _expected_policies(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
+            expected, rendered[key] = rec.statements, rec.grants
             actual = _existing_policies(cur, key[0], key[1])
             for name in sorted(set(expected) - actual):
                 violations.append(f"missing RLS policy {name} on {key[0]}.{key[1]}")
             for name in sorted(actual - set(expected)):
                 violations.append(f"unexpected RLS policy {name} on {key[0]}.{key[1]}")
-            for name in sorted(actual & set(expected)):
+            for name in sorted(actual & set(expected)) if not policy_text_noted else ():
                 if _policy_differs(conn, key[0], key[1], name, expected[name]):
                     violations.append(f"RLS policy {name} on {key[0]}.{key[1]} differs from the manifest")
 
@@ -1060,7 +1066,7 @@ def check_rls_gate(conn: Any) -> None:
 
     # 8. Table and column rights, table owners and role flags are what the manifest renders
     from .privilege_matrix import privilege_mismatches  # it renders with this module
-    violations.extend(privilege_mismatches(conn))
+    violations.extend(privilege_mismatches(conn, rendered=rendered))
 
     if violations:
         raise RoleCheckError("RLS gate failed: " + "; ".join(violations))

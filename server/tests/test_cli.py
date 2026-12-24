@@ -573,8 +573,10 @@ def test_status_failed_build_and_library_update_warning(capsys, monkeypatch, spo
     _fake_library(monkeypatch, last_check={"at": 1.0, "ok": False, "error": "HTTP 404: using bundled version 7"})
     assert cli.main(["status"], client_factory=_ok_client) == 1
     out = _status_lines(capsys)
-    assert "--   Filament Catalog update: HTTP 404: using bundled version 7" in out
-    i = out.index("FAIL Slicer presets: last build failed: ValueError: boom; using build 20261101-070000")
+    assert any(line.startswith("--   Filament Catalog update: HTTP 404: using bundled version 7. Failed ")
+               for line in out)
+    i = next(i for i, line in enumerate(out) if line.startswith(
+        "FAIL Slicer presets: last build failed: ValueError: boom; using build 20261101-070000. Failed "))
     assert out[i + 1] == "     fix: sudo journalctl -u filament-kit-build -n 50"
     assert "--   Slicer Sync: last upload never, no build installed yet" in out
 

@@ -44,17 +44,22 @@ def _granted(statement: str) -> list[_Right]:
 
 def _expected_rights(
     cur: Any, sql: Any, manifest: _Manifest, base_tables: set[tuple[str, str]], roles: dict[str, str],
+    rendered: dict[tuple[str, str], list[str]] | None = None,
 ) -> set[_Right]:
-    """The rights apply_manifest (non-additive) grants on the manifest's tables; their partitions are check 2's."""
+    """The rights apply_manifest (non-additive) grants on the manifest's tables; their partitions are check 2's.
+    `rendered` holds the GRANTs of tables the caller has already rendered."""
     expected: set[_Right] = set()
     for key, tbl in manifest.tables.items():
         if key not in base_tables:
             continue
-        rec = _PolicyRecorder(cur)
-        _render_table_grants_and_rls(
-            rec, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles, {}, additive=False,
-        )
-        for statement in rec.grants:
+        grants = (rendered or {}).get(key)  # the table's GRANT statements
+        if grants is None:
+            rec = _PolicyRecorder(cur)
+            _render_table_grants_and_rls(
+                rec, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles, {}, additive=False,
+            )
+            grants = rec.grants
+        for statement in grants:
             if " ON SEQUENCE " not in statement:
                 expected.update(right for right in _granted(statement) if right[:2] == key)
     return expected
@@ -89,7 +94,7 @@ def _describe(right: _Right) -> str:
     return f"{role} {privilege}{f' ({column})' if column else ''} on {schema}.{table}"
 
 
-def privilege_mismatches(conn: Any) -> list[str]:
+def privilege_mismatches(conn: Any, *, rendered: dict[tuple[str, str], list[str]] | None = None) -> list[str]:
     """Where the database differs from the manifest's role matrix; an empty list when it does not. Read-only, and to be
     run as the owner. It compares, on every manifest table, the table and column rights of the product's roles and
     PUBLIC (in both directions), the table's owner, and that no role but the owner is superuser or skips RLS. A role the
@@ -105,7 +110,7 @@ def privilege_mismatches(conn: Any) -> list[str]:
         base_tables = _existing_base_tables(cur)
         tables = base_tables.keys() & set(manifest.tables)
         judged = {*managed, "PUBLIC"}
-        expected = {r for r in _expected_rights(cur, sql, manifest, base_tables, roles) if r[3] in judged}
+        expected = {r for r in _expected_rights(cur, sql, manifest, base_tables, roles, rendered) if r[3] in judged}
         actual: set[_Right] = set()
         for schema, table, column, role, privilege, grantable in _actual_rights(cur):
             if (schema, table) not in tables or role not in judged:

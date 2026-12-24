@@ -145,6 +145,22 @@ async function postAuthJson(path, payload, extraHeaders = {}) {
   return data;
 }
 
+// The page the sign-in was asked for (`next`), only when it is a path on this Hub.
+function signInReturn() {
+  const hash = location.hash || "", at = hash.indexOf("?");
+  const next = new URLSearchParams(location.search || "").get("next")
+    || (at >= 0 ? new URLSearchParams(hash.slice(at + 1)).get("next") : "") || "";
+  if (!next.startsWith("/") || next.startsWith("//") || /[\\\u0000-\u0020\u007f]/.test(next)) return "";
+  return next;
+}
+
+// A finished sign-in goes back where it came from; without `next` the page shows itself again.
+async function afterSignIn() {
+  const back = signInReturn();
+  if (back) location.assign(back);
+  else await refreshHook();
+}
+
 async function handleSignInOutcome(data, box, { onPasswordChange, onMfaChallenge, currentPassword = "" }) {
   if (typeof data.redirect_uri === "string" && data.redirect_uri.startsWith("/auth/client-login/consent?")) {
     location.assign(data.redirect_uri);
@@ -164,6 +180,9 @@ async function handleSignInOutcome(data, box, { onPasswordChange, onMfaChallenge
   } else if (data.mfa_enroll_required) {
     say(box, SW.t("ent_signin_mfa_required"), true);
     location.hash = "#enterprise";
+  } else if (!data.mfa_required) {
+    await afterSignIn();
+    return;
   }
   await refreshHook();
 }
@@ -182,8 +201,8 @@ function buildPasswordChangeForm(box, currentPassword, mfaEnrollRequired) {
     try {
       await postAuthJson("auth/change-password", { current_password: curPw._control.value, new_password: newPw._control.value });
       curPw._control.value = newPw._control.value = confPw._control.value = "";
-      if (mfaEnrollRequired) { say(box, SW.t("ent_signin_mfa_required"), true); location.hash = "#enterprise"; }
-      await refreshHook();
+      if (mfaEnrollRequired) { say(box, SW.t("ent_signin_mfa_required"), true); location.hash = "#enterprise"; await refreshHook(); }
+      else await afterSignIn();
     } catch (err) { say(box, entAuthErrorText(err), false); } finally { SW.idle(savePwBtn); }
   } } }, h("p", { class: "muted" }, SW.t("ent_signin_password_change_required")), curPw, newPw, confPw, h("div", { class: "ent__actions" }, savePwBtn), box);
 }
@@ -263,14 +282,15 @@ export function enterpriseSignInCard() {
   const pkceQuery = {};
   for (const k of ["redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type"]) { const v = readParam(k); if (v) pkceQuery[k] = v; }
   const pkceQs = new URLSearchParams(pkceQuery).toString();
+  const back = signInReturn(), ssoQs = new URLSearchParams({ ...pkceQuery, ...(back ? { next: back } : {}) }).toString();
   const showPasswordChange = (cp, mfa) => cardBody.replaceChildren(buildPasswordChangeForm(box, cp, mfa));
   const showMfaChallenge = (tok, cp, opts = []) => cardBody.replaceChildren(buildMfaForm(box, pkceQuery, tok, cp, opts, showPasswordChange));
   const userField = SW.field({ label: SW.t("ent_signin_username"), name: "username", mono: true, check: (v) => (v.trim() ? null : SW.t("ent_user_error_username")) });
   const passField = SW.field({ label: SW.t("ent_signin_password"), name: "password", type: "secret" });
   const ldapToggle = entCfg.ldap_sso ? SW.toggle({ label: SW.t("ent_toggle_ldap_sso"), checked: false }) : null;
   const submitBtn = SW.btn(SW.t("ent_signin_submit"), { cls: "btn--primary", type: "submit" });
-  const samlBtn = entCfg.saml_sso ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => location.assign("/auth/saml/login" + (pkceQs ? "?" + pkceQs : "")) }) : null;
-  const oidcBtn = entCfg.oidc_sso ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => location.assign("/auth/oidc/login" + (pkceQs ? "?" + pkceQs : "")) }) : null;
+  const samlBtn = entCfg.saml_sso ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => location.assign("/auth/saml/login" + (ssoQs ? "?" + ssoQs : "")) }) : null;
+  const oidcBtn = entCfg.oidc_sso ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => location.assign("/auth/oidc/login" + (ssoQs ? "?" + ssoQs : "")) }) : null;
   const passkeySlot = h("div", { class: "ent__form" });
   const actionsRow = h("div", { class: "ent__actions" }, submitBtn, samlBtn, oidcBtn);
   const form = h("form", { class: "ent__form", on: { submit: async (e) => {

@@ -822,6 +822,8 @@ class Loop:
         self.hardware_readers = None  # trusted module polling registry
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
+        self.build_wake = None  # builds.wake_pending in the Hub: called in every round the database answers
+        self._away = False  # a round found the database away, and no build has been woken since
         self._outage: dict | None = None  # the open outage (see _read_mark): its end event is not yet kept
         self._marked: dict | None = None  # what the outage mark on disk says
         self._mark_read = False  # whether the mark of an earlier run has been looked at
@@ -868,6 +870,7 @@ class Loop:
         with database_ask.once() as asked:
             database_ask.ask()
             self._note_database(asked)
+            self._wake_build(asked)
             for name, step in steps:
                 if name in COMPARING and database_ask.whole():
                     continue        # nothing to compare with: nothing is raised or cleared
@@ -901,6 +904,20 @@ class Loop:
             self._record_outage(asked)
         except Exception:  # noqa: BLE001 - the watcher's thread outlives any refusal of the note
             log.warning("the database outage event is not written; tried again in the next round", exc_info=True)
+
+    def _wake_build(self, asked) -> None:
+        """Wake the build a recorded request still waits for, and once more for a database that is back (D774). A mode
+        that reads nothing from the database is never asked, so nothing is woken in it."""
+        if asked.failed or asked.shut:
+            self._away = True
+        elif asked.answered and self.build_wake is not None:
+            try:
+                self.build_wake(self._away)
+                self._away = False
+            except Exception as e:  # noqa: BLE001 - tried again in the next round
+                # the request could not be read: away, also when the question was counted as answered (heard just now)
+                self._away = True
+                log.warning("the pending profile build could not be woken: %s", type(e).__name__)
 
     def _record_outage(self, asked) -> None:
         """While the database is away only the mark is written; both events are, once it is back (D697). A database that
