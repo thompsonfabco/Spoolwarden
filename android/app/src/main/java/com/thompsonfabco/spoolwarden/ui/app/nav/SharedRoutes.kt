@@ -1,6 +1,8 @@
 package com.thompsonfabco.spoolwarden.ui.app.nav
 
 import android.content.Context
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -60,6 +62,7 @@ import com.thompsonfabco.spoolwarden.ui.hub.DatastoreUi
 import com.thompsonfabco.spoolwarden.ui.hub.DatastoreViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HealthViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
+import com.thompsonfabco.spoolwarden.ui.hub.HubReach
 import com.thompsonfabco.spoolwarden.ui.hub.HubScreen
 import com.thompsonfabco.spoolwarden.ui.hub.HubUi
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
@@ -116,6 +119,8 @@ internal class NavGraphEnv(
     val app: AppViewModel,
     val api: Api?,
     val online: Boolean,
+    val reach: HubReach, // how the app stands with the Hub, for the database panel
+    val unreachedAt: Long, // when a look for the Hub last failed, epoch millis
     val config: ServerConfig?,
     val pairings: Int,
     val info: ServerInfo?,
@@ -212,13 +217,15 @@ private fun NavGraphBuilder.hubSharedRoutes(env: NavGraphEnv) {
             if (env.online) {
                 env.hubVm.refresh()
                 env.healthVm.refresh()
-                env.datastoreVm.refresh()
             }
         }
+        DatastoreReread(env.api, env.reach, env.datastoreVm::refresh)
         HubScreen(
             env.hubUi, env.online,
             onTryAgain = { env.hubVm.refresh(); env.datastoreVm.refresh() },
             datastore = env.datastoreUi,
+            reach = env.reach,
+            unreachedAt = env.unreachedAt,
             health = env.healthUi,
             onHealthDays = env.healthVm::setDays,
             onHealthTryAgain = env.healthVm::refresh,
@@ -226,6 +233,19 @@ private fun NavGraphBuilder.hubSharedRoutes(env: NavGraphEnv) {
         )
     }
     inventoryRoutes(env)
+}
+
+/**
+ * Reads the database status when the screen opens, when the Hub is reached again or starts or stops refusing, and when
+ * the app comes back to the screen (the phone may have slept for hours). Never on a timer.
+ */
+@Composable
+internal fun DatastoreReread(api: Any?, reach: HubReach, read: () -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    val answering = reach == HubReach.Serving || reach == HubReach.Refusing
+    LaunchedEffect(api, answering, reach == HubReach.Refusing, owner) {
+        if (answering) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { read() }
+    }
 }
 
 private fun NavGraphBuilder.inventoryRoutes(env: NavGraphEnv) {

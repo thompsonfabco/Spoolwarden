@@ -79,6 +79,9 @@ import com.thompsonfabco.spoolwarden.ui.components.SwMenu
 import com.thompsonfabco.spoolwarden.ui.components.SwMenuItem
 import com.thompsonfabco.spoolwarden.ui.components.SwSkeletonRows
 import com.thompsonfabco.spoolwarden.ui.components.ageWords
+import com.thompsonfabco.spoolwarden.ui.components.offlineNotice
+import com.thompsonfabco.spoolwarden.ui.components.offlineText
+import com.thompsonfabco.spoolwarden.ui.components.offlineTitle
 import com.thompsonfabco.spoolwarden.ui.printers.sayText
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import com.thompsonfabco.spoolwarden.ui.theme.WindowClass
@@ -199,10 +202,10 @@ internal fun HomeScreen(
             else -> Unit
         }
         val loadedAt = printers.loadedAt
-        if (connection == Connection.Offline && loadedAt != null) {
+        if ((connection == Connection.Offline || connection is Connection.Refusing) && loadedAt != null) {
             NoticeCard(
                 NoticeKind.Info,
-                stringResource(R.string.common_offline_notice, ageWords(((now - loadedAt) / MS_PER_SECOND).coerceAtLeast(0))),
+                offlineNotice(ageWords(((now - loadedAt) / MS_PER_SECOND).coerceAtLeast(0))),
             )
         }
         UpdateNotice(update, onInstallUpdate, onConfirmInstall)
@@ -458,7 +461,7 @@ private fun PrintersPanel(
 ) {
     // the Hub lists the printers it has found too; the panel shows the configured ones
     val list = state.printers?.filter { it.configured }
-    val offline = connection == Connection.Offline
+    val offline = connection == Connection.Offline || connection is Connection.Refusing
     HomePanel(
         stringResource(R.string.nav_printers),
         count = list?.size,
@@ -469,8 +472,8 @@ private fun PrintersPanel(
             list == null && (connection is Connection.CertChanged || connection == Connection.Unpaired) -> Unit
             list == null && connection == Connection.NeedsLocalNetwork -> Unit
             list == null && offline -> SwEmptyState(
-                icon = R.drawable.sw_st_hollow, title = stringResource(R.string.common_offline_title),
-                text = stringResource(R.string.common_offline_text), dashed = false,
+                icon = R.drawable.sw_st_hollow, title = offlineTitle(),
+                text = offlineText(), dashed = false,
                 secondary = SwAction(stringResource(R.string.common_try_again), onRefresh),
             )
             list == null && state.failed -> NoticeCard(

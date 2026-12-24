@@ -7063,8 +7063,18 @@
   "datastore_unreached_now": "Der Hub ist gerade nicht erreichbar.",
   "datastore_expected": "Während der Hub seine Datenbank umzieht, antwortet er eine Weile nicht. Das ist zu erwarten.",
   "datastore_said": "Das hat er {age} gemeldet.",
-  "datastore_old_read": "Gelesen {age}. Zum erneuten Lesen nach unten ziehen.",
+  "datastore_old_read": "Gelesen {age} – zum erneuten Lesen nach unten ziehen.",
   "datastore_refused": "Dieses Telefon darf den Zustand der Hub-Datenbank nicht abfragen.",
   "datastore_no_word": "Der Hub hat den Zustand seiner Datenbank nicht mitgeteilt.",
-  "datastore_not_read": "Der Hub hat in einer Form geantwortet, die diese App nicht liest. Aktualisiere die App."
+  "datastore_not_read": "Der Hub hat in einer Form geantwortet, die diese App nicht liest. Aktualisiere die App.",
+  "hub_state_refusing": "{hub} unter {address} antwortet, lehnt aber derzeit Anfragen ab.",
+  "hub_refusing_title": "Der Hub ist nicht in Betrieb",
+  "hub_refusing_text": "Der Hub antwortet, lehnt aber derzeit Anfragen ab. „Der Hub auf einen Blick“ sagt, wie es um seine Datenbank steht.",
+  "hub_refusing_notice": "Der Hub lehnt derzeit Anfragen ab. Angezeigt wird der Stand von {time}. {product} versucht es weiter.",
+  "hub_refusing_needs": "Wartet, bis der Hub wieder Anfragen annimmt",
+  "hub_refusing_now": "Der Hub antwortet, lehnt aber derzeit Anfragen ab.",
+  "datastore_read": "Gelesen {age}",
+  "datastore_age_days": "vor {count} Tagen",
+  "datastore_certificate": "Das Zertifikat des Hubs ist nicht das, mit dem dieses Telefon gekoppelt wurde. Seine Angaben zur Datenbank werden nicht übernommen.",
+  "datastore_permission": "Android erlaubt dieser App den Zugriff auf das lokale Netzwerk nicht. Der Hub wurde nicht gefragt."
 }

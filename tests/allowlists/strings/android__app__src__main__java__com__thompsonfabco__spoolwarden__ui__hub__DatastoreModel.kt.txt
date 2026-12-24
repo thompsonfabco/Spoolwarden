@@ -26,6 +26,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | inventory_unavailable | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | listener | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | listener_pending | a wire name or code of GET api/datastore-status, never shown as text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | local_network | the app's own code of a failed call, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | migrating | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | migration_interrupted | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | migration_interrupted.abandon | a wire name or code of GET api/datastore-status, never shown as text

@@ -56,7 +56,7 @@ class DemoNoticeReconnectTest {
 
     @Volatile private var demo = false // whether the Hub runs in demo
 
-    @Volatile private var away = false // the Hub does not answer as a Hub
+    @Volatile private var away = false // the Hub refuses every request
     private val cert = serverCert() // the certificate the pairing pins
 
     /** The Hub: its name and demo on both answers, 404 for everything else. */
@@ -120,7 +120,7 @@ class DemoNoticeReconnectTest {
 
         away = true
         rule.runOnIdle { app.session.refresh() }
-        settle { app.session.connection.value == Connection.Offline }
+        settle { app.session.connection.value is Connection.Refusing }
         assertEquals("kept while the Hub is away", before, noticeShown())
 
         demo = !before

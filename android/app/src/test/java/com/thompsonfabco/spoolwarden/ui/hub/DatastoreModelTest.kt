@@ -92,10 +92,10 @@ class DatastorePanelTest {
         for ((mode, words) in listOf("HOME" to "Files on this Hub", "LEGACY_SPLIT" to "Enterprise: part in PostgreSQL, part in files")) {
             assertEquals(listOf("Database: all well ($words)"), shown(answer(mode)))
         }
-        val finished = ready(""""progress":"available","phase":"finished",$ALL_OK,"backup_age_s":100""")
+        val finished = ready(""""progress":"available","phase":"finished","done":null,"total":null,"observed_age_s":1,$ALL_OK,"backup_age_s":100""")
         assertEquals(listOf("Database: all well (PostgreSQL)"), shown(finished))
-        val abandoned = answer("LEGACY_SPLIT", """"progress":"available","phase":"abandoned"""")
-        assertEquals(listOf("The move was abandoned"), shown(abandoned))
+        val abandoned = answer("LEGACY_SPLIT", """"progress":"available","phase":"abandoned","done":null,"total":null,"observed_age_s":1""")
+        assertEquals(listOf("Database: all well (Enterprise: part in PostgreSQL, part in files) · The move was abandoned"), shown(abandoned))
     }
 
     @Test fun aMoveShowsItsStepItsCountAndWhatToDo() {
@@ -103,7 +103,7 @@ class DatastorePanelTest {
             listOf(
                 "Mode: Moving to PostgreSQL",
                 "The database is being moved (maintenance window).",
-                "What to do: " + context.getString(R.string.datastore_status_action_migrating),
+                "What to do: " + context.getString(R.string.datastore_status_action_migrating).replace("`", ""),
                 "Step: Importing into PostgreSQL",
                 "Imported: 4 of 11",
                 "Reported: 5 s ago",
@@ -207,7 +207,7 @@ class DatastorePanelTest {
             ),
         )
         assertEquals(
-            listOf("Mode: NEW_MODE", "The Hub's own sentence.", "What to do: do this", "Step: A step this app does not know (new_phase)", "cache: slow"),
+            listOf("The Hub did not say how its database is doing.", "Mode: NEW_MODE", "The Hub's own sentence.", "What to do: do this", "Step: A step this app does not know (new_phase)", "cache: slow"),
             lines,
         )
         val bare = shown(answer("HOME", """"reason":"new_reason","action_id":"new_reason""""))

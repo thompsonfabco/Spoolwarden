@@ -8752,4 +8752,18 @@
     <string name="datastore_refused">This phone may not ask how the Hub’s database is doing.</string>
     <string name="datastore_no_word">The Hub did not say how its database is doing.</string>
     <string name="datastore_not_read">The Hub answered in a form this app does not read. Update the app.</string>
+    <!-- 1=hub 2=address -->
+    <string name="hub_state_refusing">%1$s at %2$s answers, but refuses requests now.</string>
+    <string name="hub_refusing_title">The Hub is not serving</string>
+    <string name="hub_refusing_text">The Hub answers, but refuses requests now. “The Hub at a glance” says how its database is.</string>
+    <!-- 1=time -->
+    <string name="hub_refusing_notice">The Hub refuses requests now. Showing what was loaded %1$s. Spoolwarden keeps trying.</string>
+    <string name="hub_refusing_needs">Waits until the Hub takes requests again</string>
+    <string name="hub_refusing_now">The Hub answers, but refuses requests now.</string>
+    <!-- 1=age -->
+    <string name="datastore_read">Read %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_age_days">%1$d days ago</string>
+    <string name="datastore_certificate">The Hub’s certificate is not the one this phone paired with, so what it says about its database is not taken.</string>
+    <string name="datastore_permission">Android has not allowed this app to reach the local network, so the Hub was not asked.</string>
 </resources>

@@ -37,6 +37,7 @@ import com.thompsonfabco.spoolwarden.ui.hub.DatastoreUi
 import com.thompsonfabco.spoolwarden.ui.hub.DatastoreViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HealthViewModel
 import com.thompsonfabco.spoolwarden.ui.hub.HubGlanceRoute
+import com.thompsonfabco.spoolwarden.ui.hub.HubReach
 import com.thompsonfabco.spoolwarden.ui.hub.HubViewModel
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsConfigModel
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
@@ -122,7 +123,7 @@ class DemoNoticeCallerTest {
         SideEffect { committed = line }
         SpoolwardenTheme(Look.Console, Appearance.Light) {
             val env = NavGraphEnv(
-                nav = controller, app = app, api = api, online = true, config = config, pairings = 1, info = info,
+                nav = controller, app = app, api = api, online = true, reach = HubReach.Serving, unreachedAt = 0, config = config, pairings = 1, info = info,
                 labelRoutes = false, labelPhotos = false, appearance = Appearance.Light, look = Look.Console,
                 shown = rememberShownHubState(Connection.Online("hub.test"), null, config),
                 update = app.updater.state.value, alertsUi = app.alerts.state.value, alertsOn = false,

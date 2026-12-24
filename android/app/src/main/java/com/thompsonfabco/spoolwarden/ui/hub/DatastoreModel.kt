@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.DatastoreStatus
+import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,7 +14,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Why the last read gave no status. */
-enum class DatastoreFailure { OldHub, Unreached, Refused, NoWord, NotRead }
+enum class DatastoreFailure { OldHub, Unreached, Refused, NoWord, NotRead, WrongCertificate, NoPermission }
+
+/** How the app stands with the Hub when the panel is drawn. */
+enum class HubReach { Serving, Refusing, Unreached, WrongCertificate, NoPermission }
 
 /** What the Database panel draws from: [answer] is the last status read, at [loadedAt] (epoch millis). */
 data class DatastoreUi(
@@ -49,7 +53,7 @@ class DatastoreViewModel(
                 throw e
             } catch (e: Exception) {
                 val failure = datastoreFailure(e)
-                val keep = failure == DatastoreFailure.Unreached || failure == DatastoreFailure.NoWord
+                val keep = failure !in setOf(DatastoreFailure.OldHub, DatastoreFailure.Refused, DatastoreFailure.NotRead)
                 _state.update { DatastoreUi(it.answer.takeIf { _ -> keep }, it.loadedAt, failure = failure) }
             }
         }
@@ -57,6 +61,8 @@ class DatastoreViewModel(
 }
 
 internal fun datastoreFailure(e: Exception): DatastoreFailure = when {
+    e is FingerprintMismatch -> DatastoreFailure.WrongCertificate
+    e is ApiError && e.code == LOCAL_NETWORK -> DatastoreFailure.NoPermission
     e !is ApiError || e.status == 0 -> DatastoreFailure.Unreached
     e.code == ApiError.BAD_RESPONSE -> DatastoreFailure.NotRead
     e.status == HTTP_FORBIDDEN -> DatastoreFailure.Refused
@@ -155,9 +161,14 @@ internal val DATASTORE_STATES: Map<String, Int> = mapOf( // component state -> i
 
 private val SETTLED_MODES = setOf("HOME", "LEGACY_SPLIT", "ENTERPRISE_PG") // modes that can be all well
 private val ENDED_PHASES = setOf("", "finished", "abandoned") // phases with no move under way
+private val MOVING_REASONS = setOf("", "migrating") // the reasons of a move that goes on
 private const val OLD_AFTER_S = 300L // an answer on screen this long says when it was read
 private const val SECONDS_PER_MINUTE = 60L // for the age words
 private const val SECONDS_PER_HOUR = 3600L // for the age words
+private const val SECONDS_PER_DAY = 86_400L // for the age words
+private const val DAYS_FROM_S = 2 * SECONDS_PER_DAY // an older age is told in days
+private const val EXPECTED_UNDER_S = SECONDS_PER_HOUR // a running move explains a silent Hub no longer than this
+private const val LOCAL_NETWORK = "local_network" // the app's code for a missing local network permission
 private const val HTTP_FORBIDDEN = 403 // the Hub's refusal of a caller without the right
 
 private fun note(id: Int, vararg args: Any) = HubLine.Note(HubText.Words(id, args.toList()))
@@ -169,7 +180,8 @@ private fun age(seconds: Long): HubText {
     return when {
         s < SECONDS_PER_MINUTE -> HubText.Words(R.string.common_age_seconds, listOf(s))
         s < SECONDS_PER_HOUR -> HubText.Words(R.string.common_age_minutes, listOf(s / SECONDS_PER_MINUTE))
-        else -> HubText.Words(R.string.common_age_hours, listOf(s / SECONDS_PER_HOUR))
+        s < DAYS_FROM_S -> HubText.Words(R.string.common_age_hours, listOf(s / SECONDS_PER_HOUR))
+        else -> HubText.Words(R.string.datastore_age_days, listOf(s / SECONDS_PER_DAY))
     }
 }
 
@@ -191,12 +203,15 @@ private fun actionText(a: DatastoreStatus): HubText {
 
 /** The one line of a Hub with nothing to do, or null when [a] has something to tell. */
 private fun quietLine(a: DatastoreStatus): HubText? {
-    if (a.reason.isNotEmpty() || a.mode !in SETTLED_MODES || a.progress == "unavailable") return null
+    if (a.unclear || a.reason.isNotEmpty() || a.mode !in SETTLED_MODES || a.progress == "unavailable") return null
+    if (a.components.values.any { it == "failed" }) return null
     val mode = coded(DATASTORE_MODES, a.mode)
     if (!a.available) return HubText.Words(R.string.datastore_public_ok, listOf(mode))
     return when {
         a.progress == "available" && a.phase !in ENDED_PHASES -> null
-        a.progress == "available" && a.phase == "abandoned" -> HubText.Words(R.string.datastore_status_phase_abandoned)
+        a.progress == "available" && a.phase == "abandoned" -> HubText.Joined(
+            listOf(HubText.Words(R.string.datastore_ok, listOf(mode)), HubText.Words(R.string.datastore_status_phase_abandoned)),
+        )
         else -> HubText.Words(R.string.datastore_ok, listOf(mode))
     }
 }
@@ -206,14 +221,14 @@ private fun answerLines(a: DatastoreStatus, read: Long): List<HubLine> = buildLi
     add(field(R.string.datastore_mode_label, coded(DATASTORE_MODES, a.mode)))
     if (a.reason.isNotEmpty()) {
         add(HubLine.Note(reasonText(a)))
-        add(note(R.string.datastore_todo, actionText(a)))
+        add(note(R.string.datastore_todo, HubText.NoTicks(actionText(a))))
     }
     if (a.progress == "unavailable") add(field(R.string.datastore_move, HubText.Words(R.string.datastore_status_unavailable)))
     if (a.progress == "available" && a.phase.isNotEmpty()) {
         val step = DATASTORE_PHASES[a.phase]?.let { HubText.Words(it) }
             ?: HubText.Words(R.string.datastore_unknown_step, listOf(a.phase))
         add(field(R.string.datastore_step, step))
-        if (a.done != null && a.total != null) {
+        if (a.done != null && a.total != null && a.done >= 0 && a.done <= a.total) {
             add(field(R.string.datastore_imported, HubText.Words(R.string.datastore_count, listOf(a.done, a.total))))
         }
         a.observedAgeS?.let { add(field(R.string.datastore_reported, age(it + read))) }
@@ -228,11 +243,24 @@ private fun answerLines(a: DatastoreStatus, read: Long): List<HubLine> = buildLi
 }
 
 /**
- * What the Database panel shows; null before the first answer. [online] false means the app reaches no Hub, so a kept
- * answer is an old one. A Hub that is not reached is never called a database that is down.
+ * What the Database panel shows; null before the first answer. Without a serving Hub ([reach]) a kept answer is an old
+ * one, unless it was read after the last failed look for the Hub ([unreachedAt]). A Hub that is not reached is never
+ * called a database that is down.
  */
-fun datastorePanel(ui: DatastoreUi, online: Boolean, nowMillis: Long): DatastorePanel? {
-    val failure = ui.failure ?: DatastoreFailure.Unreached.takeIf { !online }
+fun datastorePanel(
+    ui: DatastoreUi,
+    online: Boolean,
+    nowMillis: Long,
+    reach: HubReach = if (online) HubReach.Serving else HubReach.Unreached,
+    unreachedAt: Long = Long.MAX_VALUE,
+): DatastorePanel? {
+    val newer = ui.answer != null && ui.loadedAt > unreachedAt
+    val failure = ui.failure ?: when (reach) {
+        HubReach.Serving, HubReach.Refusing -> null
+        HubReach.Unreached -> DatastoreFailure.Unreached.takeIf { !newer }
+        HubReach.WrongCertificate -> DatastoreFailure.WrongCertificate
+        HubReach.NoPermission -> DatastoreFailure.NoPermission
+    }
     if (failure == DatastoreFailure.OldHub) return DatastorePanel(HubText.Words(R.string.datastore_old_hub))
     if (failure == DatastoreFailure.Refused) return DatastorePanel(HubText.Words(R.string.datastore_refused))
     if (failure == DatastoreFailure.NotRead) {
@@ -240,20 +268,39 @@ fun datastorePanel(ui: DatastoreUi, online: Boolean, nowMillis: Long): Datastore
     }
     val answer = ui.answer
     if (answer == null) {
-        return when (failure) {
-            DatastoreFailure.Unreached -> DatastorePanel(lines = listOf(note(R.string.datastore_unreached)))
-            DatastoreFailure.NoWord -> DatastorePanel(lines = listOf(note(R.string.datastore_no_word)))
-            else -> null
+        val word = when (failure) {
+            DatastoreFailure.Unreached -> R.string.datastore_unreached
+            DatastoreFailure.NoWord -> R.string.datastore_no_word
+            DatastoreFailure.WrongCertificate -> R.string.datastore_certificate
+            DatastoreFailure.NoPermission -> R.string.datastore_permission
+            else -> return null
         }
+        return DatastorePanel(lines = listOf(note(word)))
     }
     val read = ((nowMillis - ui.loadedAt) / 1000).coerceAtLeast(0)
     if (failure == null) {
-        quietLine(answer)?.let { return DatastorePanel(it) }
-        val old = if (read >= OLD_AFTER_S) listOf(note(R.string.datastore_old_read, age(read))) else emptyList()
-        return DatastorePanel(lines = old + answerLines(answer, read))
+        val refusing = reach == HubReach.Refusing
+        val quiet = quietLine(answer).takeIf { !refusing }
+        if (quiet != null) {
+            if (read < OLD_AFTER_S) return DatastorePanel(quiet)
+            return DatastorePanel(HubText.Joined(listOf(quiet, HubText.Words(R.string.datastore_read, listOf(age(read))))))
+        }
+        val head = buildList {
+            if (refusing) add(note(R.string.hub_refusing_now))
+            if (answer.unclear || answer.mode !in DATASTORE_MODES) add(note(R.string.datastore_no_word))
+            if (read >= OLD_AFTER_S) add(note(R.string.datastore_old_read, age(read)))
+        }
+        return DatastorePanel(lines = head + answerLines(answer, read))
     }
-    val why = if (failure == DatastoreFailure.NoWord) R.string.datastore_no_word else R.string.datastore_unreached_now
-    val moving = answer.mode == "MIGRATING" || (answer.progress == "available" && answer.phase !in ENDED_PHASES)
+    val why = when (failure) {
+        DatastoreFailure.NoWord -> R.string.datastore_no_word
+        DatastoreFailure.WrongCertificate -> R.string.datastore_certificate
+        DatastoreFailure.NoPermission -> R.string.datastore_permission
+        else -> R.string.datastore_unreached_now
+    }
+    // only a move that was running without a stop reason, and was read lately, explains a Hub that is silent
+    val moving = (answer.mode == "MIGRATING" || (answer.progress == "available" && answer.phase !in ENDED_PHASES)) &&
+        answer.reason in MOVING_REASONS && read < EXPECTED_UNDER_S
     val head = buildList {
         add(note(why))
         if (moving && failure == DatastoreFailure.Unreached) add(note(R.string.datastore_expected))

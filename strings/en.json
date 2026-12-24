@@ -7066,5 +7066,15 @@
   "datastore_old_read": "Read {age}. Pull down to read again.",
   "datastore_refused": "This phone may not ask how the Hub’s database is doing.",
   "datastore_no_word": "The Hub did not say how its database is doing.",
-  "datastore_not_read": "The Hub answered in a form this app does not read. Update the app."
+  "datastore_not_read": "The Hub answered in a form this app does not read. Update the app.",
+  "hub_state_refusing": "{hub} at {address} answers, but refuses requests now.",
+  "hub_refusing_title": "The Hub is not serving",
+  "hub_refusing_text": "The Hub answers, but refuses requests now. “The Hub at a glance” says how its database is.",
+  "hub_refusing_notice": "The Hub refuses requests now. Showing what was loaded {time}. {product} keeps trying.",
+  "hub_refusing_needs": "Waits until the Hub takes requests again",
+  "hub_refusing_now": "The Hub answers, but refuses requests now.",
+  "datastore_read": "Read {age}",
+  "datastore_age_days": "{count} days ago",
+  "datastore_certificate": "The Hub’s certificate is not the one this phone paired with, so what it says about its database is not taken.",
+  "datastore_permission": "Android has not allowed this app to reach the local network, so the Hub was not asked."
 }
