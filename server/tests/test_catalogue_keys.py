@@ -18,6 +18,9 @@ CALLS = ("catalogue_text", "_catalogue_text", "_t")
 
 # (path relative to the repository, line text of the call) -> why its key or fallback is not a literal
 ALLOWED_DYNAMIC = {
+    ("server/spoolwarden/status.py",
+     """text = f"database mode: {catalogue_text('datastore_mode_' + f['mode'].lower(), f['mode'])}{gen}\""""):
+        "the mode of the record: datastore_mode_<mode>, one key for each of datastore_mode.MODES",
     ("server/spoolwarden/setup_page/app.py", 'mode=catalogue_text("datastore_mode_" + held.lower(), held))'):
         "the mode of the record: datastore_mode_<mode>, one key for each of datastore_mode.MODES",
     ("server/spoolwarden/station/page.py", "return catalogue_text(key, raw, **{k: str(v) for k, v in values.items()})"):
