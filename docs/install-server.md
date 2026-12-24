@@ -267,7 +267,7 @@ Weigh Station, Tag Reader tokens, and switching Features on or off.
    chose to trust that computer after the code worked (the user guide's Hub page section says how, and how to revoke).
 
 **Who can reach it.** Only devices on your home network: IPv4 addresses that start with 192.168 or 10 by default
-(addresses that start with 172.16 need `web.lan` in the settings), and the Hub itself. Open it by the Hub's own name or address, or by a local name your own DNS gives it (one word, or one ending in .local, .lan, .home.arpa, or the network's own domain that the Hub's DNS settings name). Any other name is refused unless you add it in Settings (Security: Names for this page), since a public name pointing here is how DNS rebinding would reach the page. It is not
+(addresses that start with 172.16 need to be added to the [home network ranges](user-guide.md#the-home-network-ranges-weblan) on the Hub page), and the Hub itself. Open it by the Hub's own name or address, or by a local name your own DNS gives it (one word, or one ending in .local, .lan, .home.arpa, or the network's own domain that the Hub's DNS settings name). Any other name is refused unless you add it in Settings (Security: Names for this page), since a public name pointing here is how DNS rebinding would reach the page. It is not
 available from the internet, even when you turned on remote access.
 
 **Security settings.** The ranges and names above, the web passphrase and trusted computers are set in Settings >

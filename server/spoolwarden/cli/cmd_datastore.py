@@ -24,7 +24,7 @@ def _require_root() -> bool:
 
 
 def _handle_show(args, **_kw) -> int:
-    state = datastore_mode.read_mode()
+    state = datastore_status.told()     # as /api/ready: a seal beside a file mode's stores is told
     status = datastore_status.view(ready=datastore_status.ask_hub)
     print("\n".join(datastore_mode.show_lines(state) + datastore_status.detail_lines(status)))
     return 0 if state.ok and not status["reason"] else 1

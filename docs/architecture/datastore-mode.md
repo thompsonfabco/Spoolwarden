@@ -182,6 +182,19 @@ Keys kept in the database:
 
 A key not named here is kept in the database.
 
+How each database key is changed (`setting_keys.KEYS` and `setting_keys.OTHER_WAYS`; a test fails on a key with no
+way):
+
+| Keys | Changed with |
+|---|---|
+| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `locations`, `placement` | `spoolwarden locations` |
+| `printers` | `spoolwarden printer` |
+| `intake.model` | not used; the label model is `model` |
+| `web.lan` | the Hub page, Settings > Security |
+| `print_management.draining` | `spoolwarden print-management drain` and `print-management end-drain` (`config get` shows it) |
+| `web.push`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
+
 Rules:
 
 - `config.load()` and `load_raw()` give both halves together. A file's value of a database key is not read, so an old
@@ -242,7 +255,7 @@ Show a Checks row in every mode with generation, reason and one recovery action,
 | `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. | check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate` |
 | `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. | end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record. The advice names the command that works: `--resume` once the database is activated, `--abandon` when the sources no longer match the conversion's copy, and both only when the boot check could not tell. |
 
-For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source` and `stale_dataset`. For `sealed_source`, `sudo spoolwarden datastore verify` lists the seals. `datastore revalidate` refuses while one exists. For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, run `sudo spoolwarden datastore rebind`.
+For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source` and `stale_dataset`. For `sealed_source`, `sudo spoolwarden datastore verify` lists the seals. When an older record was put back on a Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it. `datastore revalidate` refuses while a seal exists. With a seal in a store folder under a `HOME` or `LEGACY_SPLIT` record, `/api/ready` answers 503 with `RECOVERY_REQUIRED`, `sealed_source` and this action before any restart of the check unit. For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, run `sudo spoolwarden datastore rebind`.
 
 Keep diagnostic wording consistent on the Hub page, phone web app, Android and CLI. Only the local administrative tools may change the binding. Client interfaces display the recovery action without gaining root capabilities.
 
@@ -279,7 +292,7 @@ A reader overlays the live record, and in `ENTERPRISE_PG` the answer of `/api/re
 | `backup_age_s` | Age of the last backup in seconds, or null. |
 | `components` | `ok`, `failed` or `unchecked`, following the order of the readiness check. An external inventory is `unchecked`. |
 
-**The public answer.** A caller without the right to see the Checks, and any caller with a token when no sign-in can be read (the record is not healthy, or the database does not answer or is not the bound one), gets exactly `format`, `available` (false), `mode`, `reason`, `action` and `action_id`: what `/api/ready` tells anyone, and nothing more. All three routes send it, the setup console to the home network only. A request without a token stays 401. A status request has one limit for its whole wait, 2.2 seconds, below the web unit's 2.5. A lookup that is later says `database_unreachable`, or another refusal, only when the running or last readiness check does, and otherwise `hub_unanswered`. The setup console checks the caller's address and the Host name before it asks anything, from the files alone. A role without the right stays 403 while its rights can be read. The web unit sends the Hub's public answer without its own sign-in.
+**The public answer.** A caller without the right to see the Checks, and any caller with a token when no sign-in can be read (the record is not healthy, or the database does not answer or is not the bound one), gets exactly `format`, `available` (false), `mode`, `reason`, `action` and `action_id`: what `/api/ready` tells anyone, and nothing more. All three routes send it, the setup console to the home network only. A request without a token stays 401. A status request has one limit for its whole wait, 2.2 seconds, below the web unit's 2.5. A lookup that is later says `database_unreachable`, or another refusal, only when the running readiness check or one at most 10 seconds old does, and otherwise `hub_unanswered`. The setup console checks the caller's address and the Host name before it asks anything, from the files alone (in `ENTERPRISE_PG` from the last known copy, and behind a proxy of the last known network policy by the forwarded address). A role without the right stays 403 while its rights can be read. The web unit sends the Hub's public answer without its own sign-in, and the Hub's refusal of the unit only after it; a sign-in of its own that does not answer in time or cannot be read gives `hub_unanswered`. A file mode with a seal beside its stores is told as `RECOVERY_REQUIRED` with `sealed_source`, as `/api/ready` tells it.
 
 A client translates with the catalogue keys `datastore_status_reason_<reason>`, `datastore_status_action_<action_id, with . as _>`, `datastore_status_phase_<phase>` and `datastore_status_unavailable`. The `action_id` is the reason code, except `migration_interrupted.resume`, `.abandon` and `.database` for the advice that names one command, and `record.sealed_source` and `record.stale_dataset` for an installation-wide recovery record. The texts carry `{command}` (the command name) and, for `inventory_unavailable`, `{unit}`: the client fills the first with the product's command and the second with the answer's `unit` field, which only that reason has (the public answer too).
 
@@ -370,7 +383,7 @@ Rows name the code that reaches each boundary. Python paths are relative to `ser
 |---|---|---|
 | W01 | Hub, web and CLI → `events/sink.store` → `core/hooks.StorageProvider`, `EnterpriseStorageProvider`, `_use_pg` | Change the shared provider and health result to agree with the core reader. Decide mode outside the fallback handler. A refused selection must never reuse a cached answer. |
 | W02 | Hub and helper → `enterprise/store/pool.py:448,463,469,603` | Extend shared connection checks with installation identity and epoch. Retain role, flags, schema and pending-restore checks on their existing paths. |
-| W03 | `filament-kit.service` → `api/context.py:80`, `__main__.py:64,88` | Guard startup migration, webhook delivery and mapping recovery. Catch refusal explicitly, preserve the reason and keep diagnostics available. |
+| W03 | The Hub unit → `api/context.py:80`, `__main__.py:64,88` | Guard startup migration, webhook delivery and mapping recovery. Catch refusal explicitly, preserve the reason and keep diagnostics available. |
 | W04 | Hub watcher, maintenance loop and Enterprise scheduler → `__main__.py:175–194,232–236`, `core/maintenance.py:116–120,213–220`, `bridge/usage.py:1201–1205,1292–1303` | Guard every write, including retries and mapping snapshots. Report refusals in job results and Checks. Settlement retains the inventory refusal reason. |
 | W05 | All event producers → `event_sink._write`, `StoreSink.write`, `webhooks.enqueue`, `events/sqlite_backend.py` | Change the shared sink to propagate mode refusal through both append and enqueue. Guard notes, high-water state, history and queue writes. Only eligible audit events may buffer in `enterprise/store/audit_spool.py`. Drain to a verified destination. |
 | W06 | Hub API and setup console → `api/middleware.py:244–250`, `setup_console/spools_tab.py:123–137` | Preserve native datastore 503 and its reason through both interfaces. The station, Android app and PC clients must not receive a generic 502 for that refusal. |

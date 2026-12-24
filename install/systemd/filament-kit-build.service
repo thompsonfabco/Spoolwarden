@@ -3,6 +3,8 @@ Description=Spoolwarden Bambu Studio preset build (started by filament-kit-build
 # The database mode check runs first: it writes a missing mode record before this starts.
 Wants=spoolwarden-datastore-check.service
 After=spoolwarden-datastore-check.service
+# No start limit: a burst of wakes (builds that fail at once in a database outage) would fail the path unit for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

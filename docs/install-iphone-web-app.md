@@ -192,8 +192,8 @@ the limits, are set on the Hub: [Alerts in the user guide](user-guide.md#alerts)
 - **"Spoolwarden only works on the home network"** while you are at home:
   - Check that the iPhone is on your home Wi-Fi, not mobile data.
   - Spoolwarden counts addresses starting with `192.168.` and `10.` as home. If your home network uses addresses
-    starting with `172.16.` to `172.31.`, add your network to `/etc/filament-kit/config.json` under `"web"`, for
-    example `"lan": ["172.20.0.0/16"]`, then run `sudo spoolwarden features apply`. (On iPhone: Settings → Wi-Fi →
+    starting with `172.16.` to `172.31.`, add your network on the Hub page under **Settings > Security > Home
+    network ranges**, for example `172.20.0.0/16`, keeping the ranges already there, and save. (On iPhone: Settings → Wi-Fi →
     the ⓘ next to your network shows the iPhone's address.)
   - Way B: if your router doesn't do NAT loopback, the phone goes out to the internet and back, and looks like it
     is away from home. Add the local DNS entry from way B, step 2.

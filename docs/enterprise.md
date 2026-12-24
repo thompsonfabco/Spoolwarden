@@ -77,6 +77,22 @@ possible. If two records collide, the message names a report: choose with
 `sudo spoolwarden datastore migrate --resolve REPORT --keep existing` (or `--keep source`; `--row N` picks single
 rows), then run `--resume`.
 
+### Changing settings on PostgreSQL
+
+On a Hub on PostgreSQL most settings are in the database: a value written into `config.json` or `config.xml` for one of
+them is not read, and Checks names it (`The settings file holds values that are not used`). Change a setting on its
+page, with its command, or with `sudo spoolwarden config set <key> <value>`:
+
+- A list or an object is given as JSON, or read from a file with `sudo spoolwarden config set <key> --file PATH`.
+- `null` takes an optional setting back to its default.
+- A value that is not accepted is refused, saying what is expected, and nothing is saved.
+- `spoolwarden config get <key>` prints the value in effect.
+- After a change the command says when it takes effect, or which command to run.
+
+Each change is recorded as a `settings.changed` event with who made it and the key, never the value. The keys are in
+[datastore-mode.md](architecture/datastore-mode.md#hub-settings-bootstrap-files-and-database). The same commands work
+without PostgreSQL and write the settings files.
+
 ### Exporting a PostgreSQL Hub as local files
 
 `sudo spoolwarden datastore export-legacy DIR` writes the data of a Hub on PostgreSQL into DIR, a new or empty folder
@@ -190,7 +206,8 @@ or writing the host record.
   and lists what it restored. Unless every source is identical to the snapshot (content, owner, mode), it keeps the snapshot.
   Folders it names at the end (under `/var/lib/spoolwarden-conversion`) may hold
   secrets; the message gives the command that removes them, and `uninstall.sh --purge` removes them too.
-- If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
+- If the installation reports `sealed_source`, use `verify` to list the seals. When an older mode record was put
+  back on a Hub that had moved to PostgreSQL, `datastore migrate --resume` mends it. Revalidation refuses while
   any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
 - When the database is an older copy than the one last used (`stale_dataset`, for example a promoted standby),
   run `sudo spoolwarden datastore rebind`. It shows what it found and asks; what was written after that copy is not
@@ -314,7 +331,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
   - `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4` (`pg_use_reserved_connections` granted `WITH INHERIT TRUE` to `sw_helper_w` and `sw_owner`).
   - `password_encryption = 'scram-sha-256'`, `wal_level = replica`, `max_wal_senders = 0`, `max_replication_slots = 0`, `archive_mode = off`, `shared_preload_libraries = ''`, `jit = off`.
   - `timezone = 'UTC'`, `log_timezone = 'UTC'`, `log_connections = on`, `log_disconnections = on`, `log_statement = 'none'`, `log_min_duration_statement = -1`, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`.
-- **`/etc/tmpfiles.d/spoolwarden-db.conf`:** creates `/run/spoolwarden-db` with mode `2750` (`postgres:spoolwarden-db`). The setgid bit assigns the socket to group `spoolwarden-db` without adding `postgres` to that group. Only `filament-kit.service`, `filament-kit-web.service` and the two inventory services (`filament-kit-inventory.service`, `filament-kit-moonraker-inventory.service`) receive `SupplementaryGroups=spoolwarden-db` through `40-enterprise-db.conf`.
+- **`/etc/tmpfiles.d/spoolwarden-db.conf`:** creates `/run/spoolwarden-db` with mode `2750` (`postgres:spoolwarden-db`). The setgid bit assigns the socket to group `spoolwarden-db` without adding `postgres` to that group. Only `filament-kit.service`, `filament-kit-web.service`, the preset build and Filament Catalog update jobs (`filament-kit-build.service`, `filament-kit-library.service`) and the two inventory services (`filament-kit-inventory.service`, `filament-kit-moonraker-inventory.service`) receive `SupplementaryGroups=spoolwarden-db` through `40-enterprise-db.conf`.
 - **`/etc/postgresql/<major>/spoolwarden/pg_hba.conf`** (`root:postgres` `0640`): allows only local `peer map=spoolwarden` for the nine login roles and `local all postgres peer`, followed by explicit `local all all reject`, `host all all 0.0.0.0/0 reject`, and `host all all ::/0 reject`.
 - **`/etc/postgresql/<major>/spoolwarden/pg_ident.conf`**: maps `filament-kit` to `sw_service_r`/`sw_service_w`, `filament-kit-web` to `sw_web_r`, `spoolwarden-inventory` to `sw_inventory_r`/`sw_inventory_w`, and `root` to `sw_helper_r`/`sw_helper_w`/`sw_owner`/`sw_backup`.
 - **No password or remote login for `postgres`:** do not set a password on the local `postgres` account or expose TCP.
@@ -494,7 +511,7 @@ roles to the `hostssl` line and reloads PostgreSQL. Put the credentials of the n
 - Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
 - `sslrootcert` may name a file only root can read. Each `sudo spoolwarden features apply` checks it and copies its certificates to `/etc/filament-kit/enterprise/db-ca.pem`, which every Spoolwarden service trusts instead; run it again after you change the CA file. The connection is refused while that copy is missing or damaged.
 - Remote connections require a primary server. The read-only roles `service_r`, `web_r`, `helper_r`, `backup` and `inventory_r` use `target_session_attrs=primary` so their sessions can remain read-only. The writer roles `service_w`, `helper_w`, `inventory_w` and `owner` use `target_session_attrs=read-write`.
-- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
+- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. The preset build and Filament Catalog update jobs receive the same as `filament-kit.service`, whose account they run as. The inventory services receive only `inventory_r`/`inventory_w`, each only when its file exists, with a default that stands for "missing": a file lost later does not stop the inventory. They also receive a copy of `database.xml` the same way. Root reads `helper_*`, `owner` and `backup` directly.
 - **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
   - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;
   - authentication would allow `password` or `md5`;
@@ -677,7 +694,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 ## 7. Upgrades and rollbacks
 
 - **PostgreSQL minor versions:** arrive through normal Ubuntu `apt` security updates. Sign-in and Enterprise changes pause briefly (returning `503 ent_db_unavailable`) while the cluster restarts, then resume automatically.
-- **PostgreSQL major versions (before upgrading Ubuntu):** run `sudo spoolwarden enterprise db upgrade`. It stops Hub units, takes a pre-upgrade dump, runs `pg_upgradecluster` to the target major, re-verifies configuration, grants, policies and start-up self-checks, and restarts the units while keeping the old cluster stopped until you run `sudo spoolwarden enterprise db upgrade --drop-old`. The Checks row warns whenever the local cluster major is below the system default.
+- **PostgreSQL major versions (before upgrading Ubuntu):** run `sudo spoolwarden enterprise db upgrade`. It stops Hub units, the preset build's path unit and the Filament Catalog timer, takes a pre-upgrade dump, runs `pg_upgradecluster` to the target major, re-verifies configuration, grants, policies and start-up self-checks, and restarts the units while keeping the old cluster stopped until you run `sudo spoolwarden enterprise db upgrade --drop-old`. If the upgrade fails, the path unit and the timer are started again. The Checks row warns whenever the local cluster major is below the system default.
 - **Schema migrations:** `modules apply` and updates run `sudo spoolwarden enterprise db migrate` as `sw_owner` in a single transaction (taking a pre-migrate dump to `/var/backups/filament-kit/pre-migrate-<from>-<to>-<date>.dump` when migrations are pending). If a migration fails, the entire transaction rolls back and the updater restores the previous release.
 - **Rolling back a Hub release:** schema changes follow an expand-and-contract discipline (`compatible_from` only advances one release after an expansion). When an older release runs `db migrate` over a newer compatible schema (`compatible_from <= required`), it applies nothing, never drops or revokes anything, and renders only its own manifest entries additively. If the target release is older than `compatible_from`, `spoolwarden update --rollback` refuses before installing anything, and the Hub keeps Enterprise closed with a Checks row directing you to update or restore the pre-migrate dump.
 
@@ -768,6 +785,7 @@ If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
 
 - Every Enterprise sign-in (local, LDAP, SAML, OIDC, PKCE, service accounts, SCIM) and session check returns HTTP `503` (`ent_db_unavailable`), never `401`, so clients keep their tokens across transient outages.
 - `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
+- The preset build and the Filament Catalog update do not start a database that was stopped by hand: they end with an error, and `status` says what failed, when, and what happens next. A preset build still waiting is started again by the Hub when the database is back (in its 5-minute round) and when the Hub restarts.
 - Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
 - Alerts from the Checks wait for whatever cannot be read (all of them while the database does not answer, a restore is unfinished, the schema does not fit or no connection is free; one row or step when only that read fails): none is raised or cleared, `status` has a row that says so, and the Hub's log has one line when the wait begins and one when it ends.
 

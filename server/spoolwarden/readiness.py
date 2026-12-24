@@ -12,6 +12,8 @@ _log = logging.getLogger(__name__)  # Server-side probe diagnostics.
 _probe_lock = Lock()  # Share one PostgreSQL probe across concurrent callers.
 _NATIVE_WAIT = 2.0  # Seconds the native inventory service has to answer.
 _cache: tuple[dm.Record, float, dict[str, str | bool]] | None = None  # Binding, expiry and last public result.
+_KEPT_SECONDS = 2  # How long `probe` gives the same answer again.
+_LAST_SECONDS = 10  # How long `last` still tells a check's answer.
 STORE_ACTIONS = {       # what to do about a database that answers and cannot be used
     "schema_mismatch": "update this Hub, or finish the database update: sudo spoolwarden update",
     "privilege_missing": "rights of the database were changed: run `sudo spoolwarden modules apply`",
@@ -51,7 +53,7 @@ def probe() -> dict[str, str | bool]:
             _cache = None
             if not state.ok:
                 return {"ready": False, "mode": state.mode, "reason": state.reason, "action": state.action}
-            return {"ready": True, "mode": state.mode}
+            return _sealed() or {"ready": True, "mode": state.mode}
 
         # read_mode reuses the same record object only while the file is unchanged.
         if _cache is not None and _cache[0] is state.record and monotonic() < _cache[1]:
@@ -62,8 +64,24 @@ def probe() -> dict[str, str | bool]:
         if result["ready"]:
             result = _probe_inventory() or result
         if state.record is not None:
-            _cache = (state.record, monotonic() + 2, result.copy())
+            _cache = (state.record, monotonic() + _KEPT_SECONDS, result.copy())
         return result
+
+
+def _sealed() -> dict[str, str | bool] | None:
+    """The refusal when the record says the stores are files and a seal says they moved (an older record was put back
+    and no boot check ran since): every store refuses this process, so it is not ready. Only the store folders' own
+    entries are listed; nothing is opened."""
+    if dm.windows():
+        return None
+    for root in dm.seal_roots():
+        try:
+            if dm.find_seals([root], max_depth=0):
+                return {"ready": False, "mode": dm.RECOVERY_REQUIRED, "reason": "sealed_source",
+                        "action": dm.RECORD_ACTIONS["sealed_source"]}
+        except OSError:     # a folder this process may not list: the stores' own guard still refuses them
+            continue
+    return None
 
 
 def checking() -> bool:
@@ -72,9 +90,11 @@ def checking() -> bool:
 
 
 def last() -> dict[str, str | bool] | None:
-    """The answer of the last check of this record, however old; None before one. Never waits."""
+    """The answer of this record's last check while it is at most _LAST_SECONDS old, else None. Never waits."""
     kept = _cache
-    return kept[2].copy() if kept is not None and kept[0] is dm.read_mode().record else None
+    if kept is None or kept[0] is not dm.read_mode().record or monotonic() > kept[1] - _KEPT_SECONDS + _LAST_SECONDS:
+        return None
+    return kept[2].copy()
 
 
 def _listener_pending() -> bool:

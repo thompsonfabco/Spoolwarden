@@ -13,6 +13,7 @@ import ipaddress
 import os
 import re
 import subprocess
+import zoneinfo
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
@@ -151,6 +152,15 @@ def certificate_warning(info: dict | None, now: datetime.datetime | None = None)
                                        f"on {day}", fix)
 
 
+def window_ok(window: str) -> bool:
+    """Whether the renewal timer takes `window`: HH:MM, or HH:MM and a time zone this system has."""
+    m = _WINDOW.match(window.strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return False
+    zones = zoneinfo.available_timezones()        # empty where the system has no zone list to ask
+    return not m.group(3) or m.group(3) == "UTC" or not zones or m.group(3) in zones
+
+
 def settings(cfg: dict) -> dict:
     """Validated remote settings from config; raises ModuleError naming the bad key."""
     rem = config._merge(config.DEFAULTS["remote"], cfg.get("remote") or {})
@@ -183,7 +193,7 @@ def settings(cfg: dict) -> dict:
         except ValueError as e:
             raise ModuleError(f"web.lan entry {net!r}: {e}") from e
     return {"hostname": host, "route": route, "port": int(web["port"]), "email": email or None,
-            "window": str(window).strip() if window else None, "lan": lan}
+            "window": str(window).strip() if window and window_ok(str(window)) else None, "lan": lan}
 
 
 def timer_dropin(window: str) -> str:
