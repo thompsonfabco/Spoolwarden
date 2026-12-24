@@ -7021,7 +7021,7 @@
   "datastore_status_action_migration_interrupted_resume": "die Datenbank ist aktiviert: mit `sudo {command} datastore migrate --resume` abschließen; `datastore revalidate` lehnt diesen Eintrag ab",
   "datastore_status_action_migration_interrupted_abandon": "die Quellen stimmen nicht mehr mit der Kopie der Umstellung überein: mit `sudo {command} datastore migrate --abandon` beenden; `datastore revalidate` lehnt diesen Eintrag ab",
   "datastore_status_action_migration_interrupted_database": "die Datenbank wieder erreichbar machen, dann die Umstellung mit `sudo {command} datastore migrate --resume` abschließen; der Befehl sagt, wenn nur noch `--abandon` bleibt; `datastore revalidate` lehnt diesen Eintrag ab",
-  "datastore_status_action_record_sealed_source": "`sudo {command} datastore verify` listet die Siegel; `datastore revalidate` lehnt ab, solange eines besteht",
+  "datastore_status_action_record_sealed_source": "`sudo {command} datastore verify` listet die Siegel; wurde auf einem Hub, der schon zu PostgreSQL umgezogen war, ein älterer Eintrag zurückgespielt, behebt das `sudo {command} datastore migrate --resume`; `datastore revalidate` lehnt ab, solange ein Siegel besteht",
   "datastore_status_action_record_stale_dataset": "`sudo {command} datastore verify` zeigt die Fakten; wenn diese Datenbank die gewünschte ist, `sudo {command} datastore rebind`",
   "datastore_status_phase_freeze": "Schreibzugriffe werden angehalten",
   "datastore_status_phase_snapshot": "Die alten Daten werden kopiert",

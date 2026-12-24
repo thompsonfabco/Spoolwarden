@@ -331,9 +331,16 @@ def extra_hosts() -> set[str]:
 
 def file_setting(section: str, key: str) -> list:
     """A list of the settings from files alone, for a check that must answer before the database does or while it
-    cannot: the settings files where they hold it, else the last known copy."""
-    for read in (config.load_files_raw, config.load_last_known):
-        held = read().get(section)
+    cannot: the settings files where they hold it, else the last known copy. ENTERPRISE_PG: the Hub does not use what
+    the files hold, so the last known copy alone. A file that cannot be read is passed over."""
+    reads = (config.load_files_raw, config.load_last_known)
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+        reads = reads[1:]
+    for read in reads:
+        try:
+            held = read().get(section)
+        except (OSError, ValueError):
+            continue
         if isinstance(held, dict) and key in held:
             return held[key] or []
     return []

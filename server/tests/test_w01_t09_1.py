@@ -26,7 +26,7 @@ import httpx
 import psycopg
 import pytest
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.testclient import TestClient
 from fakes import serving
 from test_console_core import app, helper  # noqa: F401 - the setup page's fixtures
@@ -45,6 +45,7 @@ from spoolwarden.enterprise.store import activation_archive
 from spoolwarden.enterprise.store import conversion_freeze as freezer
 from spoolwarden.enterprise.store import conversion_import, conversion_preflight, conversion_seals, conversion_validate
 from spoolwarden.enterprise.store import conversion_recovery as recovery
+from spoolwarden.enterprise.store import network_lkg
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.setup_page import proxy
 from spoolwarden.setup_page.proxy import BAD_HOST, HOME_ONLY
@@ -515,11 +516,12 @@ class _Twin:
     def api(self, fn):
         async def route(request):
             self.signed_in += 1
-            return JSONResponse(await fn(request))
+            reply = await fn(request)
+            return reply if isinstance(reply, Response) else JSONResponse(reply)
         return route
 
     def ask(self):
-        reply = asyncio.run(self.datastore_status_twin(None))
+        reply = asyncio.run(self.datastore_status_twin(SimpleNamespace(state=SimpleNamespace())))
         return reply.status_code, json.loads(reply.body)
 
 
@@ -1092,6 +1094,40 @@ sys.exit(unit.main())
 """      # the web unit's own start code, with only the record's place set
 
 
+def _listens(pid: int, port: int) -> bool:
+    """Whether this process holds the socket that listens on this port."""
+    sockets = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for line in Path(table).read_text().splitlines()[1:]:
+            fields = line.split()
+            if fields[3] == "0A" and int(fields[1].rsplit(":", 1)[1], 16) == port:
+                sockets.add(f"socket:[{fields[9]}]")
+    for fd in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(OSError):
+            if os.readlink(fd) in sockets:
+                return True
+    return False
+
+
+def _web_unit(log):
+    """(the web unit's process, its port) once it listens there itself. Another run can take a free port first: the
+    unit then ends and the next port is tried."""
+    for _attempt in range(5):
+        port = serving.free_port()
+        cfg = config.load()
+        cfg["web"] = {**cfg["web"], "port": port, "public_url": "https://mcp.example.test", "lan": ["192.0.2.0/24"]}
+        config.save(cfg)
+        unit = subprocess.Popen([sys.executable, "-c", WEB_UNIT, str(dm.record_path())], stdout=log, stderr=log)
+        end = time.monotonic() + 60
+        while unit.poll() is None and time.monotonic() < end:
+            if _listens(unit.pid, port):
+                return unit, port
+            time.sleep(0.1)
+        unit.kill()
+        unit.wait(20)
+    pytest.fail(f"the web unit did not start: {Path(log.name).read_text()}")
+
+
 @pytest.fixture
 def real(bound_database, app, monkeypatch, tmp_path):  # noqa: F811
     """The Hub behind real HTTPS, and the web unit with its real route table as a process of its own."""
@@ -1099,11 +1135,10 @@ def real(bound_database, app, monkeypatch, tmp_path):  # noqa: F811
     etc = config.paths().etc
     pairing.make_cert("localhost", [], etc)
     monkeypatch.setattr(readiness, "_probe_inventory", lambda: None)
-    sock, web_port = serving.bind(), serving.free_port()
+    sock = serving.bind()
     port = sock.getsockname()[1]
     cfg = config.load()
     cfg["port"] = port
-    cfg["web"] = {**cfg["web"], "port": web_port, "public_url": "https://mcp.example.test", "lan": ["192.0.2.0/24"]}
     config.save(cfg)
     from spoolwarden import api as hub_api
 
@@ -1114,7 +1149,7 @@ def real(bound_database, app, monkeypatch, tmp_path):  # noqa: F811
     config.paths().web.mkdir(parents=True, exist_ok=True)
     (config.paths().web / "kit_token").write_text(token)
     log = (tmp_path / "web-unit.log").open("w")
-    unit = subprocess.Popen([sys.executable, "-c", WEB_UNIT, str(dm.record_path())], stdout=log, stderr=log)
+    unit, web_port = _web_unit(log)
 
     trusted = ssl.create_default_context(cafile=str(etc / "cert.pem"))     # the test Hub's own certificate
     def get(url, headers):
@@ -1122,14 +1157,6 @@ def real(bound_database, app, monkeypatch, tmp_path):  # noqa: F811
         return reply.status_code, reply.json()
 
     try:
-        end = time.monotonic() + 60
-        while True:
-            try:
-                socket.create_connection(("127.0.0.1", web_port), 0.2).close()
-                break
-            except OSError:
-                assert unit.poll() is None and time.monotonic() < end, (tmp_path / "web-unit.log").read_text()
-                time.sleep(0.1)
         yield SimpleNamespace(
             server=server, name=bound_database.database_name, record=bound_database,
             hub=lambda: get(f"https://localhost:{port}/api/datastore-status", {"Authorization": f"Bearer {phone}"}),
@@ -1248,10 +1275,10 @@ def test_a_late_lookup_says_only_what_a_readiness_check_has_said(rec, monkeypatc
     unheard = {"ready": False, "reason": ds.UNANSWERED}
     monkeypatch.setattr(readiness, "_cache", None)
     assert ds.silent() == unheard
-    monkeypatch.setattr(readiness, "_cache", (record, 0.0, {"ready": True, "mode": dm.ENTERPRISE_PG}))
+    monkeypatch.setattr(readiness, "_cache", (record, time.monotonic(), {"ready": True, "mode": dm.ENTERPRISE_PG}))
     assert ds.silent() == unheard
     refused = {"ready": False, "reason": "database_unreachable"}
-    monkeypatch.setattr(readiness, "_cache", (record, 0.0, refused))        # the last one, however old
+    monkeypatch.setattr(readiness, "_cache", (record, time.monotonic(), refused))     # the last one, a few seconds old
     assert ds.silent() == refused
     monkeypatch.setattr(readiness, "_cache", None)
     monkeypatch.setattr(readiness, "_probe_database", lambda: (time.sleep(0.5), dict(refused))[1])
@@ -1347,3 +1374,161 @@ def test_a_taken_run_lock_ends_an_apply_with_an_error_and_frees_the_transition_l
         with executor._activating(SimpleNamespace(root=Path("/")), [executor.Action("datastore_activate_fresh")], lock):
             pytest.fail("a step ran")
     assert released == [True]
+
+
+# ---- fifth round: merged with the sealed stores, and what the fourth check found ----
+
+@posix_only
+def test_sealed_stores_under_an_old_file_record_are_told_everywhere(app, rec, monkeypatch, capsys):  # noqa: F811
+    rec(dm.LEGACY_SPLIT)
+    dm.seal_path(config.paths().etc / "config.xml").write_text("cutover", encoding="utf-8")
+    told = (dm.RECOVERY_REQUIRED, "sealed_source", "record.sealed_source")
+    assert dm.read_mode().mode == dm.LEGACY_SPLIT and readiness.probe()["reason"] == "sealed_source"
+
+    def check(body):
+        assert (body["mode"], body["reason"], body["action_id"]) == told, body
+        assert body["action"] == dm.RECORD_ACTIONS["sealed_source"]
+
+    with TestClient(Starlette(routes=router.mount_routes(routes_core.ROUTES))) as phone:
+        check(phone.get("/api/datastore-status", headers=PAIRED).json())
+        twin = _Twin(None)
+        twin.kit = SimpleNamespace(get=lambda path, *, timeout: phone.get(path, headers=PAIRED).json())
+        check(twin.ask()[1])
+    check(client(app).get("/setup/api/datastore-status").json())
+    check(ds.unanswered() | {"reason": "sealed_source", "action_id": "record.sealed_source",
+                             "action": dm.RECORD_ACTIONS["sealed_source"]})      # the web unit's own mode
+    monkeypatch.setattr(ds, "ask_hub", lambda: None)
+    assert cmd_datastore._handle_show(argparse.Namespace()) == 1
+    shown = capsys.readouterr().out
+    assert f"mode: {dm.RECOVERY_REQUIRED}" in shown and "reason: sealed_source: " in shown and "migrate --resume" in shown
+
+
+@pytest.mark.parametrize("lang", ["en", "de", "ru"])
+def test_the_advice_for_sealed_stores_names_the_resume(lang):
+    cat = json.loads((ROOT / "strings" / f"{lang}.json").read_text(encoding="utf-8"))
+    assert "datastore migrate --resume" in cat["datastore_status_action_record_sealed_source"]
+
+
+@posix_only
+@pytest.mark.parametrize("who, forwarded, listed, code", [
+    ("203.0.113.5", "192.0.2.20", True, 200),       # a proxy outside web.lan, the owner at home
+    ("192.0.2.7", "198.51.100.9", True, 403),       # a proxy inside web.lan, a caller from outside
+    ("192.0.2.7", "192.0.2.20", True, 200),
+    ("203.0.113.5", "192.0.2.20", False, 403),      # no proxy of the policy: its word counts for nothing
+])
+def test_the_console_takes_the_caller_s_address_from_a_trusted_proxy(app, rec, monkeypatch, who, forwarded,  # noqa: F811
+                                                                     listed, code):
+    rec(dm.LEGACY_SPLIT)
+    network_lkg.write({"network": {"trusted_proxies": [f"{who}/32"] if listed else []}})
+    monkeypatch.setattr(ds, "blocked", lambda ready: _public(dm.LEGACY_SPLIT))     # the address check alone
+    reply = client(app, who=(who, 5000)).get("/setup/api/datastore-status", headers={"X-Forwarded-For": forwarded})
+    assert reply.status_code == code, reply.text
+
+
+@posix_only
+@pytest.mark.parametrize("mode", [dm.LEGACY_SPLIT, dm.ENTERPRISE_PG])
+@pytest.mark.parametrize("who, code", [("192.0.2.20", 200), ("203.0.113.9", 403)])
+def test_damaged_settings_files_do_not_break_the_console_s_status(app, rec, monkeypatch, mode, who, code):  # noqa: F811
+    config._keep_start_copy(config.paths().state, config.load())      # the last known copy, with the home network
+    rec(mode, **({"cutover_id": "a" * 32} if mode == dm.ENTERPRISE_PG else {}))
+    monkeypatch.setattr(readiness, "_probe_database", lambda: {
+        "ready": False, "mode": dm.ENTERPRISE_PG, "reason": "database_unreachable", "action": "check"})
+    for name in ("config.xml", "config.json"):
+        (config.paths().etc / name).write_text("<half", encoding="utf-8")
+    with pytest.raises(ValueError):
+        config.load_files_raw()
+    reply = client(app, who=(who, 5000)).get("/setup/api/datastore-status")
+    assert reply.status_code == code, reply.text
+
+
+@posix_only
+def test_a_file_value_the_hub_does_not_use_does_not_count(app, rec, monkeypatch):  # noqa: F811
+    held = {"web": {"lan": ["203.0.113.0/24"]}, "setup": {"hosts": ["file.example"]}}
+    config._keep_start_copy(config.paths().state, config.load())      # the last known copy: 192.0.2.0/24
+    rec(dm.LEGACY_SPLIT)
+    monkeypatch.setattr(config, "load_files_raw", lambda: held)
+    assert proxy.file_setting("web", "lan") == ["203.0.113.0/24"]      # a file mode: the files are what is used
+    rec(dm.ENTERPRISE_PG, 2, cutover_id="a" * 32)
+    assert proxy.file_setting("web", "lan") == ["192.0.2.0/24"]        # the last known copy
+    assert "file.example" not in proxy.file_setting("setup", "hosts")
+
+
+def test_the_web_unit_tells_the_hub_s_refusal_only_after_its_sign_in(rec):
+    rec(dm.LEGACY_SPLIT)
+
+    class Unsigned(_Twin):
+        def api(self, fn):
+            async def route(request):
+                return JSONResponse({"error": "sign in"}, 401)
+            return route
+
+    refusal = SlotError("the device 'web (MCP)' was unpaired", code="unpaired", http=401)
+    assert Unsigned(refusal).ask() == (401, {"error": "sign in"})
+    code, body = _Twin(refusal).ask()
+    assert code == 502 and "unpaired" in body["message"]
+
+
+@posix_only
+def test_an_old_readiness_answer_is_not_told_again(rec, monkeypatch):
+    rec(dm.ENTERPRISE_PG, cutover_id="a" * 32)
+    record = dm.read_mode().record
+    refused = {"ready": False, "reason": "database_unreachable"}
+    for age, expected in ((9, "database_unreachable"), (11, ds.UNANSWERED)):
+        expiry = time.monotonic() - age + readiness._KEPT_SECONDS
+        monkeypatch.setattr(readiness, "_cache", (record, expiry, refused))
+        assert ds.silent(wait=False)["reason"] == expected, age
+
+
+@posix_only
+def test_a_run_gets_its_sign_at_a_later_checkpoint(rec):
+    rec(dm.MIGRATING, earlier_mode=dm.LEGACY_SPLIT)
+    with contextlib.ExitStack() as held:
+        foreign = _foreign_lock("shared")
+        foreign.__enter__()
+        held.push(foreign)
+        with ds.running():
+            held.close()                    # the foreign lock goes; the run has tried for its second
+            assert not ds._alive()
+            ds.publish("freeze")
+            assert ds._alive() and ds.view()["reason"] == "migrating"
+        assert not ds._alive() and ds._unmarked == {}
+
+
+@posix_only
+@pytest.mark.datastore_record
+def test_the_web_unit_of_this_run_is_the_one_that_is_asked(bound_database, app, monkeypatch, tmp_path):  # noqa: F811
+    """Another run's server on the port picked first: the unit is started on the next one."""
+    pairing.make_cert("localhost", [], config.paths().etc)
+    taken = serving.bind()
+    taken.listen()
+    ports, real_free = [taken.getsockname()[1]], serving.free_port
+    monkeypatch.setattr(serving, "free_port", lambda: ports.pop() if ports else real_free())
+    config.paths().web.mkdir(parents=True, exist_ok=True)
+    (config.paths().web / "kit_token").write_text("unused")
+    with taken, (tmp_path / "web-unit.log").open("w") as log:
+        unit, port = _web_unit(log)
+        try:
+            assert port != taken.getsockname()[1] and _listens(unit.pid, port)
+        finally:
+            unit.terminate()
+            unit.wait(20)
+
+
+@pytest.mark.parametrize("sign_in", ["silent", "unavailable"])
+def test_the_web_unit_s_own_sign_in_is_not_waited_for_without_end(rec, monkeypatch, sign_in):
+    rec(dm.LEGACY_SPLIT)
+    monkeypatch.setattr(ds, "ASK_SECONDS", 0.5)
+
+    class Away(_Twin):
+        def api(self, fn):
+            async def route(request):
+                if sign_in == "silent":
+                    await asyncio.sleep(30)
+                return JSONResponse({"error": "ent_db_unavailable"}, 503)
+            return route
+
+    full = {"format": 1, "available": True, "mode": dm.LEGACY_SPLIT}
+    start = time.monotonic()
+    code, body = Away(full).ask()
+    assert time.monotonic() - start < 5
+    assert code == 200 and set(body) == PUBLIC and body["reason"] == ds.UNANSWERED, body

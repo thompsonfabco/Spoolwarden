@@ -4,6 +4,7 @@ from __future__ import annotations
 import functools
 import html
 import re
+import time
 from urllib.parse import quote, urlencode
 
 import anyio
@@ -421,24 +422,35 @@ class IntakeRoutesMixin:
             return self._kit_refusal(e)
 
     async def datastore_status_twin(self, request: Request):
-        """The Hub's status. An answer for the caller's rights goes through this page's own sign-in; the public one,
-        and "the Hub did not answer", reach any home caller, because no sign-in may be readable then (D741)."""
+        """The Hub's status. An answer for the caller's rights and the Hub's refusal of this unit go through this page's
+        own sign-in; the public one, and "the Hub did not answer", reach any home caller, because no sign-in may be
+        readable then (D741). The sign-in gets what the Hub left of datastore_status.ASK_SECONDS."""
         if not self._lan(request):
             return JSONResponse({"error": "home network only"}, 403)
+        asked = time.monotonic()
+
+        def public():
+            return JSONResponse(datastore_status.unanswered(), headers={"Cache-Control": "no-store"})
+
+        async def signed_in(reply):
+            async def told(_request):
+                return reply
+
+            left = datastore_status.ASK_SECONDS - (time.monotonic() - asked)
+            return await datastore_status.limited(request, self.api(told)(request), public, seconds=left)
+
         try:
             said = await anyio.to_thread.run_sync(
                 functools.partial(self.kit.get, "/api/datastore-status", timeout=datastore_status.ASK_SECONDS))
         except SlotError as e:
             if e.code != "unreachable":
-                return self._kit_refusal(e)
+                return await signed_in(self._kit_refusal(e))
             said = await anyio.to_thread.run_sync(datastore_status.unanswered)
         if not said.get("available"):
             return JSONResponse(said, headers={"Cache-Control": "no-store"})
 
-        async def full(_request):
-            return said
-
-        return await self.api(full)(request)
+        reply = await signed_in(said)
+        return public() if reply.status_code == 503 else reply      # no sign-in can be read here now
 
     async def health_twin(self, request: Request):
         days = request.query_params.get("days", "7")

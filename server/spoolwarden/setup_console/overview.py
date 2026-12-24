@@ -12,6 +12,7 @@ import anyio
 from starlette.responses import JSONResponse
 
 from .. import __version__, config, datastore_mode, datastore_status, hub_view, lan, readiness, redact, status, updates
+from ..enterprise.store import network_lkg
 from ..setup_page.proxy import BAD_HOST, HOME_ONLY, file_setting, host_ok
 from . import jobs
 
@@ -118,7 +119,8 @@ def _status_route(page, guarded):
 
     def at_home(request) -> bool:
         nets = lan.parse_lan(file_setting("web", "lan"))
-        return lan.is_lan(page._ip(request), nets)
+        proxies = network_lkg.fallback()["trusted_proxies"] or []     # unknown ones: the address that connected
+        return lan.is_lan(page._effective_client_ip(request, proxies=proxies), nets)
 
     def named(request) -> bool:     # may ask the name service
         names = {n.lower() for n in file_setting("setup", "hosts") if isinstance(n, str)}
@@ -136,7 +138,10 @@ def _status_route(page, guarded):
             body = await anyio.to_thread.run_sync(datastore_status.blocked, readiness.probe)
             if body is not None:
                 return told(body)
-            said, response = await lookups.look(request, guarded)
+            try:
+                said, response = await lookups.look(request, guarded)
+            except (OSError, ValueError):       # damaged settings files: no sign-in can be read
+                return await anyio.to_thread.run_sync(public)
             if said == "answer" and response.status_code != 503:
                 return response
             return await anyio.to_thread.run_sync(public, datastore_status.silent if said == "silent" else None)

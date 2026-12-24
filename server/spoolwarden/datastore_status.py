@@ -67,6 +67,7 @@ _STOPPABLE = ("", "migrating", UNANSWERED, "listener_pending", "inventory_unavai
 _BLOCKING = (UNANSWERED, "database_unreachable", "database_binding_mismatch", "cutover_unreadable",
              "stale_dataset")               # readiness reasons with which no sign-in can be read
 _holding: set[str] = set()                  # the folders whose run lock this process holds
+_unmarked: dict[str, int] = {}              # folder -> the open sign of a run here whose lock is not yet had
 _dropped: set = set()                       # status answers past their limit, held until they end
 
 
@@ -89,6 +90,17 @@ def action_id(state: dm.ModeState) -> str:
 
 def _mode(record: Path | None) -> dm.ModeState:
     return dm.read_mode() if record is None else dm.read_mode(record)
+
+
+def told(record: Path | None = None) -> dm.ModeState:
+    """The mode as /api/ready tells it: a file mode with a seal beside its stores is a Hub that has moved."""
+    from . import readiness
+
+    state = _mode(record)
+    if record is None and state.ok and state.mode in dm.FILE_MODES and readiness._sealed():
+        return dm.ModeState(dm.RECOVERY_REQUIRED, "sealed_source", record=state.record,
+                            record_action=dm.RECORD_ACTIONS["sealed_source"])
+    return state
 
 
 # ---- the file ----
@@ -170,6 +182,7 @@ def publish(phase: str, *, run: str = "", done: int | None = None, total: int | 
     when this one gives none. A failure is logged and never stops the conversion: readers then see the step before."""
     if dm.windows():
         return
+    _mark(str(path(record).parent))
     try:
         state = _mode(record)
         _status, last = load(record)
@@ -233,12 +246,11 @@ def running(record: Path | None = None):
                                 "end, then look at `sudo spoolwarden datastore show`")
         _holding.add(folder)
         sign = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        _unmarked[folder] = sign
         for _ in range(20):         # a reader holds its shared lock for an instant
-            try:
-                fcntl.flock(sign, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _mark(folder):
                 break
-            except BlockingIOError:
-                time.sleep(0.05)
+            time.sleep(0.05)
         else:
             log.warning("the run could not be marked as running: another process holds the folder's lock")
     except OSError as e:
@@ -247,9 +259,26 @@ def running(record: Path | None = None):
         yield
     finally:
         _holding.discard(folder)
+        _unmarked.pop(folder, None)
         for fd in (sign, own):
             if fd >= 0:
                 os.close(fd)
+
+
+def _mark(folder: str) -> bool:
+    """Try once for the sign of a run of this process that does not have it yet; False while another holds the
+    folder's lock. Each checkpoint tries again."""
+    sign = _unmarked.get(folder)
+    if sign is None:
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(sign, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    del _unmarked[folder]
+    return True
 
 
 def _alive(record: Path | None = None) -> bool:
@@ -373,10 +402,11 @@ def _drop(task) -> None:
         task.exception()                # a late one's error has no caller left
 
 
-async def limited(request, answer, late: Callable[[], object]):
-    """What `answer` gives within WAIT_SECONDS; after that `late()`, which must not block, and `answer` is dropped."""
+async def limited(request, answer, late: Callable[[], object], *, seconds: float | None = None):
+    """What `answer` gives within `seconds` (WAIT_SECONDS); after that `late()`, which must not block, and `answer` is
+    dropped."""
     task = asyncio.ensure_future(answer)
-    done, _pending = await asyncio.wait({task}, timeout=WAIT_SECONDS)
+    done, _pending = await asyncio.wait({task}, timeout=WAIT_SECONDS if seconds is None else max(0.0, seconds))
     if done:
         return task.result()
     request.state.status_late = True
@@ -451,7 +481,7 @@ def _unit(reason: str) -> dict[str, str]:
 def withheld(ready: Callable[[], dict | None] | None = None) -> dict:
     """What a caller gets whose rights to the Checks are not there or cannot be read: what /api/ready tells anyone,
     and nothing more."""
-    state = dm.read_mode()
+    state = told()
     reason, action, ident, _answer = _live(state, ready)
     return {"format": FORMAT, "available": False, "mode": state.mode, "reason": reason, "action": action,
             "action_id": ident, **_unit(reason)}
@@ -460,12 +490,12 @@ def withheld(ready: Callable[[], dict | None] | None = None) -> dict:
 def blocked(ready: Callable[[], dict | None]) -> dict | None:
     """The public answer when no sign-in can be read now, so that no caller waits for one; None when one can."""
     out = withheld(ready)
-    return out if not dm.read_mode().ok or out["reason"] in _BLOCKING else None
+    return out if not told().ok or out["reason"] in _BLOCKING else None
 
 
 def unanswered() -> dict:
     """The public answer of a web unit whose Hub did not answer."""
-    return {"format": FORMAT, "available": False, "mode": dm.read_mode().mode, "reason": UNANSWERED,
+    return {"format": FORMAT, "available": False, "mode": told().mode, "reason": UNANSWERED,
             "action": ACTIONS[UNANSWERED], "action_id": UNANSWERED}
 
 
@@ -493,7 +523,7 @@ def view(*, ready: Callable[[], dict | None] | None = None, last_backup: Callabl
     `last_backup` gives the time of the newest backup where the caller may read it, else the conversion's is used."""
     from . import readiness
 
-    state = _mode(record)
+    state = told(record)
     mode = state.mode
     generation = state.record.generation if state.record else 0
     status, last = load(record)

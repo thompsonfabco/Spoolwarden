@@ -6587,7 +6587,7 @@ window.SW_TEXT = Object.freeze({
   "datastore_status_action_migration_interrupted_resume": "the database is activated: finish with `sudo spoolwarden datastore migrate --resume`; `datastore revalidate` refuses this record",
   "datastore_status_action_migration_interrupted_abandon": "the sources no longer match the conversion's copy: end it with `sudo spoolwarden datastore migrate --abandon`; `datastore revalidate` refuses this record",
   "datastore_status_action_migration_interrupted_database": "make the database answer, then finish the migration with `sudo spoolwarden datastore migrate --resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record",
-  "datastore_status_action_record_sealed_source": "`sudo spoolwarden datastore verify` lists the seals; `datastore revalidate` refuses while one exists",
+  "datastore_status_action_record_sealed_source": "`sudo spoolwarden datastore verify` lists the seals; when an older record was put back on a Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it; `datastore revalidate` refuses while a seal exists",
   "datastore_status_action_record_stale_dataset": "`sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, `sudo spoolwarden datastore rebind`",
   "datastore_status_phase_freeze": "Stopping writes",
   "datastore_status_phase_snapshot": "Copying the old data",
