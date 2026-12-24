@@ -63,6 +63,8 @@ IDS = sorted({*REASONS, *ds.ACTIONS, *(f"migration_interrupted.{way}" for way in
 @pytest.fixture
 def rec(tmp_path):
     """A record folder of this test's own; calling it writes the record for a mode."""
+    if os.name == "nt":
+        pytest.skip("Linux only: the Windows Hub reads HOME in code and has no record to write")
     own = pytest.MonkeyPatch()      # undone here, before the database harness looks at the record
     path = tmp_path / "authority" / dm.RECORD_NAME
     own.setattr(dm, "record_path", lambda: path)

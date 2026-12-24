@@ -50,20 +50,8 @@ class Row:
 
 def rows(cur: Any) -> list[Row]:
     """Every value the master key protects, on a root (helper) cursor."""
-    out: list[Row] = []
-    cur.execute("SELECT name, value_enc FROM policy.config_secret ORDER BY name")
-    out += [Row(str(n), str(n), str(v), "UPDATE policy.config_secret SET value_enc = %s WHERE name = %s", (n,))
-            for n, v in cur.fetchall()]
-    cur.execute("SELECT directory_url, key_enc FROM ops.acme_account ORDER BY directory_url")
-    out += [Row("acme", "acme_account_key", str(v), "UPDATE ops.acme_account SET key_enc = %s WHERE directory_url = %s",
-                (u,)) for u, v in cur.fetchall()]
-    cur.execute("SELECT to_regclass('ops.sealed_secret') IS NOT NULL")
-    if cur.fetchone()[0]:
-        cur.execute("SELECT store, key, value_enc FROM ops.sealed_secret ORDER BY store, key")
-        out += [Row(str(s), f"sealed:{s}:{k}", str(v),
-                    "UPDATE ops.sealed_secret SET value_enc = %s WHERE store = %s AND key = %s", (s, k))
-                for s, k, v in cur.fetchall()]
-    return out
+    from .store.repos import sealed_values
+    return [Row(*one) for one in sealed_values.rows(cur)]
 
 
 def mark(cur: Any, kept: Opener | None) -> int:
@@ -115,18 +103,12 @@ def _count_set_aside() -> int:
     from . import store
     if datastore_mode.windows() or not store.conninfo.database_xml_path().is_file():
         return 0
-    stored = "SELECT count(*) FROM ops.sealed_secret WHERE value_enc LIKE %s"
+    from .store.repos import sealed_values
     like = secrets_store.ASIDE + "%"
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         with store.get("helper").read.helper() as tx:
-            tx.cur.execute("SELECT count(*) FROM policy.config_secret WHERE value_enc LIKE %s", (like,))
-            config_count = tx.cur.fetchone()[0]
-            tx.cur.execute(stored, (like,))
-            return config_count + tx.cur.fetchone()[0]
+            return sealed_values.count_config_like(tx.cur, like) + sealed_values.count_stored_like(tx.cur, like)
     with store.get("service").write.task("directory") as tx:
-        config_count = 0
-        for name in sorted(secrets_store.CONFIG_SECRET_NAMES):
-            tx.cur.execute("SELECT api.config_secret_get(%s)", (name,))
-            config_count += secrets_store.set_aside(str(tx.cur.fetchone()[0] or ""))
-        tx.cur.execute(stored, (like,))
-        return config_count + tx.cur.fetchone()[0]
+        config_count = sum(secrets_store.set_aside(sealed_values.config_value(tx.cur, name))
+                           for name in sorted(secrets_store.CONFIG_SECRET_NAMES))
+        return config_count + sealed_values.count_stored_like(tx.cur, like)

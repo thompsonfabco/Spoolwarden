@@ -476,6 +476,12 @@ def waiting_payloads(tx: Tx, run_id: Any) -> list[str]:
     return [payload for (payload,) in tx.cur.fetchall()]
 
 
+def chain_named_by_head(connection: Any) -> tuple[int, str] | None:
+    """(chain id, last hash as hex) of the event chain, on an import's own connection; None with no chain head."""
+    row = connection.execute("SELECT chain_id, chain_hash FROM audit.chain_head").fetchone()
+    return None if row is None else (int(row[0]), bytes(row[1]).hex())
+
+
 def chain_head(tx: Tx) -> ChainHeadRecord:
     """Return the current `audit.chain_head` row."""
     from psycopg import sql
