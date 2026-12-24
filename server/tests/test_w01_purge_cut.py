@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from test_uninstall_pg_leftovers import default_signals
+
 SCRIPT = Path(__file__).resolve().parents[2] / "install" / "uninstall.sh"       # the script under test
 INSTALLER = SCRIPT.with_name("install.sh")                                      # what is run after it
 TEXT = SCRIPT.read_text(encoding="utf-8")                                       # its text, for the list of steps
@@ -207,7 +209,7 @@ class Hub:
     def purge(self, *more: str, cut: str = "", script: Path | None = None, status: int | None = None):
         done = subprocess.run(["bash", str(script or self.root / "rel/uninstall.sh"), *self.args, *more],
                               env={**self.env, "CUT": cut}, input="purge\n", capture_output=True, text=True,
-                              timeout=180)
+                              timeout=180, preexec_fn=default_signals)    # a run under nohup ignores SIGHUP
         if status is not None:
             assert done.returncode == status, done.stdout + done.stderr
         return done

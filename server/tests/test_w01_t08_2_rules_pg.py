@@ -403,7 +403,8 @@ def test_a_new_machine_confirmation_says_what_comes_back(monkeypatch, tmp_path):
             (command.bio, "open_zip", lambda _path: contextlib.nullcontext()),
             (command.bio, "extract_member", lambda *_a: None), (command.key_check, "check_key", lambda _m: None),
             (command.dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT)),
-            (command, "_certificate_lines", lambda: [])):
+            (command, "_certificate_lines", lambda: []),
+            (command.conninfo, "load_config", lambda: SimpleNamespace(mode="local"))):
         monkeypatch.setattr(owner, name, value)
     said: list[str] = []      # every line shown before the question
     command.restore(tmp_path / "in.zip", yes=False, ask=lambda _prompt: "no", out=said.append)
