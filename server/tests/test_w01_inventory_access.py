@@ -24,6 +24,7 @@ from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import activation_archive, conversion_preflight, conversion_recovery
 from spoolwarden.enterprise.store import datastore_rebind, import_registry
 from spoolwarden.enterprise.store.restore import files as restore_files
+from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
 from spoolwarden.inventory_backends import NATIVE_UNIT
 from spoolwarden.profiles import builds, statexml
@@ -312,9 +313,11 @@ def test_a_restore_on_a_new_machine_gives_the_search_as_it_binds(hub, follows, m
     monkeypatch.setattr(restore_files, "_cutover", lambda journal: "c" * 32)
     monkeypatch.setattr(datastore_rebind, "_read", lambda cursor: ("7", "c" * 32, 3, 4))
     restore_files._bind_new(lambda *args: connection,
-                            SimpleNamespace(live_db="spoolwarden"))
+                            SimpleNamespace(live_db="spoolwarden", start_mode=dm.LEGACY_SPLIT, restore_id="r1"))
+    assert dm.read_mode().mode == dm.RECOVERY_REQUIRED    # held until the restore is released (D617)
+    restore_journal.release(dm.ENTERPRISE_PG)
     assert dm.read_mode().mode == dm.ENTERPRISE_PG
-    assert [mode for mode, _ in follows.seen] == [dm.ENTERPRISE_PG]
+    assert [mode for mode, _ in follows.seen] == [dm.RECOVERY_REQUIRED, dm.ENTERPRISE_PG]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux mode record")

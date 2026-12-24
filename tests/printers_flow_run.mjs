@@ -139,6 +139,7 @@ async function main() {
         facts.addressFilled = await evaluate(`document.querySelectorAll("dialog[open] input")[0].value`);
         await click(`dialog[open] [data-action=add]`);
         facts.failed = await until(`!!document.querySelector("dialog[open] [data-action=add-anyway]:not([hidden])")`);
+        await until(`!!document.querySelector("dialog[open] .result[data-state=bad] .result__text")`);     // the words follow the mark a moment later
         facts.failText = await evaluate(`(document.querySelector("dialog[open] .result[data-state=bad]") || {}).innerText || ""`);
         facts.cardsDuringFail = await evaluate(`document.querySelectorAll(".pitem").length`);
         await click(`dialog[open] [data-action=add-anyway]`);

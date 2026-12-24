@@ -10,11 +10,17 @@ from moved_store_fixtures import moved_pg  # noqa: F401
 
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store import conninfo
+from spoolwarden.enterprise.store.restore import command
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason=WIN_PG_SKIP)     # the mode record and root's probe are Linux's
 
 
-def test_roots_probe_finds_no_row_and_the_installation_stays_split(pg_db, tmp_path):
+def test_roots_probe_finds_no_row_and_the_installation_stays_split(pg_cluster, pg_db, tmp_path, monkeypatch):
+    import psycopg
+
+    # without a record root also reads the restore marks, as superuser: the harness stands in for its socket
+    monkeypatch.setattr(command, "connect", lambda name, autocommit: psycopg.connect(
+        pg_cluster.conninfo(dbname=name, user="postgres"), autocommit=autocommit))
     assert dm.probe_database(conninfo.database_xml_path())[0] == dm.DB_NO_ROW
     record = tmp_path / "authority" / dm.RECORD_NAME
     for _run in ("first", "update"):

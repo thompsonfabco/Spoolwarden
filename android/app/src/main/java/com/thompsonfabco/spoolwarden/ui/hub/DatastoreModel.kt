@@ -91,6 +91,7 @@ internal val DATASTORE_REASONS: Map<String, Int> = mapOf( // reason code -> its 
     "recovery_required" to R.string.datastore_status_reason_recovery_required,
     "cutover_unreadable" to R.string.datastore_status_reason_cutover_unreadable,
     "migration_interrupted" to R.string.datastore_status_reason_migration_interrupted,
+    "restore_interrupted" to R.string.datastore_status_reason_restore_interrupted,
     "database_unreachable" to R.string.datastore_status_reason_database_unreachable,
     "database_binding_mismatch" to R.string.datastore_status_reason_database_binding_mismatch,
     "schema_mismatch" to R.string.datastore_status_reason_schema_mismatch,
@@ -117,6 +118,7 @@ internal val DATASTORE_ACTIONS: Map<String, Int> = mapOf( // action id -> what t
     "migration_interrupted.resume" to R.string.datastore_status_action_migration_interrupted_resume,
     "migration_interrupted.abandon" to R.string.datastore_status_action_migration_interrupted_abandon,
     "migration_interrupted.database" to R.string.datastore_status_action_migration_interrupted_database,
+    "restore_interrupted" to R.string.datastore_status_action_restore_interrupted,
     "record.sealed_source" to R.string.datastore_status_action_record_sealed_source,
     "record.stale_dataset" to R.string.datastore_status_action_record_stale_dataset,
     "database_unreachable" to R.string.datastore_status_action_database_unreachable,
@@ -161,7 +163,7 @@ internal val DATASTORE_STATES: Map<String, Int> = mapOf( // component state -> i
 
 private val SETTLED_MODES = setOf("HOME", "LEGACY_SPLIT", "ENTERPRISE_PG") // modes that can be all well
 private val ENDED_PHASES = setOf("", "finished", "abandoned") // phases with no move under way
-private val MOVING_REASONS = setOf("", "migrating") // the reasons of a move that goes on
+private val MOVING_REASONS = setOf("", "migrating", "listener_pending", "inventory_unavailable") // reasons a move may run under
 private const val OLD_AFTER_S = 300L // an answer on screen this long says when it was read
 private const val SECONDS_PER_MINUTE = 60L // for the age words
 private const val SECONDS_PER_HOUR = 3600L // for the age words
@@ -216,12 +218,21 @@ private fun quietLine(a: DatastoreStatus): HubText? {
     }
 }
 
+/** A move that goes on: the Hub says it is moving, or the run's own phase does, and the answer was read lately. */
+private fun running(a: DatastoreStatus, read: Long): Boolean =
+    !a.unclear && a.mode != "RECOVERY_REQUIRED" && a.reason in MOVING_REASONS && read < EXPECTED_UNDER_S &&
+        (a.reason == "migrating" || (a.progress == "available" && a.phase !in ENDED_PHASES))
+
 /** [read] seconds ago is when [a] was read; the ages the Hub gave have grown by that much since. */
 private fun answerLines(a: DatastoreStatus, read: Long): List<HubLine> = buildList {
     add(field(R.string.datastore_mode_label, coded(DATASTORE_MODES, a.mode)))
     if (a.reason.isNotEmpty()) {
         add(HubLine.Note(reasonText(a)))
-        add(note(R.string.datastore_todo, HubText.NoTicks(actionText(a))))
+        // while the move runs there is nothing to do, and the Hub's command for a stopped one must not be used
+        add(
+            if (running(a, read)) note(R.string.datastore_web_wait)
+            else note(R.string.datastore_todo, HubText.NoTicks(actionText(a))),
+        )
     }
     if (a.progress == "unavailable") add(field(R.string.datastore_move, HubText.Words(R.string.datastore_status_unavailable)))
     if (a.progress == "available" && a.phase.isNotEmpty()) {
@@ -236,7 +247,12 @@ private fun answerLines(a: DatastoreStatus, read: Long): List<HubLine> = buildLi
     a.backupAgeS?.let { add(field(R.string.hub_last_backup, age(it + read))) }
     if (a.components.values.any { it != "unchecked" }) {
         a.components.forEach { (part, state) ->
-            add(HubLine.Field(coded(DATASTORE_PARTS, part), coded(DATASTORE_STATES, state)))
+            val word = if (part == "listener" && a.reason == "listener_pending") {
+                HubText.Words(R.string.datastore_web_waiting) // it waits for the move: not a failure
+            } else {
+                coded(DATASTORE_STATES, state)
+            }
+            add(HubLine.Field(coded(DATASTORE_PARTS, part), word))
         }
     }
     if (!a.available) add(note(R.string.datastore_public))
@@ -299,8 +315,7 @@ fun datastorePanel(
         else -> R.string.datastore_unreached_now
     }
     // only a move that was running without a stop reason, and was read lately, explains a Hub that is silent
-    val moving = (answer.mode == "MIGRATING" || (answer.progress == "available" && answer.phase !in ENDED_PHASES)) &&
-        answer.reason in MOVING_REASONS && read < EXPECTED_UNDER_S
+    val moving = running(answer, read)
     val head = buildList {
         add(note(why))
         if (moving && failure == DatastoreFailure.Unreached) add(note(R.string.datastore_expected))

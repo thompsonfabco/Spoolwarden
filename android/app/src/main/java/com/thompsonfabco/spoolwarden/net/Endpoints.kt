@@ -4,6 +4,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -32,6 +36,10 @@ class Endpoints(stored: List<String>, private val port: Int) {
     @Volatile var serving = true
         private set
 
+    /** True when that other answer says the Hub is moving its database: it takes no requests until the move ends. */
+    @Volatile var moving = false
+        private set
+
     /**
      * Returns the first reachable host, or null if none answers. Hosts presenting another certificate are skipped;
      * if no host is reachable but at least one presented another certificate, that [FingerprintMismatch] is thrown
@@ -54,7 +62,7 @@ class Endpoints(stored: List<String>, private val port: Int) {
             val fresh = candidates.filter { tried.add(it) }
             if (fresh.isEmpty()) return null
             return coroutineScope {
-                val results = Channel<Pair<String, Result<Int?>>>(fresh.size)
+                val results = Channel<Pair<String, Result<Answer?>>>(fresh.size)
                 val probes = fresh.map { host ->
                     launch { results.send(host to runCatching { reachable(probeClient, host) }) }
                 }
@@ -67,7 +75,8 @@ class Endpoints(stored: List<String>, private val port: Int) {
                     when (val e = outcome.exceptionOrNull()) {
                         null -> outcome.getOrThrow()?.let {
                             winner = host
-                            serving = it == HTTP_OK
+                            serving = it.code == HTTP_OK
+                            moving = it.moving
                         }
                         is FingerprintMismatch -> mismatches[host] = e
                         else -> throw e
@@ -94,8 +103,20 @@ class Endpoints(stored: List<String>, private val port: Int) {
         return null
     }
 
-    /** The status code [host] answered with, or null when it gave no answer. */
-    private suspend fun reachable(client: OkHttpClient, host: String): Int? {
+    /** What a host said to `/api/info`: its status code, and whether it refuses because a move runs. */
+    private data class Answer(
+        val code: Int, // the HTTP status
+        val moving: Boolean, // a 503 whose reason is a move under way
+    )
+
+    /** The body's reason is a move under way; an unreadable body says nothing. */
+    private fun saysMoving(response: Response): Boolean = runCatching {
+        val body = Json.parseToJsonElement(response.peekBody(REFUSAL_BYTES).string()).jsonObject
+        body["reason"]?.jsonPrimitive?.contentOrNull == REASON_MOVING
+    }.getOrDefault(false)
+
+    /** What [host] answered, or null when it gave no answer. */
+    private suspend fun reachable(client: OkHttpClient, host: String): Answer? {
         val url = try {
             HttpUrl.Builder().scheme("https").host(host).port(port).encodedPath("/api/info").build()
         } catch (_: IllegalArgumentException) {
@@ -107,7 +128,7 @@ class Endpoints(stored: List<String>, private val port: Int) {
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onResponse(call: Call, response: Response) {
-                    cont.resume(response.use { it.code })
+                    cont.resume(response.use { Answer(it.code, it.code == HTTP_UNAVAILABLE && saysMoving(it)) })
                 }
 
                 override fun onFailure(call: Call, e: IOException) {
@@ -120,5 +141,8 @@ class Endpoints(stored: List<String>, private val port: Int) {
     private companion object {
         const val PROBE_TIMEOUT_S = 3L
         const val HTTP_OK = 200 // the answer of a Hub that serves
+        const val HTTP_UNAVAILABLE = 503 // the answer of a Hub that may not use its database now
+        const val REFUSAL_BYTES = 4096L // more than any refusal's body
+        const val REASON_MOVING = "migrating" // the Hub's reason for a move under way
     }
 }

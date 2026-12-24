@@ -302,7 +302,7 @@ export function enterpriseTab() {
     return runRead(async () => {
       const act = await api(path);
       const siem = await api("enterprise/siem").catch((e) => { if (e && (e.locked || e.status === 503)) throw e; return {}; });
-      return { ...act, siem: act.siem || siem.siem || siem };
+      return { ...act, siem: act.siem || siem.siem || siem, siem_version: siem.policy_version };
     }, (d) => entActivityPanel(d, body, loadSubTab, entActFilters));
   };
   const onLock = () => {

@@ -16,7 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from fakes.hub_settings import NATIVE, hub_modules
-from spoolwarden import api, apply, cli, config, datastore_mode as dm, output
+from spoolwarden import api, apply, cli, config, datastore_mode as dm, output, pg_release
 from spoolwarden import hostlayout, inventory_api_clients, inventory_migration, library, moonraker_takeover as takeover, updates
 from spoolwarden.apply import executor, systemd_units
 from spoolwarden.apply.plan import ENTERPRISE_PG_SKIPS, LISTENER_SOURCE, Action
@@ -294,6 +294,7 @@ def test_local_plan_matches_original_actions(tmp_path, monkeypatch, mode):
     record = tmp_path / dm.RECORD_NAME
     record.write_bytes(dm.render(dm.Record(mode)))
     monkeypatch.setattr(dm, "record_path", lambda: record)
+    monkeypatch.setattr(pg_release, "package_major", lambda: 16)  # the hashes name 16, whatever this box runs
     dm.forget_cache()
     try:
         assert dm.read_mode().mode == mode

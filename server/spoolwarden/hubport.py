@@ -289,6 +289,8 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
     try:
         with config.editing():      # read again: only the port is this command's
             before = config.load()
+            if n == NEW_INSTALL_PORT and "remote" in modules.enabled(before) and REMOTE_EXCLUDES_HUB_443:
+                raise PortError(TEXT_REMOTE_ON_443, "choose another port, or switch Remote access off first")
             cfg = {**before, "port": n}
             config.save(cfg)
         apply.write_hub_dropin(ex, n)
@@ -299,6 +301,8 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
         ex.cmd(["systemctl", "restart", HUB_UNIT])
         if "web" in on:
             ex.cmd(["systemctl", "restart", apply.WEB_UNIT])
+    except PortError:       # refused before anything was written
+        raise
     except Exception as e:  # noqa: BLE001 - whatever failed after the config was written (ModuleError too) is put back
         _put_back(before, n, kept, ex, base)
         raise RuntimeError(f"the port was not changed: {e}. The old port {current} and its files are back") from e

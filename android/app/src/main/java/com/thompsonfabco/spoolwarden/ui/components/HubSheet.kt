@@ -73,7 +73,7 @@ internal fun HubSheet(
             )
             val link = ButtonDefaults.textButtonColors(contentColor = SpoolwardenTheme.colors.accentText)
             when (state) {
-                HubState.Offline, HubState.Refusing -> {
+                HubState.Offline, HubState.Refusing, HubState.Moving -> {
                     SheetButton(
                         stringResource(if (checking) R.string.common_checking else R.string.common_try_again),
                         actions.tryAgain, enabled = !checking, spinning = checking,

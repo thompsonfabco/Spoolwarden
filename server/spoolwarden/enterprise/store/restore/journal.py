@@ -39,6 +39,10 @@ class Journal:
     phase: str = "verified"     # the newest step begun
     done: bool = False          # whether that step was seen to hold
     start_epoch: int = 0        # the record's epoch then; the re-bind writes a higher one
+    host_files: bool = False    # the owner asked for --with-host-files: kept after the staged files are gone
+    abandoning: bool = False    # an abandon began: from then on only an abandon goes on
+    target_epoch: int = -1      # the loaded dump's epoch on a new machine; -1: not noted
+    restore_id: str = ""        # what the databases' marks name this restore by; "": begun by an earlier release
 
 
 def path() -> Path:
@@ -70,15 +74,18 @@ def load(target: Path | None = None) -> Journal | None:
         found = dict(ET.parse(target).getroot().attrib)
         for name in _NUMBERS:
             found[name] = int(found[name])
+        found["target_epoch"] = int(found.get("target_epoch", -1))
         found["done"] = {"True": True, "False": False}[found["done"]]
+        for name in ("host_files", "abandoning"):     # not in a journal of an earlier release
+            found[name] = {"True": True, "False": False}[found.get(name, "False")]
         journal = Journal(**found)
         if journal.phase not in PHASES:
             raise ValueError("unknown phase")
     except FileNotFoundError:
         return None
     except (OSError, ET.ParseError, KeyError, TypeError, ValueError) as exc:
-        raise Refused("journal", f"the restore journal {target} cannot be read, so nothing is changed: it is left as "
-                      "it is") from exc
+        raise Refused("journal", f"the restore journal {target} cannot be read, so nothing is changed: `sudo "
+                      "spoolwarden datastore verify` says which word writes it again") from exc
     return journal
 
 
@@ -99,13 +106,21 @@ def completed(journal: Journal, target: Path | None = None) -> Journal:
     return journal
 
 
+def abandoning(journal: Journal, target: Path | None = None) -> Journal:
+    """Before the first change of an abandon."""
+    journal = replace(journal, abandoning=True)
+    save(journal, target)
+    return journal
+
+
 def recheck(journal: Journal, archive_sha256: str | None, state: dm.ModeState) -> None:
     """Before resume or abandon, under the record lock (AT08-9): the same archive and the same installation as at the
     start. After the first rename the boot check may have said RECOVERY_REQUIRED; nothing else may have changed."""
     if archive_sha256 is not None and archive_sha256 != journal.archive_sha256:
         raise Refused("archive", "this is not the archive the unfinished restore reads")
     allowed = [journal.start_mode]
-    if PHASES.index(journal.phase) >= PHASES.index("rename-live"):
+    held = state.record is not None and state.record.reason == dm.RESTORE_INTERRUPTED    # this restore's own mark
+    if held or PHASES.index(journal.phase) >= PHASES.index("rename-live"):
         allowed.append(dm.RECOVERY_REQUIRED)
     if journal.phase in ("swapped", "rebound"):
         allowed.append(dm.ENTERPRISE_PG)        # the new record of the re-bind
@@ -122,6 +137,29 @@ def recheck(journal: Journal, archive_sha256: str | None, state: dm.ModeState) -
             and not (booted and record.generation > journal.start_generation)):
         raise Refused("binding", "the record names another installation or generation than at the start of the "
                       "restore. Nothing is changed")
+
+
+def _move(mode: str, *, only_held: bool = False, **fields: str) -> None:
+    """Write `mode` over the record, under the record lock and on the disk on return. The generation stays: it is the
+    database row's. With `only_held`, a record this restore does not hold is left as it is."""
+    if dm.read_mode().record is None:
+        return      # no record reads as RECOVERY_REQUIRED already
+    with dm.record_lock():
+        dm.forget_cache()
+        record = dm.read_mode().record
+        if record is None or only_held and record.reason != dm.RESTORE_INTERRUPTED:
+            return
+        dm.write_record(replace(dm.transition(record, mode, **fields), generation=record.generation))
+
+
+def hold(journal: Journal) -> None:
+    """Before the first rename (D617): RECOVERY_REQUIRED, and it stays until `release`."""
+    _move(dm.RECOVERY_REQUIRED, reason=dm.RESTORE_INTERRUPTED, earlier_mode=journal.start_mode)
+
+
+def release(mode: str) -> None:
+    """The final mode, once a resume or an abandon has passed its own checks."""
+    _move(mode, only_held=True)
 
 
 def swap_state(journal: Journal, databases: set[str]) -> str:
@@ -145,6 +183,8 @@ def abandon_steps(journal: Journal, databases: set[str], *, bound: bool) -> tupl
                       "abandoned")
     if databases & {journal.live_db, journal.scratch_db, journal.kept_db} == {journal.live_db}:
         return ()       # only the Hub's own database is there: nothing to give back or drop
+    if databases & {journal.live_db, journal.scratch_db, journal.kept_db} == {journal.kept_db}:
+        return ("name-kept-live",)    # the loaded database is gone or is none of this restore's
     state = swap_state(journal, databases)
     drop = ("drop-scratch",) if journal.scratch_db in databases else ()
     if state == "before":

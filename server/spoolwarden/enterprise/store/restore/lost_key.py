@@ -28,6 +28,11 @@ _PROVIDERS = (
 # the authenticator seeds: each opens only with this Hub's root MFA key, which is in no backup
 _TOTP_SEEDS = ("SELECT c.user_id, c.id, t.seed_enc FROM identity.credential_totp t JOIN identity.credential c "
                "ON c.id = t.credential_id WHERE c.state = 'active'")
+# how the line of the accounts whose authenticator codes cannot work begins; the system log is found by it
+CODES_LOST = "Authenticator codes cannot work on this machine"
+# the same seeds with the account's name, for the line that names them
+_TOTP_NAMES = ("SELECT u.username, c.user_id, c.id, t.seed_enc FROM identity.credential_totp t JOIN identity.credential c "
+               "ON c.id = t.credential_id JOIN identity.app_user u ON u.id = c.user_id WHERE c.state = 'active'")
 
 
 def _unreadable(seeds: Iterable[tuple[str, str, str]]) -> set[str]:
@@ -39,6 +44,33 @@ def _unreadable(seeds: Iterable[tuple[str, str, str]]) -> set[str]:
         except root_mfa.RootMfaError:
             out.add(user_id)
     return out
+
+
+def codes_lost(cur) -> list[str]:
+    """One line naming each account whose authenticator seed this Hub's key does not open, with what sets its codes
+    anew; no line when every seed opens. No seed or code is in it."""
+    cur.execute(_TOTP_NAMES)
+    rows = [tuple(str(value) for value in row) for row in cur.fetchall()]
+    broken = _unreadable((user_id, credential_id, seed) for _name, user_id, credential_id, seed in rows)
+    names = sorted({name for name, user_id, _credential, _seed in rows if user_id in broken})
+    if not names:
+        return []
+    return [f"{CODES_LOST} (their key is in no backup) for: {', '.join(names)}. For each, run `sudo spoolwarden "
+            "enterprise reset-mfa USERNAME`; if sign-in then asks for an enrolment code, `sudo spoolwarden enterprise "
+            "mfa-enrol-code USERNAME`."]
+
+
+def log_codes_lost(lines: Iterable[str]) -> None:
+    """The same line into the system log, which outlasts the terminal of the restore."""
+    try:
+        import syslog
+    except ImportError:     # Windows has no system log of this kind, and no database restore
+        return
+    for line in lines:
+        if line.startswith(CODES_LOST):
+            syslog.openlog("spoolwarden-restore")
+            syslog.syslog(syslog.LOG_WARNING, line)
+            syslog.closelog()
 
 
 def dump_rows(dump_file: Path, manifest: DumpManifest) -> Rows:

@@ -605,9 +605,10 @@ def _save_lock(etc_dir: Path, name: str = SAVE_LOCK):
         return lock
 
 
-def editing():
-    """Held around a read of the settings, a change and its `save`, so that of two changes at once none is lost."""
-    return _save_lock(_xml_file().parent)
+def editing(folder: Path | None = None):
+    """Held around a read of the settings, a change and its `save`, so that of two changes at once none is lost.
+    `folder`: the lock of a settings folder that is about to be put in place (a restore)."""
+    return _save_lock(folder or _xml_file().parent)
 
 
 def listener_change():
@@ -636,6 +637,12 @@ def _lay(now: dict, before: dict, after: dict, ours: bool) -> None:
 def with_changes(now: dict, before: dict, after: dict) -> dict:
     """`now` with the fields that `after` changed against `before`; every other field as it is in `now`."""
     out = copy.deepcopy(now)
+    mods = after.get("modules")
+    if isinstance(mods, dict) and isinstance(now.get("modules"), dict):
+        # A Feature `before` did not name meant what `modules.enabled` says: writing that out is no change of ours.
+        from . import modules
+        on = modules.enabled(before)
+        before = {**before, "modules": {**{name: name in on for name in mods}, **(before.get("modules") or {})}}
     _lay(out, before, after, False)
     return out
 

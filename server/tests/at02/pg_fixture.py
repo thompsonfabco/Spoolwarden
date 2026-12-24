@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 from spoolwarden import datastore_mode as dm
-from spoolwarden.enterprise.store import conninfo, restore as pg_restore
+from spoolwarden.enterprise.store import conninfo, restore as pg_restore, server_ca
 
 
 def load_rig():
@@ -194,6 +194,7 @@ def second_cluster(root, *, remote, source=None):
             xml = checked_xml(root)
             xml.parent.mkdir(parents=True, exist_ok=True)
             xml.write_bytes(ET.tostring(cfg))
+            server_ca.sync(str(pki["ca"]))   # the Hub connects with its own copy
             assert dm.probe_database(xml)[0] == dm.DB_ROW
             if not source:
                 assert "cutover row" in pg_restore.destination_refusal()
@@ -249,6 +250,7 @@ def tls_service_hub(root):
         xml = checked_xml(root)
         xml.parent.mkdir(parents=True, exist_ok=True)
         xml.write_bytes(ET.tostring(cfg))
+        server_ca.sync(str(pki["ca"]))
         assert dm.probe_database(xml)[0] == dm.DB_ROW
         yield {"xml": xml, "port": port, "ca": pki["ca"], "tls": directory, "host": hostname, "state": primary}
     finally:
