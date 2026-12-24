@@ -1413,6 +1413,7 @@
     <string name="features_trail_kind_anchor">the trail does not match what the SIEM was told</string>
     <string name="features_trail_kind_other">the check failed in a way it does not know</string>
     <string name="features_trail_meaning">These events may have been removed by someone, and nobody can tell afterwards.</string>
+    <string name="features_trail_leave">Enterprise stays off until you give the word. To leave it off, press Apply again.</string>
     <string name="features_trail_start">the start</string>
     <!-- 1=first 2=from 3=to -->
     <string name="features_trail_none">No number is missing before event %1$s, but it does not follow on (%2$s to %3$s)</string>

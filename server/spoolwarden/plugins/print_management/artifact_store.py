@@ -15,7 +15,7 @@ from uuid import UUID
 from ... import config, moved_store
 from ...datastore_mode import guard_store
 from ...enterprise import store
-from ...enterprise.store.errors import StoreBusy
+from ...enterprise.store.errors import StoreBusy, StoreUnavailable
 from ...enterprise.store.repos import production_uploads as uploads
 from . import artifact_parser, artifact_snapshot, service
 from .companion import auth as companion_auth
@@ -24,10 +24,14 @@ from .companion import auth as companion_auth
 CHUNK_BYTES = 1024 * 1024  # Maximum buffered request chunk and hash read size.
 MAX_BYTES = 512 * CHUNK_BYTES  # Default maximum declared artifact size.
 _PUBLISH_BASE = 5  # Seconds every publish statement gets: the service role's own statement limit.
-_PUBLISH_BYTES_PER_SECOND = 20 * CHUNK_BYTES  # One further second for each this many bytes, or part, to copy.
-_PUBLISH_CEILING = 30  # Most seconds one publish statement gets.
+# Measured on a Hub in a virtual machine: a 90 MB file was refused at 10 s on a slow disk and finalized in 11 s on
+# another run. 2 MiB a second gives that file 48 s, over four times the measured time.
+_PUBLISH_BYTES_PER_SECOND = 2 * CHUNK_BYTES  # One further second for each this many bytes, or part, to copy.
+_PUBLISH_CEILING = 300  # Most seconds one publish statement gets: the largest file (512 MiB) needs 261.
 _TIMED_OUT = ("This Hub did not finish checking the file in time, probably because it was busy. Send it again later. "
               "If this keeps happening, split it into smaller print files.")  # Words for a check out of wall time.
+_PUBLISH_LATE = ("This Hub did not save the file in time, probably because it was busy. Send it again later. "
+                 "If this keeps happening, split it into smaller print files.")  # Words for a save out of time.
 # A transaction that copies a large artifact holds one of the service's write connections for many seconds. Only so many
 # do so at once in one process; the pool's other connections stay free for every other request.
 _LARGE_BYTES = 32 * CHUNK_BYTES  # a file up to this size is copied within a second or so and waits for no turn
@@ -526,8 +530,13 @@ def _finalize_database(proof, upload_id):
                 raise UploadError(409, "upload_closed")
             return None
 
-        with large_turn(row["byte_length"]):
-            previous = _write_tx(proof, _publish_tx)
+        try:
+            with large_turn(row["byte_length"]):
+                previous = _write_tx(proof, _publish_tx)
+        except StoreUnavailable as exc:
+            if exc.reason != "57014":  # query_canceled: the statement ran out of its time and stored nothing
+                raise
+            raise UploadError(503, "storage_unavailable", _PUBLISH_LATE) from exc
         if previous:
             return previous
         return _admit(proof, upload_id, row, manifest, lambda: _discard(upload_id), refusal)

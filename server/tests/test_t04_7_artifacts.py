@@ -253,9 +253,9 @@ def test_a_file_too_large_to_check_gives_its_place_back(mode, killed, uploaders,
 
 def test_the_publish_time_grows_with_size_up_to_its_ceiling():
     mib = 1024 * 1024  # Bytes in one MiB.
-    seconds = [intake._publish_seconds(size) for size in (1, 20 * mib, 20 * mib + 1, 256 * mib, 512 * mib)]
-    assert seconds == [6, 6, 7, 18, 30]
-    assert intake._publish_seconds(4096 * mib) == 30
+    seconds = [intake._publish_seconds(size) for size in (1, 2 * mib, 2 * mib + 1, 90_000_000, 512 * mib)]
+    assert seconds == [6, 6, 7, 48, 261]
+    assert intake._publish_seconds(4096 * mib) == 300
 
 
 @_LINUX_INTAKE
@@ -289,6 +289,26 @@ def test_pg_only_the_publish_transaction_has_the_longer_time(stored, pg_store, m
         if after[0] == backend:
             break
     assert after == (backend, "5s")
+
+
+@_LINUX_INTAKE
+def test_pg_a_save_out_of_time_says_so_and_the_file_can_be_sent_again(stored, monkeypatch):
+    _owner, alice, _bob = stored
+    publish = production_uploads.publish
+
+    def slow(tx, upload_id, _seconds):
+        tx.cur.execute("SELECT set_config('statement_timeout', '1s', true)")
+        tx.cur.execute("SELECT pg_sleep(3)")
+
+    ident = _upload(alice)
+    with monkeypatch.context() as patch:
+        patch.setattr(production_uploads, "publish", slow)
+        with pytest.raises(intake.UploadError) as refused:
+            intake.finalize(alice, ident)
+    assert (refused.value.status, refused.value.code) == (503, "storage_unavailable")
+    assert refused.value.message == intake._PUBLISH_LATE
+    assert production_uploads.publish is publish
+    assert intake.finalize(alice, ident)["state"] == "finalized"
 
 
 @contextmanager

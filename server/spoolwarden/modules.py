@@ -176,6 +176,17 @@ def check_enterprise_disable(cfg: dict, saved: dict | None = None) -> None:
         raise ModuleError(message)
 
 
+def save_enterprise(on: bool) -> None:
+    """Save the Enterprise module as on or off and nothing else: for a switch on that stops and is taken up again."""
+    from . import config
+
+    with config.editing():
+        cfg = config.load()
+        names = enabled(cfg)
+        cfg["modules"] = module_map(names | {"enterprise"} if on else names - {"enterprise"}, cfg)
+        config.save(cfg)
+
+
 # Modules newer than an earlier release, with the version that added them. That release's `validate` refuses the
 # name even when false, and `update --rollback` ends in its `modules apply`.
 NEWER: dict[str, tuple[int, int, int]] = {"klipper": (0, 4, 0), "local_intake": (0, 5, 3), "enterprise": (0, 7, 0),

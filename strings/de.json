@@ -1204,6 +1204,7 @@
   "features_trail_kind_anchor": "die Spur passt nicht zu dem, was dem SIEM gemeldet wurde",
   "features_trail_kind_other": "die Prüfung ist auf unbekannte Weise fehlgeschlagen",
   "features_trail_meaning": "Diese Ereignisse könnten von jemandem entfernt worden sein, und im Nachhinein lässt sich das nicht feststellen.",
+  "features_trail_leave": "Enterprise bleibt ausgeschaltet, bis Sie den Code eingeben. Um es ausgeschaltet zu lassen, wählen Sie „Funktionen erneut anwenden“.",
   "features_trail_start": "Anfang",
   "features_trail_none": "Vor Ereignis {first} fehlt keine Nummer, es schließt aber nicht an ({from} bis {to})",
   "features_trail_break": "Ereignisse {first} bis {last} ({from} bis {to})",
