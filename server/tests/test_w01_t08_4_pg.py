@@ -17,7 +17,7 @@ import psycopg
 import pytest
 from sw_epg import TEST_KEY, fill
 
-from spoolwarden import datastore_mode as dm, perms
+from spoolwarden import config, datastore_mode as dm, perms
 from spoolwarden.cli import cmd_datastore
 from spoolwarden.enterprise import db_cli
 from spoolwarden.enterprise.secrets_store import encrypt_secret
@@ -347,6 +347,7 @@ def _held(site) -> tuple:
 @pytest.mark.parametrize("cut", ["before_the_epoch", "after_the_epoch"])
 def test_the_same_command_finishes_a_run_stopped_after_the_bind(site, monkeypatch, cut):
     site.loaded()
+    config.paths().etc.chmod(0o750)      # the anchor's folder is not open to the group
     if admission_anchor.read() is None:
         admission_anchor.rotate()      # this Hub admits prints
     at_backup = admission_anchor.read()
