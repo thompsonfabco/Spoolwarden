@@ -33,6 +33,14 @@ from .context import (
 )
 
 
+def _own_page(value: str | None) -> str:
+    """`value` when it is a path on this Hub that a sign-in may return to, else "". A browser drops tabs and line
+    breaks from an address and reads a backslash as a slash, so any of them could name another host."""
+    if not value or len(value) > 256 or not value.startswith("/") or value.startswith("//"):
+        return ""
+    return "" if any(c == "\\" or c <= " " or c == "\x7f" for c in value) else value
+
+
 async def login_page(ctx: EnterpriseRouteCtx, request: Request):
     from ...setup_page import HEADERS
     q = request.query_params
@@ -41,6 +49,8 @@ async def login_page(ctx: EnterpriseRouteCtx, request: Request):
         for k in ("mfa_token", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
         if (v := q.get(k))
     }
+    if back := _own_page(q.get("next")):
+        preserved["next"] = back
     qs = f"?{urlencode(preserved)}" if preserved else ""
     target = f"/setup{qs}#login"
     body = (
