@@ -191,8 +191,7 @@ def _status(_args):
     from . import file_cleanup
 
     try:
-        with file_cleanup.reader() as tx:
-            result["print_files"] = file_cleanup.status(tx)
+        result["print_files"] = file_cleanup.current()
     except Exception:  # noqa: BLE001 - the status still prints when the database cannot say
         result["print_files"] = None
     print(json.dumps(result))

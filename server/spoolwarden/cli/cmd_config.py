@@ -353,10 +353,10 @@ def _set_keep_days(raw: str) -> int:
         return output.FAILED
     try:
         with store.get("helper").write.helper() as tx:
-            row = production_retention.read(tx)
+            row = production_retention.read_as_helper(tx)
             before = row[0] if row else 0
             if days != before:
-                production_retention.save(tx, days)
+                production_retention.save_as_helper(tx, days)
     except StoreError as e:
         _not_saved(e, _KEEP_DAYS_KEY)
         return output.FAILED
@@ -500,8 +500,7 @@ def _get_keep_days() -> int:
         output.error(why)
         return output.FAILED
     try:
-        with file_cleanup.reader() as tx:
-            value = file_cleanup.status(tx)["keep_days"]
+        value = file_cleanup.current()["keep_days"]
     except StoreError:
         output.error(f"{_KEEP_DAYS_KEY} could not be read: the database does not answer.")
         return output.FAILED

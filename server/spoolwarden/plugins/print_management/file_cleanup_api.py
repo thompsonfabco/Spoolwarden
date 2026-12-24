@@ -25,7 +25,8 @@ def _run(request, proof, body):
             asked = int(asked)
             if not file_cleanup.valid(asked):
                 raise ValueError
-        answer, may = _scoped(proof, lambda tx: (file_cleanup.status(tx), production_retention.may_change(tx)))
+        answer, may = _scoped(proof, lambda tx: (file_cleanup.status(production_retention.read(tx)),
+                                            production_retention.may_change(tx)))
         answer.update(may_change=may, min_days=file_cleanup.MIN_DAYS, max_days=file_cleanup.MAX_DAYS,
                       in_database=artifact_store.in_database())
         if asked is not None:

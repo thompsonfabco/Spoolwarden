@@ -20,9 +20,8 @@ def valid(days) -> bool:
     return type(days) is int and (days == 0 or MIN_DAYS <= days <= MAX_DAYS)
 
 
-def status(tx) -> dict:
-    """The setting, the last run and when the next one is due."""
-    row = retention.read(tx)
+def status(row) -> dict:
+    """The setting, the last run and when the next one is due, from a row `retention.read` gave."""
     days, last, files, size = row or (0, None, 0, 0)
     now = datetime.now(timezone.utc)
     due = None if not days else max(last + timedelta(days=1), now) if last else now
@@ -30,11 +29,13 @@ def status(tx) -> dict:
             "last_bytes": size, "next_run": due.isoformat() if due else None}
 
 
-def reader():
-    """A transaction that reads the setting: the command line has the helper's role only, the Hub the service's."""
+def current() -> dict:
+    """`status` read by this process: the command line as root has the helper's role only, the Hub the service's."""
     if helper_client.root_process():
-        return store.get("helper").read.helper()
-    return store.get("service").write.task(TASK)
+        with store.get("helper").write.helper() as tx:
+            return status(retention.read_as_helper(tx))
+    with store.get("service").write.task(TASK) as tx:
+        return status(retention.read(tx))
 
 
 def preview(days) -> dict:
@@ -116,8 +117,7 @@ def status_rows():
     from ...alerts_api import size_text
     from ...status import OK, Row
 
-    with reader() as tx:
-        now = status(tx)
+    now = current()
     text = "Print files are kept for ever"
     if now["keep_days"]:
         text = f"Print files are removed {now['keep_days']} days after their last use"

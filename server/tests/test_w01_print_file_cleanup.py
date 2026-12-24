@@ -193,8 +193,7 @@ def test_only_the_bytes_of_an_old_file_go(shop, monkeypatch):
     assert not _file().exists() and _cleaned(shop.db) == [shop.digest]
     assert rows() == before
     assert events == [(_EVENT, {"files": 1, "bytes": len(_DATA)})]
-    with file_cleanup.reader() as tx:
-        status = file_cleanup.status(tx)
+    status = file_cleanup.current()
     assert (status["keep_days"], status["last_files"], status["last_bytes"]) == (30, 1, len(_DATA))
     assert status["last_run"] and status["next_run"] > status["last_run"]
     assert shop.call(shop.alice, "GET", "artifacts/" + shop.artifact).json()["file_cleaned_at"]
@@ -642,6 +641,9 @@ def test_config_set_and_get(shop, monkeypatch, capsys):
     code, said = run("set", key, "30")
     assert code == 0 and "30 days after their last use" in said and "cannot be brought back" in said
     assert run("get", key) == (0, "30\n")
+    with monkeypatch.context() as as_root:   # read as `spoolwarden status` run by root reads it: the helper's role
+        as_root.setattr(file_cleanup.helper_client, "root_process", lambda: True)
+        assert file_cleanup.current()["keep_days"] == 30
     assert "Unchanged" in run("set", key, "30")[1]
     code, said = run("set", key, "0")
     assert code == 0 and "kept for ever" in said

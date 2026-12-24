@@ -149,6 +149,19 @@ REVOKE ALL ON FUNCTION api.production_file_cleanup_begin(),api.production_file_c
   api.production_file_cleanup_take(text,boolean),api.production_file_cleanup_marked(),
   api.production_file_cleanup_still(text) FROM PUBLIC;
 
+-- The setting for the command line as root: the helper's role has no right on `production` itself.
+CREATE FUNCTION api.production_file_retention_read()
+RETURNS TABLE(keep_days integer,run_at timestamptz,run_files bigint,run_bytes bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+  SELECT f.keep_days,f.run_at,f.run_files,f.run_bytes FROM production.file_retention f WHERE f.singleton
+$$;
+CREATE FUNCTION api.production_file_retention_save(p_days integer) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+  INSERT INTO production.file_retention(keep_days) VALUES(p_days)
+    ON CONFLICT(singleton) DO UPDATE SET keep_days=excluded.keep_days
+$$;
+REVOKE ALL ON FUNCTION api.production_file_retention_read(),api.production_file_retention_save(integer) FROM PUBLIC;
+
 -- When the bytes of one file the reader can see were cleaned up, or NULL.
 GRANT CREATE ON SCHEMA ctx TO sw_ctx;
 SET LOCAL ROLE sw_ctx;

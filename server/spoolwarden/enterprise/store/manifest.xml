@@ -2033,12 +2033,11 @@
   <!-- ======== 0080 w01_print_file_cleanup -->
   <!-- How long print files are kept (the Hub's service and `config set` write it) and which bytes were cleaned up. -->
   <table schema="production" name="file_retention" template="ops" backup="data">
-    <read role="owner helper_r helper_w backup service_r service_w" access="direct"/>
+    <read role="owner backup service_r service_w" access="direct"/>
     <write role="service_w" access="direct" ops="insert update"/>
-    <write role="helper_w" access="direct" ops="insert update"/>
   </table>
   <table schema="production" name="artifact_blob_cleaned" template="ops" backup="data">
-    <read role="owner helper_r helper_w backup service_r service_w" access="direct"/>
+    <read role="owner backup service_r service_w" access="direct"/>
     <definer role="sw_api" ops="select"/>
     <definer role="sw_ctx" ops="select"/>
   </table>
@@ -2049,5 +2048,7 @@
   <function schema="api" name="production_file_cleanup_take" args="text,boolean" owner="sw_owner" execute="sw_service_w"/>
   <function schema="api" name="production_file_cleanup_marked" args="" owner="sw_owner" execute="sw_service_w"/>
   <function schema="api" name="production_file_cleanup_still" args="text" owner="sw_owner" execute="sw_service_w"/>
+  <function schema="api" name="production_file_retention_read" args="" owner="sw_owner" execute="sw_helper_w"/>
+  <function schema="api" name="production_file_retention_save" args="integer" owner="sw_owner" execute="sw_helper_w"/>
   <function schema="ctx" name="production_file_cleaned_at" args="uuid" owner="sw_ctx" execute="sw_service_r sw_service_w"/>
 </store-manifest>

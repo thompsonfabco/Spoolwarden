@@ -7,6 +7,16 @@ def read(tx):
     return tx.cur.fetchone()
 
 
+def read_as_helper(tx):
+    """`read` for the command line as root, whose role reaches the setting through its functions only."""
+    tx.cur.execute("SELECT keep_days,run_at,run_files,run_bytes FROM api.production_file_retention_read()")
+    return tx.cur.fetchone()
+
+
+def save_as_helper(tx, days):
+    tx.cur.execute("SELECT api.production_file_retention_save(%s::integer)", (days,))
+
+
 def may_change(tx) -> bool:
     tx.cur.execute("SELECT ctx.has('production.settings.manage',2::smallint)")
     return tx.cur.fetchone()[0] is True
