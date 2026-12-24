@@ -125,16 +125,18 @@ def detail(tx,job_id):
     for ident,ordinal,state,revision,expected in tx.cur.fetchall():
         counts[state] = counts.get(state,0)+1
         plates.append({"plate_id":str(ident),"ordinal":ordinal,"state":state,"revision":revision,"expected_quantity":expected})
-    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.revision,a.printer_id FROM v_self.production_attempt a "
+    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.revision,a.printer_id,a.run_identity FROM v_self.production_attempt a "
                    "JOIN v_self.production_plate p USING(plate_id) WHERE p.job_id=%s AND a.state NOT IN ('completed','cancelled','failed') "
                    "ORDER BY p.ordinal,a.attempt_id",(job_id,))
-    unresolved = [{"attempt_id": str(a), "plate_id": str(p), "state": state, "revision": revision} for a, p, state, revision, _printer_id in tx.cur.fetchall()]
-    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.no_start_proven,a.revision,a.printer_id FROM v_self.production_attempt a "
+    unresolved = [{"attempt_id": str(a), "plate_id": str(p), "state": state, "revision": revision, "run_identity": run}
+                  for a, p, state, revision, _printer_id, run in tx.cur.fetchall()]
+    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.no_start_proven,a.revision,a.printer_id,a.run_identity FROM v_self.production_attempt a "
                    "JOIN v_self.production_plate p USING(plate_id) "
                    "WHERE p.job_id=%s ORDER BY p.ordinal,a.attempt_id LIMIT 101",(job_id,))
     history_rows = tx.cur.fetchall()
     history = [{"attempt_id":str(a),"plate_id":str(p),"state":"not_started" if no_start else "allocated" if state=="not_started" else state,
-                "revision":revision,"printer_id":printer_id} for a,p,state,no_start,revision,printer_id in history_rows[:100]]
+                "revision":revision,"printer_id":printer_id,"run_identity":run}
+               for a,p,state,no_start,revision,printer_id,run in history_rows[:100]]
     tx.cur.execute("SELECT attempt_id,reservation_id,channel,reserved_g FROM v_self.production_material_reservation "
                    "WHERE state='uncertain' AND attempt_id=ANY(%s) ORDER BY channel,reservation_id",
                    ([a for a, *_ in history_rows[:100]],))

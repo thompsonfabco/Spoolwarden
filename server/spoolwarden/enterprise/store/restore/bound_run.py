@@ -179,13 +179,21 @@ def _forget() -> None:
     restore_journal.path().unlink(missing_ok=True)
 
 
+def refuse_taken_names(admin, live: str) -> None:
+    """The names a new restore of `live` gives the old database and its scratch one are free."""
+    _no_kept(admin, SimpleNamespace(kept_db=f"{live}_before_restore"))
+    scratch = f"{live}_restore"
+    if scratch in swap.database_names(admin):     # not ours: it would be dropped
+        raise Refused("databases", f"there is already a database {scratch}: rename or drop it, then restore again")
+
+
 def _no_kept(admin, journal: Journal) -> None:
     """Before a new restore: the name the old database gets is free. A mark says whether an earlier restore kept it."""
     if journal.kept_db not in swap.database_names(admin):
         return
     kept = marks.of(admin, journal.kept_db)
     if kept is not None and kept.role == marks.KEPT:
-        raise Refused("databases", f"the database {journal.kept_db} of an earlier restore is still there: once that "
+        raise Refused("kept", f"the database {journal.kept_db} of an earlier restore is still there: once that "
                       "restore is confirmed, remove it with `sudo spoolwarden restore --drop-kept`, then restore again")
     raise Refused("databases", f"there is already a database {journal.kept_db} that no restore kept: rename or drop it, "
                   "then restore again")

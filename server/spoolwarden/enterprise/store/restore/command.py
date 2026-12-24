@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import logging
 import os
 import subprocess
 import sys
@@ -24,9 +25,13 @@ from . import load as restore_load
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
 
+log = logging.getLogger(__name__)     # what could not be asked ahead of a restore
+
 # True once the restore's admission and account checks have been read. No setting, variable or option opens it.
-RESTORE_COMMAND_OPEN = False
+RESTORE_COMMAND_OPEN = True
 _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. Nothing was changed."     # while closed
+NO_RESTORE_WORDS = {    # page_restore() answers that offer no restore -> the catalogue's text for each
+    "closed": "settings_restore_closed", "remote": "settings_restore_remote"}
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
 _WORD = "restore"                                # typed before a database is restored
 _LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
@@ -75,6 +80,82 @@ def _require_open() -> None:
 def closed_here() -> bool:
     """A Hub on PostgreSQL while the command is closed: no backup can be restored here, so nothing offers it."""
     return not RESTORE_COMMAND_OPEN and os.name != "nt" and dm.read_mode().mode == dm.ENTERPRISE_PG
+
+
+def page_restore() -> str:
+    """What the setup page and the settings menu have here for the backup of a Hub on PostgreSQL: "closed"; "remote",
+    its server is its operator's; "same", this Hub is on it; "new", set up for it and not on it yet; "" any other."""
+    if closed_here():
+        return "closed"
+    if os.name == "nt" or not RESTORE_COMMAND_OPEN:
+        return ""
+    if dm.read_mode().mode != dm.ENTERPRISE_PG:
+        try:
+            return "new" if database_hub() else ""
+        except OSError:
+            return ""
+    try:
+        return "remote" if conninfo.load_config().mode != "local" else "same"
+    except StoreError:
+        return "same"       # the command reads it again and says what is wrong
+
+
+def page_refusal(found: verifier.Manifest) -> tuple[str, str]:
+    """For the setup page's helper (root): why the restore of this checked backup is not offered or would be refused
+    here, so that it is said before the typed word and the stop. (catalogue key, ""), or ("", the reason in the command's
+    words), or ("", "") when nothing known is against it. What cannot be asked here is left to the command."""
+    if os.name == "nt":
+        return "", ""
+    held = dm.restore_held_text()
+    if held:
+        return "", held
+    manifest = _manifest(found)
+    on_pg = dm.read_mode().mode == dm.ENTERPRISE_PG
+    if manifest is None:
+        return ("settings_restore_pg_older" if on_pg else ""), ""
+    if not database_hub():
+        return "settings_restore_pg_data", ""
+    try:
+        if conninfo.load_config().mode != "local":
+            return "settings_restore_remote", ""
+        why = restore_load.newer_schema(manifest)
+        if why:
+            return "", f"{why}. Nothing was changed."
+        record = dm.read_mode().record
+        if on_pg and record is not None and _other_installation(manifest, record):
+            return "settings_restore_pg_other", ""
+        try:
+            key_check.check_key(manifest)
+        except Refused:
+            return "settings_restore_pg_key", ""
+        try:
+            _refuse_before_the_stop(manifest, new_machine=not on_pg)
+        except Refused as e:
+            known = {"kept": "settings_restore_pg_kept", "data": "settings_restore_pg_data"}.get(e.code)
+            return (known, "") if known else ("", e.message)
+    except Exception as e:  # noqa: BLE001 - the command asks each of these again and says what is wrong
+        log.warning("restore: this backup could not be checked ahead (%s)", type(e).__name__)
+    return ("" if on_pg else "settings_restore_pg_command"), ""
+
+
+def _other_installation(manifest: DumpManifest, record: dm.Record) -> bool:
+    return str(manifest.cutover_id).replace("-", "") != record.cutover_id.replace("-", "")
+
+
+def _refuse_before_the_stop(manifest: DumpManifest, *, new_machine: bool) -> None:
+    """What the steps would refuse only after the typed word and the stopped services, asked before both; the steps
+    ask it again. What cannot be asked yet is left to them."""
+    try:
+        bound_run._none_unfinished()
+        if new_machine:
+            files._admit_new(manifest, dm.read_mode())
+        live = conninfo.load_config().dbname if new_machine else dm.read_mode().record.database_name
+        with contextlib.closing(connect("postgres", True)) as admin:
+            bound_run.refuse_taken_names(admin, live)
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001 - the steps ask again and say what is wrong
+        log.warning("restore: this backup could not be checked before the stop (%s)", type(e).__name__)
 
 
 def _present(path: Path) -> bool:
@@ -360,8 +441,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
             if why:
                 raise Refused("release", f"{why}. Nothing was changed.")
             bound = dm.read_mode()      # said before a key is asked for or anything is confirmed
-            if (bound.mode == dm.ENTERPRISE_PG and bound.record is not None and str(manifest.cutover_id).replace("-", "")
-                    != bound.record.cutover_id.replace("-", "")):
+            if (bound.mode == dm.ENTERPRISE_PG and bound.record is not None
+                    and _other_installation(manifest, bound.record)):
                 raise Refused("binding", bound_run.OTHER_INSTALLATION)
             if with_host_files:
                 files.require_host_files(archive, found)      # before anything is stopped
@@ -378,6 +459,7 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 if disaster and new_machine:
                     raise Refused("option", "--disaster is for a Hub on PostgreSQL restoring its own backup; a new "
                                   "machine has no live accounts to keep to. Nothing was changed.")
+                _refuse_before_the_stop(manifest, new_machine=new_machine)
                 certificate = _certificate_lines() if new_machine and not with_host_files else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
                                   sign_in=sign_in, disaster=disaster,

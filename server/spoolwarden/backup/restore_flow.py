@@ -1251,6 +1251,7 @@ def take_upload() -> Path:
         forget_pending()
         raise BackupError("the uploaded backup changed since it was confirmed; nothing was restored")
     out = backups_dir() / f".restore-{int(time.time())}.zip"
+    bio.hold(p)     # in use until this run ends: what a dead run left is told apart by it
     bio.replace(p, out)
     pw_src = backups_dir() / PENDING_PASSWORD
     if bio.is_file(pw_src):

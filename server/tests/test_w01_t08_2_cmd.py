@@ -109,11 +109,11 @@ def test_the_lost_kinds_follow_the_archive():
 
 @pytest.fixture
 def closed(monkeypatch):
-    """The command as shipped, with the engine replaced by a trap."""
+    """The command closed, with the engine replaced by a trap."""
     def reached(*_a, **_kw):
         raise AssertionError("the restore engine was called")
 
-    assert command.RESTORE_COMMAND_OPEN is False
+    monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", False)
     monkeypatch.setattr(command.bound_run, "start", reached)
     monkeypatch.setattr(command.bound_run, "resume", reached)
     monkeypatch.setattr(command.bound_run, "abandon", reached)

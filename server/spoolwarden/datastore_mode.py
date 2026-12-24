@@ -1834,6 +1834,7 @@ def _restore_leftovers() -> str:
     """What check-start adds about the work folders killed database restores left; never a failure."""
     try:
         from .enterprise.store.restore import leftovers
+        leftovers.drop_uploads()     # at a start: the copy a killed restore's upload left
         found = leftovers.notice()
     except Exception as e:  # noqa: BLE001 - a Hub without the Enterprise packages, or a folder that cannot be read
         log.debug("datastore check-start: restore leftovers not looked for: %s", e)

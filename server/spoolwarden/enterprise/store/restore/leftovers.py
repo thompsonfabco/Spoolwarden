@@ -71,8 +71,26 @@ def _resumable() -> bool:
         return True             # what cannot be read is taken for unfinished
 
 
+def drop_uploads() -> None:
+    """Remove the setup page's upload copies, and their notes, of restores that no longer run. None while a restore is
+    unfinished, and never the copy a running restore holds."""
+    if _resumable():
+        return
+    folder = policy.backups_dir()
+    notes: dict[str, list[Path]] = {}    # upload copy -> the files kept beside it
+    for name, _seen in bio.list_regular(folder):
+        copy = name.removesuffix(".password").removesuffix(".import.xml")
+        if policy.JOB_UPLOAD.fullmatch(copy):
+            beside = notes.setdefault(copy, [])
+            if name != copy:
+                beside.append(folder / name)
+    for copy, beside in notes.items():
+        bio.remove_unheld(folder / copy, *beside)
+
+
 def remove() -> None:
     """Remove what killed runs left. Nothing while a restore is unfinished."""
+    drop_uploads()      # the uploaded copy too
     if _resumable():
         return
     for folder in _dead():

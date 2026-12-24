@@ -920,6 +920,7 @@ def scratch_dir(parent: Path | None, prefix: str) -> Iterator[Path]:
 _SCRATCH_LOCK = ".lock"  # ends the name of the file a run holds locked while its scratch folder is in use
 _DUMP_MARK = ".dump-run"  # ends the name of the file a dump's run holds locked until the dump is finished
 _DUMPS: dict = {}  # dump path -> its locked mark file, from mark_dump to finish_dump
+_HELD: list[int] = []  # descriptors that keep files locked until this process ends
 
 
 def _lock_new(path: Path):
@@ -959,6 +960,35 @@ def _dead_lock(path: Path) -> Iterator[int | None]:
         yield fd if free else None
     finally:
         os.close(fd)
+
+
+def hold(path: Path) -> None:
+    """Lock the file `path` until this process ends, so that remove_unheld leaves it. Nothing on Windows."""
+    try:
+        import fcntl
+    except ImportError:
+        return
+    fd = open_read(path)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    _HELD.append(fd)
+
+
+def remove_unheld(path: Path, *beside: Path) -> None:
+    """Remove `path` and the files `beside` it unless a living run holds `path`; without `path`, what is beside it."""
+    try:
+        import fcntl  # noqa: F401 - where nothing can be locked nothing is told dead
+    except ImportError:
+        return
+    with _clearing(path):
+        try:
+            with _dead_lock(path) as fd:
+                if fd is None:
+                    return
+                for name in (*beside, path):
+                    unlink(name)
+        except FileNotFoundError:
+            for name in beside:
+                unlink(name)
 
 
 @contextlib.contextmanager

@@ -47,8 +47,8 @@ before you start:
 
 - Activation cannot be undone: an activated Hub stays on PostgreSQL. Its data can be
   [written out as local files](#exporting-a-postgresql-hub-as-local-files) for another installation.
-- This release cannot restore the backup of a Hub on PostgreSQL with `sudo spoolwarden restore`: it answers that this
-  is not finished, and the setup page and the settings menu offer no restore on such a Hub.
+- Its backup is restored into the PostgreSQL server on the Hub: see
+  [Restore a Hub on PostgreSQL](#restore-a-hub-on-postgresql).
 
 Prepare the Hub first:
 
@@ -760,8 +760,8 @@ sample RLS reads, deletes the temporary cluster, and updates the Checks row (two
 
 ### Restore a Hub on PostgreSQL
 
-`sudo spoolwarden restore` restores the backup of a Hub on PostgreSQL. This release refuses it (see "Moving all Hub
-data to PostgreSQL"); what follows is what the command does. `enterprise db restore` is refused on such a Hub.
+`sudo spoolwarden restore` restores the backup of a Hub on PostgreSQL. `enterprise db restore` is refused on such a
+Hub.
 
 **Before you start** have:
 
@@ -831,6 +831,13 @@ master key is involved.
 computers, the certificate request keys and the mTLS files stay as this machine has them. `--with-host-files` replaces
 them with the backup's. On a new machine give `--with-host-files` to `install.sh`; on the same machine give it to
 `sudo spoolwarden restore`.
+
+**From the setup page.** On a Hub on PostgreSQL with its own database server, **Settings > Backups and restore** takes
+a backup of this Hub and runs the same command: it asks for the backup password when the saved one does not open the
+zip, and for the typed word `restore`. Before the upload it names what is typed on the Hub instead:
+`--without-sealed-secrets`, `--disaster`, `--with-host-files`, `enterprise key-import` and `restore --drop-kept`. The
+page is away while the Hub is stopped. A Hub that is set up for PostgreSQL and not on it yet does not restore such a
+backup from the page: it names the command. With a remote server the page offers no restore.
 
 The result lists what was switched off or left out, such as webhooks. Read it before you close the terminal.
 
@@ -984,10 +991,15 @@ exists, every process refuses to open the Enterprise store (`503 ent_db_unavaila
 
 With Print Management, a restore holds every open attempt, claim and material reservation as `uncertain`, and job intake stays closed. `sudo spoolwarden datastore verify` names a restore that is not finished, with the command that ends it, and fails.
 
+Do these steps in this order.
+
 1. Run `sudo spoolwarden print-management admission-anchor --recover`.
-2. On the Production page, open each held job and look at the printer. Press **Reconcile** on the attempt and record what you saw.
-3. Then, under the same attempt, choose for its filament: **Release** gives the grams back (a print that has ended or never started); **Keep** holds them for the print until its usage is confirmed (a print that started). A running or paused print can only be kept, a print that never started only released. Neither changes the spool's recorded weight. Both need `production.execution.reconcile`, ask for evidence and are recorded.
-4. Run `sudo spoolwarden print-management admission-anchor --clear-recovery-hold --evidence "..."`, then `sudo spoolwarden print-management admission-anchor --open-intake`.
+2. On the Production page, show the jobs in state `recovery_held`, open each one and look at the printer.
+3. Press **Reconcile** on the attempt and record what you saw. The run identity is filled in with the run the Hub recorded; leave it unless the printer shows another run. Where the form asks for the **Command outcome**, say whether the printer took the command. `not_started` is refused for a print that had started.
+4. Under the same attempt, choose for its filament: **Release** gives the grams back (a print that has ended or never started); **Keep** holds them for the print until its usage is confirmed (a print that started). A running or paused print can only be kept, a print that never started only released. Neither changes the spool's recorded weight. Both need `production.execution.reconcile`, ask for evidence and are recorded.
+5. Run `sudo spoolwarden print-management admission-anchor --clear-recovery-hold --evidence "..."`, then `sudo spoolwarden print-management admission-anchor --open-intake`. The Hub now takes new jobs. The jobs from before the restore are still held.
+6. Open the **Reconciliation** tab of the Production page. Each entry there is one submitted job; **Open the job** shows which. Press **Reconcile** on the entry, choose `retained_original` (the job is still wanted) or `already_fulfilled` (it must not be made again) and record why. This needs `production.submissions.reconcile`. It is refused while a print of the job still runs or its kept grams are not confirmed; do it after that. The tab lists the newest 100 submissions made without a project.
+7. A job that was waiting for a printer is then `held`. Open it and press **Release** to queue it again.
 
 ### Never-wider rules and `--allow-wider`
 
@@ -1148,9 +1160,9 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `backup list` | Lists the backups on the Hub |
 | `backup keep DAYS` | Keeps the nightly backups for 1 to 365 days |
 | `backup password [--show \| --remove] [-y]` | Sets, shows or removes the backup password |
-| `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets] [--disaster]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so are `--without-sealed-secrets` and `--disaster`, which are only for such a backup |
+| `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets] [--disaster]` | Restores the Hub from a backup zip. `--without-sealed-secrets` and `--disaster` are only for the backup of a Hub on PostgreSQL (see [Restore a Hub on PostgreSQL](#restore-a-hub-on-postgresql)) |
 | `restore --drop-kept [-y]` | Removes the database a finished restore kept from before, after showing it and asking |
-| `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
+| `restore --resume` or `restore --abandon` | Ends an unfinished database restore |
 
 **Ending a Print Management drain.** On the Hub, run `sudo spoolwarden print-management end-drain`, or press **End drain** under Production on the Hub page. It is refused while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`.
 

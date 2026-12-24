@@ -423,4 +423,5 @@ test_w01_restore_r4.py
 test_w01_keys_r4.py
 test_enterprise_pg_update_cut.py
 test_print_management_reservation_release.py
+test_print_management_restore_settle.py
 test_w01_migrate_off.py

@@ -45,7 +45,8 @@ def routes(page) -> list[tuple]:
         r = await page._helper({"op": "backup_list", "code": body.get("code", "")})
         return {"backups": r["backups"], "keep_days": r["keep_days"], "folder": r["folder"],
                 "password_set": bool(r.get("password_set", False)),
-                "backups_stalled": bool(r.get("backups_stalled", False))}
+                "backups_stalled": bool(r.get("backups_stalled", False)),
+                "restore_unfinished": str(r.get("restore_unfinished", ""))}
 
     async def download(request, body):
         not_in_demo()
@@ -98,8 +99,9 @@ def routes(page) -> list[tuple]:
     async def upload_zip(request, body):
         not_in_demo()
         from ..enterprise.store.restore import command
-        if command.closed_here():       # said before a byte is taken
-            raise Refused(409, say("settings_restore_closed"))
+        words = command.NO_RESTORE_WORDS.get(command.page_restore())
+        if words:       # said before a byte is taken
+            raise Refused(409, say(words))
         dest = backup.uploaded()
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
