@@ -138,6 +138,7 @@ def _enterprise_key_mode(args, secrets_store) -> int:
     if mode is not None:
         failed = ""
         try:
+            secrets_store.check_may_make_key()      # before the switch is written
             secrets_store.set_key_mode_setting(mode)
             apply.refresh_enterprise_key_mode()
         except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:

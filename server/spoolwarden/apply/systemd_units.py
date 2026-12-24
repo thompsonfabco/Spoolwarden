@@ -177,6 +177,7 @@ _HINTS = {
                    "/etc/nginx/conf.d/filament-kit-router.conf /etc/letsencrypt/renewal-hooks/deploy/filament-kit"),
     "ensure_fields": "check the inventory answers, then: sudo spoolwarden ensure-fields",
     "enterprise_db_prep": f"check /etc/postgresql-common/createcluster.d is writable, then {_AGAIN}",
+    "enterprise_key_mode": f"do what the message above says, then {_AGAIN}",
     "enterprise_db": f"check the database service with `sudo spoolwarden enterprise db status`, then {_AGAIN}",
 }
 
