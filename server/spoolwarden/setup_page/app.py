@@ -1115,7 +1115,7 @@ class SetupPage:
         from ..enterprise.store.restore import command as restore_command
         return {
             "server_name": cfg["server_name"],
-            "restore_closed": restore_command.closed_here(),     # the Backups group offers no restore then
+            "restore_database": restore_command.page_restore(),     # which restore the Backups group offers
             "address": setup_code.page_url(cfg),
             "code_set": setup_code.is_set(),
             "job_unit": helper.job_unit("*"),       # the unit of a background job; its name goes where the star is

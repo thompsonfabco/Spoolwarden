@@ -413,9 +413,10 @@ class _ConfigMenu(_ConfigSaveMixin):
         }.get(gid, [])
         if gid == "backups":
             from ..enterprise.store.restore import command
-            if command.closed_here():
+            words = command.NO_RESTORE_WORDS.get(command.page_restore())
+            if words:
                 from ..station.page import say
-                after[-1] = say("settings_restore_closed")
+                after[-1] = say(words)
         sc = menu_ui.Screen(f"group-{gid}", f"Settings > {title}", rows, actions=tuple(actions),
                             save="" if self.embedded else "save", leave="back", changes=len(self.staged), after=tuple(after))
         return sc, targets

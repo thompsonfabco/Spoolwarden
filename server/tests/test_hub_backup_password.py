@@ -257,6 +257,21 @@ out.shown = shown($("p", box));
     assert page["words"] == T("settings_restore_closed") and page["controls"] == 0 and page["shown"] is True
 
 
+def test_a_hub_on_postgresql_says_what_is_typed_instead_and_that_its_files_and_code_stay(hub, tmp_path, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    monkeypatch.setattr(command, "page_restore", lambda: "same")
+    page = _drive_backups(hub, tmp_path, RESTORE + r"""
+window.__hub.needs = false;
+out.before = text($('[data-screen="restore"] p.settings__restore-before'));
+await choose();
+const dlg = await askRestore();
+out.dialog = text(dlg);
+""")
+    for option in ("--without-sealed-secrets", "--disaster", "--with-host-files", "--drop-kept", "key-import"):
+        assert option in page["before"]
+    assert T("settings_restore_pg_body") in page["dialog"] and T("settings_restore_body") not in page["dialog"]
+
+
 def test_locked_the_group_shows_no_password_and_a_refusal_for_the_code_locks_again(hub, tmp_path):
     page = _drive_backups(hub, tmp_path, r"""
 setPw("backup_password", "long enough pw"); setPw("backup_password_again", "long enough pw");

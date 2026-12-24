@@ -27,6 +27,8 @@ from .models import _psycopg, parse_dump_manifest
 # True once the restore's admission and account checks have been read. No setting, variable or option opens it.
 RESTORE_COMMAND_OPEN = False
 _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. Nothing was changed."     # while closed
+NO_RESTORE_WORDS = {    # page_restore() answers that offer no restore -> the catalogue's text for each
+    "closed": "settings_restore_closed", "remote": "settings_restore_remote"}
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
 _WORD = "restore"                                # typed before a database is restored
 _LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
@@ -75,6 +77,30 @@ def _require_open() -> None:
 def closed_here() -> bool:
     """A Hub on PostgreSQL while the command is closed: no backup can be restored here, so nothing offers it."""
     return not RESTORE_COMMAND_OPEN and os.name != "nt" and dm.read_mode().mode == dm.ENTERPRISE_PG
+
+
+def page_restore() -> str:
+    """What the setup page and the settings menu have here for the backup of a Hub on PostgreSQL: "closed"; "remote",
+    its server is its operator's; "same", this Hub is on it; "new", set up for it and not on it yet; "" any other."""
+    if closed_here():
+        return "closed"
+    if os.name == "nt" or not RESTORE_COMMAND_OPEN:
+        return ""
+    if dm.read_mode().mode != dm.ENTERPRISE_PG:
+        try:
+            return "new" if database_hub() else ""
+        except OSError:
+            return ""
+    try:
+        return "remote" if conninfo.load_config().mode != "local" else "same"
+    except StoreError:
+        return "same"       # the command reads it again and says what is wrong
+
+
+def left_to_the_command(found: verifier.Manifest) -> bool:
+    """Whether the setup page leaves this checked backup to the command: the database backup on a Hub not on PostgreSQL
+    yet, where the command asks its questions of a new machine."""
+    return page_restore() == "new" and _manifest(found) is not None
 
 
 def _present(path: Path) -> bool:

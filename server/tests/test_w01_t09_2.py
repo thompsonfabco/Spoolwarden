@@ -179,11 +179,11 @@ def test_conversion_text_states_the_limits_the_code_uses():
     assert f"exceeds {probes.DISK_WARN_PERCENT:g}% full" in text
 
 
-def test_docs_say_the_postgresql_restore_is_refused_while_it_is():
-    assert restore_command.RESTORE_COMMAND_OPEN is False  # when it opens, the text below has to change
+def test_docs_say_how_the_postgresql_backup_is_restored():
+    assert restore_command.RESTORE_COMMAND_OPEN is True  # closed again, the text below has to change
     text = " ".join(_read(ENTERPRISE_DOC).split())
-    assert "This release cannot restore the backup of a Hub on PostgreSQL" in text
-    assert "The backup of a Hub on PostgreSQL is refused in this release" in text
+    assert "This release cannot restore" not in text and "is refused in this release" not in text
+    assert "**From the setup page.**" in text
 
 
 def test_docs_cover_every_datastore_mode():

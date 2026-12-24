@@ -2465,6 +2465,12 @@
     <string name="settings_restore_file">Backup zip</string>
     <string name="settings_restore_first">Do step 1 first.</string>
     <string name="settings_restore_heading">Restore</string>
+    <string name="settings_restore_pg_before">This Hub is on PostgreSQL: restore a backup of this Hub here, and make a backup first, because the files it replaces are not kept. Without this Hub\'s enterprise master key of that backup, import it first: `sudo spoolwarden enterprise key-import FILE`. Some restores are typed on the Hub instead, as `sudo spoolwarden restore &lt;file>`: add `--without-sealed-secrets` if that key is lost for good, `--disaster` to bring back what was removed since the backup, or `--with-host-files` for the backup\'s certificate and setup code. While the database of an earlier restore is still kept, remove it first: `sudo spoolwarden restore --drop-kept`.</string>
+    <string name="settings_restore_pg_body">This replaces the database and the files of this Hub, and everything written since the backup leaves the database. The database from before is kept beside it; the files replaced are not kept. The Hub stops while it runs and starts again. The certificate and the setup code stay as they are.</string>
+    <string name="settings_restore_pg_code">The certificate and the setup code stay as this Hub has them.</string>
+    <string name="settings_restore_pg_command">The backup of a Hub on PostgreSQL is not restored from this page on a Hub that is not on PostgreSQL yet. Switch the old Hub off and leave it off, then type on this Hub: `sudo spoolwarden restore &lt;file>`.</string>
+    <string name="settings_restore_pg_replaces">This replaces the database and the files of this Hub. The database from before is kept beside it.</string>
+    <string name="settings_restore_remote">This Hub\'s PostgreSQL server is a remote one: its operator restores it, so no restore is offered here.</string>
     <!-- 1=host 2=created -->
     <string name="settings_restore_short">Backup of %1$s made %2$s</string>
     <string name="settings_restore_step1">Choose a backup zip</string>

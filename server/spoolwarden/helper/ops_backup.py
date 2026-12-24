@@ -69,6 +69,11 @@ def _backup_last(req: dict | None = None) -> dict:
 
 def _pin_summary(m, sha: str) -> dict:
     from spoolwarden import backup
+    from spoolwarden.enterprise.store.restore import command
+    if command.left_to_the_command(m):      # refused before the page offers a confirm
+        from spoolwarden.setup_console.texts import say
+        backup.forget_pending()
+        raise Refused(409, say("settings_restore_pg_command"))
     return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
                           "replaces_data": (config.paths().etc / "config.json").exists(),
                           "etc_files": m.etc_files(),

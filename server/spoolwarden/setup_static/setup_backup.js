@@ -267,9 +267,10 @@ function showImportPreview(into) {
 // encrypted one the sentence each needs
 function restoreAsk(s, opener) {
   const para = (text) => h("p", { class: "dialog__text", textContent: text });
+  const same = S.restore_database === "same";
   return SW.ask({ kind: "typed", word: "restore", opener,
     title: SW.t("settings_restore_title"), text: SW.t("settings_restore_short", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created }),
-    body: h("div", {}, para(SW.t("settings_restore_body")), s.other_host ? para(SW.t("reader_setup_again")) : null,
+    body: h("div", {}, para(same ? SW.t("settings_restore_pg_body") : SW.t("settings_restore_body")), !same && s.other_host ? para(SW.t("reader_setup_again")) : null,
       s.encrypted ? para(SW.t("settings_restore_encrypted_password")) : null), confirm: SW.t("settings_restore_confirm"),
     run: async (values, { result }) => {
       let r = null;
@@ -348,6 +349,7 @@ function restoreSteps() {
     });
   };
   const line = (key, vars, cls) => h("p", { class: cls || "", textContent: SW.t(key, vars) });
+  const same = S.restore_database === "same";      // the Hub's own database restore: its files and certificate stay
   const checked = (s) => {
     summary = s;
     stage = 3;
@@ -359,9 +361,9 @@ function restoreSteps() {
       line("settings_restore_summary_features", { list: s.modules.join(", ") || SW.t("common_none") }),
       Array.isArray(s.etc_files) && s.etc_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_etc_files", { list: s.etc_files.join(", ") }) }),
       Array.isArray(s.host_files) && s.host_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_host_files", { list: s.host_files.join(", ") }) }),
-      s.replaces_data && h("p", {}, SW.status("needs_look", { small: true, text: SW.t("settings_restore_summary_replaces") })),
-      s.other_host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_other_host") })),
-      line("settings_restore_summary_code"),
+      s.replaces_data && h("p", {}, SW.status("needs_look", { small: true, text: SW.t(same ? "settings_restore_pg_replaces" : "settings_restore_summary_replaces") })),
+      !same && s.other_host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_other_host") })),
+      line(same ? "settings_restore_pg_code" : "settings_restore_summary_code"),
       h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }),
       s.encrypted && line("settings_restore_summary_encrypted_line")].filter(Boolean));
     if (s.spoolman) showImportPreview(sum);
@@ -381,6 +383,16 @@ function restoreSteps() {
   };
   paint();
   return steps;
+}
+
+// The restore steps, after what is typed on the Hub instead; or only the words of why this Hub has no restore here
+function restorePart() {
+  const words = (cls, key) => h("p", { class: cls, textContent: SW.t(key) });
+  const way = S.restore_database;
+  if (way === "closed") return [words("settings__restore-closed", "settings_restore_closed")];
+  if (way === "remote") return [words("settings__restore-closed", "settings_restore_remote")];
+  const before = way === "same" ? "settings_restore_pg_before" : way === "new" ? "settings_restore_pg_command" : null;
+  return [before && words("settings__restore-before", before), restoreSteps()].filter(Boolean);
 }
 
 export function backupsGroup() {
@@ -441,8 +453,7 @@ export function backupsGroup() {
   body.append(warn, stalled,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
-    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"),
-      S.restore_closed ? h("p", { class: "settings__restore-closed", textContent: SW.t("settings_restore_closed") }) : restoreSteps()));
+    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), ...restorePart()));
   queueMicrotask(() => openScreen(el));       // #backup/restore (an app's hand-off) lands here
   return el;
 }

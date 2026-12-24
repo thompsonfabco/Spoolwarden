@@ -155,11 +155,51 @@ def test_a_newer_kits_upload_is_refused(app, monkeypatch):
 def test_a_hub_on_postgresql_refuses_the_upload_and_tells_the_page_so(app, monkeypatch):
     from spoolwarden.enterprise.store.restore import command
     z = backup.create().read_bytes()
-    assert post(client(app), "state", {}).json()["restore_closed"] is False
+    assert post(client(app), "state", {}).json()["restore_database"] == ""
     monkeypatch.setattr(command, "closed_here", lambda: True)
     r = _upload(app, z)
     assert r.status_code == 409 and "not finished in this release" in r.text and not backup.uploaded().exists()
-    assert post(client(app), "state", {}).json()["restore_closed"] is True
+    assert post(client(app), "state", {}).json()["restore_database"] == "closed"
+
+
+def test_a_hub_with_a_remote_database_server_refuses_the_upload(app, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    z = backup.create().read_bytes()
+    monkeypatch.setattr(command, "page_restore", lambda: "remote")
+    r = _upload(app, z)
+    assert r.status_code == 409 and "its operator restores it" in r.text and not backup.uploaded().exists()
+    assert post(client(app), "state", {}).json()["restore_database"] == "remote"
+
+
+def test_a_database_backup_on_a_hub_not_on_postgresql_yet_is_left_to_the_command(app, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    z = backup.create().read_bytes()
+    monkeypatch.setattr(command, "page_restore", lambda: "new")
+    assert _upload(app, z).status_code == 200        # any other backup is taken as before
+    monkeypatch.setattr(command, "_manifest", lambda _found: object())
+    r = _upload(app, z)
+    assert r.status_code == 409 and "spoolwarden restore <file>" in r.text and "old Hub off" in r.text
+    assert not backup.pending().exists()
+
+
+def test_the_page_restore_follows_the_mode_and_the_database_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from spoolwarden import datastore_mode as dm
+    from spoolwarden.enterprise.store.restore import command
+    monkeypatch.setattr(command.os, "name", "posix")
+    monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", True)
+    mode, server, prepared = [dm.ENTERPRISE_PG], ["local"], [False]     # what the three readers below answer
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(mode[0]))
+    monkeypatch.setattr(command.conninfo, "load_config", lambda: SimpleNamespace(mode=server[0]))
+    monkeypatch.setattr(command, "database_hub", lambda: prepared[0])
+    assert command.page_restore() == "same"
+    server[0] = "remote"
+    assert command.page_restore() == "remote"
+    mode[0] = dm.LEGACY_SPLIT
+    assert command.page_restore() == ""
+    prepared[0] = True
+    assert command.page_restore() == "new"
 
 
 def test_restore_closed_follows_the_command_and_the_mode(monkeypatch):
