@@ -151,6 +151,8 @@ def issue_ticket_for_endpoint(
         )
     except store.PermissionDenied:
         return 403, {"error": "forbidden"}
+    except store.StoreBusy as exc:
+        return 503, {"error": "ent_db_unavailable", "reason": exc.reason}
     except (modules.ModuleError, store.StoreError):
         return 503, {"error": "unavailable"}
 
@@ -280,6 +282,8 @@ async def _enforce_sa_camera_policy(principal: companion_auth.PrincipalProof) ->
 
     try:
         binding_meta = await run_in_threadpool(_load_sa_meta)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (store.StoreError, modules.ModuleError):
         return _reply({"error": "unavailable"}, 503)
     if not binding_meta or not binding_meta.get("enabled", True) or binding_meta.get("revoked_at") is not None:

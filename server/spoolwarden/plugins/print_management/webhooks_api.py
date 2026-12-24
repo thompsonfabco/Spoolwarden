@@ -256,6 +256,8 @@ def _handle_sync(request, body_bytes: bytes):
         return _reply({"error": "state_unavailable", "detail": str(exc)}, 503)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (store.StoreError, modules.ModuleError):
         return _reply({"error": "unavailable"}, 503)
 

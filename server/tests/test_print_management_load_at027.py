@@ -109,6 +109,16 @@ def _percentile(samples: list[float], pct: float) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
 
 
+async def _get(client, url: str, headers: dict):
+    """A read as a client makes it: a busy database says 503 "try again", and it does."""
+    for _again in range(20):
+        reply = await client.get(url, headers=headers)
+        if reply.status_code != 503 or reply.json().get("error") != "ent_db_unavailable":
+            break
+        await asyncio.sleep(0.1)
+    return reply
+
+
 async def _sse_once(app, url: str, token: str) -> bytes:
     """Open one ASGI SSE stream, read the initial snapshot frame, and disconnect cleanly."""
     first = True
@@ -351,28 +361,28 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
                 for step in range(3):
                     t0 = time.perf_counter()
-                    r_jobs = await ac.get("/api/production/v1/jobs?limit=3&offset=0", headers=hdr)
+                    r_jobs = await _get(ac, "/api/production/v1/jobs?limit=3&offset=0", hdr)
                     api_latencies.append(time.perf_counter() - t0)
                     assert r_jobs.status_code == 200
                     assert r_jobs.json()["count"] == 5
 
                     t0 = time.perf_counter()
-                    r_ev1 = await ac.get("/api/production/v1/events?limit=20", headers=hdr)
+                    r_ev1 = await _get(ac, "/api/production/v1/events?limit=20", hdr)
                     api_latencies.append(time.perf_counter() - t0)
                     assert r_ev1.status_code == 200
                     cur_tok = r_ev1.json()["cursor"]
 
                     t0 = time.perf_counter()
-                    r_ev2 = await ac.get(f"/api/production/v1/events?limit=20&cursor={cur_tok}", headers=hdr)
+                    r_ev2 = await _get(ac, f"/api/production/v1/events?limit=20&cursor={cur_tok}", hdr)
                     api_latencies.append(time.perf_counter() - t0)
                     assert r_ev2.status_code == 200
 
                     t0 = time.perf_counter()
-                    r_st = await ac.get(f"{route}/{ep_id}/status", headers=hdr)
+                    r_st = await _get(ac, f"{route}/{ep_id}/status", hdr)
                     api_latencies.append(time.perf_counter() - t0)
                     assert r_st.status_code == 200
 
-                    assert (await ac.get(f"{route}/{other_ep}/status", headers=hdr)).status_code == 404
+                    assert (await _get(ac, f"{route}/{other_ep}/status", hdr)).status_code == 404
                     if step == 0:
                         chunk = await _sse_once(app, f"{route}/{ep_id}/events", tok)
                         assert b"event: snapshot" in chunk
