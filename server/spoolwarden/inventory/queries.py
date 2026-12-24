@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 from .. import tags
@@ -199,10 +200,20 @@ def with_spools(entries: list[dict], sm: Spoolman | InventoryProvider) -> list[d
             for e in entries]
 
 
+def spool_number(q: str) -> int | None:
+    """The spool number a search is, when all of it is one ("10" or "#10"), else None. Such a search also finds that
+    spool when it is emptied; no list and no other search shows an emptied spool."""
+    m = re.fullmatch(r"#?([0-9]{1,18})", q.strip())
+    return int(m[1]) if m else None
+
+
 def find(sm: Spoolman | InventoryProvider, q: str, sealed_only: bool) -> list[dict]:
     words = q.lower().split()
+    named = spool_number(q)  # the one archived spool this search may show
     out = []
-    for s in inventory_provider(sm).list_spools():
+    for s in inventory_provider(sm).list_spools(archived=named is not None):
+        if s.get("archived") and s.get("id") != named:
+            continue
         if sealed_only and SEALED_COMMENT not in (s.get("comment") or ""):
             continue
         f = s.get("filament") or {}
