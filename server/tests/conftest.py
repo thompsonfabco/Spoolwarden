@@ -532,6 +532,22 @@ def _reader_seen_threads_end(monkeypatch, system_writes, _state_dir, _no_real_ki
     wait_for_reader_seen_threads()
 
 
+@pytest.fixture(autouse=True)
+def _push_feed_threads_end(monkeypatch, system_writes, _state_dir, _no_real_kit_paths):
+    """A web unit built with web.push on starts the daemon thread `push-feed`, which no test stops. It runs on into
+    later tests and pairs itself into their folders (kit_token, the pairings), where a conversion then finds its source
+    changed. Ends the feeds this test started; a longer-lived fixture's feed is older and stays."""
+    import threading
+    before = set(threading.enumerate())     # the threads that are not this test's
+    yield
+    feeds = [t for t in threading.enumerate() if t.name == "push-feed" and t not in before]     # this test's feeds
+    for t in feeds:
+        t.stop_flag.set()
+    for t in feeds:
+        t.join(15.0)
+        assert not t.is_alive(), "the push-feed thread did not end within 15 s"
+
+
 @pytest.fixture
 def moonraker():
     """A running FakeMoonraker (tests/fakes/fake_moonraker.py); `.host`, `.port` set; stopped after the test."""

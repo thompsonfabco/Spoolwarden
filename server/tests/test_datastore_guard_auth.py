@@ -376,6 +376,7 @@ def test_setup_guards_report_migration_and_damaged_settings(rec, etc, monkeypatc
 def test_setup_recovery_requires_a_root_terminal_even_from_loopback(rec, monkeypatch, peer):
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
+    from spoolwarden import datastore_status
     from spoolwarden.enterprise.store import break_glass
     from spoolwarden.enterprise.store.errors import StoreUnavailable
     from spoolwarden.setup_page import SetupPage, proxy
@@ -397,8 +398,8 @@ def test_setup_recovery_requires_a_root_terminal_even_from_loopback(rec, monkeyp
     rec(dm.MIGRATING)
     reply = client.get("/setup")
     assert reply.status_code == 503
-    assert dm.REASONS["migrating"] in reply.text and dm.ACTIONS["migrating"] in reply.text
-    assert "root terminal" in reply.text and "sudo spoolwarden datastore verify" in reply.text
+    assert datastore_status.code_html(f"{dm.REASONS['migrating']} {dm.ACTIONS['migrating']}") in reply.text
+    assert "root terminal" not in reply.text    # a move not known to have stopped: wait, no recovery hint
 
 
 @posix_only

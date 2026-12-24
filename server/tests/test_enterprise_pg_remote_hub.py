@@ -281,6 +281,17 @@ def test_an_event_that_waited_is_released_under_the_backup_role_of_this_hub(monk
     monkeypatch.setattr(event_import, "_ensure_event_month_partition", lambda cur, when, role: granted.append(role))
     cur = MagicMock()
     cur.fetchall.side_effect = [[("audit.event", "{}")], []]    # the waiting row, then the table's json columns
-    cur.fetchone.return_value = ("corp_backup",)                # ops.process_role for "backup"
+    cur.fetchone.side_effect = [("corp_backup",), (None,)]      # ops.process_role for "backup", no removal record
     activation._release_waiting(cur, "run")
     assert granted == ["corp_backup"]
+
+
+def test_a_removal_recorded_at_the_release_is_under_the_backup_role_of_this_hub(monkeypatch):
+    from spoolwarden.enterprise.store import activation, event_import
+    appended: list[str] = []    # the roles a removal record was appended under
+    monkeypatch.setattr(event_import, "append_pruned", lambda cur, values, months, role: appended.append(role))
+    cur = MagicMock()
+    cur.fetchall.return_value = []                                              # nothing waited
+    cur.fetchone.side_effect = [([{"partition": "events-files"}],), ("corp_backup",)]   # the removal, then the role
+    activation._release_waiting(cur, "run")
+    assert appended == ["corp_backup"]
