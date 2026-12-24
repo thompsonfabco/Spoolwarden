@@ -1137,6 +1137,27 @@ def end_all_sessions(conn: Any) -> None:
         )
 
 
+def _close_event_trail(conn: Any) -> None:
+    """Shut the database's event writers out, before the carry reads the head. The head's row lock first, so a writer
+    in the middle commits and its event is in the head; every insert after that is refused as "not now" (55P03), and
+    the writer keeps its event in the audit spool. `_open_event_trail` (the next switch on) lets them in again."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '60s'")
+        cur.execute("SELECT last_id FROM audit.chain_head FOR UPDATE")
+        cur.execute("CREATE OR REPLACE FUNCTION audit.event_closed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                    "RAISE EXCEPTION 'the event trail is closed: Enterprise is being turned off' "
+                    "USING ERRCODE = '55P03'; END $$")
+        cur.execute("CREATE OR REPLACE TRIGGER event_closed BEFORE INSERT ON audit.event "
+                    "FOR EACH ROW EXECUTE FUNCTION audit.event_closed()")
+
+
+def _open_event_trail(conn: Any) -> None:
+    """Undo `_close_event_trail`; nothing to do on a database that was never closed (or never migrated)."""
+    with conn.cursor() as cur:
+        cur.execute("DROP FUNCTION IF EXISTS audit.event_closed() CASCADE")    # CASCADE: the trigger goes with it
+    conn.commit()
+
+
 def migrate_and_import_events(
     *,
     db_cfg: dict[str, Any] | None = None,
@@ -1160,6 +1181,7 @@ def migrate_and_import_events(
     kwargs = _owner_connect_kwargs(db_cfg)
     try:
         with psycopg.connect(**kwargs) as conn:
+            _open_event_trail(conn)
             version = migrate.run_migrations(conn)
             if end_sessions:
                 if import_events:       # a switch on that would stop, stops before the sessions end
@@ -1209,6 +1231,12 @@ def carry_events_to_files(
     except Exception:  # noqa: BLE001 - DB unreachable on disable: carry past events/db-high.xml
         conn = None
     try:
+        if conn is not None:
+            try:
+                _close_event_trail(conn)
+            except Exception as exc:  # noqa: BLE001 - a head that may still move is not carried
+                raise ClusterError(f"the database's event writers could not be shut out ({type(exc).__name__}: "
+                                   f"{exc}); run the apply again") from exc
         return event_import.carry_to_files(conn=conn, events_dir=events_dir)
     finally:
         if conn is not None:

@@ -680,13 +680,22 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         was_on = enterprise_was_on(ex.root)
         has_db_xml = cluster.database_xml_path().is_file()
         info = cluster.cluster_info(root=ex.root, run=ex._run)
-        if was_on and (has_db_xml or info is not None):
-            cluster.carry_events_to_files()
+        from ..enterprise.store import audit_spool
+        split = current.mode == datastore_mode.LEGACY_SPLIT    # the event files take over from the database
+        try:
+            if was_on and (has_db_xml or info is not None):
+                cluster.carry_events_to_files()
+                if split:
+                    audit_spool.drain_to_files()    # before any writer goes to the files: the waiting events first
+        except cluster.ClusterError as e:
+            raise ApplyError(str(e)) from e
+        _write_enterprise_db_dropins(ex, on=False)    # from here every writer's events go to the files
+        if split:
+            audit_spool.drain_to_files()    # spooled since the first pass, or left by an apply that was cut
         if info is not None:
             ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])
         _write_enterprise_key_dropins(ex, False)
         _write_web_key_dropin(ex, False)
-        _write_enterprise_db_dropins(ex, on=False)
         if info is not None:
             # an `auto` cluster starts with postgresql.service at boot; `manual` keeps the kept cluster down. The
             # folder is postgres's: a refused or failed write is a warning, and the rest of the apply goes on
