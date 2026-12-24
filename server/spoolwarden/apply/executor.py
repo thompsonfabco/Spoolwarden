@@ -1372,9 +1372,12 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     lock = _apply_lock(ex, actions)
     umask = os.umask(0o022)     # what this makes is readable by the service accounts, whatever the caller's umask
     try:
-        with _activating(ex, actions, lock):    # until the run is ended, the status does not call it stopped
+        # _activating: until the run is ended, the status does not call it stopped
+        with _switching_on(ex, actions), _activating(ex, actions, lock):
             try:
                 _execute(ex, actions, step, lock)
+                if not ex.dry:
+                    _write_out(ex)
             finally:
                 if lock is not None:
                     lock.release()
@@ -1382,6 +1385,35 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
                 _finish_activation(ex)
     finally:
         os.umask(umask)
+
+
+def _write_out(ex: _Exec) -> None:
+    """What the run put down is on the disk when it ends (the program is already marked installed): the packages pip
+    added, the unit files and their links, the firmware."""
+    from .. import safe_fs
+    folders = (hostlayout.OPT_DIR, "/etc/systemd/system", hostlayout.STATE_DIR)    # where a run puts files
+    try:
+        safe_fs.flush_filesystems([_under(ex.root, folder) for folder in folders])
+    except OSError as e:
+        print("FAIL writing the installed files out to the disk")
+        print(f"     fix: check df -h and journalctl -k, then {_AGAIN}")
+        raise ApplyError(f"writing the installed files out to the disk: {e}") from e
+
+
+@contextlib.contextmanager
+def _switching_on(ex: _Exec, actions: list[Action]):
+    """While a run turns the Enterprise database on, a store refused under HOME says so (datastore_mode.switching_on).
+    A real run's end removes the mark, the page's one included."""
+    from .. import datastore_mode
+    if ex.dry:
+        yield
+        return
+    if any(a.kind == "enterprise_db" and a.arg in ("on", True) for a in actions):
+        datastore_mode.mark_switch_on()
+    try:
+        yield
+    finally:
+        datastore_mode.clear_switch_on()
 
 
 @contextlib.contextmanager

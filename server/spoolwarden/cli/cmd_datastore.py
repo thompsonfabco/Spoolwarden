@@ -416,7 +416,7 @@ def _handle_migrate(args, **_kw) -> int:
 
 def _migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
-    from .. import enterprise_removal
+    from .. import config, enterprise_removal, modules
     from ..enterprise.store import activation_archive, conversion_recovery
     from ..enterprise.store.conversion_freeze import FreezeRefused, Interrupted
     from ..enterprise.store.conversion_import import ImportStopped
@@ -496,6 +496,10 @@ def _migrate(args, **_kw) -> int:
         for line in done.holes:
             print(f"Recorded in the event trail: {line}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
+        # With Enterprise switched off no unit has the database's settings (drop-ins, credentials, the cluster's
+        # start). The apply writes them, whatever the saved switch says, and finishes the move itself
+        if "enterprise" not in modules.enabled(config.load()) and context._run_apply(pairing=False):
+            return _migrate_stopped("the Hub could not be set up on its database")
         for line in activation_archive.finish():
             print(line)
     except datastore_mode.DatastoreRefused as e:

@@ -3,7 +3,6 @@ check may undo by itself. The point of no return is the cutover row and nothing 
 the authority and abandon gives the earlier installation back."""
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import shutil
@@ -485,28 +484,6 @@ def _drop_pending(folder: Path, live: core.Source) -> list[str]:
     return failed
 
 
-def _flush(folders: list[Path]) -> None:
-    """Write out the file systems that hold `folders`, each once. Not os.sync(), which also waits for every disk the
-    run never wrote to."""
-    if os.name != "posix":
-        return
-    libc = ctypes.CDLL(None, use_errno=True)
-    done: set[int] = set()      # device numbers already written out
-    for folder in folders:
-        try:
-            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        try:
-            device = os.fstat(fd).st_dev
-            if device not in done:
-                if libc.syncfs(fd):
-                    raise OSError(ctypes.get_errno(), "the file system could not be written out", str(folder))
-                done.add(device)
-        finally:
-            os.close(fd)
-
-
 def _set_aside(live: core.Source, path: Path, target: Path) -> None:
     """Move what stands at `path` into the root-only folder: copied, then removed by its name in the opened folder."""
     with files.folder(live, path.parent) as dfd:
@@ -696,7 +673,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                     _way_on(folder, frozen, refused)))))
             if restored := _restored_line(folder):
                 told.append(restored)
-            _flush(written)     # what was restored or moved is on the disk before the record and the copies go
+            safe_fs.flush_filesystems(written)     # what was restored or moved is on the disk before the record and the copies go
         conversion_seals.remove(conversion.cutover_id, live)
         from . import activation_archive
 
@@ -717,7 +694,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
         # before the run file goes: afterwards nothing would be left to write it
         datastore_status.publish("abandoned", run=conversion.run_id, record=getattr(conversion, "record", None))
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
-        _flush([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
+        safe_fs.flush_filesystems([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
         if failed:
             told.append(f"These units did not start, start them by hand: {', '.join(failed)}.")
     told.append("The conversion was abandoned.")

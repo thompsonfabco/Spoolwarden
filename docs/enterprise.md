@@ -69,7 +69,9 @@ Then run `sudo spoolwarden datastore migrate`. It checks first; each refusal nam
 It lists the services that will stop and any records it will leave out, and asks. The Hub is stopped until the
 conversion ends. It works from a snapshot in `/var/lib/spoolwarden-conversion`, checks the result and only then
 activates the database. The old files are moved to `/var/lib/spoolwarden-authority-archive/<cutover id>`, read-only
-and for root only, and are removed after 90 days.
+and for root only, and are removed after 90 days. On a Hub whose
+Enterprise is switched off, the move also sets up the Hub's database connection before it starts the services.
+Enterprise stays off in the saved settings, and signing in is required as on every Hub on PostgreSQL.
 
 If it stops before activation, `sudo spoolwarden datastore migrate --resume` goes on and
 `sudo spoolwarden datastore migrate --abandon` returns the Hub to how it was. After activation only `--resume` is

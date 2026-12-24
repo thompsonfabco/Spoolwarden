@@ -28,6 +28,7 @@ come from FK_GITHUB_TOKEN; it is never printed.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import io
@@ -66,6 +67,7 @@ SCHEMA_WHEEL_MEMBERS = ("filament_kit/enterprise/store/schema.xml",
                         "spoolwarden/enterprise/store/schema.xml")  # where that file sits inside such a wheel, old package name first
 EXPORT_ACTION = ("To run an older release, first export with `sudo spoolwarden datastore export-legacy <dir>`, "
                  "then uninstall and reinstall.")    # the way back named by a mode refusal
+INSTALL_UNITS = (hostlayout.UPDATE_UNIT, *(hostlayout.setup_job_unit(job) for job in ("update", "rollback", "apply")))  # they run install.sh
 # (release asset, module with BUNDLED/override_path/validate/file_version/MAX_BYTES, state.json key). The Bambu key
 # stays "hardware" so existing installs keep recognising the file their feed installed.
 HW_ASSETS = (("bambu_hardware.xml", "spoolwarden.bridge.hardware", "hardware"),
@@ -394,9 +396,58 @@ def cut_short() -> bool:
     return _read_state().get("failed") == current_version()
 
 
+@contextlib.contextmanager
+def _marked_under_way():
+    """Say that this process is installing or finishing a release for as long as the block runs: a shared lock on the
+    kept releases' folder, which `status` can ask about as any user and which a killed process or a reset drops."""
+    fd = None
+    if fcntl is not None:
+        with contextlib.suppress(OSError):    # no folder yet: nothing has been installed that could be cut
+            fd = os.open(store(), os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_SH)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _installer_runs() -> bool:
+    """True while install.sh or a unit that runs it is at work (also an updater too old to take the lock above): an
+    update that has not ended yet is then not a cut one."""
+    from .cli import _no_systemd
+
+    if _no_systemd():
+        return False
+    try:
+        units = subprocess.run(["systemctl", "is-active", *INSTALL_UNITS], capture_output=True, text=True, timeout=15)
+        if {"active", "activating"} & set(units.stdout.split()):    # a one-shot unit at work says activating
+            return True
+        return subprocess.run(["pgrep", "-f", r"(^|/)install\.sh"], capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def under_way() -> bool:
+    """True while an install or an update is running on this machine."""
+    if fcntl is not None:
+        try:
+            fd = os.open(store(), os.O_RDONLY)
+        except OSError:
+            pass
+        else:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            finally:
+                os.close(fd)
+    return _installer_runs()
+
+
 def finish(apply: Callable[[], int]) -> int:
-    """`update` after an update that was cut once this program was in place: `apply` (`modules apply`) migrates the
-    database, sets up and starts the Hub. No release server is asked."""
+    """`update` after an update that was cut once this program was in place, or with a database older than this
+    program needs: `apply` (`modules apply`) migrates the database, sets up and starts the Hub. No release server is asked."""
     demo.stop()
     if not _require_root():
         return output.NEEDS_SUDO
@@ -404,8 +455,10 @@ def finish(apply: Callable[[], int]) -> int:
     if held:
         print(f"error: {held}", file=sys.stderr)
         return 1
-    output.out(f"The update to {current_version()} did not finish: finishing it now.")
-    rc = apply()
+    output.out(f"The update to {current_version()} did not finish: finishing it now." if cut_short() else
+               f"The database is older than Spoolwarden {current_version()} needs: updating it now.")
+    with _marked_under_way():
+        rc = apply()
     if rc != 0:
         return rc
     if cut_short():
@@ -616,10 +669,11 @@ def update(cfg: dict, *, scheduled: bool = False, fetcher: release.Fetcher | Non
     """`update`; the timer's `update --scheduled` is an automatic job, so what it records is done by `hub`,
     not by the command line it runs through."""
     demo.stop()                  # no download, no install and no restart in the demo
-    if not scheduled:
-        return _update(cfg, scheduled=False, fetcher=fetcher, run=run, now=now)
-    with event_sink.acting("hub"):
-        return _update(cfg, scheduled=True, fetcher=fetcher, run=run, now=now)
+    with _marked_under_way():
+        if not scheduled:
+            return _update(cfg, scheduled=False, fetcher=fetcher, run=run, now=now)
+        with event_sink.acting("hub"):
+            return _update(cfg, scheduled=True, fetcher=fetcher, run=run, now=now)
 
 
 def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,

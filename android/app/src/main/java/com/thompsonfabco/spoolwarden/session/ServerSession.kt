@@ -34,6 +34,8 @@ sealed interface Connection {
     data class Refusing(
         val host: String, // the host that answered
         val moving: Boolean = false, // it refuses because it is moving its database
+        val stopped: String = "", // the action id of a move that has stopped, or empty
+        val busy: Boolean = false, // it refuses because its database is busy
     ) : Connection
     data object Offline : Connection
     data class CertChanged(val expected: String, val actual: String) : Connection
@@ -270,7 +272,7 @@ class ServerSession(
                 return
             }
             host = found
-            _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving)
+            _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving, eps.stopped, eps.busy)
             val cfg = _config.value
             if (cfg != null && endpoints === eps && cfg.endpoints != eps.hosts) {
                 save(cfg.copy(endpoints = eps.hosts, token = if (cfg.token == revokedToken && !_sessionExpired.value) "" else cfg.token))

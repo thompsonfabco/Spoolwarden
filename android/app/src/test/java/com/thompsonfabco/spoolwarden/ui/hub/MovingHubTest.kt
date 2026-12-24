@@ -17,6 +17,7 @@ import com.thompsonfabco.spoolwarden.net.serverCert
 import com.thompsonfabco.spoolwarden.session.Connection
 import com.thompsonfabco.spoolwarden.session.PairRouter
 import com.thompsonfabco.spoolwarden.session.ServerSession
+import com.thompsonfabco.spoolwarden.ui.app.hubReach
 import com.thompsonfabco.spoolwarden.ui.printers.PrinterHelp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +69,8 @@ class MovingHubTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default) // the session's
     @Volatile private var code = 503 // what /api/info answers with now
     @Volatile private var reason = "migrating" // the refusal's reason it answers with
+    @Volatile private var error = "datastore_refused" // the refusal's error code
+    @Volatile private var stopped = "" // the action of a stopped move, when the refusal names one
 
     @After fun tearDown() {
         scope.cancel()
@@ -77,7 +80,7 @@ class MovingHubTest {
     private fun hub(): MockWebServer = httpsServer(cert, "127.0.0.3").also {
         it.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) =
-                MockResponse(code = code, body = """{"error":"datastore_refused","reason":"$reason"}""")
+                MockResponse(code = code, body = """{"error":"$error","reason":"$reason","stopped":"$stopped"}""")
         }
         servers += it
     }
@@ -128,6 +131,57 @@ class MovingHubTest {
         val configs = MutableStateFlow<ServerConfig?>(ServerConfig(listOf("127.0.0.3"), server.port, cert.fingerprint(), "tok", "Hub"))
         val s = ServerSession(scope, configs, { configs.value = it }, { emptyList() }, PairRouter())
         withTimeout(10_000) { s.connection.first { it == Connection.Refusing("127.0.0.3", moving = true) } }
+    }
+
+    /** What the app's own session makes of the Hub's answer. */
+    private fun connected(): Connection = runBlocking {
+        val server = hub()
+        val configs = MutableStateFlow<ServerConfig?>(ServerConfig(listOf("127.0.0.3"), server.port, cert.fingerprint(), "tok", "Hub"))
+        val s = ServerSession(scope, configs, { configs.value = it }, { emptyList() }, PairRouter())
+        withTimeout(10_000) { s.connection.first { it is Connection.Refusing } }
+    }
+
+    private val paired = ServerConfig(listOf("127.0.0.3"), 8710, "ab", "tok", "Hub") // a phone paired with that Hub
+
+    @Test fun aStoppedMoveIsNotToldAsARunningOne() {
+        for (ident in listOf("conversion_stopped", "conversion_stopped.resume", "conversion_stopped.abandon")) {
+            stopped = ident
+            val state = hubState(connected(), null, paired)
+            assertEquals(ident, "Needs a look", context.getString(state.word))
+            assertEquals(ident, "The move to PostgreSQL stopped before it ended.", context.getString(state.sentence))
+        }
+    }
+
+    @Test fun aBusyDatabaseIsToldAsBusy() {
+        error = "ent_db_unavailable"
+        for (why in listOf("pool_exhausted", "conflict")) {
+            reason = why
+            val connection = connected()
+            val state = hubState(connection, null, paired)
+            assertEquals(why, "Enterprise database is busy. Try again.", context.getString(state.sentence))
+            assertEquals(why, "Waiting", context.getString(state.word))
+            val a = status(SHORT.replace("MIGRATING", "ENTERPRISE_PG").replace("\"migrating\"", "\"hub_unanswered\""))
+            val panel = datastorePanel(DatastoreUi(a, NOW), false, NOW, hubReach(connection))!!
+            val lines = panel.lines.filterIsInstance<HubLine.Note>().map { it.text.resolve(context) }
+            assertTrue(lines.toString(), lines.any { "busy" in it })
+            assertFalse(lines.toString(), lines.any { "start the Hub" in it || "did not answer" in it || "refuses" in it })
+        }
+    }
+
+    @Test fun aBusyDatabaseIsSaidToBeBusyEvenWhenItsStatusIsWell() {
+        error = "ent_db_unavailable"
+        reason = "pool_exhausted"
+        val a = status(ARCHIVING.replace("listener_pending", ""))
+        val panel = datastorePanel(DatastoreUi(a, NOW), false, NOW, hubReach(connected()))!!
+        val lines = panel.lines.filterIsInstance<HubLine.Note>().map { it.text.resolve(context) }
+        assertTrue(lines.toString(), "Enterprise database is busy. Try again." in lines)
+    }
+
+    @Test fun aHeldRestoreNamesTheCommandThatTellsWhichWordGoesOn() {
+        val a = status(SHORT.replace("MIGRATING", "RECOVERY_REQUIRED").replace("\"migrating\"", "\"restore_interrupted\""))
+        val lines = shown(a)
+        assertTrue(lines.toString(), lines.any { "sudo spoolwarden datastore verify" in it })
+        assertFalse(lines.toString(), lines.any { "--abandon" in it })
     }
 
     @Test fun theChipOfAMovingHubSaysWaitingAndNotNeedsALook() {

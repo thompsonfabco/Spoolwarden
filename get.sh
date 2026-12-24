@@ -728,9 +728,24 @@ def keep(version: str, src: Path, store: Path) -> Path:
     have = next((n for n in names if (Path(src) / n).is_file()), names[0])
     for name in (have, SUMS, SIG):
         shutil.copyfile(Path(src) / name, tmp / name)
+        _to_disk(tmp / name)
+    _to_disk(tmp)
+    _to_disk(out.parent)    # the new copy is on the disk before the old one is dropped
     shutil.rmtree(out, ignore_errors=True)
     os.replace(tmp, out)
+    _to_disk(out.parent)
     return out
+
+
+def _to_disk(path: Path) -> None:
+    """fsync the file or folder `path` (nothing on Windows, where a folder cannot be opened)."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def main(argv: list[str] | None = None) -> int:

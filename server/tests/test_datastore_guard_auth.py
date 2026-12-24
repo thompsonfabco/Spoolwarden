@@ -185,10 +185,11 @@ def test_a_request_that_turns_enterprise_off_needs_the_fresh_proof_after_a_setti
                                         (dm.MIGRATING, "maintenance"), (dm.RECOVERY_REQUIRED, "refused")])
 def test_the_checks_row_states_the_mode_whether_or_not_enterprise_is_on(rec, monkeypatch, mode, state):
     from spoolwarden import cli, status
+    from spoolwarden.station.page import catalogue_text
     rec(mode)
     rows = list(status.datastore_rows())
     assert len(rows) == 1 and rows[0].key == "hub.datastore-mode"
-    assert (mode in rows[0].text) or state == "maintenance"
+    assert (catalogue_text(f"datastore_mode_{mode.lower()}", mode) in rows[0].text) or state == "maintenance"
     assert (rows[0].state == status.OK) is (state == "ok")
     if state != "ok":
         f = dm.health_fields()

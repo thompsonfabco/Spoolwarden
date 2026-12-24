@@ -766,6 +766,7 @@ install -d -m 700 -o root -g root /var/backups/filament-kit
 # ---------- 3. Spoolwarden ----------
 # The marker is removed before and written after the venv work, so a failed
 # install leaves no marker and the next run rebuilds the venv from scratch.
+# Both reach the disk in that order, so a reset never leaves a marker over empty or missing files.
 # It carries the system Python version, so a distro Python upgrade rebuilds the venv.
 PYVER=$(python3 --version 2>&1)
 FK_MARKER="$OPT/.fk-installed"
@@ -1283,10 +1284,11 @@ for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
     printf '%s\n' "${info%.dist-info}" > "$OPT/installed-release"
 done
 begin_program_files
-if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
-    rm -rf "$VENV"
-fi
+rebuild=0    # 1: no whole program of this Python is here, so the venv is made again
+if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then rebuild=1; fi
 rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
+sync "$OPT" || die "the disk did not take the removal of the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
+[ "$rebuild" -eq 0 ] || rm -rf "$VENV"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
@@ -1327,7 +1329,6 @@ install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first:
 "$VENV/bin/spoolwarden" datastore establish || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
-    rm -rf "$LEGACY_LIB"
 fi
 install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
 # The old name: a small wrapper that prints one note on standard error and runs `spoolwarden`.
@@ -1384,7 +1385,15 @@ if [ -f "$HERE/app/filament-kit.apk" ]; then
 fi
 chown -R root:root "$OPT"
 chmod -R go-w "$OPT"
-{ basename "$WHEEL"; echo "$PYVER"; } > "$FK_MARKER"
+# Everything put down above is written out before the marker says it is there: one flush of the filesystems that hold it
+# (`sync -f` also reports a full or failing disk). The marker is then written whole, under its name only when on the disk.
+sync -f "$OPT" "$STATE" /usr/local/bin || die "the installed files could not be written out to the disk (is it full or failing? check df -h and journalctl -k); run the install command again: $AGAIN"
+marker=$FK_MARKER
+{ basename "$WHEEL"; echo "$PYVER"; } > "$marker.tmp"
+sync "$marker.tmp" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
+mv -f "$marker.tmp" "$marker"
+sync "$OPT" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
+[ -z "$LEGACY_LIB" ] || rm -rf "$LEGACY_LIB"    # the earlier copy goes only now that the adopted one is on the disk
 
 # ---------- restore: the backup's modules and data instead of the questions below ----------
 # A backup of a Hub on PostgreSQL goes onto a Hub with Enterprise set up: with `enterprise` in --modules the modules are

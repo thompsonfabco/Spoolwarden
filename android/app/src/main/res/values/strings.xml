@@ -1097,6 +1097,7 @@
     <string name="nav_devices">Devices</string>
     <string name="nav_everyday">Everyday</string>
     <string name="nav_flash_device">Flash a device</string>
+    <string name="nav_hyphenation">Over-view Print-ers Ana-lyt-ics Re-cent-ly add-ed De-vices de-vice Slic-er pre-sets Fea-tures Set-tings Up-dates En-ter-prise</string>
     <string name="nav_label">Sections</string>
     <string name="nav_logs">Logs</string>
     <!-- 1=section -->
@@ -8477,6 +8478,9 @@
     <string name="check_saves_damaged">%1$d damaged records of saved spools are set aside; the Hub does nothing for them</string>
     <string name="check_saves_damaged_fix">check that the spools you added last are in the list once and have their tags, then remove the files</string>
     <string name="check_saves_damaged_fix_db">check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record</string>
+    <!-- 1=version -->
+    <string name="check_update_unfinished">the update to %1$s did not finish</string>
+    <string name="check_update_unfinished_fix">finish it: sudo spoolwarden update</string>
     <!-- 1=keys -->
     <string name="check_file_settings_unused">The settings file holds values that are not used: %1$s</string>
     <string name="check_file_settings_unused_fix">The Hub uses the database\'s values. Change a setting on its page or with: sudo spoolwarden config set KEY VALUE. The next save takes these out of the file.</string>
@@ -8835,6 +8839,7 @@
     <string name="datastore_status_reason_cutover_unreadable">The Hub could not check whether PostgreSQL contains a cutover row.</string>
     <string name="datastore_status_reason_migration_interrupted">A conversion to PostgreSQL stopped and has to be resumed or abandoned.</string>
     <string name="datastore_status_reason_restore_interrupted">A restore of the database is not finished.</string>
+    <string name="datastore_status_reason_enterprise_starting">Enterprise is being switched on. The Hub is back when that has finished.</string>
     <string name="datastore_status_reason_database_unreachable">The database does not answer.</string>
     <string name="datastore_status_reason_database_binding_mismatch">The database that answers is not the one this installation is bound to.</string>
     <string name="datastore_status_reason_schema_mismatch">The database schema does not fit this release.</string>
@@ -8872,6 +8877,7 @@
     <string name="datastore_status_action_migration_interrupted_abandon">the sources no longer match the conversion\'s copy: end it with `sudo spoolwarden datastore migrate --abandon`; `datastore revalidate` refuses this record</string>
     <string name="datastore_status_action_migration_interrupted_database">make the database answer, then finish the migration with `sudo spoolwarden datastore migrate --resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record</string>
     <string name="datastore_status_action_restore_interrupted">The only ways on are `sudo spoolwarden restore --resume` and `sudo spoolwarden restore --abandon`</string>
+    <string name="datastore_status_action_enterprise_starting">wait a few minutes, then load the page again; if it stays, run `sudo spoolwarden modules apply`</string>
     <string name="datastore_status_action_record_sealed_source">`sudo spoolwarden datastore verify` lists the seals; when an older record was put back on a Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it; `datastore revalidate` refuses while a seal exists</string>
     <string name="datastore_status_action_record_stale_dataset">`sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, `sudo spoolwarden datastore rebind`</string>
     <string name="datastore_status_phase_freeze">Stopping writes</string>
@@ -8924,6 +8930,8 @@
     <!-- 1=mode -->
     <string name="datastore_public_ok">Database mode: %1$s. The Hub shows this phone no more than that.</string>
     <string name="datastore_public">The Hub shows this phone only what it tells anyone.</string>
+    <string name="datastore_app_action_busy">try again in a moment</string>
+    <string name="datastore_app_action_restore_interrupted">run `sudo spoolwarden datastore verify` on the Hub: it names the restore command that goes on</string>
     <!-- 1=action -->
     <string name="datastore_todo">What to do: %1$s</string>
     <!-- 1=code -->

@@ -23,7 +23,7 @@ STRINGS_XML = ROOT / "android" / "app" / "src" / "main" / "res" / "values" / "st
 ALLOWLIST = TESTS / "allowlists" / "strings"
 
 RESERVED = {"product": "app_name", "command": "command_name", "check_unit": "check_unit_name"}
-WEB_ONLY_KEYS = {"nav_hyphenation"}  # catalogue keys that strings.xml leaves out, because only the web pages read them
+WEB_ONLY_KEYS: set[str] = set()  # catalogue keys that strings.xml leaves out, because only the web pages read them
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 LETTER = re.compile(r"[A-Za-z]")
 PRINTF = re.compile(r"%(?:(\d+)\$([sd])|%)")

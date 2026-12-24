@@ -353,6 +353,25 @@ def _schema_older(exc: BaseException) -> bool:
     return actual is not None and required is not None and actual < required
 
 
+def _database_behind(cfg: dict) -> bool:
+    """Split stores with the Enterprise database older than this program needs: the settings are files and load, so
+    nothing else stops `update` here."""
+    from .. import datastore_mode
+    from ..enterprise.store import migrate
+
+    if "enterprise" not in modules.enabled(cfg):
+        return False
+    try:
+        if datastore_mode.read_mode().mode != datastore_mode.LEGACY_SPLIT:
+            return False
+        state = migrate.read_schema_state()
+    except Exception as exc:    # no answer from the database: `update` goes its usual way, unless the schema says why
+        cause = exc if getattr(exc, "actual", None) is not None else exc.__cause__
+        actual, required = getattr(cause, "actual", None), getattr(cause, "required", None)
+        return actual is not None and required is not None and actual < required
+    return state is not None and state[0] < migrate.schema_requirement()[0]
+
+
 def _finish_update() -> int:
     from .. import updates
 
@@ -370,7 +389,7 @@ def _handle_update(args, **_kw) -> int:
         if not (by_hand and _schema_older(exc)):
             raise
         return _finish_update()
-    if by_hand and updates.cut_short():       # cut after the migrations
+    if by_hand and (updates.cut_short() or _database_behind(cfg)):    # cut after the migrations, or an old dump
         return _finish_update()
     if args.check:
         if output.json_mode():
