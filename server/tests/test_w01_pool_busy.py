@@ -429,7 +429,10 @@ def logged_blocks(pg_cluster, pg_db):
     import psycopg
 
     with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as admin:    # this database only
-        admin.execute("GRANT EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text, boolean) TO PUBLIC")
+        # every form this server has: PostgreSQL 16 has three arguments, 17 added a fourth
+        for (signature,) in admin.execute("SELECT oid::regprocedure::text FROM pg_proc "
+                                          "WHERE proname = 'pg_logical_emit_message'").fetchall():
+            admin.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC")
 
 
 def test_a_slow_commit_of_a_transaction_block_is_waited_for(pg_store, logged_blocks, stalled_commits, monkeypatch):
