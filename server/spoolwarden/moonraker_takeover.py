@@ -487,17 +487,29 @@ def listener_actions(cfg: dict, api_clients) -> tuple[list, list]:
 
 def sync_clients(cfg: dict, api_clients) -> None:
     """Bring the listener in line after the client list changed (root): rewrite the drop-in and restart the listener
-    when either list has entries, else switch it off (only when no printer policy is set). Raises TakeoverError."""
-    from . import apply
+    when either list has entries, else switch it off (only when no printer policy is set). Raises TakeoverError.
+    Writes under the listener lock; a caller that has not read `cfg` and the list inside it uses `follow_clients`."""
+    from . import apply, config
 
-    install, start = listener_actions(cfg, api_clients)
-    if not install:
-        if cfg.get("native_moonraker") is None:
-            apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
-                           apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
-        return
-    *ready, arm = start
-    _bring_up([*install, apply.Action("daemon_reload"), *ready], arm, retry="run: sudo spoolwarden modules apply")
+    with config.listener_change():
+        install, start = listener_actions(cfg, api_clients)
+        if not install:
+            if cfg.get("native_moonraker") is None:
+                apply.execute([apply.Action("disable", UNIT), apply.Action("remove_file", str(POLICY)),
+                               apply.Action("remove_file", DROPIN), apply.Action("daemon_reload")])
+            return
+        *ready, arm = start
+        _bring_up([*install, apply.Action("daemon_reload"), *ready], arm, retry="run: sudo spoolwarden modules apply")
+
+
+def follow_clients(file: Path | None = None) -> None:
+    """`sync_clients` on what is stored now (root): the settings and the client list (`file`: in place of the usual
+    one) are read under the listener lock, so of a printer change and a client change at once the later one keeps
+    what the earlier wrote."""
+    from . import config
+
+    with config.listener_change():
+        sync_clients(config.load(), _api_clients_to_write(file))
 
 
 def _bring_up(start: list, arm, *, retry: str) -> None:
@@ -1382,13 +1394,13 @@ def _api_clients():
     return inventory_api_clients.read()
 
 
-def _api_clients_to_write():
+def _api_clients_to_write(file: Path | None = None):
     """The list for a caller that writes the listener's settings. One the database does not give raises TakeoverError:
     an empty one would drop its clients."""
     from . import inventory_api_clients, moved_store
 
     if not moved_store.in_database("I06"):
-        return _api_clients()
+        return _api_clients() if file is None else inventory_api_clients.read(file)
     try:
         return inventory_api_clients.load()
     except (OSError, inventory_api_clients.ClientsError) as exc:

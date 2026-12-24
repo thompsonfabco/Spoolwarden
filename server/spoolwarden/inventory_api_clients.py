@@ -327,7 +327,7 @@ def set_role(clients: ClientList, address: str, role: str) -> ClientList:
 def change(op: str, address: str, *, name: str = "", role: str | None = None, file: Path | None = None,
            sync: bool = True) -> ClientList:
     """The one root entry point for the console's helper op and the CLI: `op` is add, remove or role. It writes the
-    file, then (with `sync`) brings the listener in line with it (`moonraker_takeover.sync_clients`). Raises ClientsError
+    file, then (with `sync`) brings the listener in line with it (`moonraker_takeover.follow_clients`). Raises ClientsError
     for a change that is not allowed (nothing written); `moonraker_takeover.TakeoverError` when the listener could not
     follow (the file is written; `sudo spoolwarden modules apply` finishes it). The page's helper passes sync=False: it
     may not write the listener's unit files, so it starts the apply job, which brings the listener in line as root."""
@@ -352,5 +352,5 @@ def change(op: str, address: str, *, name: str = "", role: str | None = None, fi
         raise ClientsError("Unknown change: use add, remove or role.")
     save(after, file)
     if sync:
-        takeover.sync_clients(cfg, after)
+        takeover.follow_clients(file)
     return after
