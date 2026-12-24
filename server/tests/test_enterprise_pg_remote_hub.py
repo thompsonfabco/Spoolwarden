@@ -10,8 +10,10 @@ import sys
 import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import psycopg
 import pytest
@@ -270,3 +272,15 @@ def test_a_command_says_the_database_is_away_only_when_it_is(capsys):
     assert "restore it first" not in db_cli.DB_UNAVAILABLE_MSG
     assert enterprise_ops._enterprise_db_unavailable(answered[0]) == 1
     assert "REASSIGN OWNED BY" in capsys.readouterr().err
+
+
+def test_an_event_that_waited_is_released_under_the_backup_role_of_this_hub(monkeypatch):
+    from spoolwarden.enterprise.store import activation, event_import
+    granted: list[str] = []    # the roles a month partition was made readable for
+    monkeypatch.setattr(activation, "_decode", lambda value: {"stored_at": datetime(2026, 1, 2, tzinfo=timezone.utc)})
+    monkeypatch.setattr(event_import, "_ensure_event_month_partition", lambda cur, when, role: granted.append(role))
+    cur = MagicMock()
+    cur.fetchall.side_effect = [[("audit.event", "{}")], []]    # the waiting row, then the table's json columns
+    cur.fetchone.return_value = ("corp_backup",)                # ops.process_role for "backup"
+    activation._release_waiting(cur, "run")
+    assert granted == ["corp_backup"]
