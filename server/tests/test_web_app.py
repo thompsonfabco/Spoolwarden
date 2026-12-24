@@ -878,6 +878,17 @@ def test_add_preview_problems_name_their_item_and_field(app, sm):
     assert _stock(sm) == before
 
 
+def test_the_phone_page_finds_an_emptied_spool_by_its_number(app, sm):
+    a, b = inventory.add_spools(sm, [{"vendor": "SUNLU", "name": "PETG Grey", "material": "PETG", "net": 1000,
+                                      "tare": 213, "density": 1.27, "count": 2}], RULES, dry=False).spool_ids
+    sm.patch(f"spool/{a}", {"remaining_weight": 0, "archived": True})
+    with _client(app) as c:
+        ids = lambda q: [s["spool_id"] for f in c.get("/intake/api/find", params={"q": q}).json()["filaments"]  # noqa: E731
+                         for s in f["spools"]]
+        assert ids(str(a)) == [a] == ids(f"#{a}")
+        assert ids("") == [b] == ids("grey")
+
+
 def test_find_results_carry_the_filament_colour_and_page(app, sm):
     for n in range(3):
         inventory.add_spools(sm, [{"vendor": "SUNLU", "name": f"PETG Grey {n}", "material": "PETG", "net": 1000,

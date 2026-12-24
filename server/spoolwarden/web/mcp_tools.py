@@ -111,16 +111,19 @@ class Tools:
 
     def find_spools(self, query: str = "", sealed_only: bool = False, location: str | None = None,
                     offset: int = 0, limit: int = MAX_FILAMENTS) -> dict:
-        """Filaments matching every word of `query` (vendor, name, material), with their spools; `offset` and
+        """Filaments matching every word of `query` (vendor, name, material), with their spools; a `query` that is one
+        spool number also finds that spool, emptied or not (`inventory.spool_number`). `offset` and
         `limit` page through them (`total`, `offset` and `has_more` in the reply say what is left)."""
         words = (query or "").lower().split()
         out: dict[int, dict] = {}
-        for s in self.sm.get("spool"):
+        named = inventory.spool_number(query or "")  # the one spool found by number, the only archived one shown
+        for s in self.sm.get("spool" if named is None else "spool?allow_archived=true"):
             f = s.get("filament") or {}
             vendor = (f.get("vendor") or {}).get("name") or ""
             hay = f"{vendor} {f.get('name') or ''} {f.get('material') or ''}".lower()
             sealed = inventory.SEALED_COMMENT in (s.get("comment") or "")
-            if any(w not in hay for w in words) or (sealed_only and not sealed):
+            unmatched = s["id"] != named and (s.get("archived") or any(w not in hay for w in words))
+            if unmatched or (sealed_only and not sealed):
                 continue
             if location and location.lower() not in (s.get("location") or "").lower():
                 continue
@@ -548,7 +551,8 @@ def register(mcp, tools: Tools) -> None:
         return json.dumps(res, indent=1, ensure_ascii=False)
 
     @mcp.tool(annotations=read)
-    async def find_spools(query: Annotated[str, Field(description="words that must all appear in vendor/name/material")] = "",
+    async def find_spools(query: Annotated[str, Field(description="words that must all appear in vendor/name/material, "
+                                                      "or one spool number (10 or #10), emptied or not")] = "",
                           sealed_only: bool = False, location: str | None = None) -> str:
         """Search Spoolman: matching filaments with their spools (id, location, remaining g, sealed, lot, tagged)."""
         return await call(tools.find_spools, query, sealed_only, location)
