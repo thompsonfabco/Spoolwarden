@@ -686,7 +686,8 @@ await until(() => said("Fresh Klipper"), "its line");
 return { said: said("Fresh Klipper") };
 """.replace("__NOTE__", note))
     assert page["said"].startswith(T("printers_added_connecting")), page
-    assert page["said"].endswith(T("printers_listener_note", note=note)), page
+    shown = T("printers_listener_note", note=note)
+    assert shown in page["said"] and shown + "." not in page["said"], page
 
 
 def test_page_menu_downloads_printers_csv_after_unlock(printers_hub, tmp_path):
