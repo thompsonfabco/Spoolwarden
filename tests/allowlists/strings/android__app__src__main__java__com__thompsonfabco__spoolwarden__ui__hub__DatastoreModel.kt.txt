@@ -40,6 +40,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | record_missing | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | record_unreadable | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | recovery_required | a wire name or code of GET api/datastore-status, never shown as text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | restore_interrupted | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | restore_pending | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | schema | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | schema_mismatch | a wire name or code of GET api/datastore-status, never shown as text
