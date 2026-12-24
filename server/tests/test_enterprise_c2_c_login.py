@@ -257,6 +257,7 @@ _CTX_KEY = "the database context key: signs each database session's user context
 NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, and why
     "cli/cmd_enterprise.py:_remove_enterprise_locked": "the id of one Enterprise removal: it is part of the names of the journal's second copy and of the moved database.xml (never a credential)",
     "datastore_mode.py:write_record": "a random part of the mode record's temporary file name (never a credential)",
+    "datastore_status.py:_write": "a random part of the status file's temporary name (never a credential)",
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
     "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",
     "inventory_identity.py:_new_epoch": "an inventory generation identifier; resource permissions are checked separately",
@@ -300,6 +301,7 @@ NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, a
     "enterprise/saml_auth.py:build_authn_request": "a SAML request id (single use, becomes a re-checked session)",
     "enterprise/saml_auth.py:build_logout_request": "a SAML request id",
     "enterprise/secrets_store.py:_encrypt_with_kek": "a nonce",
+    "enterprise/secrets_store.py:write_anew_key": "the master key `key-start-anew` makes: no sign-in credential",
     "enterprise/secrets_store.py:prepare_new_kek": "the master key",
     "enterprise/secrets_store.py:_load_or_create_kek": "the master key",
     "enterprise/secrets_store.py:use_credential": "the master key",

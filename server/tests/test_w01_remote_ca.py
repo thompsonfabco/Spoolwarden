@@ -134,6 +134,7 @@ def test_an_updated_hub_gets_the_copy_before_anything_connects(pki, monkeypatch)
     cmd_datastore._follow_server_ca()            # install.sh's first step after the new program
     assert server_ca.problem() is None
     server_ca.path().unlink()
+    monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", "0" * 64)     # an updated Hub has its master key
     seen = []
     monkeypatch.setattr(executor, "_step", lambda ex, a: seen.append(server_ca.problem()))
     monkeypatch.setattr(executor, "_enterprise_db", lambda *a, **kw: None)

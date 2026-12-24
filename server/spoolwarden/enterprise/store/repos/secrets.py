@@ -19,7 +19,7 @@ def get_config_secret(tx: Tx, name: str) -> str | None:
     else:
         tx.cur.execute("SELECT api.config_secret_get(%s)", (name,))
     row = tx.cur.fetchone()
-    if row is None or row[0] is None:
+    if row is None or row[0] is None or str(row[0]).startswith("enc:v1:="):   # set aside (secrets_store.ASIDE)
         return None
     return str(row[0])
 

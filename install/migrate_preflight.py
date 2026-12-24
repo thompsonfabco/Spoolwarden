@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -95,14 +96,14 @@ APT_PACKAGE_MIB = {  # apt package -> MiB budgeted when it is not installed (a t
     "python3-venv": 64, "curl": 16,                                          # install.sh, always
     "avahi-daemon": 32, "libnss-mdns": 8,                                    # server
     "nginx": 64, "certbot": 160,                                             # remote access
-    "postgresql-common": 16, "postgresql-16": 512, "postgresql-client-16": 64, "libpq5": 8,   # enterprise
+    "postgresql-common": 16, "postgresql": 512, "postgresql-client": 64, "libpq5": 8,   # enterprise; also -<version>
     "ffmpeg": 512,                                                           # printers (cameras), station
     "alsa-utils": 32, "espeak-ng": 64,                                       # station
 }
 BASE_PACKAGES = ("python3-venv", "curl")  # what install.sh installs on every run
 MODULE_PACKAGES = {  # module -> the apt packages `modules apply` installs for it (a test compares this with the registry)
     "server": ("avahi-daemon", "libnss-mdns"), "remote": ("nginx", "certbot"),
-    "enterprise": ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5"),
+    "enterprise": ("postgresql-common", "libpq5"),  # and the versioned ones (pg_packages)
     "printers": ("ffmpeg",), "station": ("alsa-utils", "libnss-mdns", "espeak-ng", "ffmpeg"),
 }
 PROGRAM_DISTS = ("spoolwarden", "filament_kit")  # dist-info names of the program: 0.7.6 and older were built as filament-kit
@@ -844,12 +845,36 @@ def pkg_installed(name: str) -> bool:
     return out.strip().endswith("installed") and "not-installed" not in out and "deinstall" not in out
 
 
+def pg_release():
+    """The program's one place for this system's PostgreSQL (spoolwarden/pg_release.py), loaded by path: the release
+    carries a copy beside this file, a source tree has it under server/."""
+    here = Path(__file__).resolve().parent  # the install folder
+    path = here / "pg_release.py"  # the release's copy
+    if not path.is_file():
+        path = here.parent / "server" / "spoolwarden" / "pg_release.py"
+    spec = importlib.util.spec_from_file_location("sw_pg_release", path)  # how Python loads a file
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pg_packages() -> tuple[str, ...]:
+    """The versioned PostgreSQL packages Enterprise needs here; unversioned names, for the budget, when unknown."""
+    release = pg_release()
+    major = release.package_major()  # the cluster's, else the system's default
+    if major is None:
+        return ("postgresql", "postgresql-client")
+    return tuple(n for n in release.packages(major) if n not in release.BASE_PACKAGES)
+
+
 def missing_packages(enabled: set[str], installed=None) -> list[str]:
     """The apt packages the update's `install.sh` and `modules apply` would install that are not installed now."""
     installed = installed or pkg_installed
     wanted = list(BASE_PACKAGES)
     for module in sorted(enabled - {"spoolman"}):
         wanted += MODULE_PACKAGES.get(module, ())
+        if module == "enterprise":
+            wanted += pg_packages()
     return [n for n in dict.fromkeys(wanted) if not installed(n)]
 
 
@@ -861,7 +886,7 @@ def disk_needs(*, lib: Path, opt: Path, state: Path, db_bytes: int, release_dir:
     if program:
         needs.append(("the program install", Path(opt), 3 * wheel_bytes(release_dir) + 2 * tree_bytes(Path(opt) / "venv")))
         needs.append(("the packages", Path(lib), tree_bytes(Path(lib) / "apt" / "lists")
-                      + sum(APT_PACKAGE_MIB.get(n, UNKNOWN_PACKAGE_MIB) for n in packages) * MIB))
+                      + sum(APT_PACKAGE_MIB.get(re.sub(r"-\d+$", "", n), UNKNOWN_PACKAGE_MIB) for n in packages) * MIB))
     return needs
 
 

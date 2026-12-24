@@ -288,9 +288,11 @@ class Sealed:
         self.records.put(tx, {"key": key, "value_enc": encrypt_secret(self._name_of(key), value), "updated_by": actor})
 
     def get(self, tx: Any, key: str) -> str | None:
-        from ...secrets_store import decrypt_secret
+        from ...secrets_store import decrypt_secret, set_aside
         row = self.records.get(tx, key)
-        return None if row is None else decrypt_secret(self._name_of(key), row["value_enc"])
+        if row is None or set_aside(row["value_enc"]):      # set aside by `key-start-anew`: as if not stored
+            return None
+        return decrypt_secret(self._name_of(key), row["value_enc"])
 
     def keys(self, tx: Any) -> list[str]:
         return [row["key"] for row in self.records.rows(tx)]

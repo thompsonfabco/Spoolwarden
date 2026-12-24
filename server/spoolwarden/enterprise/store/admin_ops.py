@@ -32,13 +32,17 @@ from ...envnames import env_for_old
 from .errors import RestorePendingError, RoleCheckError, StoreError, StoreUnavailable
 
 SUPPORTED_MAJORS: tuple[int, ...] = (16, 17, 18)
+# the units db_upgrade stops while the cluster is moved, in this order
 HUB_UNITS: tuple[str, ...] = (
     "filament-kit-web.service",
     "filament-kit.service",
     "filament-kit-db-maint.timer",
     "filament-kit-egress.timer",
     "filament-kit-ldap-sync.timer",
+    "filament-kit-build.path",
+    "filament-kit-library.timer",
 )
+_JOB_TRIGGERS = ("filament-kit-build.path", "filament-kit-library.timer")    # also started again after a failure
 _DEFAULT_BACKUPS_DIR = Path("/var/backups/filament-kit")
 _EXPORT_PAGE_SIZE = 500
 _CSV_DANGER = ("=", "+", "-", "@", "\t", "\r", "\n")
@@ -88,6 +92,8 @@ class AuditVerifyResult:
     prune_log_unmatched: int        # audit.prune_log rows with no matching chained audit.pruned event
     start_proven: bool = False      # SIEM anchors were checked: without them nothing proves the start or the prunes
     notes: tuple[str, ...] = ()     # what the check accepted and why (a restored range, an imported start)
+    broken_id: int = 0              # the event a failed check breaks at, 0 when none can be named
+    breaks: tuple[dict, ...] = ()   # everything that fails the check and that nothing explains, one entry each
 
 
 def database_xml_path() -> Path:
@@ -491,10 +497,10 @@ def _list_pg_clusters(run_fn: Callable[..., Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def _stop_hub_units(run_fn: Callable[..., Any], say: Callable[[str], None]) -> list[str]:
+def _stop_hub_units(run_fn: Callable[..., Any], say: Callable[[str], None], stopped: list[str]) -> None:
+    """Stop the active Hub units, adding each to `stopped` as it is stopped."""
     if (env_for_old("FK_NO_SYSTEMD") or os.environ.get("FK_NO_SYSTEMD")) == "1" and run_fn is subprocess.run:
-        return []
-    stopped: list[str] = []
+        return
     for unit in HUB_UNITS:
         active = run_fn(["systemctl", "is-active", unit], capture_output=True, text=True, check=False, timeout=30)
         if getattr(active, "returncode", 1) != 0:
@@ -505,14 +511,13 @@ def _stop_hub_units(run_fn: Callable[..., Any], say: Callable[[str], None]) -> l
             err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
             raise AdminOpError(f"could not stop {unit}: {err or f'exit {res.returncode}'}")
         stopped.append(unit)
-    return stopped
 
 
 def _start_hub_units(units: list[str], run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
     if not units:
         return
-    # Start in reverse stop order so filament-kit.service starts before filament-kit-web.service.
-    order = ["filament-kit.service", "filament-kit-web.service", "filament-kit-db-maint.timer", "filament-kit-egress.timer",
+    # filament-kit.service before filament-kit-web.service; the build's path unit before both, so it sees the Hub's wake.
+    order = [*_JOB_TRIGGERS, "filament-kit.service", "filament-kit-web.service", "filament-kit-db-maint.timer", "filament-kit-egress.timer",
              "filament-kit-ldap-sync.timer"]
     ordered = [u for u in order if u in units] + [u for u in units if u not in order]
     for unit in ordered:
@@ -526,6 +531,15 @@ def _start_hub_units(units: list[str], run_fn: Callable[..., Any], say: Callable
         if getattr(res, "returncode", 1) != 0:
             err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
             raise AdminOpError(f"upgraded cluster, but could not start {unit}: {err or f'exit {res.returncode}'}")
+
+
+def _start_job_triggers(units: list[str], run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
+    """After a failed upgrade: the stopped job triggers run again. A start that fails is said and hides nothing."""
+    for unit in (u for u in _JOB_TRIGGERS if u in units):
+        try:
+            _start_hub_units([unit], run_fn, say)
+        except (AdminOpError, OSError, subprocess.SubprocessError) as exc:
+            say(f"could not start {unit}: {exc}")
 
 
 def _verify_upgraded_cluster(database_xml: Path | None, *, owner_conn: Any | None = None) -> None:
@@ -674,42 +688,47 @@ def db_upgrade(
         )
 
     # Step 1: Stop the Hub units.
-    stopped_units = _stop_hub_units(run_fn, log_say)
+    stopped_units: list[str] = []
+    try:
+        _stop_hub_units(run_fn, log_say, stopped_units)
 
-    # Step 2: Take a pre-upgrade dump (11.1 format).
-    cluster.ensure_running()
-    out_dir = backups_dir or _DEFAULT_BACKUPS_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dump_path = out_dir / f"pre-upgrade-{old_major}-to-{new_major}-{stamp}.dump"
-    log_say(f"Taking pre-upgrade dump to {dump_path}...")
-    restore.dump_to_file(dump_path)
-    if dump_path.exists() and hasattr(os, "chmod"):
-        try:
-            os.chmod(dump_path, 0o600)
-        except OSError:
-            pass
-    # the backups folder is what operators copy off the host: sealed with the backup password, as backups are
-    dump_path = restore.seal_dump_at_rest(dump_path)
+        # Step 2: Take a pre-upgrade dump (11.1 format).
+        cluster.ensure_running()
+        out_dir = backups_dir or _DEFAULT_BACKUPS_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dump_path = out_dir / f"pre-upgrade-{old_major}-to-{new_major}-{stamp}.dump"
+        log_say(f"Taking pre-upgrade dump to {dump_path}...")
+        restore.dump_to_file(dump_path)
+        if dump_path.exists() and hasattr(os, "chmod"):
+            try:
+                os.chmod(dump_path, 0o600)
+            except OSError:
+                pass
+        # the backups folder is what operators copy off the host: sealed with the backup password, as backups are
+        dump_path = restore.seal_dump_at_rest(dump_path)
 
-    # Step 3: Run `pg_upgradecluster -v <new> <old> spoolwarden`.
-    log_say(f"Running pg_upgradecluster -v {new_major} {old_major} {cluster_name}...")
-    cmd = ["pg_upgradecluster", "-v", str(new_major), str(old_major), cluster_name]
-    res = run_fn(cmd, capture_output=True, text=True, check=False, timeout=1800)
-    if getattr(res, "returncode", 1) != 0:
-        err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
-        raise AdminOpError(
-            f"pg_upgradecluster -v {new_major} {old_major} {cluster_name} failed "
-            f"(pre-upgrade dump kept at {dump_path}): {err or f'exit {res.returncode}'}"
-        )
+        # Step 3: Run `pg_upgradecluster -v <new> <old> spoolwarden`.
+        log_say(f"Running pg_upgradecluster -v {new_major} {old_major} {cluster_name}...")
+        cmd = ["pg_upgradecluster", "-v", str(new_major), str(old_major), cluster_name]
+        res = run_fn(cmd, capture_output=True, text=True, check=False, timeout=1800)
+        if getattr(res, "returncode", 1) != 0:
+            err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
+            raise AdminOpError(
+                f"pg_upgradecluster -v {new_major} {old_major} {cluster_name} failed "
+                f"(pre-upgrade dump kept at {dump_path}): {err or f'exit {res.returncode}'}"
+            )
 
-    # Step 4: Re-check configuration files, grants, policies, RLS gate and self-check.
-    log_say("Re-checking configuration, grants, policies and start-up self-check...")
-    _update_database_xml_major(new_major, database_xml)
-    _verify_upgraded_cluster(database_xml, owner_conn=owner_conn)
+        # Step 4: Re-check configuration files, grants, policies, RLS gate and self-check.
+        log_say("Re-checking configuration, grants, policies and start-up self-check...")
+        _update_database_xml_major(new_major, database_xml)
+        _verify_upgraded_cluster(database_xml, owner_conn=owner_conn)
 
-    # Step 5: Start the units, keeping the old cluster stopped until --drop-old.
-    _start_hub_units(stopped_units, run_fn, log_say)
+        # Step 5: Start the units, keeping the old cluster stopped until --drop-old.
+        _start_hub_units(stopped_units, run_fn, log_say)
+    except BaseException:
+        _start_job_triggers(stopped_units, run_fn, log_say)
+        raise
 
     dropped = False
     if drop_old:
@@ -1054,10 +1073,11 @@ def audit_verify(
     `audit.chain_start` is outside the chain), every link and merge, the start of the chain (`siem.verify_chain`
     `whole=True`: genesis or a verified chained `audit.pruned`), the SIEM's `anchors`, the chain head (it must name
     the newest chained row; it is never trusted as a start or an anchor: the database alone writes it), and every
-    `audit.prune_log` row written while kept events existed against its chained `audit.pruned` event."""
+    `audit.prune_log` row written while kept events existed against its chained `audit.pruned` event. Whatever fails
+    is also an entry of `breaks` (`trail_word.entry`), a failure of the check itself included."""
     from ... import event_kinds
     from .. import siem
-    from . import get as get_store
+    from . import get as get_store, trail_word
     from .repos import events as events_repo
 
     st = helper_store if helper_store is not None else get_store("helper")
@@ -1090,27 +1110,60 @@ def audit_verify(
 
     checked = list(anchors or [])
     notes: list[str] = []
-    ok = siem.verify_chain(rows, checked, whole=True, notes=notes)
+    broken: list[int] = []      # the event the trail breaks at, to name it
+    found: list[dict] = []
+    accepted: set[tuple[str, str]] = set()      # (kind, mark) of the entries the word let pass before
+    try:
+        accepted = {(str(d.get("what")), str(d.get("mark"))) for d in siem.word_records(rows)}
+        ok = siem.verify_chain(rows, checked, whole=True, notes=notes, broken=broken)
+        if not ok:
+            siem.verify_chain(rows, checked, whole=True, breaks=found)
+    except Exception as exc:  # noqa: BLE001 - a failure nobody foresaw is an entry with a word, like any other
+        mark = trail_word.other_mark(exc)
+        found = siem.failing_rows(rows, accepted)
+        if ("other", mark) not in accepted:
+            found.append(trail_word.entry("other", 1, 0, mark=mark, detail=f"{type(exc).__name__}: {exc}"))
+        else:
+            notes.append(f"links were not checked, the check fails in a way it does not know ({type(exc).__name__}); "
+                         "not explained; accepted by owner's word")
+        ok = not found
     chained = [r for r in rows if r.get("entry_hash")]
     newest = max(chained, key=lambda r: int(r["id"])) if chained else None
     if newest is None:
-        ok = ok and int(head.chain_id) == 0
+        headed = int(head.chain_id) == 0
     else:
-        ok = ok and int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
+        headed = int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
+    if not headed:
+        after = 0 if newest is None else int(newest["id"])
+        found.append(trail_word.entry(
+            "head", after + 1, max(int(head.last_id), after), before="" if newest is None else newest["entry_hash"],
+            after=bytes(head.chain_hash).hex(), since=None if newest is None else newest.get("at")))
+        if not broken and int(head.chain_id):
+            broken.append(int(head.chain_id))       # the chain head names an event the trail does not end with
 
-    # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok)
+    # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok), unless
+    # retention has since dropped the month that record was stored in
     pruned_events = {
         (str((r.get("data") or {}).get("partition", "")), str((r.get("data") or {}).get("below_id", "")))
         for r in rows if r.get("kind") == "audit.pruned" and r.get("entry_hash")
     }
-    unmatched = sum(
-        1 for at, part, below in prune_entries
-        if (oldest_stored is None or at >= oldest_stored) and (part, str(below)) not in pruned_events
-    )
+    unmatched = 0
+    for at, part, below in prune_entries:
+        month = f"event_y{at.year}m{at.month:02d}"      # the partition the record of this removal went into
+        mark = trail_word.mark_of([part, below, at.isoformat()])
+        if ((oldest_stored is not None and at < oldest_stored) or (part, str(below)) in pruned_events
+                or any(name.endswith(month) and when > at for when, name, _b in prune_entries)
+                or ("prune_log", mark) in accepted):
+            continue
+        unmatched += 1
+        found.append(trail_word.entry("prune_log", below + 1, below, mark=mark, since=at.isoformat(),
+                                      to=at.isoformat(), detail=f"{part}, removed up to event {below}"))
+    if found and not broken:
+        broken.append(found[0]["first"])
     ids = [int(r["id"]) for r in rows]
     return AuditVerifyResult(
         start_proven=bool(checked),
-        ok=bool(ok) and unmatched == 0,
+        ok=bool(ok) and headed and unmatched == 0,
         count=len(rows),
         first_id=min(ids) if ids else 0,
         last_id=max(ids) if ids else 0,
@@ -1118,6 +1171,8 @@ def audit_verify(
         pruned_below=int(head.pruned_below),
         prune_log_unmatched=unmatched,
         notes=tuple(notes),
+        broken_id=0 if not broken else broken[0],
+        breaks=tuple(found),
     )
 
 

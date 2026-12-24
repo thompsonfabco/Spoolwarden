@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import contextlib
 import json
 import os
 import re
@@ -107,7 +108,7 @@ def _https_local_ok(url: str) -> bool:
     return not https_local_refusal(url)
 
 
-def https_local_refusal(url: str) -> str:
+def https_local_refusal(url: str, *, timeout: float = 3) -> str:
     """"" when this host's own server answers the probe of `url`; else why it does not."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -125,7 +126,7 @@ def https_local_refusal(url: str) -> str:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _DirectProbe(),
                                          urllib.request.HTTPSHandler(context=ctx))
     try:
-        with opener.open(url, timeout=3) as response:
+        with opener.open(url, timeout=timeout) as response:
             ok = response.status == 200 if url.endswith("/api/ready") else 200 <= response.status < 300
             return "" if ok else f"{url} answered {response.status}"
     except urllib.error.HTTPError as error:
@@ -314,15 +315,20 @@ def _ask(prompt: str) -> str:
     return (sys.stdin.readline() or "").rstrip("\r\n")
 
 
+def _save_server_name(name: str) -> None:
+    with config.editing():
+        cfg = config.load()
+        cfg["server_name"] = name
+        config.save(cfg)
+
+
 def _server_setup(ex: _Exec, arg: str) -> None:
     """install.sh steps 5-6: first-run questions, key, certificate, avahi file."""
     from .. import cli  # cli imports apply; import here, not at module load
     etc = config.paths().etc
     if "server_name" not in _raw_config() and (not _can_ask() or _guided()):
         # nobody to ask (or Guided Setup: the page asks): keep the default, so a later apply at a keyboard asks no first-run questions
-        cfg = config.load()
-        cfg["server_name"] = socket.gethostname()
-        config.save(cfg)
+        _save_server_name(socket.gethostname())
     elif "server_name" not in _raw_config():
         from .. import output
         with output.shown():        # the context of the questions below
@@ -338,7 +344,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             with output.shown():        # the context of the screen below
                 print("Make your changes, then q to go back.")
             cli._storage_menu(cfg)
-        config.save(cfg)
+        _save_server_name(name or default_name)     # the settings as they are after the questions
 
     key_file = etc / cli.KEY_FILE
     if arg == "key" and _can_ask() and not _guided():
@@ -622,7 +628,7 @@ def _enterprise_db_prep(ex: _Exec) -> None:
         print("would prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf")
         return
     try:
-        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run)
+        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run, root=ex.root)
         cluster.ensure_createcluster_conf(root=ex.root, run=ex._run)
     except cluster.ClusterError as e:
         raise ApplyError(str(e)) from e
@@ -846,10 +852,20 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
     return moved or changed
 
 
+def _require_key_or_none(ex: _Exec) -> None:
+    """Before anything is changed: ApplyError when the master key is missing and would have to be made again."""
+    from ..enterprise import secrets_store
+    try:
+        secrets_store.check_may_make_key(root=ex.root)
+    except (secrets_store.SecretsError, OSError) as e:
+        raise ApplyError(str(e)) from e
+
+
 def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> bool:
     """`enterprise key-mode` and `key-import`: the key where the switch puts it, systemd reloaded and the units that
     hold the key restarted, so every one has the same key. True when anything changed."""
     ex = _Exec(run, Path("."), Path(root))
+    _require_key_or_none(ex)
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
@@ -1196,6 +1212,14 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
 
     `resources` defaults to config.paths().opt / "resources" (what install.sh copies there). `step(sentence)` is told
     when each of step_names(actions) starts (steps.py)."""
+    # a master key that is gone and cannot be made again stops the apply before it changes anything (D778)
+    check = _Exec(run, Path("."), Path(root))
+    if not check.dry and any(a.kind == "enterprise_key_mode" for a in actions):
+        try:
+            _require_key_or_none(check)
+        except ApplyError as e:
+            print(e)
+            _fail(Action("enterprise_key_mode"), e)
     demo.stop()                  # the system is not configured, restarted or installed into in the demo
     if resources is None:
         resources = config.paths().opt / "resources"
@@ -1203,15 +1227,34 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
     lock = _apply_lock(ex, actions)
     umask = os.umask(0o022)     # what this makes is readable by the service accounts, whatever the caller's umask
     try:
-        try:
-            _execute(ex, actions, step, lock)
-        finally:
+        with _activating(ex, actions, lock):    # until the run is ended, the status does not call it stopped
+            try:
+                _execute(ex, actions, step, lock)
+            finally:
+                if lock is not None:
+                    lock.release()
             if lock is not None:
-                lock.release()
-        if lock is not None:
-            _finish_activation(ex)
+                _finish_activation(ex)
     finally:
         os.umask(umask)
+
+
+@contextlib.contextmanager
+def _activating(ex: _Exec, actions: list[Action], lock):
+    """A fresh activation's run goes on from this apply's Phase 1 through the end of Phase 2. A run lock that another
+    command holds ends the apply before its first step, with the transition lock freed."""
+    from .. import datastore_mode, datastore_status
+    from ..enterprise.store.conversion_freeze import FreezeRefused
+    if lock is None or not any(a.kind == "datastore_activate_fresh" for a in actions):
+        yield
+        return
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(datastore_status.running(_under(ex.root, str(datastore_mode.record_path()))))
+        except FreezeRefused as e:
+            lock.release()
+            raise ApplyError(e.message) from e
+        yield
 
 
 def datastore_mode_windows() -> bool:

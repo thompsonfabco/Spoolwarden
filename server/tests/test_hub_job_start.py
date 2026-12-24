@@ -430,7 +430,7 @@ def test_every_place_that_starts_a_job_hands_over_the_run_it_started():
         for call in calls:
             assert re.match(r"followApply\(true, (r|reply|started|\{ job_run)|.*\((r|reply)\.job_run\);", call), f"{path.name}: {call}"
             found[path.name] = found.get(path.name, 0) + 1
-    assert found == {"setup_backup.js": 2, "setup_corrections.js": 2, "setup_features.js": 2, "setup_flash.js": 1, "setup_inventory_screens.js": 1,
+    assert found == {"setup_backup.js": 2, "setup_corrections.js": 2, "setup_features.js": 3, "setup_flash.js": 1, "setup_inventory_screens.js": 1,
                      "setup_logs.js": 1, "setup_settings_system.js": 1, "setup_settings_ui.js": 1, "setup_tabs.js": 1, "setup_voice.js": 1,
                      "components-forms.js": 1}, found
 

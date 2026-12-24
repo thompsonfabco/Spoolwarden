@@ -286,7 +286,7 @@ def test_help_markdown_includes_a3_and_previously_missing_commands(capsys):
         "`undo [<event id>] [-y]`",
         "`usage [--by month] [--printer PRINTER]`",
         "`export <dataset> [--out FILE] [--days N] [--printer PRINTER]`",
-        "`import spools\\|locations <file> [-y]`",
+        "`import spools\\|locations <file> [--again] [-y]`",
         "`report [--out FILE]`",
         "`status --history [--days 7\\|30]`",
         "`pair --home-assistant [--control] [--text] [--no-wait]`",

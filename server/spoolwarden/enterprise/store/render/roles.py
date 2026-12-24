@@ -193,7 +193,10 @@ def _resolve_roles(cur: Any, manifest: _Manifest) -> dict[str, str]:
 
     An optional role the server does not have is left out, so nothing is rendered for it. Every other role stays in
     the map whether or not it exists: a statement that names a missing one fails."""
-    roles: dict[str, str] = {k: f"sw_{k}" for k in (*_DEFINER_KEYS, *_PROCESS_KEYS)}
+    from ..migrate import _configured_roles    # here: migrate imports the renderer
+
+    configured = _configured_roles()    # database.xml's names, which a remote server's DBA may have chosen
+    roles: dict[str, str] = {k: configured[k] for k in (*_DEFINER_KEYS, *_PROCESS_KEYS)}
     cur.execute("SELECT current_user::text")
     row = cur.fetchone()
     if row and row[0]:

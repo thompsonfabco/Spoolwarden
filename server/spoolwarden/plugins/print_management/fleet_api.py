@@ -6,6 +6,7 @@ from starlette.concurrency import run_in_threadpool
 from ... import modules
 from ...enterprise import sessions, store
 from ...enterprise.store.repos import production_fleet
+from . import service
 from .private_api import _proof, _reply, _scoped
 
 
@@ -29,6 +30,8 @@ def _read(request, proof):
         return _reply({"error": "invalid_request"}, 422)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
 

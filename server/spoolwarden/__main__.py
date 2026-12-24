@@ -10,7 +10,7 @@ import anyio.to_thread
 import uvicorn
 from uvicorn.main import STARTUP_FAILURE
 
-from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, moved_store, watch
+from . import config, datastore_mode, demo, event_sink, hub_jobs, logging_cfg, modules, moved_store, procguard, watch
 from .api import create_app
 from .inventory import outbox
 from .bridge import camera, discovery, family, mapping, registry, usage
@@ -177,6 +177,19 @@ class _Server(uvicorn.Server):
     def __init__(self, config: uvicorn.Config, on_exit):
         super().__init__(config)
         self._on_exit = on_exit
+        self._jobs = None       # the socket on which the catalog job asks for what needs the master key
+
+    async def startup(self, sockets=None) -> None:
+        """The job socket opens only once the port is bound: a second Hub, which cannot bind it, never touches the
+        running Hub's socket."""
+        await super().startup(sockets=sockets)
+        if self.started:
+            self._jobs = hub_jobs.start()
+
+    async def shutdown(self, sockets=None) -> None:
+        if self._jobs is not None:
+            await anyio.to_thread.run_sync(self._jobs.stop)
+        await super().shutdown(sockets=sockets)
 
     def handle_exit(self, sig, frame) -> None:
         try:
@@ -233,6 +246,8 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
         from . import status
         return status.collect()
     loop = watch.Loop(inventory=sm, watcher=watcher, rows=check_rows)
+    from .profiles import builds
+    loop.build_wake = builds.wake_pending
     if ctx is not None:
         from .core.maintenance import MaintenanceLoop
 
@@ -290,6 +305,7 @@ def _wake_pending_build() -> None:
 def main() -> None:
     cfg = config.load_for_start()
     logging_cfg.configure(cfg)
+    procguard.close_to_account()      # before any secret is read: the catalog update shares this account
     etc = config.paths().etc
     on = modules.enabled(cfg)
     sm = configured_client(cfg, default=InventoryClient)

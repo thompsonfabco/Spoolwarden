@@ -6,10 +6,14 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import functools
 
 import anyio
+from starlette.responses import JSONResponse
 
-from .. import __version__, config, datastore_mode, redact, status, updates
+from .. import __version__, config, datastore_mode, datastore_status, hub_view, lan, readiness, redact, status, updates
+from ..enterprise.store import network_lkg
+from ..setup_page.proxy import BAD_HOST, HOME_ONLY, file_setting, host_ok
 from . import jobs
 
 
@@ -101,9 +105,75 @@ def answer(page, whole: bool, station_pairing: str | None = None, state=None, ve
             "job": jobs.view(0, with_text=False)}
 
 
+def _status_route(page, guarded):
+    """The status, or what /api/ready tells anyone when no sign-in can be read (D741). The caller's address and the
+    host name are checked first, from files alone, before anything is asked; the readiness check is this process's own.
+    A home caller never waits longer than datastore_status.WAIT_SECONDS."""
+    lookups = datastore_status.Lookups()        # the console's sign-in lookups for this route, one at a time
+
+    def told(body):
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    def public(ready=None):
+        return told(datastore_status.withheld(ready or readiness.probe))
+
+    def at_home(request) -> bool:
+        nets = lan.parse_lan(file_setting("web", "lan"))
+        proxies = network_lkg.fallback()["trusted_proxies"] or []     # unknown ones: the address that connected
+        return lan.is_lan(page._effective_client_ip(request, proxies=proxies), nets)
+
+    def named(request) -> bool:     # may ask the name service
+        names = {n.lower() for n in file_setting("setup", "hosts") if isinstance(n, str)}
+        return host_ok(request, page.hosts, names)
+
+    async def route(request):
+        if not at_home(request):
+            return JSONResponse({"error": HOME_ONLY}, 403)
+        request.state.named = False
+
+        async def answer():
+            if not await anyio.to_thread.run_sync(named, request):
+                return JSONResponse({"error": BAD_HOST}, 403)
+            request.state.named = True
+            body = await anyio.to_thread.run_sync(datastore_status.blocked, readiness.probe)
+            if body is not None:
+                return told(body)
+            try:
+                said, response = await lookups.look(request, guarded)
+            except (OSError, ValueError):       # damaged settings files: no sign-in can be read
+                return await anyio.to_thread.run_sync(public)
+            if said == "answer" and response.status_code != 503:
+                return response
+            return await anyio.to_thread.run_sync(public, datastore_status.silent if said == "silent" else None)
+
+        def late():
+            if not request.state.named:     # the name was not confirmed in time
+                return JSONResponse({"error": BAD_HOST}, 403)
+            return public(functools.partial(datastore_status.silent, wait=False))
+
+        return await datastore_status.limited(request, answer(), late)
+
+    return route
+
+
 def routes(page) -> list[tuple]:
     async def read(request, body):
         return await anyio.to_thread.run_sync(answer, page, False)
+
+    async def read_status(request, body):
+        state = request.state
+        principal = state.principal
+        restricted = state.enterprise_on and (state.enterprise_user is None or principal is None
+                                              or bool(principal.restrictions))      # as _device_access
+
+        def view():
+            if not getattr(state, "rights_read", lambda: True)():
+                return {}                   # answered already: the lookup was too late
+            if restricted:
+                return datastore_status.withheld(readiness.probe)
+            return datastore_status.view(ready=readiness.probe, last_backup=hub_view.last_backup)
+
+        return await anyio.to_thread.run_sync(view)
 
     async def read_whole(request, body):
         r = await page._helper({"op": "station_pairing", "code": body.get("code", "")})
@@ -119,4 +189,4 @@ def routes(page) -> list[tuple]:
                 verified_admin = await page.code_grant(request) == ref
         return await anyio.to_thread.run_sync(answer, page, True, r.get("state"), state, verified_admin)
 
-    return [("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]
+    return [("/datastore-status", _status_route(page, page.guard(read_status)), "GET"), ("/overview", page.guard(read), "GET"), ("/overview", page.guard(read_whole, write="helper"), "POST")]

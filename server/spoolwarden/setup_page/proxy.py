@@ -59,8 +59,12 @@ class HelperClient:
                 s.connect(self.path)
                 s.sendall(json.dumps(req).encode("utf-8") + b"\n")
                 s.shutdown(socket.SHUT_WR)
-                data, fds, _flags, _addr = socket.recv_fds(s, 65536, 1)
-                while chunk := s.recv(65536):
+                data = b""  # the reply; a long operation sends spaces before it, so the file may come with a later part
+                while True:
+                    chunk, got, _flags, _addr = socket.recv_fds(s, 65536, 1)
+                    fds += got
+                    if not chunk:
+                        break
                     data += chunk
                     if len(data) > 1024 * 1024:
                         raise ValueError("reply too long")
@@ -329,6 +333,23 @@ def extra_hosts() -> set[str]:
     return {n.lower() for n in names if isinstance(n, str)}
 
 
+def file_setting(section: str, key: str) -> list:
+    """A list of the settings from files alone, for a check that must answer before the database does or while it
+    cannot: the settings files where they hold it, else the last known copy. ENTERPRISE_PG: the Hub does not use what
+    the files hold, so the last known copy alone. A file that cannot be read is passed over."""
+    reads = (config.load_files_raw, config.load_last_known)
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+        reads = reads[1:]
+    for read in reads:
+        try:
+            held = read().get(section)
+        except (OSError, ValueError):
+            continue
+        if isinstance(held, dict) and key in held:
+            return held[key] or []
+    return []
+
+
 def bad_host_text() -> str:
     return (
         f"{BAD_HOST}. A name of your own DNS that points at this server works too if it is a local one (one word, "
@@ -344,10 +365,11 @@ def _host_of(host_header: str) -> str:
         return ""
 
 
-def host_ok(request, hosts=None) -> bool:
+def host_ok(request, hosts=None, extra: set[str] | None = None) -> bool:
+    """Whether the Host header names this server; `extra` stands for the owner's own names instead of the settings."""
     name = _host_of(request.headers.get("host", ""))
     if not name:
         return False
-    if name in (hosts or allowed_hosts)() or name in extra_hosts():
+    if name in (hosts or allowed_hosts)() or name in (extra_hosts() if extra is None else extra):
         return True
     return local_name(name) and resolves_here(name)

@@ -13,6 +13,9 @@ from fnmatch import fnmatch
 
 BROWSER_LANE = (      # file name patterns of the tests that run on the browser workers
     "test_hub_*.py",
+    "test_w01_t09_1_pages.py",
+    "test_import_once_page.py",
+    "test_w01_print_file_cleanup_ui.py",
     "test_datastore_residual_readers.py",
     "test_rows_preview_errors.py",
     "test_w00_setup_state.py",
@@ -98,6 +101,7 @@ BROWSER_LANE = (      # file name patterns of the tests that run on the browser 
     "test_nav_rail_focus.py",
     "test_print_management_banner_transition.py",
     "test_print_management_drain_banner_entry.py",
+    "test_print_management_end_drain_ui.py",
     "test_print_management_enterprise_off_ru.py",
     "test_print_management_status_polling.py",
 )

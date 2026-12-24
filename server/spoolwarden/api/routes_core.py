@@ -56,10 +56,26 @@ async def info(request: Request):
 
 
 async def ready(request: Request):
-    from .. import readiness
+    from .. import datastore_status, readiness
 
     body = await run_in_threadpool(readiness.probe)
+    stopped = await run_in_threadpool(datastore_status.stopped_move, str(body.get("reason", "")))
+    if stopped:     # the reason word stays; only what to do is the stopped run's
+        body = {**body, "action": stopped[1]}
     return JSONResponse(body, status_code=200 if body["ready"] else 503, headers={"Cache-Control": "no-store"})
+
+
+async def datastore_status_get(request: Request):
+    from .. import datastore_status, hub_view, readiness
+
+    principal = getattr(request.state, "principal", None)     # a restricted session sees no Checks
+
+    def view():
+        if principal is not None and principal.restrictions:
+            return datastore_status.withheld(readiness.probe)
+        return datastore_status.view(ready=readiness.probe, last_backup=hub_view.last_backup)
+
+    return JSONResponse(await run_in_threadpool(view), headers={"Cache-Control": "no-store"})
 
 
 async def hub_get(request: Request):
@@ -155,6 +171,7 @@ ROUTES = (
     route("GET", "/api/ready", ready, auth_policy="public"),
     route("GET", "/api/hub", hub_get),
     route("GET", "/api/health", health_get),
+    route("GET", "/api/datastore-status", datastore_status_get),   # answers in every mode
     route("GET", "/api/analytics", analytics_get),
     route("GET", "/app.apk", apk, auth_policy="public"),
 )

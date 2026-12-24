@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import signal
 
-from .. import datastore_mode, demo, output
+from .. import datastore_mode, datastore_status, demo, output
 from .common import _err_line
 from .registry import ArgSpec, CommandSpec
 
@@ -24,9 +24,13 @@ def _require_root() -> bool:
 
 
 def _handle_show(args, **_kw) -> int:
-    state = datastore_mode.read_mode()
-    print("\n".join(datastore_mode.show_lines(state)))
-    return 0 if state.ok else 1
+    state = datastore_status.told()     # as /api/ready: a seal beside a file mode's stores is told
+    status = datastore_status.view(ready=datastore_status.ask_hub)
+    lines = datastore_mode.show_lines(state)
+    if status["reason"] == datastore_status.STOPPED:    # the mode's own "wait" is untrue of a run that has stopped
+        lines = [line for line in lines if not line.startswith("fix: ")]
+    print("\n".join(lines + datastore_status.detail_lines(status)))
+    return 0 if state.ok and not status["reason"] else 1
 
 
 def _handle_verify(args, **_kw) -> int:
@@ -315,6 +319,12 @@ def _left_out(lines) -> list[str]:
 
 
 def _handle_migrate(args, **_kw) -> int:
+    from ..enterprise.store import trail_word
+
+    return trail_word.during(getattr(args, "trail_word", None), lambda: _migrate(args))
+
+
+def _migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from .. import enterprise_removal
     from ..enterprise.store import activation_archive, conversion_recovery
@@ -383,6 +393,8 @@ def _handle_migrate(args, **_kw) -> int:
         if done.pruned:
             print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
                   f"{max(done.pruned)}.")
+        for line in done.holes:
+            print(f"Recorded in the event trail: {line}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)
@@ -555,7 +567,8 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
                 requires_root=True, handler=_handle_prepare_backup),
     CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",
-                args=(ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
+                args=(ArgSpec(("--trail-word",), {"metavar": "CODE", "help": "go on past the unexplained breaks in the event trail listed with this code"}),
+                      ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
                       ArgSpec(("--abandon",), {"action": "store_true", "help": "give it up and go back (asks)"}),
                       ArgSpec(("--resolve",), {"metavar": "REPORT", "help": "choose for the collisions of a report"}),
                       ArgSpec(("--keep",), {"choices": ("existing", "source"), "help": "what --resolve keeps"}),

@@ -1,6 +1,8 @@
 """Features (modules) CLI commands: list, menu, on/off, setup, apply, units."""
 from __future__ import annotations
 
+import copy
+
 from .. import address_cli, apply, config, demo, hostlayout, modules, output
 from ..backup import policy as backup_policy
 from ..inventory_backends import NATIVE_UNIT
@@ -81,12 +83,12 @@ def cmd_modules_list() -> int:
     return 0
 
 
-def _features_report(cfg: dict, before, explicit, notes=(), *, plan_shown: bool = False) -> int:
+def _features_report(cfg: dict, before, explicit, notes=(), *, read: dict, plan_shown: bool = False) -> int:
     after = modules.enabled(cfg)
     plan, short = _feature_plan(before, after, explicit)
     if short and not plan_shown:
         output.out(plan)
-    rc = context._save_and_apply(cfg, [*notes, *backup_policy.enterprise_backup_note(before, after)])
+    rc = context._save_and_apply(cfg, [*notes, *backup_policy.enterprise_backup_note(before, after)], before=read)
     if rc == 0:
         step = address_cli.reader_next(before, after)
         output.emit(
@@ -112,6 +114,7 @@ def cmd_modules_set(mode: str, server: str | None = None) -> int:
     try:
         before_cfg = config.load()
         before = modules.enabled(before_cfg)
+        read = copy.deepcopy(before_cfg)
         if mode == "station" and not server and _server_addr_missing(before_cfg) and (output.json_mode() or not context._tty()):
             output.error(
                 "the Weigh Station only setup needs the Hub's address, and there is no terminal to ask.",
@@ -137,7 +140,7 @@ def cmd_modules_set(mode: str, server: str | None = None) -> int:
     except modules.ModuleError as e:
         _err_line(str(e))
         return 1
-    return _features_report(cfg, before, set(modules.enabled(cfg)) ^ set(before))
+    return _features_report(cfg, before, set(modules.enabled(cfg)) ^ set(before), read=read)
 
 
 def _toggle_unset_error(key: str, name: str, want_on: bool) -> int:
@@ -220,6 +223,7 @@ def cmd_modules_toggle(name: str, want_on: bool, server: str | None = None, yes:
             _err_line(err)
             return 1
     before = modules.enabled(cfg)
+    read = copy.deepcopy(cfg)
     err, asked, declined, unset, plan_shown = _run_toggle(cfg, named, want_on, server, yes)
     if asked:
         also = modules.needs_closure([named], before) if want_on else modules.dependents_closure(named, before)
@@ -238,7 +242,14 @@ def cmd_modules_toggle(name: str, want_on: bool, server: str | None = None, yes:
     if err:
         _err_line(err)
         return 1
-    return _features_report(cfg, before, {named}, plan_shown=plan_shown)
+    return _features_report(cfg, before, {named}, read=read, plan_shown=plan_shown)
+
+
+def _with_trail_word(word: str | None, run):
+    """`run()` with the word for breaks in the event trail (`--trail-word`)."""
+    from ..enterprise.store import trail_word
+
+    return trail_word.during(word, run)
 
 
 def _feature_specs(name: str, *, alias: bool) -> tuple[CommandSpec, ...]:
@@ -248,14 +259,15 @@ def _feature_specs(name: str, *, alias: bool) -> tuple[CommandSpec, ...]:
     if not alias:
         off_args.append(ArgSpec(("--hub",), hub_kw))
     off_args.append(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "also turn off the Features that depend on it"}))
+    word_arg = ArgSpec(("--trail-word",), {"metavar": "CODE", "help": "go on past the unexplained breaks in the event trail that the last attempt listed with this code"})
     return (
         CommandSpec(path=(name,), help="the old spelling of features" if alias else "the switchable parts of the kit: list, switch on or off, set up, apply", handler=None if alias else (lambda _a, **_kw: cmd_modules_list())),
         CommandSpec(path=(name, "list"), help="every Feature, its key, whether it is on and what it needs", handler=lambda _a, **_kw: cmd_modules_list()),
         CommandSpec(path=(name, "menu"), help="the Features checklist", args=(ArgSpec(("--raw",), {"action": "store_true", "help": "print the chosen features as a comma list; change nothing"}),), handler=lambda a, **_kw: cmd_modules_menu(a.raw)),
-        CommandSpec(path=(name, on_name), help="turn a Feature on and apply (root)", args=(ArgSpec(("name",), {"metavar": "feature", "help": "its key (see: features)"}), ArgSpec(("--server", "--hub"), hub_kw), ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "also turn on the Features it needs"})), requires_root=True, handler=lambda a, **_kw: cmd_modules_toggle(a.name, True, getattr(a, "server", None), yes=a.yes)),
+        CommandSpec(path=(name, on_name), help="turn a Feature on and apply (root)", args=(ArgSpec(("name",), {"metavar": "feature", "help": "its key (see: features)"}), ArgSpec(("--server", "--hub"), hub_kw), ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "also turn on the Features it needs"}), word_arg), requires_root=True, handler=lambda a, **_kw: _with_trail_word(a.trail_word, lambda: cmd_modules_toggle(a.name, True, getattr(a, "server", None), yes=a.yes))),
         CommandSpec(path=(name, off_name), help="turn a Feature off and apply; its data is kept (root)", args=tuple(off_args), requires_root=True, handler=lambda a, **_kw: cmd_modules_toggle(a.name, False, getattr(a, "server", None), yes=a.yes)),
         CommandSpec(path=(name, setup_name), help="switch to a setup and apply (root)", args=(ArgSpec(("mode",), {"metavar": "setup", "choices": [*modules.MODES, *modules.MODE_ALIASES]}), ArgSpec(("--server", "--hub"), hub_kw)), requires_root=True, handler=lambda a, **_kw: cmd_modules_set(a.mode, a.server)),
-        CommandSpec(path=(name, "apply"), help="install, start and stop what the settings say (root)", args=(ArgSpec(("--no-pair",), {"action": "store_true", "help": "show no pairing code at the end"}),), requires_root=True, handler=lambda a, **_kw: cmd_modules_apply(pair=not a.no_pair)),
+        CommandSpec(path=(name, "apply"), help="install, start and stop what the settings say (root)", args=(ArgSpec(("--no-pair",), {"action": "store_true", "help": "show no pairing code at the end"}), word_arg), requires_root=True, handler=lambda a, **_kw: _with_trail_word(a.trail_word, lambda: cmd_modules_apply(pair=not a.no_pair))),
         CommandSpec(path=(name, "units"), help="print every systemd unit of every Feature, one per line", handler=lambda _a, **_kw: cmd_modules_units()),
     )
 

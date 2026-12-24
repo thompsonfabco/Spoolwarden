@@ -197,5 +197,5 @@ export function entActivityPanel(data, out, reload, entActFilters) {
   }) });
   out.replaceChildren(
     h("section", { class: "card" }, h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_act_title")), csvBtn), h("div", { class: "ent__filters" }, userSel, catSel), table, box),
-    h("section", { class: "card" }, h("h2", {}, SW.t("ent_siem_title")), h("div", { class: "ent__form" }, syslogHost, syslogPort, syslogTls, webhookUrl, webhookSecret, siemFormat, retentionDays), h("div", { class: "ent__actions" }, siemSave, siemTest), siemBox));
+    h("section", { class: "card" }, h("h2", {}, SW.t("ent_siem_title")), h("div", { class: "ent__form" }, syslogHost, syslogPort, syslogTls, webhookUrl, webhookSecret, siemFormat, retentionDays), h("p", { class: "muted" }, SW.t("ent_siem_retention_hint")), h("div", { class: "ent__actions" }, siemSave, siemTest), siemBox));
 }

@@ -77,8 +77,7 @@ ACTIONS = {                                # reason code -> the one action that 
     "sealed_source": "use the verified target: this store has moved to PostgreSQL",
     "cutover_row": "this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore "
                    "verify` shows the facts; revalidate refuses while the row exists",
-    "migrating": "when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or "
-                 "`sudo systemctl restart spoolwarden-datastore-check` (which starts no unit)",
+    "migrating": "wait for the move to end",
     "recovery_required": "`sudo spoolwarden datastore verify` shows the facts; when they are right, "
                          "`sudo spoolwarden datastore revalidate`",
     "cutover_unreadable": "check the database roles and the cutover table, then run "
@@ -88,6 +87,8 @@ ACTIONS = {                                # reason code -> the one action that 
     RESTORE_INTERRUPTED: "The only ways on are `sudo spoolwarden restore --resume` and "
                          "`sudo spoolwarden restore --abandon`",
 }
+SPLIT_ACTION = ("move all of this Hub's data into PostgreSQL with "    # what a split Hub is offered; no reason word
+                "`sudo spoolwarden datastore migrate`")
 HOME_PG_ACTION = ("`sudo spoolwarden datastore verify` shows the facts; `sudo spoolwarden modules apply` (or a restart) "
                   "works the mode out again from the settings")   # a PostgreSQL store under a HOME record
 BUSY_ACTION = ("another Spoolwarden update, apply or migration holds the transition lock; wait until it ends, "
@@ -867,6 +868,8 @@ def write_record(rec: Record, path: Path | None = None) -> None:
         raise RecordWriteError(e.errno or errno.EIO, f"the record's folder was not synced, so the record may not "
                                f"survive a power loss: {p.parent}: {e.strerror or e}", str(p.parent)) from e
     _cache.pop(str(p), None)
+    from . import datastore_status
+    datastore_status.follow(p)      # the published status names the record it belongs to
 
 
 def _follow_mode(mode: str) -> None:
@@ -1366,7 +1369,8 @@ def clear_leftover(*, path: Path | None = None) -> Record | None:
                                    "an earlier installation; `sudo spoolwarden datastore verify` lists the seals",
                                    mode=rec.mode)
         os.unlink(p)
-        from . import safe_fs
+        from . import datastore_status, safe_fs
+        datastore_status.forget(p)      # the earlier installation's conversion is no status of this one
         safe_fs.fsync_dir(p.parent)
         _cache.pop(str(p), None)
         if p == record_path():
@@ -1613,6 +1617,11 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                     return 0, note
             removal = f"{note}; "
         cur = _current(p)
+        if cur.mode == RECOVERY_REQUIRED and cur.reason == "migration_interrupted" and cur.record is not None:
+            with _record_lock_at(p):        # the noted advice is worked out again: a source may have been put back
+                again = _current(p)
+                if again.record == cur.record:
+                    _note_way_out(p, again.record.generation, probe)
         if cur.mode == MIGRATING and cur.record is not None:
             try:
                 lock = take_transition_lock() if path is None else _take_lock_at(p)
@@ -1740,6 +1749,8 @@ def show_lines(state: ModeState) -> list[str]:
         lines.append(f"generation: {state.record.generation}")
     if state.reason:
         lines += [f"reason: {state.reason}: {REASONS.get(state.reason, '')}", f"fix: {state.action}"]
+    elif state.mode == LEGACY_SPLIT:
+        lines.append(f"to do: {SPLIT_ACTION}")
     return lines
 
 

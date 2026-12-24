@@ -46,6 +46,12 @@ def folder(live: core.Source, path: Path):
         raise safe_fs.Refused(1, f"{path}: outside every source folder", str(path))
     try:
         yield fd
+    except OSError as exc:      # a call through the descriptor names only the file: say in which folder
+        for attribute in ("filename", "filename2"):
+            name = getattr(exc, attribute, None)
+            if isinstance(name, str) and not os.path.isabs(name):
+                setattr(exc, attribute, os.path.join(path, name))
+        raise
     finally:
         os.close(fd)
 

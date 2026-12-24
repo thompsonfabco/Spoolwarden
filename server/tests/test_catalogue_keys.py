@@ -18,6 +18,8 @@ CALLS = ("catalogue_text", "_catalogue_text", "_t")
 
 # (path relative to the repository, line text of the call) -> why its key or fallback is not a literal
 ALLOWED_DYNAMIC = {
+    ("server/spoolwarden/setup_page/app.py", 'mode=catalogue_text("datastore_mode_" + held.lower(), held))'):
+        "the mode of the record: datastore_mode_<mode>, one key for each of datastore_mode.MODES",
     ("server/spoolwarden/station/page.py", "return catalogue_text(key, raw, **{k: str(v) for k, v in values.items()})"):
         "say(): the key is the caller's; it is looked up in the catalogue itself, so it cannot be missing",
     ("server/spoolwarden/station/page.py", "TEXTS = {k: catalogue_text(k, v) for k, v in _PAGE_DEFAULTS.items()}"):
@@ -115,12 +117,12 @@ def test_no_text_uses_a_reserved_placeholder_for_anything_but_its_name():
     """build_tokens fills {product} and {command} (tokens/build_tokens.py RESERVED) with the app and the command NAME in every
     generated copy. A text that puts a whole command, or anything else, in one of them reads wrong there ("To undo it:
     spoolwarden"). {command} must stand as the program name: followed by its arguments, or by the `;` of "is now called
-    {command}; ..."; a whole command that the code builds has its own placeholder."""
+    {command}; ..."; a whole command that the code builds has its own placeholder. {check_unit} is the name of the datastore check's systemd unit, without .service."""
     import re
     import sys
     sys.path.insert(0, str(ROOT / "tokens"))
     import build_tokens
-    assert set(build_tokens.RESERVED) == {"product", "command"}, "a new reserved placeholder: say here how it may be used"
+    assert set(build_tokens.RESERVED) == {"product", "command", "check_unit"}, "a new reserved placeholder: say here how it may be used"
     bad = []
     for key, value in CATALOGUE.items():
         for text in (value.values() if isinstance(value, dict) else [value]):

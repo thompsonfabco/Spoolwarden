@@ -1319,6 +1319,7 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
+    "hub_jobs.py": "only the Hub, as the service user, makes, chmods and removes its own socket in its RuntimeDirectory; root only connects",
     "inventory_api_clients.py": "the API client list: root replaces it atomically in the settings folder (a temporary file beside it, then os.replace); readers only open it",
     'backup_source.py': "root's copy of a database set: copyfileobj between files it holds open (read through a folder descriptor, never through a link) and new files in its own scratch",
     'backup/archive.py': GROUP_F,
@@ -1889,6 +1890,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "plugins/print_management/artifact_snapshot.py": READ + " (content-addressed artifact snapshot verification and owner-locked state dir)",
     "plugins/print_management/artifact_store.py": "service-owned content-addressed artifact quarantine and object store",
     "plugins/print_management/dispatch.py": READ + " (content-addressed artifact file read during printer dispatch)",
+    "plugins/print_management/file_cleanup.py": "removes cleaned files from the service-owned content-addressed artifact store",
     "plugins/print_management/gateway/qualification.py": OPERATOR + " (operator-supplied gateway qualification manifest JSON file)",
     "plugins/print_management/private_api.py": READ + " (O_NOFOLLOW content-addressed artifact download stream)",
     "plugins/print_management/reservations.py": OPERATOR + " (operator-supplied material review JSON file)",
@@ -1912,6 +1914,8 @@ PG_MODULE_REASONS: dict[str, str] = {
                            "copies only into the ramfs of its own mount namespace, below /run"),
     "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
                          "0755, written by root only, O_NOFOLLOW opens); every other process only reads the record",
+    "datastore_status.py": "the conversion's published status beside the mode record (root's folder, written by root "
+                           "only: O_EXCL O_NOFOLLOW temporary file, renamed; bounded read by every account)",
     "enterprise/store/health/__init__.py": READ,
     "enterprise/store/health/pg_checks.py": READ + " (bundled manifest.xml and backups dir probe)",
     "enterprise/store/health/probes.py": READ + " (database.xml, restore-pending.xml, and disk usage probe)",
@@ -1940,6 +1944,9 @@ PG_MODULE_REASONS: dict[str, str] = {
                                           "of the database's server process"),
     "cli/cmd_enterprise.py": NOFILE + " (shutil.which looks for systemctl)",
     "enterprise/store/activation.py": ETC,
+    "enterprise/store/trail_word.py": ("the word file beside the mode record (/etc/spoolwarden-authority: root's, 0755, "
+                                       "no service user plants a name); created with O_EXCL, read only when its owner "
+                                       "and mode are root's own"),
     "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
                                             "it opened",
     "enterprise/store/conversion_freeze.py": "writes the root-only snapshot and the run file; reads the frozen sources "

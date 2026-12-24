@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlparse
 
-from . import hubport
+from . import hubport, pg_release
 from .core.plugins import ModuleMeta, discover_plugins
 
 
@@ -86,7 +86,7 @@ _BUILTIN_FALLBACK_MODULES: tuple[Module, ...] = (
        depends=("server",), needs_text="the local reader service", optional_ai=True),
     _m("enterprise", "Enterprise", "Multi-user logins, custom roles, LDAP/LDAPS and SAML SSO, user activity tracking, and certificate management.",
        units=("filament-kit-egress.timer", "filament-kit-db-maint.timer", "filament-kit-ldap-sync.timer"), depends=("server",),
-       apt=("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")),
+       apt=pg_release.BASE_PACKAGES),   # apply.plan adds the versioned ones
 )
 
 _CANONICAL_ORDER = (  # the order the checklist and the numbers in it keep

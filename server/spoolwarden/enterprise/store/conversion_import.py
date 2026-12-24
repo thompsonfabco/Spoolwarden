@@ -12,14 +12,15 @@ import base64
 import hashlib
 import json
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from ... import datastore_mode as dm
+from ... import datastore_mode as dm, datastore_status
 from ...import_adapters import core
+from ...import_adapters.events import names_database_head
 from ...inventory import import_rows
 from . import import_registry
 from .inventory_repo import selection
@@ -36,6 +37,9 @@ ACTOR = "conversion"                        # updated_by of an imported secret
 SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the copies, beside the source folders
 
 
+REMOVAL = "event_removal"       # the run's journal key of what the activation records as removed by the file store
+
+
 class ImportStopped(Exception):
     """The import cannot go on; what is committed stays for `drop`. The text names no stored value. `done` is what the
     call had done and refused when it stopped."""
@@ -48,6 +52,7 @@ class Imported:
     rows: dict[str, int] = field(default_factory=dict)      # domain -> rows imported or staged
     refused: list[core.Refused] = field(default_factory=list)   # records left out, for the report
     pruned: list[int] = field(default_factory=list)         # event ids below the retention anchor, not imported
+    holes: list[str] = field(default_factory=list)          # recorded gaps of the event trail, to tell the owner
 
 
 @dataclass(frozen=True)
@@ -115,6 +120,14 @@ def _note(connection: Any, run_id: str, domain: str, entry: dict) -> None:
                        " WHERE run_id = %s", (Jsonb({domain: entry}), run_id))
 
 
+def condition_is_settled(connection: Any, row: core.Row) -> bool:
+    """A raised condition of an event the database's chain head already covers. Turning Enterprise on copied it, and
+    since then the running Hub raises and clears conditions in the database only: the file's record is the old one, so
+    it is neither imported nor compared (F120)."""
+    head = connection.execute("SELECT last_id FROM audit.chain_head").fetchone()
+    return head is not None and int(row.values["event_id"]) <= head[0]
+
+
 def _encode(value: Any) -> Any:
     """A staged value as JSON; bytes, times and decimals are tagged so that activation gets them back."""
     if isinstance(value, bytes):
@@ -151,6 +164,8 @@ class _Sink:
     def __call__(self, row: core.Row) -> None:
         if row.table == "audit.event" and not self._event_is_missing(row):
             return
+        if row.table == "audit.condition" and condition_is_settled(self.connection, row):
+            return
         if row.table == "inventory.save_intent":    # of this installation, as the running Hub files its new saves
             row = core.Row(row.table, row.key, {"installation": current_run(self.connection).cutover_id, **row.values})
         if row.table == IDENTITY_TABLE and "imported_identity" in row.values:
@@ -182,9 +197,9 @@ class _Sink:
         if self.connection.execute("SELECT 1 FROM audit.event WHERE id = %s", (ident,)).fetchone():
             return False
         anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
-        if ident > anchor:      # below_id is the last id that retention removed
-            raise ImportStopped(f"event {ident} is missing from the database and was not removed by retention")
-        self.done.pruned.append(ident)
+        if ident <= anchor:     # below_id is the last id that retention removed
+            self.done.pruned.append(ident)
+        # above it: the validation's records name it as in the event files and not taken
         return False
 
     def _stage(self, row: core.Row) -> None:
@@ -322,9 +337,11 @@ def _advance(connection, run_id: str, source: core.Source, tables: Sequence[str]
             connection.execute("SELECT setval(%s, %s)", (sequence, top))
 
 
-def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS) -> Imported:
+def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, adapters=import_registry.ADAPTERS,
+               progress: Callable[[int, int], None] | None = None) -> Imported:
     """Import every domain the journal does not have yet. `helper`: an autocommit connection as the helper's role. Call it again after an interruption. ImportStopped or a
-    database error leaves the run open; SourceChanged means nothing of it can be used (`drop` it)."""
+    database error leaves the run open; SourceChanged means nothing of it can be used (`drop` it). `progress` is told
+    how many of the adapters are through, each after its domain is committed."""
     run = current_run(connection)
     if run is None or run.run_id != run_id:
         raise ImportStopped("there is no open run with this id")
@@ -334,9 +351,14 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
     done = Imported()
     try:
         with core.unchanged(source):
-            for adapter in adapters:
+            if progress:
+                progress(0, len(adapters))
+            for count, adapter in enumerate(adapters, 1):
                 _import_domain(connection, helper, run_id, source, adapter, run.domains, done)
+                if progress:
+                    progress(count, len(adapters))
             _advance(connection, run_id, source, _direct_tables(adapters))
+            done.refused = [r for r in done.refused if not names_database_head(connection, source, r)]
     except ImportStopped as e:
         e.done = done
         raise
@@ -372,7 +394,10 @@ def import_frozen(connection: Any, helper: Any, run: Any, adapters=import_regist
     elif found.run_id != run.run_id:
         raise ImportStopped("an earlier run is not finished")
     _record_hashes(connection, run.run_id, run.source)
-    return import_all(connection, helper, run.run_id, run.source, adapters)
+    def progress(done: int, total: int) -> None:
+        datastore_status.publish("import", run=run.run_id, done=done, total=total, record=getattr(run, "record", None))
+
+    return import_all(connection, helper, run.run_id, run.source, adapters, progress=progress)
 
 
 def drop(connection: Any, helper: Any, run_id: str) -> None:
@@ -393,7 +418,7 @@ def drop(connection: Any, helper: Any, run_id: str) -> None:
             for store, name, _domain_name in secrets:
                 helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", (store, name))
     with connection.transaction():
-        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, DROPPING)]
+        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, REMOVAL, DROPPING)]
         for _name, entry in reversed(entries):
             for table, key in entry["shared"]:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)

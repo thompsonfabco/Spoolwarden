@@ -152,12 +152,13 @@ def cmd_local_intake_install(tier: str | None, version: str | None, yes: bool, f
         _err_line(str(e))
         return 1
     cfg = config.load()
+    before = copy.deepcopy(cfg)
     cfg.setdefault("modules", {n: True for n in modules.enabled(cfg)})["local_intake"] = True
     li = cfg.setdefault("local_intake", {})
     li["url"] = f"http://127.0.0.1:{rec['port']}"
     if tier is not None and not planned:
         li["tier"] = tier
-    rc = context._save_and_apply(cfg, [f"The local label reader {rec['version']} is installed; local_intake is on."])
+    rc = context._save_and_apply(cfg, [f"The local label reader {rec['version']} is installed; local_intake is on."], before=before)
     if rc != 0:
         return rc
     h = lii.wait_healthy(config.load())
@@ -175,6 +176,7 @@ def cmd_local_intake_remove(yes: bool, run=None) -> int:
     if not context._require_root():
         return output.NEEDS_SUDO
     cfg = config.load()
+    before = copy.deepcopy(cfg)
     have = lii.installed()
     on = modules.enabled(cfg)
     if have is None and "local_intake" not in on:
@@ -197,7 +199,8 @@ def cmd_local_intake_remove(yes: bool, run=None) -> int:
             _err_line(str(e))
             return 1
     cfg["modules"] = modules.module_map(new_on, cfg)
-    return context._save_and_apply(cfg, ["The local label reader is removed." if have else "local_intake is off."])
+    return context._save_and_apply(cfg, ["The local label reader is removed." if have else "local_intake is off."],
+                                   before=before)
 
 
 def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = False, status: bool = False, run=None, wait=None) -> int:
@@ -245,8 +248,11 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
             except local_reader.LocalReaderError as e:
                 return failed(f"nothing was deleted and nothing was changed: the waiting corrections could not be read ({e})", deleted=0)
             output.out(f"Deleted {deleted} waiting corrections.")
-        cfg.setdefault("label_reader", {})["share_corrections"] = want
-        config.save(cfg)
+        with config.editing():      # read again: the deleting above took its time
+            previous = config.load()
+            cfg = copy.deepcopy(previous)
+            cfg.setdefault("label_reader", {})["share_corrections"] = want
+            config.save(cfg)
     extra = {"deleted": deleted} if deleted is not None else {}
     job = steps.Steps(4)
     try:
@@ -255,7 +261,7 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
         fields = datastore_mode.refusal_fields(exc)
         applied = isinstance(exc, sc.AppliedButUnverified)
         if value is not None and not applied:
-            config.save(previous)
+            config.put_back(cfg, previous)
         outcome = "The reader was set, but verification failed. " if applied else "The setting was not changed. "
         if deleted:
             outcome += f"{deleted} waiting corrections were deleted. "

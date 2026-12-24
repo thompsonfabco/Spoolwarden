@@ -18,6 +18,9 @@ from enterprise_no_skip import (  # noqa: F401
     pytest_runtest_setup,
 )
 
+# a test that leaves datastore_mode patched is put right and fails (datastore_harness/leak_guard.py)
+from datastore_harness.leak_guard import pytest_runtest_teardown  # noqa: F401
+
 # a test that runs over 5 minutes is named with its threads' stacks (late_report.py)
 from late_report import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401
 
@@ -54,6 +57,14 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.browser_audit)
         if item.path.name in legacy_split:      # Enterprise/PostgreSQL tests read a LEGACY_SPLIT record
             item.add_marker(pytest.mark.datastore_legacy_split)
+
+
+@pytest.fixture(autouse=True)
+def _test_run_stays_dumpable(monkeypatch):
+    """The Hub's start and the catalog update close their process to the account (procguard); not the test run itself,
+    whose tests read its `/proc` and fork into user namespaces."""
+    from spoolwarden import procguard
+    monkeypatch.setattr(procguard, "close_to_account", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -519,6 +530,22 @@ def _reader_seen_threads_end(monkeypatch, system_writes, _state_dir, _no_real_ki
     """Asks for the fixtures it must end before (the guard's check, the temp folders and environment), so it tears down first."""
     yield
     wait_for_reader_seen_threads()
+
+
+@pytest.fixture(autouse=True)
+def _push_feed_threads_end(monkeypatch, system_writes, _state_dir, _no_real_kit_paths):
+    """A web unit built with web.push on starts the daemon thread `push-feed`, which no test stops. It runs on into
+    later tests and pairs itself into their folders (kit_token, the pairings), where a conversion then finds its source
+    changed. Ends the feeds this test started; a longer-lived fixture's feed is older and stays."""
+    import threading
+    before = set(threading.enumerate())     # the threads that are not this test's
+    yield
+    feeds = [t for t in threading.enumerate() if t.name == "push-feed" and t not in before]     # this test's feeds
+    for t in feeds:
+        t.stop_flag.set()
+    for t in feeds:
+        t.join(15.0)
+        assert not t.is_alive(), "the push-feed thread did not end within 15 s"
 
 
 @pytest.fixture

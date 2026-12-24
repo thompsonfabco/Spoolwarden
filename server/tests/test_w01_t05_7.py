@@ -19,10 +19,11 @@ from starlette.testclient import TestClient
 from at02 import lifecycle_cases
 from fakes import serving
 from spoolwarden import apply, config, hostlayout, inventory_backends, modules, native_inventory_service, pairing, readiness, status, storage
-from spoolwarden import datastore_mode as dm
+from spoolwarden import datastore_mode as dm, datastore_status
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import activation_archive, conversion_freeze
+from spoolwarden.enterprise.store.health import probes
 from spoolwarden.import_adapters import core
 from test_w01_t06_3 import Units, hub  # noqa: F401 - hub is a fixture
 
@@ -138,7 +139,12 @@ def switch_enterprise_on(monkeypatch, archive: Path) -> None:
     under its lock. The database cluster is the caller's database.xml; no unit is really started."""
     monkeypatch.setattr(activation_archive, "ARCHIVE", archive)
     own_work_folder(monkeypatch, archive.parent / "conversion-work")
-    monkeypatch.setattr(activation_archive, "finish", lambda *args, **kwargs: [])    # it asks a serving Hub
+    def finish(*args, **kwargs) -> list:                # the real one asks a serving Hub; the run ends all the same
+        datastore_status.publish("finished")
+        conversion_freeze.run_file().unlink(missing_ok=True)
+        return []
+
+    monkeypatch.setattr(activation_archive, "finish", finish)
     monkeypatch.setattr(executor, "_after_activation", lambda rest: rest)   # no backup timer: it is a system unit
     monkeypatch.delenv(executor.NO_FRESH_ACTIVATION, raising=False)
     apply.execute([apply.Action(kind) for kind in ("datastore_record", "datastore_recompute",
@@ -244,6 +250,8 @@ def test_a_fresh_activation_asks_for_no_look(home_hub, monkeypatch, tmp_path):
     """F76: a healthy Hub right after the enable has no row that needs a look; on a later day the missing backup is
     the one that does."""
     home_hub.enable()
+    # 16 as on Ubuntu 24.04: a test server below this computer's default would be a row of its own
+    monkeypatch.setattr(probes, "_distro_default_pg_major", lambda: 16)
     provider = None                                     # the inventory's store, open once the Hub is bound
     server = None                                       # the inventory service, on a free port
     try:

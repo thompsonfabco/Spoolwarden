@@ -14,7 +14,7 @@ const SHELL = [BASE, BASE + "/", ...[
   "printers-mapping.js", "printers-slots.js", "printers-usage.js",
   "icon.png", "icon-512.png", "manifest-light.webmanifest", "manifest-dark.webmanifest",
   "shared/theme-init.js", "shared/tokens.css", "shared/components.css", "shared/strings.js",
-  "shared/constants.js", "shared/components.js",
+  "shared/constants.js", "shared/components.js", "shared/datastore-status.js",
   "shared/components-collection.js", "shared/components-core.js", "shared/components-forms.js",
   "shared/components-jobs.js", "shared/components-lock.js", "shared/components-media.js",
   "shared/components-modal.js", "shared/components-render.js", "shared/components-shell.js",

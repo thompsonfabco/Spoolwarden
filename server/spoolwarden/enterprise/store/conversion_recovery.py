@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ... import config
-from ... import datastore_mode as dm, safe_fs
+from ... import datastore_mode as dm, datastore_status, safe_fs
 from ...import_adapters import core
 from ...inventory import import_look, import_rows
 from . import conversion_files as files
@@ -106,19 +106,23 @@ def way_out(probe: Callable[[Path], tuple[str, str]] | None = None) -> str:
 
 # ---------------------------------------------------------------- start, resume and resolve
 
-def _validate(owner, run: freezer.Conversion) -> None:
+def _validate(owner, run: freezer.Conversion):
     """Check the import. A finding stops the run, frozen: the report is kept for `resolve`."""
     report = conversion_validate.validate_frozen(owner, run)
     if report.ok:
-        return
+        return report
     path = run.source.state.parent / REPORT
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
         handle.write(conversion_validate.describe(report))
     listed = "".join(f"\n  {number}. {f.kind}: {f.table} {f.key} ({f.store})"
                      for number, f in enumerate(report.findings, 1))
-    raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n"
-                                "For a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep "
-                                "existing`, then `--resume`. Or `--abandon`.")
+    if report.way_on:
+        listed += f"\n{report.way_on}"
+    way = "To try again: `sudo spoolwarden datastore migrate --abandon`, then start the conversion again."
+    if any(f.kind == "collision" for f in report.findings):     # only a collision has a row to keep
+        way += ("\nFor a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep existing`, then "
+                "`--resume`. Or `--abandon`.")
+    raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n{way}")
 
 
 def _line_digest(line: str) -> str:
@@ -137,7 +141,10 @@ def _verify(owner, run: freezer.Conversion, done, confirm: Callable[[list[str]],
                                         + "\n  ".join(new))
         run.accepted += tuple(_line_digest(line) for line in new)
         run.set_phase(run.phase)
-    _validate(owner, run)
+    datastore_status.publish("check", run=run.run_id, record=run.record)
+    report = _validate(owner, run)
+    if done is not None:
+        done.holes = list(getattr(report, "holes", ()))
     agreed = [r for r, line in refused if _line_digest(line) in run.accepted]
     import_look.check_frozen(owner, run, agreed)
 
@@ -210,7 +217,9 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
     if not accept(report):
         raise freezer.FreezeRefused("declined", "nothing was changed")
-    with _connections() as (owner, helper), freezer.conversion(live, **conversion) as run:
+    # the backup's time is read here, by root: the Hub's account reads it from the status
+    with _connections() as (owner, helper), \
+            freezer.conversion(live, backup_at=report.backup_at, **conversion) as run:
         run.accepted = tuple(_line_digest(line) for line in report.listed)
         run.set_phase(run.phase)
         done = conversion_import.import_frozen(owner, helper, run)
@@ -231,7 +240,7 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
     """Go on with the unfinished run. Without a complete snapshot it is taken again; with one, the sources must be as
     they were. `freezing` goes to `conversion_freeze.freeze`."""
     live = live or core.Source.installed()
-    with dm.transition_lock() as lock:
+    with dm.transition_lock() as lock, datastore_status.running():
         if activate is not None and _cutover(probe) == dm.DB_ROW:     # activated: only the record is left to write
             from . import activation
 
@@ -257,6 +266,7 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                 if not run.hashes_complete:
                     shutil.rmtree(folder, ignore_errors=True)       # a part of an earlier attempt
                     folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    run.set_phase("snapshot")                       # the copying starts
                     freezer.snapshot(frozen, live, folder, dump=dump)
                     run.hashes_complete = True
                     run.set_phase("snapshot")
@@ -269,8 +279,11 @@ def resume(live: core.Source | None = None, *, probe=None, dump: Callable | None
                         raise freezer.FreezeRefused("snapshot_gone", f"the snapshot in {folder} cannot be read "
                                                     f"({type(exc).__name__}): abandon this run") from exc
                     if moved:
-                        raise freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run, "
-                                                    "then start again: " + ", ".join(moved))
+                        refusal = freezer.FreezeRefused("changed", "these changed after the snapshot, abandon this run "
+                                                        "(`sudo spoolwarden datastore migrate --abandon`), then start "
+                                                        "again: " + ", ".join(moved))
+                        refusal.says_next = True    # its own next command: a resume is not offered beside it
+                        raise refusal
                 done = conversion_import.import_frozen(owner, helper, run)
                 run.lock = lock
                 _finish(owner, helper, live, run, done, confirm, activate)
@@ -443,18 +456,26 @@ def _source_folders_written(folder: Path, live: core.Source) -> list[Path]:
 
 def _drop_pending(folder: Path, live: core.Source) -> list[str]:
     """Remove the pending copies a stopped checkpoint or restore left beside a source; a checkpoint is stopped before
-    there is a manifest, so the sources are walked. Answers what could not be removed."""
+    there is a manifest, so the sources are walked. Only what a run writes is removed: a plain file under the pending
+    name of a file that is there, or that the snapshot lists. Answers what could not be removed."""
     failed: list[str] = []
     places = _source_folders_written(folder, live)
     try:
         places += [path.parent for _name, path, _info in freezer._walk(live)]
     except OSError as exc:
         failed.append(_why(exc))
+    try:
+        listed = [Path(e.get("source")) for e in ET.parse(folder / freezer.MANIFEST).getroot().findall("entry")]
+    except (OSError, ET.ParseError):        # no snapshot yet: only a checkpoint has written, beside a file that is there
+        listed = []
     for place in dict.fromkeys(places):
         try:
             if not os.path.isdir(place):
                 continue
-            names = [n for n in os.listdir(place) if n.endswith(files.PENDING_SUFFIX)]
+            present = os.listdir(place)
+            written = {files.pending_name(n) for n in present if not n.endswith(files.PENDING_SUFFIX)}
+            written |= {files.pending_name(path.name) for path in listed if path.parent == place}
+            names = [n for n in present if n in written and stat.S_ISREG(os.lstat(os.path.join(place, n)).st_mode)]
             if names:
                 with files.folder(live, place) as dfd:
                     for name in names:
@@ -611,7 +632,9 @@ def abandon(live: core.Source | None = None, *, probe=None,
     what the owner should be told. Refused, with nothing changed, when the database cannot be checked."""
     live = live or core.Source.installed()
     told: list[str] = []
-    with dm.transition_lock() as lock:
+    with dm.transition_lock() as lock, datastore_status.running():
+        if freezer.load_run() is None:
+            datastore_status.settle(abandon=True)
         conversion = _unfinished_run()
         folder = conversion.source.state.parent
         state = dm.read_mode()
@@ -626,6 +649,7 @@ def abandon(live: core.Source | None = None, *, probe=None,
                 still = dm.stop_units(dm.freeze_units(), run, is_active)
                 if still:
                     raise freezer.FreezeRefused("unit", "still running after the stop: " + ", ".join(still))
+            datastore_status.publish("abandoning", run=conversion.run_id, record=getattr(conversion, "record", None))
             conversion_import.drop(owner, helper, conversion.run_id)
             written = [folder.parent, *_source_folders_written(folder, live)]    # listed before the copies go
             # the pending copies of this run: root's own, whether or not the Hub has run since
@@ -690,6 +714,8 @@ def abandon(live: core.Source | None = None, *, probe=None,
             told.append("Kept, and they may hold secrets (passwords, keys, tokens): " + ", ".join(map(str, kept))
                         + ". When you no longer need them: sudo rm -rf -- " + " ".join(map(str, kept)))
         failed = freezer.Frozen(lock, conversion.active, run=run, is_active=is_active).start()
+        # before the run file goes: afterwards nothing would be left to write it
+        datastore_status.publish("abandoned", run=conversion.run_id, record=getattr(conversion, "record", None))
         freezer.run_file().unlink(missing_ok=True)      # last: a kill before it leaves the units to start again
         _flush([*written, freezer.run_file().parent])   # the seals' and copies' removal, before it says done
         if failed:

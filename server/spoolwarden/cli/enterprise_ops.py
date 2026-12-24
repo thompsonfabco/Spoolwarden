@@ -63,8 +63,9 @@ def _enterprise_db_unavailable(exc: Exception) -> int:
         output.emit({"ok": False, "error": "restore_incomplete", "message": db_cli.RESTORE_INCOMPLETE_MSG})
         _err_line(db_cli.RESTORE_INCOMPLETE_MSG)
         return 1
-    output.emit({"ok": False, "error": "ent_db_unavailable", "message": db_cli.DB_UNAVAILABLE_MSG})
-    _err_line(db_cli.DB_UNAVAILABLE_MSG)
+    message = db_cli.unavailable_message(exc)
+    output.emit({"ok": False, "error": "ent_db_unavailable", "message": message})
+    _err_line(message)
     return 1
 
 
@@ -138,6 +139,7 @@ def _enterprise_key_mode(args, secrets_store) -> int:
     if mode is not None:
         failed = ""
         try:
+            secrets_store.check_may_make_key()      # before the switch is written
             secrets_store.set_key_mode_setting(mode)
             apply.refresh_enterprise_key_mode()
         except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
@@ -237,6 +239,9 @@ def _enterprise_key(args, sub: str) -> int:
         return _enterprise_key_mode(args, secrets_store)
     if sub == "key-export":
         return _enterprise_key_export(args, secrets_store)
+    if sub == "key-start-anew":
+        from .enterprise_key_anew import start_anew
+        return start_anew(args)
     return _enterprise_key_import(args, secrets_store)
 
 

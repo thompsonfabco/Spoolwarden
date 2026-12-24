@@ -28,7 +28,7 @@ State, all under `state/profiles/`:
   owner-edits.json           {stamp, inapp, notes} (+ orca_inapp, orca_notes): the owner's in-app record and note
                              lines of the old PC's installed build, kept when the sync PC changes until
                              the new PC installs
-  build-state.json           {last_attempt: {at, ok, error}, handled: {at, started}} (the builder's own record)
+  build-state.json           {last_attempt: {at, ok, error, wait?}, handled: {at, started}} (the builder's own record)
   pc-heartbeat.json          the sync PC's last heartbeat {device_id, at, outcome, waiting_since, app}:
                              sent while Bambu Studio (or Orca Slicer) stays open on the PC; status() shows the wait
   rebuild-request            written by `request_rebuild`; watched by filament-kit-build.path (PathModified).
@@ -57,7 +57,8 @@ an installed.json written for another device than the owner is never read.
 Builds (Decision "build trigger and retention"): `run_build` holds build.lock, builds into builds/<stamp>.tmp,
 renames it, saves the lines, writes deleted.json and then current.json. The installed build (and the partial one,
 if any) is the in-app edit snapshot; its BUILD.json `inapp` is the record of edits that last. Any exception leaves current.json (the
-last good build) untouched. With no system presets uploaded yet it ends cleanly with `waiting: True`. So it does
+last good build) untouched. With no system presets uploaded yet (but see
+`_orca_only`) it ends cleanly with `waiting: True`. So it does
 (WAIT_LIVE) when the install the PC reported is newer than its last live upload: the live folder then
 predates the install and would read the old values as in-app edits. That wait leaves the rebuild request pending
 (build-state `wait_live`); the next live upload renews the request, so the build runs on fresh live data. It runs
@@ -132,6 +133,18 @@ SUFFIXES = (".json", ".info")
 STAMP_RE = re.compile(r"\d{8}-\d{6}(?:-[1-9]\d{0,5})?")
 USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 NO_SYSTEM = "no Bambu Studio system presets yet: install and pair the PC sync"
+
+
+def _words(key: str) -> str:
+    """The catalogue's English text of `key`."""
+    strings = Path(__file__).resolve().parent.parent / "shared_static" / "strings.js"
+    text = strings.read_text(encoding="utf-8")
+    return json.loads(re.sub(r",\s*}$", "}", text[text.index("{"):text.rindex("}") + 1]))[key]
+
+
+# the waiting answers kept as `wait` beside their text: the key the pages translate, whatever the words are
+WAIT_KEYS = ("presets_wait_orca_off", "presets_wait_orca", "presets_wait_sync")
+SLOT_NEEDS_STUDIO = _words("presets_slot_needs_studio")    # why a Bambu AMS slot has no preset on such a PC
 WAIT_LIVE = "waiting for the PC's next sync"
 OWNER_EDITS = "owner-edits.json"
 # upload kind -> (folder under live/, size cap, every .json must parse, meta.json key prefix)
@@ -719,7 +732,7 @@ def _forget_old_pc(meta: dict) -> None:
         _drop_state(_dir() / name)
     meta.pop("partial", None)
     meta.pop("orca_partial", None)
-    for key in ("orca_live_at", "orca_live_hash", "orca_user_id"):   # the old PC's Orca: never waited for (I1)
+    for key in ("no_studio", "orca_live_at", "orca_live_hash", "orca_user_id"):   # the old PC's Orca: never waited for (I1)
         meta.pop(key, None)
 
 
@@ -1091,6 +1104,8 @@ def request_rebuild(reason: str, live_hash: str | None = None, *, orca_live_hash
     of the sync PC (`device_id`) is refused with NotPaired when that PC is no longer paired, read in the write."""
     _request_path()
     make_state_dir(_dir())
+    if device_id is not None and not live_hash:
+        _note_no_studio(device_id)
     data = {"at": time.time(), "reason": str(reason), "live_hash": live_hash, "orca_live_hash": orca_live_hash}
     if _record(_request_path()) is not None:
         with store_tx.writing(*store_tx.DOCUMENTS) as tx:
@@ -1109,10 +1124,26 @@ def _wake_builder() -> None:
     _write_atomic(_dir() / "rebuild-request", b"", 0o644, state_owned=True)
 
 
-def wake_pending() -> None:
-    """ENTERPRISE_PG: start a build for a request that was recorded but not woken (a stop between the two)."""
-    if moved_store.in_database("C05") and _pending_request() is not None:
-        _wake_builder()
+_woken_at: float | None = None   # the request's time when this process last woke a build for it
+
+
+def wake_pending(again: bool = False) -> None:
+    """ENTERPRISE_PG: start a build for a recorded request that no build has handled: a stop between the two, or a
+    database that stopped under the build. The Hub asks at its start and in its 5-minute round: a request is woken once,
+    and once more (`again`) when the database is back after an outage."""
+    global _woken_at
+    if not moved_store.in_database("C05"):
+        return
+    req = _pending_request()
+    if req is None or (not again and req["at"] == _woken_at):
+        return
+    _wake_builder()
+    _woken_at = req["at"]
+
+
+def request_waiting() -> bool:
+    """ENTERPRISE_PG: a recorded request waits for a build, so the Hub wakes one for it (wake_pending)."""
+    return moved_store.in_database("C05") and _pending_request() is not None
 
 
 def _request() -> dict | None:
@@ -1313,6 +1344,57 @@ def _build_orca_target(
     )
 
 
+def is_waiting(row: dict) -> bool:
+    """Whether the build attempt `row` only waits for the PC, which is not a failure."""
+    return row.get("wait") in WAIT_KEYS or row.get("error") == NO_SYSTEM
+
+
+def _orca_only(meta: dict) -> bool:
+    """The sync PC uploaded Orca's system presets and has no Bambu Studio: the build is made from Orca Slicer's
+    presets alone."""
+    return _without_studio(meta) and _system_hash(meta, "orca_system") is not None
+
+
+def _without_studio(meta: dict) -> bool:
+    """The sync PC found no Bambu Studio: it asked for a build without naming a Bambu Studio folder (`no_studio`,
+    _note_no_studio) and never sent anything of Bambu Studio's. Orca uploads alone say nothing about it: PC Sync
+    sends them too when Bambu Studio's folder cannot be read."""
+    return meta.get("no_studio") is True and not meta.get("live_hash") and not meta.get("system_hash")
+
+
+def without_studio() -> bool:
+    """`_without_studio` of the stored upload."""
+    return _without_studio(_meta())
+
+
+def _waiting(meta: dict) -> dict:
+    """{error, wait?}: why a build has nothing to build from, for this PC and this configuration."""
+    if _without_studio(meta):
+        key = "presets_wait_orca_off" if _orca_config() is None else "presets_wait_orca"
+    elif (meta.get("orca_live_hash") or meta.get("orca_system_hash")) \
+            and not (meta.get("live_hash") or meta.get("system_hash")):
+        key = "presets_wait_sync"       # a paired PC part-way through its uploads, or one Bambu folder unread
+    else:
+        return {"error": NO_SYSTEM}
+    return {"error": _words(key), "wait": key}
+
+
+def _note_no_studio(device_id: str) -> None:
+    """A rebuild request of the sync PC that names no Bambu Studio folder: it found none. Kept in meta.json; a Bambu
+    Studio upload later outweighs it. ENTERPRISE_PG: refused (NotPaired) with nothing written for a PC that is no
+    longer paired."""
+    database = moved_store.in_database("C02")
+    with _locked("live.lock"), store_tx.writing(*store_tx.LIVE) if database else nullcontext() as tx:
+        meta = _meta()
+        if meta.get("live_hash") or meta.get("system_hash") or meta.get("no_studio"):
+            return
+        _guard_live_store()
+        make_state_dir(_live())
+        _write_json(_live() / "meta.json", {**meta, "no_studio": True})
+        if database:
+            _still_paired(tx, device_id)
+
+
 def _snapshot_live_inputs(
     root: Path, now: float, orca_printers: dict | None, live_copy: Path, orca_copy: Path,
 ) -> tuple[dict | None, dict]:
@@ -1320,9 +1402,10 @@ def _snapshot_live_inputs(
         meta = _meta()
         store = Store.load(_live() / "system")
         store.bases()
-        if not store.names():
-            _set_state(last_attempt={"at": now, "ok": False, "error": NO_SYSTEM})
-            return {"stamp": None, "ok": False, "error": NO_SYSTEM, "problems": [], "waiting": True}, {}
+        if not store.names() and not _orca_only(meta):
+            why = _waiting(meta)
+            _set_state(last_attempt={"at": now, "ok": False, **why})
+            return {"stamp": None, "ok": False, "error": why["error"], "problems": [], "waiting": True}, {}
         user = _live() / "user"
         live = None
         if user.is_dir():
@@ -1834,11 +1917,18 @@ def _build_view() -> dict | None:
     return view
 
 
+def _current_wait(row: dict | None) -> dict | None:
+    """`row` with a waiting answer worded for the upload and configuration of now."""
+    if isinstance(row, dict) and is_waiting(row):
+        return {**{k: v for k, v in row.items() if k != "wait"}, **_waiting(_meta())}
+    return row
+
+
 def _attempt_view() -> dict | None:
     la = _state().get("last_attempt")
     if not isinstance(la, dict):
         return None
-    return {"at": la.get("at"), "ok": la.get("ok"), "error": la.get("error")}
+    return _current_wait({k: la.get(k) for k in ("at", "ok", "error", "wait") if k != "wait" or k in la})
 
 
 def _installed_trees() -> dict[str, dict | None]:
@@ -1975,6 +2065,7 @@ def state_view(device_id: str) -> dict:
             "live_hash": meta.get("live_hash"), "system_hash": _system_hash(meta),
             "orca_live_hash": meta.get("orca_live_hash"), "orca_system_hash": _system_hash(meta, "orca_system"),
             "orca_target": _orca_config() is not None,     # B-I2: pc-sync syncs Orca only when true
+            **({"without_studio": True} if _without_studio(meta) else {}),    # the build holds no Bambu Studio preset
             "build": _build_view(),
             "last_attempt": _attempt_view(), "installed": _installed_view(), "installed_trees": _installed_trees(),
             "rebuild_requested": {"at": req["at"], "live_hash": req["live_hash"],
@@ -2109,7 +2200,8 @@ def status() -> dict:
     m = m or {}
     meta = _meta()
     o = owner()
-    ups = [t for t in (meta.get("live_at"), meta.get("system_at")) if isinstance(t, (int, float))]
+    ups = [t for t in (meta.get("live_at"), meta.get("system_at"), meta.get("orca_live_at"),
+                       meta.get("orca_system_at")) if isinstance(t, (int, float))]
     rows = m.get("presets") if isinstance(m.get("presets"), list) else []
     # C-I5: the Orca count (None: the build has no Orca target) and the Orca presets to delete in Orca Slicer
     orca_presets = len([p for p in rows if isinstance(p, dict) and p.get("target") == generate.ORCA])         if "orca_live_hash" in m else None

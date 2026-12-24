@@ -387,26 +387,13 @@ def _read_database_xml() -> dict[str, Any] | None:
 
 
 def _default_role_name(role_key: str, db_cfg: dict[str, Any] | None = None) -> str:
-    defaults = {
-        "owner": "sw_owner",
-        "backup": "sw_backup",
-        "service_r": "sw_service_r",
-        "service_w": "sw_service_w",
-        "web_r": "sw_web_r",
-        "helper_r": "sw_helper_r",
-        "helper_w": "sw_helper_w",
-        "inventory_r": "sw_inventory_r",
-        "inventory_w": "sw_inventory_w",
-        "views": "sw_views",
-        "ctx": "sw_ctx",
-        "mint": "sw_mint",
-        "api": "sw_api",
-    }
+    from .. import migrate
+
     if db_cfg is not None:
         val = (db_cfg.get("roles") or {}).get(role_key)
         if val:
             return str(val)
-    return defaults[role_key]
+    return migrate._configured_roles()[role_key]
 
 
 def _build_conninfo_for_role(role_key: str) -> tuple[str, dict[str, str], str]:

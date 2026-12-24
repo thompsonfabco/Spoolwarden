@@ -381,10 +381,15 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
 
     ls = _copy_lines(lines)
     before = set(ls)
+    bambu = bool(store.names())     # False: a PC with only Orca Slicer (no Bambu Studio preset is built)
+    parents = store                 # where a line's Bambu parent is looked up
+    if not bambu:                   # Orca's BBL presets name the same parents; None: the library hint or Generic
+        ostore = orca.store if orca is not None else None
+        parents = ostore.bbl if ostore is not None and ostore.bbl.names() else None
     groups: dict[str, list[dict]] = {}
     for f in filaments:                     # one at a time: one odd filament never breaks the build
         try:
-            for lid, fs in lines_mod.group([f], ls, library=library, store=store, used_fids=used).items():
+            for lid, fs in lines_mod.group([f], ls, library=library, store=parents, used_fids=used).items():
                 groups.setdefault(lid, []).extend(fs)
         except Exception as e:
             fid = f.get("id") if isinstance(f, dict) else None
@@ -393,7 +398,7 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
     for line in list(ls.values()):
         if line.parent_source != "user":
             try:
-                lines_mod.rechoose(line, store, library=library)
+                lines_mod.rechoose(line, parents, library=library)
             except Exception as e:
                 problems.append(f"{line.line_id}: parent not re-checked ({e.__class__.__name__}: {e})")
     if orca is not None and orca.store is not None:
@@ -423,7 +428,7 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
         fs = groups[lid]
         ids = sorted({f["id"] for f in fs if isinstance(f.get("id"), int) and not isinstance(f["id"], bool)})
         try:
-            built = _build_line(line, fs, ids, printers=printers, store=store, library=library,
+            built = [] if not bambu else _build_line(line, fs, ids, printers=printers, store=store, library=library,
                                 live_preset=live_preset, live_by_cf=live_by_cf, snap_cf=snap_cf, ls=ls,
                                 snapshot=snapshot, seen_live=seen_live, snap_names=snap_names,
                                 deleted_before=deleted_before, restore=restore_deleted, reset=reset,

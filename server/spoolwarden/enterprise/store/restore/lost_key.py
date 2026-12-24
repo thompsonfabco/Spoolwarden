@@ -5,14 +5,14 @@ factor is removed, so an account whose factor this Hub cannot read stays refused
 from __future__ import annotations
 
 import re
-import subprocess
+import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 
 from ... import policy as policy_mod, root_mfa
 from ..types import DumpManifest
-from . import steps
+from . import stall, steps
 from .journal import Refused
 from .load import _as_owner
 from .pg_dump_restore import find_pg_binary
@@ -79,14 +79,21 @@ def dump_rows(dump_file: Path, manifest: DumpManifest) -> Rows:
     def read(table: str) -> list[dict[str, str]]:
         schema, name = table.split(".", 1)
         program = find_pg_binary("pg_restore", preferred_major=manifest.pg_major)
-        res = subprocess.run([str(program), "--data-only", f"--schema={schema}", f"--table={name}", "-f", "-",
-                              str(dump_file)], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                             timeout=_READ_TIMEOUT_S, check=False)
-        if res.returncode != 0:
-            raise Refused("archive", "the database dump of the backup cannot be read. Nothing was changed.")
+        unreadable = "the database dump of the backup cannot be read. Nothing was changed."  # the refusal's text
+        with tempfile.TemporaryDirectory(dir=dump_file.parent) as work:
+            script = Path(work) / "table.sql"  # the table as text, removed with its folder
+            try:
+                code, _said = stall.run_watched(
+                    [str(program), "--data-only", f"--schema={schema}", f"--table={name}", "-f", str(script),
+                     str(dump_file)], marks=lambda: stall.file_size(script), what="reading the dump's accounts")
+            except stall.Stalled as exc:
+                raise Refused("archive", f"{exc}. Nothing was changed.") from exc
+            if code != 0:
+                raise Refused("archive", unreadable)
+            text = script.read_text(encoding="utf-8")  # COPY statements and their rows
         columns: list[str] = []
         rows: list[dict[str, str]] = []
-        for line in res.stdout.split("\n"):
+        for line in text.split("\n"):
             if not columns:
                 head = re.match(rf"COPY {re.escape(table)} \((.*)\) FROM stdin;", line)
                 columns = [column.strip() for column in head.group(1).split(",")] if head else []
@@ -129,7 +136,8 @@ def report(read: Rows) -> list[str]:
     return lines
 
 
-def _switch_off(cur, secrets: set[str]) -> list[str]:
+def _switch_off(cur, secrets: set[str], *, actor: str = "restore",
+                reason: str = "restored without sealed secrets: sign-in providers off") -> list[str]:
     """The toggles switched off in a new policy version; nothing else of the policy is changed."""
     wanted = [toggle for toggle, secret, _text in _PROVIDERS if secret in secrets]
     if not wanted:
@@ -141,8 +149,7 @@ def _switch_off(cur, secrets: set[str]) -> list[str]:
         for toggle in off:
             policy["toggles"][toggle] = False
         try:
-            policy_mod.save_policy(policy, actor_type="restore", actor_id="restore", actor_name="restore",
-                                   reason="restored without sealed secrets: sign-in providers off", tx=tx)
+            policy_mod.save_policy(policy, actor_type=actor, actor_id=actor, actor_name=actor, reason=reason, tx=tx)
         except policy_mod.PolicyError as e:
             raise Refused("policy", f"the sign-in providers could not be switched off ({e}); the Hub was not "
                           "changed.") from None

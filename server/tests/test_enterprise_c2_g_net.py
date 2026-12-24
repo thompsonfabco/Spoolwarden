@@ -264,6 +264,7 @@ ENTERPRISE_PER_FILE = {
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
 # Reviewed network uses outside the Enterprise egress wrapper, with their destination or purpose.
 OUTSIDE = {
+    "progress.py": "the systemd notify socket of its own unit (AF_UNIX): asks for more time while work moves",
     "operations_assurance.py": "opt-in Hub diagnostics for the configured inventory endpoint",
     "webhook_transport.py": "validated HTTPS webhook delivery to a public destination pinned after DNS resolution",
     "webhooks.py": "HTTPException classification for outbound webhook delivery",
@@ -273,6 +274,7 @@ OUTSIDE = {
     "inventory_migration.py": "read-only capture and identity checks on fixed local inventory ports",
     "moonraker_takeover.py": "resolve registered printer names before validating and pinning one private IPv4 peer",
     "__main__.py": "uvicorn serving the Hub",
+    "datastore_status.py": "asyncio tasks and events for the status sign-in lookups; no connection",
     "_vendor/segno/__init__.py": "vendored QR library",
     "apply/executor.py": "apply-time health checks and resolve()",
     "apply/station_sync.py": "Weigh Station sync checks",
@@ -293,6 +295,7 @@ OUTSIDE = {
     "core/plugins.py": "plugin discovery (importlib)",
     "csv_io.py": "Spoolman export",
     "hostaddr.py": "this machine",
+    "hub_jobs.py": "the Hub's unix socket for the catalog update job",
     "hubport.py": "a free local port",
     "intake.py": "the Claude label reader (Anthropic API)",
     "klipper_cli.py": "Moonraker on the LAN",

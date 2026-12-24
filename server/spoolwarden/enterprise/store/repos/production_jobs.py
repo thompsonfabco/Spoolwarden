@@ -4,6 +4,7 @@ from math import isfinite
 from uuid import UUID
 
 from .. import jsonb
+from . import production_retention
 
 from ....plugins.print_management import admission_anchor
 
@@ -168,10 +169,11 @@ def detail(tx,job_id):
     if row[5] is not None:
         tx.cur.execute("SELECT ctx.production_artifact_blob_status(%s)", (row[5],))
         blob_hold = tx.cur.fetchone()[0]
+    cleaned = production_retention.cleaned_at(tx, row[5]) if row[5] is not None else None
     hold_reason = review_hold or blob_hold or ("recovery_hold" if row[1] else ("preflight_hold" if counts.get("held", 0) > 0 else None))
     return {"outcome":"ok","job_id":str(job_id),"revision":row[0],"recovery_held":row[1],
             "recovery_disposition":row[2],"destination":row[3],"artifact_digest_suffix":artifact_digest_suffix,
-            "hold_reason":hold_reason,"blob_hold_reason":blob_hold,"work_orders_enabled":False,"approval_required":True,"counts":counts,"plates":plates,
+            "hold_reason":hold_reason,"blob_hold_reason":blob_hold,"file_cleaned_at":cleaned,"work_orders_enabled":False,"approval_required":True,"counts":counts,"plates":plates,
             "requested_quantity":requested,"accepted_quantity":accepted,"rejected_quantity":rejected,
             "pending_quantity":pending,"open_quantity":outstanding,
             "quality_review_required":review_required,"unresolved_attempts":unresolved,
