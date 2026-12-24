@@ -74,9 +74,12 @@ def count_sealed(database_xml: Path) -> int:
     server, before Enterprise is on): read as helper_r, outside the mode guard. Raises when it does not answer."""
     import psycopg
 
-    from . import conninfo
+    from . import conninfo, server_ca
 
-    params = conninfo.build_conninfo_params(conninfo.load_config(database_xml), "helper_r")
+    cfg = conninfo.load_config(database_xml)
+    # the apply that makes the copy of a remote server's CA comes after this question: the named file until then
+    named = cfg.sslrootcert if cfg.mode == "remote" and server_ca.problem() == "missing" else ""
+    params = conninfo.build_conninfo_params(cfg, "helper_r", ca_file=named)
     args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
     if args.get("target_session_attrs") == "read-write":     # as in probe_cutover
         args["target_session_attrs"] = "primary"

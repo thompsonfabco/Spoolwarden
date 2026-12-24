@@ -868,6 +868,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     if "enterprise" in on or _converted():
         yield from _marked(enterprise_db_rows(cfg, master_key) if master_key else enterprise_db_rows(cfg),
                            settings=True)
+    elif _switched_off_split() and (master_key or cli._is_root()):
+        yield from _marked(_master_key_rows(master_key), settings=True)
     if "enterprise" in on or datastore_mode.enterprise_auth_forced():
         yield from _marked(admin_sign_in_rows(cfg), settings=True)
 
@@ -1297,6 +1299,19 @@ def _converted() -> bool:
     return not datastore_mode.windows() and datastore_mode.read_mode().mode not in datastore_mode.FILE_MODES
 
 
+def _switched_off_split() -> bool:
+    """Part of the data is still in PostgreSQL, whatever the module says: what is sealed there needs the key."""
+    return not datastore_mode.windows() and datastore_mode.read_mode().mode == datastore_mode.LEGACY_SPLIT
+
+
+def _master_key_rows(master_key: str | None) -> Iterator[Row]:
+    """The rows of the master key, and of what it does not open."""
+    from .enterprise import key_anew
+    for one in key_anew.status_rows(master_key):
+        state = FAIL if one["state"] == "fail" else INFO
+        yield Row(state, one["text"], one["fix"], group="Hub", key=one["key"])
+
+
 def backup_rows() -> Iterator[Row]:
     """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
     result when it is a failure, and a nightly that has stopped writing. No result at all is a note on the first day."""
@@ -1342,10 +1357,7 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
     cfg = cfg if cfg is not None else config.load()
     if "enterprise" not in modules.enabled(cfg) and not _converted():
         return
-    from .enterprise import key_anew
-    for one in key_anew.status_rows(master_key):      # the master key, and what it does not open
-        state = FAIL if one["state"] == "fail" else INFO
-        yield Row(state, one["text"], one["fix"], group="Hub", key=one["key"])
+    yield from _master_key_rows(master_key)
     if os.environ.get(cli_credentials.FILE_MISSING_ENV):      # not a database that is down
         from .database_ask import say_unread
         yield Row(FAIL, *say_unread("credential_unreadable"), group="Hub", key="hub.enterprise-db")

@@ -414,3 +414,4 @@ test_w01_keys_r2.py
 test_w01_retention_prune_pg.py
 test_w01_keys_r3.py
 test_w01_restore_r4.py
+test_w01_keys_r4.py
