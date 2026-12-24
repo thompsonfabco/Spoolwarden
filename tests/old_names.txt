@@ -392,7 +392,7 @@ COUNT | N3 | server/tests/ | 0
 COUNT | N4 | server/tests/ | 1026
 # +4: F100: test_w01_unit_rights.py names the units and their folders
 COUNT | N5 | server/tests/ | 49
-COUNT | N6 | server/tests/ | 296
+COUNT | N6 | server/tests/ | 297
 # +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
 # +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
