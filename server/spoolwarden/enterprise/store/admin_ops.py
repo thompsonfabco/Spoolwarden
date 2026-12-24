@@ -93,7 +93,7 @@ class AuditVerifyResult:
     start_proven: bool = False      # SIEM anchors were checked: without them nothing proves the start or the prunes
     notes: tuple[str, ...] = ()     # what the check accepted and why (a restored range, an imported start)
     broken_id: int = 0              # the event a failed check breaks at, 0 when none can be named
-    breaks: tuple[dict, ...] = ()   # when only breaks nothing explains fail the check: each of them
+    breaks: tuple[dict, ...] = ()   # everything that fails the check and that nothing explains, one entry each
 
 
 def database_xml_path() -> Path:
@@ -1073,10 +1073,11 @@ def audit_verify(
     `audit.chain_start` is outside the chain), every link and merge, the start of the chain (`siem.verify_chain`
     `whole=True`: genesis or a verified chained `audit.pruned`), the SIEM's `anchors`, the chain head (it must name
     the newest chained row; it is never trusted as a start or an anchor: the database alone writes it), and every
-    `audit.prune_log` row written while kept events existed against its chained `audit.pruned` event."""
+    `audit.prune_log` row written while kept events existed against its chained `audit.pruned` event. Whatever fails
+    is also an entry of `breaks` (`trail_word.entry`), a failure of the check itself included."""
     from ... import event_kinds
     from .. import siem
-    from . import get as get_store
+    from . import get as get_store, trail_word
     from .repos import events as events_repo
 
     st = helper_store if helper_store is not None else get_store("helper")
@@ -1110,33 +1111,59 @@ def audit_verify(
     checked = list(anchors or [])
     notes: list[str] = []
     broken: list[int] = []      # the event the trail breaks at, to name it
-    ok = siem.verify_chain(rows, checked, whole=True, notes=notes, broken=broken)
     found: list[dict] = []
-    if not ok and not siem.verify_chain(rows, checked, whole=True, breaks=found):
-        found = []      # something else is wrong too: no word covers that
+    accepted: set[tuple[str, str]] = set()      # (kind, mark) of the entries the word let pass before
+    try:
+        accepted = {(str(d.get("what")), str(d.get("mark"))) for d in siem.word_records(rows)}
+        ok = siem.verify_chain(rows, checked, whole=True, notes=notes, broken=broken)
+        if not ok:
+            siem.verify_chain(rows, checked, whole=True, breaks=found)
+    except Exception as exc:  # noqa: BLE001 - a failure nobody foresaw is an entry with a word, like any other
+        mark = trail_word.other_mark(exc)
+        found = siem.failing_rows(rows, accepted)
+        if ("other", mark) not in accepted:
+            found.append(trail_word.entry("other", 1, 0, mark=mark, detail=f"{type(exc).__name__}: {exc}"))
+        else:
+            notes.append(f"links were not checked, the check fails in a way it does not know ({type(exc).__name__}); "
+                         "not explained; accepted by owner's word")
+        ok = not found
     chained = [r for r in rows if r.get("entry_hash")]
     newest = max(chained, key=lambda r: int(r["id"])) if chained else None
     if newest is None:
         headed = int(head.chain_id) == 0
     else:
         headed = int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
-    ok = ok and headed
-    if not ok and not broken and int(head.chain_id):
-        broken.append(int(head.chain_id))       # the chain head names an event the trail does not end with
+    if not headed:
+        after = 0 if newest is None else int(newest["id"])
+        found.append(trail_word.entry(
+            "head", after + 1, max(int(head.last_id), after), before="" if newest is None else newest["entry_hash"],
+            after=bytes(head.chain_hash).hex(), since=None if newest is None else newest.get("at")))
+        if not broken and int(head.chain_id):
+            broken.append(int(head.chain_id))       # the chain head names an event the trail does not end with
 
-    # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok)
+    # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok), unless
+    # retention has since dropped the month that record was stored in
     pruned_events = {
         (str((r.get("data") or {}).get("partition", "")), str((r.get("data") or {}).get("below_id", "")))
         for r in rows if r.get("kind") == "audit.pruned" and r.get("entry_hash")
     }
-    unmatched = sum(
-        1 for at, part, below in prune_entries
-        if (oldest_stored is None or at >= oldest_stored) and (part, str(below)) not in pruned_events
-    )
+    unmatched = 0
+    for at, part, below in prune_entries:
+        month = f"event_y{at.year}m{at.month:02d}"      # the partition the record of this removal went into
+        mark = trail_word.mark_of([part, below, at.isoformat()])
+        if ((oldest_stored is not None and at < oldest_stored) or (part, str(below)) in pruned_events
+                or any(name.endswith(month) and when > at for when, name, _b in prune_entries)
+                or ("prune_log", mark) in accepted):
+            continue
+        unmatched += 1
+        found.append(trail_word.entry("prune_log", below + 1, below, mark=mark, since=at.isoformat(),
+                                      to=at.isoformat(), detail=f"{part}, removed up to event {below}"))
+    if found and not broken:
+        broken.append(found[0]["first"])
     ids = [int(r["id"]) for r in rows]
     return AuditVerifyResult(
         start_proven=bool(checked),
-        ok=bool(ok) and unmatched == 0,
+        ok=bool(ok) and headed and unmatched == 0,
         count=len(rows),
         first_id=min(ids) if ids else 0,
         last_id=max(ids) if ids else 0,
@@ -1145,7 +1172,7 @@ def audit_verify(
         prune_log_unmatched=unmatched,
         notes=tuple(notes),
         broken_id=0 if not broken else broken[0],
-        breaks=tuple(found) if headed and unmatched == 0 else (),
+        breaks=tuple(found),
     )
 
 

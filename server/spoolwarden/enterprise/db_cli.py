@@ -811,6 +811,10 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
         err_line(
             f"Audit chain verification FAILED: {res.count} chained event(s) ({span}), {res.anchors} anchor(s). {why}"
         )
+        from .store import trail_word
+
+        for found in res.breaks:
+            err_line(f"  {trail_word.line_of(found)}")
         for note in res.notes:
             err_line(f"  Note: {note}")
         return 1

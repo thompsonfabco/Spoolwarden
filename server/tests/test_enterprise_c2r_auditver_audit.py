@@ -217,7 +217,7 @@ def test_rg058_the_import_refuses_a_kind_only_the_database_writes(pg_role_conn, 
     _fstore_write(fstore, "auth.login", "u1", now)
     fstore.write(kind, {"type": "hub", "id": "audit"}, {"type": "hub"}, data, now=now)
     with pg_role_conn("sw_owner") as owner_conn:
-        with pytest.raises(ValueError, match="only the database writes"):
+        with pytest.raises(event_import.SwitchOnStopped, match="only the database writes"):
             event_import.import_from_files(owner_conn, events_dir=ev_dir)
     with pg_role_conn("postgres", autocommit=True) as dba:
         assert dba.execute("SELECT count(*) FROM audit.event").fetchone()[0] == 0

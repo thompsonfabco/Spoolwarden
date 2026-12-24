@@ -357,7 +357,7 @@ def test_with_the_note_a_deletion_beside_the_pruned_months_stops_both(history, c
     gone, named = DAMAGE[case]
     _drop(history, *(ids[n] for n in gone))
     words = _stops(history, ids[named])
-    assert "ask for support" in words and "keep_days" not in words
+    assert "Do not change the event files." in words and "ask for support" not in words and "keep_days" not in words
 
 
 def test_without_the_note_the_record_ends_at_the_first_chained_event_and_names_the_unchained(history):

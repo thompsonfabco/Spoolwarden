@@ -187,13 +187,9 @@ class _Sink:
         if self.connection.execute("SELECT 1 FROM audit.event WHERE id = %s", (ident,)).fetchone():
             return False
         anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
-        from . import trail_word
-
-        if ident > anchor:      # below_id is the last id that retention removed
-            if ident in trail_word.passed_over(self.connection):
-                return False
-            raise ImportStopped(f"event {ident} is missing from the database and was not removed by retention")
-        self.done.pruned.append(ident)
+        if ident <= anchor:     # below_id is the last id that retention removed
+            self.done.pruned.append(ident)
+        # above it: the validation's records name it as in the event files and not taken
         return False
 
     def _stage(self, row: core.Row) -> None:

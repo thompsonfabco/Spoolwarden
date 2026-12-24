@@ -447,11 +447,14 @@ def hole_note(first: int, last: int, record: int, kept: str = "", old: bool = Fa
     return text + (f"; not missing, kept without a chain hash: ids {kept}" if kept else "")
 
 
-def unexplained_note(first: int, last: int, record: int, by: str) -> str:
-    """How a break the owner's word let pass is named, for as long as its record is kept."""
+def unexplained_note(first: int, last: int, record: int, by: str, what: str = "link") -> str:
+    """How an entry the owner's word let pass is named, for as long as its record is kept."""
+    from ..store import trail_word
+
     ids = f"events {first} to {last}" if first <= last else f"before event {first}"
-    return (f"{ids}: not explained; these events may have been removed by someone, and nobody can tell afterwards; "
-            f"accepted by {by}, recorded at event {record}")
+    why = ("these events may have been removed by someone, and nobody can tell afterwards"
+           if what in trail_word.GAPS else trail_word.KINDS.get(what, what))
+    return f"{ids}: not explained; {why}; accepted by {by}, recorded at event {record}"
 
 
 def named_note(partition: str, ids: str, record: int) -> str:
@@ -575,41 +578,154 @@ def _hole(body: dict) -> tuple[int, int, str, str, str] | None:
     return first, last, before, after, kept
 
 
+def _failed_as(r: dict) -> str:
+    """The kind of entry for a row that fails its own check."""
+    if not all(_HASH_RE.fullmatch(str(r.get(k) or "")) for k in ("entry_hash", "prev_hash")):
+        return "unhashed"
+    texts = [str((r.get(who) or {}).get(k) or "") for who in ("subject", "actor") for k in ("id", "name")
+             if isinstance(r.get(who), dict)]
+    values = [str(v) for v in r["data"].values()] if isinstance(r.get("data"), dict) else []
+    if any(len(t) == 1000 and t.endswith("...") for t in texts) \
+            or any(len(v) == 4000 and v.endswith("...") for v in values) or len(values) == 32:
+        return "too_long"
+    return "changed"
+
+
+def word_records(rows: list[dict]) -> list[dict]:
+    """The values of each record of the owner's word that is a database row and matches its hash."""
+    out = []
+    for r in rows:
+        if r.get("kind") == "audit.pruned" and r.get("entry_hash") and _is_db_row(r):
+            ok, body = _verify_one_row(r)
+            data = (body or {}).get("data") or {}
+            if ok and data.get("partition") == UNEXPLAINED_PARTITION:
+                out.append(data)
+    return out
+
+
+def failing_rows(rows: list[dict], accepted: set[tuple[str, str]]) -> list[dict]:
+    """One entry for each row that fails by itself. What is told when the check of the links cannot run."""
+    from ..store import trail_word
+
+    out = []
+    for r in rows:
+        try:
+            ok = _verify_one_row(r)[0] or r.get("prev_hash") == OUTSIDE_CHAIN
+            kind = "" if ok else _failed_as(r)
+        except Exception:  # noqa: BLE001 - a row that cannot be checked is listed too
+            kind = "other"
+        mark = trail_word.mark_of(r) if kind else ""
+        if kind and (kind, mark) not in accepted:
+            out.append(trail_word.entry(kind, int(r["id"]), int(r["id"]), mark=mark, since=r.get("at"), to=r.get("at")))
+    return out
+
+
 def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False,
                  notes: list[str] | None = None, broken: list[int] | None = None,
                  breaks: list[dict] | None = None) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
     `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
 
-    `breaks`: a link or a start that nothing accounts for is added there instead of failing, so the answer says whether
-    anything else is wrong. A record of partition `events-unexplained` accounts for exactly the break it names."""
+    `breaks`: everything that fails is added there as an entry (`trail_word.entry`) instead of failing, and the check
+    goes on. A record of partition `events-unexplained` accounts for exactly the entry it names."""
+    from ..store import trail_word
+
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
-    if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
-        return False  # an always-chained kind with its hash taken off
+    bare = [r for r in left_out if str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS]    # hash taken off
+    if bare and breaks is None:
+        return False
     outside_ids = {int(r["id"]) for r in left_out}
-    if any(_int(a.get("head_id"), -1) in outside_ids for a in anchors or []):
+    anchored_outside = any(_int(a.get("head_id"), -1) in outside_ids for a in anchors or [])
+    if anchored_outside and breaks is None:
         return False
     rows = sorted(
         (r for r in rows if not (r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash"))),
         key=lambda r: int(r["id"]),
     )
-    if not rows:
+    if not rows and not bare:
+        if anchors and breaks is not None:
+            breaks.append(trail_word.entry("anchor", 1, 0, mark=trail_word.mark_of(anchors)))
+            return True
         return not anchors
 
     verified_bodies: dict[int, dict] = {}
     merges: list[tuple[int, dict, dict]] = []  # (merge_id, row, body)
+    failed: list[tuple[dict, str, str, str]] = []    # (row, kind of entry, mark, detail) of rows that fail by themselves
     for r in rows:
-        ok, body = _verify_one_row(r)
-        if not ok or body is None:
-            return _broken_at(broken, r)
+        try:
+            ok, body = _verify_one_row(r)
+            kind, detail = "" if ok and body is not None else _failed_as(r), ""
+            mark = trail_word.mark_of(r) if kind else ""
+        except Exception as exc:  # noqa: BLE001 - whatever fails is an entry of the list
+            body, kind, detail = None, "other", f"{type(exc).__name__}: {exc}"
+            mark = trail_word.mark_of([trail_word.mark_of(r), trail_word.other_mark(exc)])
+        if kind:
+            failed.append((r, kind, mark, detail))
+            continue
         rid = int(r["id"])
         verified_bodies[rid] = body
         if body.get("kind") == "audit.chain_merge" and _is_db_row(r):
             merges.append((rid, r, body))
+    failed += [(r, "unhashed", trail_word.mark_of(r), "") for r in bare]
+
+    accepted: dict[tuple[str, str, int, int], tuple[int, dict]] = {}    # gap the owner's word let pass -> record
+    marked: dict[tuple[str, str], tuple[int, dict]] = {}    # other entry the word let pass -> record
+    named: list[tuple[int, str, str]] = []      # (record id, partition, ids) of events named and not in the trail
+    cuts: list[tuple[int, int, str]] = []       # (record id, events removed, last hash removed) of dropped months
+    rows_by_id = {int(r["id"]): r for r in rows}
+    for rid, body in sorted(verified_bodies.items()):
+        data = body.get("data") or {}
+        if body.get("kind") != "audit.pruned" or not _is_db_row(rows_by_id[rid]):
+            continue
+        part, what = str(data.get("partition")), str(data.get("what") or "link")
+        if part == UNEXPLAINED_PARTITION:
+            if what in trail_word.GAPS:
+                key = (str(data.get("before_hash") or ""), str(data.get("anchor_hash") or ""),
+                       _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), -1))
+                accepted[key] = (rid, data)
+            else:
+                marked[what, str(data.get("mark") or "")] = (rid, data)
+        elif part in (PASSED_PARTITION, LOST_PARTITION):
+            named.append((rid, part, str(data.get("ids") or "")))
+        elif _AUDIT_PART_RE.match(part):
+            cuts.append((rid, _int(data.get("removed"), 0) or 0, str(data.get("anchor_hash") or "")))
+
+    def stops(kind: str, row: dict, first: int, last: int, mark: str, detail: str = "", **gap) -> bool:
+        """True when the check ends here. Else: the entry is listed, unless the word let it pass before."""
+        if (kind, mark) in marked:
+            return False
+        if breaks is None:
+            _broken_at(broken, row)
+            return True
+        gap.setdefault("to", row.get("at") or "")
+        gap.setdefault("since", row.get("at") or "")
+        breaks.append(trail_word.entry(kind, first, last, mark=mark, detail=detail, **gap))
+        return False
+
+    def merge_stops(row: dict) -> bool:
+        return stops("merge", row, int(row["id"]), int(row["id"]), trail_word.mark_of(row))
+
+    def anchor_stops(anchor: dict) -> bool:
+        """A failed anchor: the answer is no, or it is one entry of the list."""
+        if breaks is None:
+            return True
+        head = _int(anchor.get("head_id"), 0) or 0
+        breaks.append(trail_word.entry("anchor", head, head, mark=trail_word.mark_of(anchor)))
+        return False
+
+    if anchored_outside and any(anchor_stops(a) for a in anchors or [] if _int(a.get("head_id"), -1) in outside_ids):
+        return False
+
+    for r, kind, mark, detail in failed:
+        if stops(kind, r, int(r["id"]), int(r["id"]), mark, detail):
+            return False
+    # a row without a hash is no link of the chain: the gap it leaves is told beside it
+    rows = [r for r in rows if r.get("entry_hash") and isinstance(r.get("prev_hash"), str)]
+    if not rows:
+        return True
 
     first = int(rows[0]["id"])
     first_prev = rows[0].get("prev_hash", "")
-    rows_by_id = {int(r["id"]): r for r in rows}
     holes: dict[int, tuple[int, int, str, str, str]] = {}    # record id -> the gap it names
     for rid, body in sorted(verified_bodies.items()):
         if (body.get("kind") != "audit.pruned"
@@ -620,21 +736,26 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
                 or any(found[0] <= i <= found[1] and not any(a <= i <= b for a, b in _spans(found[4]))
                        for i in outside_ids)
                 or any(found[0] <= h[1] and h[0] <= found[1] for h in holes.values())):
-            return _broken_at(broken, rows_by_id[rid])
+            if stops("record", rows_by_id[rid], rid, rid, trail_word.mark_of(rows_by_id[rid])):
+                return False
+            continue
         holes[rid] = found
     unused = set(holes)         # records that have not accounted for a gap yet
-    accepted: dict[tuple[str, str, int, int], tuple[int, dict]] = {}    # break the owner's word let pass -> record
-    named: list[tuple[int, str, str]] = []      # (record id, partition, ids) of events named and not in the trail
-    for rid, body in sorted(verified_bodies.items()):
-        data = body.get("data") or {}
-        if body.get("kind") != "audit.pruned" or not _is_db_row(rows_by_id[rid]):
-            continue
-        if data.get("partition") == UNEXPLAINED_PARTITION:
-            key = (str(data.get("before_hash") or ""), str(data.get("anchor_hash") or ""),
-                   _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), -1))
-            accepted[key] = (rid, data)
-        elif data.get("partition") in (PASSED_PARTITION, LOST_PARTITION):
-            named.append((rid, str(data.get("partition")), str(data.get("ids") or "")))
+    known = ([(rid, h[0], h[1], h[2], h[3]) for rid, h in holes.items()]      # gaps a record names
+             + [(rid, key[2], key[3], key[0], key[1]) for key, (rid, _data) in accepted.items()])
+
+    def grown(low: int, high: int, before: str, after: str) -> int | None:
+        """The record of a named gap that retention has since widened to `low`..`high`: every id more was removed by a
+        month dropped after that record, and on a side where it grew the gap meets what such a drop removed last."""
+        for rid, f, l, was_before, was_after in sorted(known):
+            later = [(count, anchor) for pid, count, anchor in cuts if pid > rid]
+            extra = (high - low) - (l - f)
+            anchors_cut = {anchor for _c, anchor in later}
+            if low <= f and l <= high and 0 < extra <= sum(count for count, _a in later) \
+                    and (low == f or not was_before or was_before in anchors_cut) \
+                    and (after == was_after if high == l else after in anchors_cut):
+                return rid
+        return None
 
     anchor_list = list(anchors or [])
     a_times = usable_anchor_times(anchor_list)
@@ -671,12 +792,12 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
                                       + [(k[3], k[0], k[1]) for k in accepted]):
         if first == last + 1 and before in start_hashes:    # retention has since removed what came before the gap
             start_hashes.add(after)
-    if whole and first_prev not in start_hashes and ("", first_prev, 1, first - 1) not in accepted:
+    if whole and first_prev not in start_hashes and ("", first_prev, 1, first - 1) not in accepted \
+            and grown(1, first - 1, "", first_prev) is None:
         # the oldest kept row follows nothing the trail accounts for
         if breaks is None:
             return _broken_at(broken, rows[0])
-        breaks.append({"first": 1, "last": first - 1, "before": "", "after": first_prev, "from": "",
-                       "to": str(rows[0].get("at") or "")})
+        breaks.append(trail_word.entry("start", 1, first - 1, after=first_prev, to=rows[0].get("at")))
     if whole and notes is not None and first_prev != events.ZERO_HASH and not any(
         not files and str((verified_bodies[p_id].get("data") or {}).get("anchor_hash") or "") == first_prev
         for p_id, _below, _keep, _told, files in prunes
@@ -699,8 +820,13 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         if prev is not None and r_prev != prev["entry_hash"] and pending_merge is None:
             gap = next((h for h in sorted(unused) if holes[h][2] == prev["entry_hash"] and holes[h][3] == r_prev
                         and int(prev["id"]) + 1 == holes[h][0] and holes[h][1] + 1 == rid), None)
+        wider = None
+        if gap is None and prev is not None and r_prev != prev["entry_hash"] and pending_merge is None:
+            wider = grown(int(prev["id"]) + 1, rid - 1, prev["entry_hash"], r_prev)
         if gap is not None:
             unused.discard(gap)
+        elif wider is not None:
+            unused.discard(wider)
         elif prev is not None and r_prev != prev["entry_hash"]:
             matched = None
             for m_id, m_row, m_body in merges:
@@ -722,30 +848,36 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
             elif (prev["entry_hash"], r_prev, int(prev["id"]) + 1, rid - 1) not in accepted:
                 if breaks is None:
                     return _broken_at(broken, r)
-                breaks.append({"first": int(prev["id"]) + 1, "last": rid - 1, "before": prev["entry_hash"],
-                               "after": r_prev, "from": str(prev.get("at") or ""), "to": str(r.get("at") or "")})
+                breaks.append(trail_word.entry("link", int(prev["id"]) + 1, rid - 1, before=prev["entry_hash"],
+                                               after=r_prev, since=prev.get("at"), to=r.get("at")))
         if pending_merge is not None and rid == pending_merge[0]:
             m_data = pending_merge[2].get("data") or {}
             if prev is None or r_prev != prev["entry_hash"] or m_data.get("file_head_hash") != prev["entry_hash"]:
-                return _broken_at(broken, r)
+                if merge_stops(r):
+                    return False
             pending_merge = None
         elif pending_merge is not None and not _is_file_row(r):
-            return _broken_at(broken, r)  # a branch of database rows: a merge cannot account for it
+            if merge_stops(r):      # a branch of database rows: a merge cannot account for it
+                return False
+            pending_merge = None
         by_id[rid] = r
         seen_hashes[r["entry_hash"]] = rid
         prev = r
 
-    if pending_merge is not None:
-        return _broken_at(broken, rows[-1])
-    for rid in unused:      # a record that accounts for nothing is only one whose gap lies before the trail's start
-        if holes[rid][1] >= first:
-            return _broken_at(broken, rows_by_id[rid])
+    if pending_merge is not None and merge_stops(rows[-1]):
+        return False
+    for rid in sorted(unused):  # a record that accounts for nothing is only one whose gap lies before the trail's start
+        if holes[rid][1] >= first and stops("record", rows_by_id[rid], rid, rid, trail_word.mark_of(rows_by_id[rid])):
+            return False
     if notes is not None:
         notes.extend(hole_note(holes[rid][0], holes[rid][1], rid, holes[rid][4],
                                (verified_bodies[rid].get("data") or {}).get("partition") == OLD_PARTITION)
                      for rid in sorted(holes))
-        notes.extend(unexplained_note(key[2], key[3], rid, str(data.get("by") or ""))
-                     for key, (rid, data) in sorted(accepted.items(), key=lambda item: item[1][0]))
+        told = [(rid, key[2], key[3], data) for key, (rid, data) in accepted.items()]
+        told += [(rid, _int(data.get("first_id"), 0) or 0, _int(data.get("below_id"), 0) or 0, data)
+                 for rid, data in marked.values()]
+        notes.extend(unexplained_note(low, high, rid, str(data.get("by") or ""), str(data.get("what") or "link"))
+                     for rid, low, high, data in sorted(told, key=lambda item: item[0]))
         notes.extend(named_note(part, ids, rid) for rid, part, ids in named)
 
     last = int(rows[-1]["id"])
@@ -754,12 +886,20 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         if head < first:
             continue
         if head > last:
-            return False  # the chain ends before an event the SIEM was told of
+            if anchor_stops(a):
+                return False  # the chain ends before an event the SIEM was told of
+            continue
         row = by_id.get(head)
         if row is None:
+            if any(key[2] <= head <= key[3] for key in accepted):
+                if notes is not None:
+                    notes.append(f"anchored event {head} lies in a gap accepted as not explained")
+                continue
             restored = _restore_erased(head, anchor_list, verified_bodies, rows_by_id)
             if restored is None:
-                return False
+                if anchor_stops(a):
+                    return False
+                continue
             if notes is not None:
                 notes.append(
                     f"anchored event {head} was erased by the restore recorded at event {restored[0]} "
@@ -767,16 +907,18 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
                 )
             continue
         if row["entry_hash"] != a.get("head_hash"):
-            return False
+            if anchor_stops(a):
+                return False
     if whole:
         for i, a in enumerate(anchor_list):
             head = _int(a.get("head_id"), -1)
-            if head >= first:
+            if head >= first or any(key[2] <= head <= key[3] for key in accepted):
                 continue
             a_at = a_times[i]
             if a_at is None or not any(
                 not files and below >= head and told is not None and a_at + timedelta(days=keep) <= told + _SIEM_SLACK
                 for _p_id, below, keep, told, files in prunes
             ):
-                return False
+                if anchor_stops(a):
+                    return False
     return True

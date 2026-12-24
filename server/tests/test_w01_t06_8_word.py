@@ -174,7 +174,10 @@ def test_a_gap_the_database_already_held_is_an_older_versions(history, superuser
     """Finding 1: the release imported over a gap its retention left and wrote no record."""
     history.off()
     history.on()
-    ids = [history.stored() for _ in range(3)]
+    history.stored()
+    history.off()
+    ids = [history.filed() for _ in range(3)]
+    history.on()                                     # what follows the gap came from the files
     superuser.execute("DELETE FROM audit.event WHERE id = %s", (ids[1],))
     if made == "by a release":
         _upgraded_from_the_release(superuser)
@@ -256,7 +259,9 @@ def test_a_start_the_database_already_lacked_is_an_older_versions(history, super
     """Finding 1, a quiet home Hub: what the release imported starts after events its retention removed."""
     history.off()
     history.on()
-    ids = [history.stored() for _ in range(3)]
+    history.off()
+    ids = [history.filed() for _ in range(3)]
+    history.on()
     superuser.execute("DELETE FROM audit.event WHERE id <= %s", (ids[0],))
     _upgraded_from_the_release(superuser)
     history.off()

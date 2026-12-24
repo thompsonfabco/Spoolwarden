@@ -117,11 +117,12 @@ def _validate(owner, run: freezer.Conversion):
     listed = "".join(f"\n  {number}. {f.kind}: {f.table} {f.key} ({f.store})"
                      for number, f in enumerate(report.findings, 1))
     if report.way_on:
-        listed += (f"\n{report.way_on}\nTo try again: `sudo spoolwarden datastore migrate --abandon`, then start the "
-                   "conversion again.")
-    raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n"
-                                "For a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep "
-                                "existing`, then `--resume`. Or `--abandon`.")
+        listed += f"\n{report.way_on}"
+    way = "To try again: `sudo spoolwarden datastore migrate --abandon`, then start the conversion again."
+    if any(f.kind == "collision" for f in report.findings):     # only a collision has a row to keep
+        way += ("\nFor a collision: `sudo spoolwarden datastore migrate --resolve <report> --keep existing`, then "
+                "`--resume`. Or `--abandon`.")
+    raise freezer.FreezeRefused("validation", f"the import does not match, report {path}:{listed}\n{way}")
 
 
 def _line_digest(line: str) -> str:

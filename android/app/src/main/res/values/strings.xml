@@ -1398,13 +1398,26 @@
     <string name="features_trail_button">Record this and go on</string>
     <!-- 1=code -->
     <string name="features_trail_field">To go on all the same, with this kept in the event trail, type this code: %1$s</string>
+    <string name="features_trail_kind_link">events are missing, or one does not follow the one before it</string>
+    <string name="features_trail_kind_start">the start of the trail is missing</string>
+    <string name="features_trail_kind_head">the chain head names an event the trail does not end with</string>
+    <string name="features_trail_kind_changed">this event was changed: it does not match its hash</string>
+    <string name="features_trail_kind_too_long">this event does not match its hash: a text in it is at its limit and is kept shortened</string>
+    <string name="features_trail_kind_unhashed">this event has no hash that can be read</string>
+    <string name="features_trail_kind_record">a record of removed or unexplained events does not fit the events around it</string>
+    <string name="features_trail_kind_merge">the record that joins two branches does not fit the events around it</string>
+    <string name="features_trail_kind_prune_log">the database\'s prune log has a removal that no record in the trail shows</string>
+    <string name="features_trail_kind_refused">the database cannot take this file event; it stays in the event files only</string>
+    <string name="features_trail_kind_owner_kind">this file event has a kind only the database writes; it is not taken</string>
+    <string name="features_trail_kind_anchor">the trail does not match what the SIEM was told</string>
+    <string name="features_trail_kind_other">the check failed in a way it does not know</string>
     <string name="features_trail_meaning">These events may have been removed by someone, and nobody can tell afterwards.</string>
     <string name="features_trail_start">the start</string>
     <!-- 1=first 2=from 3=to -->
     <string name="features_trail_none">No number is missing before event %1$s, but it does not follow on (%2$s to %3$s)</string>
     <!-- 1=first 2=last 3=from 4=to -->
     <string name="features_trail_break">Events %1$s to %2$s (%3$s to %4$s)</string>
-    <string name="features_trail_title">The last apply stopped: the event trail has breaks that nothing explains. Nothing was changed.</string>
+    <string name="features_trail_title">The last apply stopped: the event trail does not verify, and nothing explains why. Nothing was changed.</string>
     <string name="features_applying_again">Applying the features again…</string>
     <string name="features_col_feature">Feature</string>
     <string name="features_col_needs">Needs</string>

@@ -15,6 +15,7 @@ log = logging.getLogger("spoolwarden.enterprise.store.event_import")
 
 UNREACHABLE_CARRY_MARGIN = 10000
 REMOVED_MIN_DAYS = 30   # the file store's retention never removes a month that ended less than this long ago
+VALUE_MAX, VALUES_MAX = 4000, 32     # what audit.event takes: a value's characters, an event's values
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -73,33 +74,21 @@ def _verify_file_events(
     old_until: int = 0,
     removals: tuple[tuple[int, str, int], ...] = (),
 ) -> tuple[list[dict[str, str]], int | None]:
-    """Verify the v1 hashes of `file_events`; raises ValueError on tampering. Returns the records of the links that
+    """The chain of `file_events` as their hashes give it. Returns the records of the links that
     break and pass, as `import_adapters.events.chain_gaps` says (`removals`: the prune note's), and the first event of
-    a break that does not (None without one): those are left to the check of the finished trail, which lists every one
-    of them (`trail_word`)."""
+    a break that does not (None without one). Nothing stops here: a changed or unhashed event is imported as it is, and
+    the check of the finished trail lists every one of them and every such break (`trail_word`)."""
     from ...import_adapters.events import chain_gaps
 
     chain: list[tuple[int, str, str]] = []  # the chained events as (id, hash it follows, own hash)
     unchained: list[int] = []               # ids of the events without a hash
     for ev in file_events:
-        kind = str(ev.get("kind") or "")
-        is_sec = event_kinds.is_security(kind)
         entry_hash = str(ev.get("entry_hash") or "")
         ev_prev = str(ev.get("prev_hash") or "")
-        if not entry_hash:
+        if _HEX64.match(ev_prev) and _HEX64.match(entry_hash):
+            chain.append((int(ev["id"]), ev_prev, entry_hash))
+        else:
             unchained.append(int(ev["id"]))
-            if not is_sec:
-                continue
-            start = chain_starts.get(kind)
-            if kind in event_kinds.LATE_SECURITY_KINDS and start is not None and int(ev["id"]) < start:
-                continue
-            raise ValueError(f"File event {ev['id']} ({kind}) is missing its security chain hash")
-        if not _HEX64.match(ev_prev) or not _HEX64.match(entry_hash):
-            raise ValueError(f"File event {ev['id']} has malformed hash fields")
-        expected = events.chain_hash(ev_prev, events.chain_payload(ev))
-        if expected != entry_hash:
-            raise ValueError(f"File event {ev['id']} failed v1 hash-chain verification")
-        chain.append((int(ev["id"]), ev_prev, entry_hash))
     return chain_gaps(chain, heads, unchained, old_until=old_until, removals=removals)
 
 
@@ -109,15 +98,19 @@ def _file_high_water(file_store: events.EventStore) -> int:
         return file_store._high_water(d)
 
 
-def _refuse_owner_kinds(cur: Any, file_events: list[dict[str, Any]]) -> None:
-    """Raise ValueError when a file event has a kind only the database owner writes (`audit.kind.writer = 'owner'`:
-    a merge, a prune, a restore): the file store never writes one, and imported as is it would bypass the writer
-    check of `api.event_append`."""
+def _owner_kinds(cur: Any) -> set[str]:
+    """The kinds only the database owner writes (`audit.kind.writer = 'owner'`: a merge, a prune, a restore): the file
+    store never writes one, and imported as is it would bypass the writer check of `api.event_append`."""
     cur.execute("SELECT name FROM audit.kind WHERE writer = 'owner'")
-    owner_kinds = {str(r[0]) for r in cur.fetchall()}
-    for ev in file_events:
-        if str(ev.get("kind") or "") in owner_kinds:
-            raise ValueError(f"File event {ev['id']} has kind {ev['kind']}, which only the database writes")
+    return {str(r[0]) for r in cur.fetchall()}
+
+
+def _value_columns(data: dict) -> tuple[list[str], list[str]]:
+    """Names and values as `audit.event` takes them: what is over a limit is cut, and the chain hash stays the one of
+    the full text, so the check of the trail names the event."""
+    kept = [(str(k), _clean_text(v)) for k, v in data.items() if v is not None][:VALUES_MAX]
+    return ([k for k, _v in kept],
+            [v if len(v) <= VALUE_MAX else v[:VALUE_MAX - 3] + "..." for _k, v in kept])
 
 
 def _backup_role_name(cur: Any) -> str | None:
@@ -175,11 +168,11 @@ def _insert_file_event(cur: Any, ev: dict[str, Any], ev_at: datetime) -> None:
     cond_key = str(cond["key"]) if isinstance(cond, dict) and cond.get("key") else None
     cond_state = str(cond["state"]) if isinstance(cond, dict) and cond.get("state") in ("raised", "cleared") else None
     data = ev.get("data") or {}
-    names = [str(k) for k, v in data.items() if v is not None]
-    values = [_clean_text(v) for k, v in data.items() if v is not None]
+    names, values = _value_columns(data)
     entry_hash = str(ev.get("entry_hash") or "")
-    has_hash = bool(entry_hash and _HEX64.match(entry_hash))
-    prev_bytes = bytes.fromhex(str(ev.get("prev_hash") or events.ZERO_HASH)) if has_hash else None
+    prev_hash = str(ev.get("prev_hash") or events.ZERO_HASH)
+    has_hash = bool(_HEX64.match(entry_hash) and _HEX64.match(prev_hash))
+    prev_bytes = bytes.fromhex(prev_hash) if has_hash else None
     hash_bytes = bytes.fromhex(entry_hash) if has_hash else None
     undo_of = int(ev["undo_of"]) if ev.get("undo_of") is not None else None
 
@@ -228,8 +221,7 @@ def _upsert_condition(cur: Any, ev: dict[str, Any]) -> None:
     sub = ev.get("subject") or {}
     act = ev.get("actor") or {}
     data = ev.get("data") or {}
-    names = [str(k) for k, v in data.items() if v is not None]
-    values = [_clean_text(v) for k, v in data.items() if v is not None]
+    names, values = _value_columns(data)
     ev_at = _parse_ev_at(ev.get("at"))
     cur.execute(
         "INSERT INTO audit.condition ("
@@ -331,8 +323,9 @@ def removal(cur: Any, trail: Any, keep_days: int, trail_holds: Callable[[], bool
     return values
 
 
-def stop_words(event_id: int, way: list) -> str:
-    """Why the trail does not verify and the way on that is true for it. `way`: what `removal` filled."""
+def stop_words(event_id: int, way: list, listed: bool = False) -> str:
+    """Why the trail does not verify and the way on that is true for it. `way`: what `removal` filled. `listed`: a list
+    and its word follow, so support is not the way on."""
     if way and way[0][0] == event_id:
         _first, day, days = way[0]
         text = (f"The event trail stops verifying at event {event_id}: the events before it are missing, and they are "
@@ -345,7 +338,7 @@ def stop_words(event_id: int, way: list) -> str:
         return text + f" It passes from {day:%Y-%m-%d} (UTC)."
     where = f"stops verifying at event {event_id}" if event_id else "does not verify"
     return (f"The event trail {where}: an event is missing with nothing that accounts for it, or the trail was "
-            "changed. Do not change the event files; ask for support.")
+            "changed. Do not change the event files" + ("." if listed else "; ask for support."))
 
 
 def check_switch_on(conn: Any, *, events_dir: Path | None = None) -> None:
@@ -374,7 +367,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
     an unreachable disable), appends an `audit.chain_merge` v2 security event committing both heads.
 
     Where the database holds a trail that the file events do not follow on directly, the trail this leaves is verified,
-    and SwitchOnStopped undoes the import when it does not hold.
+    and SwitchOnStopped undoes the import when it does not hold, or when a file event cannot be taken, unless the word
+    for exactly the list was given.
 
     Returns the number of file events imported.
     """
@@ -387,6 +381,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
     _note_id, note_chain_id, note_hash = _read_db_high_note(file_store)
     high_water = _file_high_water(file_store)
 
+    import psycopg
+
     with conn.transaction():
         with conn.cursor() as cur:
             cur.execute("INSERT INTO audit.chain_head (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING")
@@ -398,13 +394,13 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             db_chain_hash_hex = db_chain_hash.hex()
 
             to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
-            from ...import_adapters.events import chain_gaps, file_trail, mark_covers, note_heads, old_break_until
+            from ...import_adapters.events import (chain_gaps, file_trail, id_ranges, mark_covers, note_heads,
+                                                   old_break_until)
 
             heads = note_heads(file_store.root)
             trail = file_trail(file_store.root)
             gaps, broken = _verify_file_events(to_import, chain_starts, heads, old_break_until(file_store.root),
                                        trail.note if trail else ())
-            _refuse_owner_kinds(cur, to_import)
 
             from .conversion_validate import _database_trail, _verdict
 
@@ -419,13 +415,28 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
 
             backup_role = _backup_role_name(cur)
             ensured_months: set[tuple[int, int]] = set()
+            owner_kinds = _owner_kinds(cur)
+            not_taken: list[dict] = []      # entries of the list for the events the database does not take
+            taken: list[dict] = []
             for ev in to_import:
-                ev_at = _parse_ev_at(ev.get("at"))
-                ym = (ev_at.year, ev_at.month)
-                if ym not in ensured_months:
-                    _ensure_event_month_partition(cur, ev_at, backup_role)
-                    ensured_months.add(ym)
-                _insert_file_event(cur, ev, ev_at)
+                kind, detail = ("owner_kind" if str(ev.get("kind") or "") in owner_kinds else ""), ""
+                if not kind:
+                    ev_at = _parse_ev_at(ev.get("at"))
+                    ym = (ev_at.year, ev_at.month)
+                    if ym not in ensured_months:
+                        _ensure_event_month_partition(cur, ev_at, backup_role)
+                        ensured_months.add(ym)
+                    try:
+                        with conn.transaction():
+                            _insert_file_event(cur, ev, ev_at)
+                        taken.append(ev)
+                    except (psycopg.DataError, psycopg.IntegrityError, ValueError, TypeError, OverflowError) as exc:
+                        kind, detail = "refused", str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+                if kind:
+                    ident = int(ev["id"])
+                    not_taken.append(trail_word.entry(kind, ident, ident, mark=trail_word.mark_of(ev),
+                                                      since=ev.get("at"), to=ev.get("at"), detail=detail))
+            refused_ids = {e["first"] for e in not_taken}
 
             for kind_name, from_id in chain_starts.items():
                 cur.execute(
@@ -434,12 +445,13 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                 )
 
             for cond_ev in file_conditions:
-                if db_last_id == 0 or int(cond_ev["id"]) > db_last_id:
+                if (db_last_id == 0 or int(cond_ev["id"]) > db_last_id) and int(cond_ev["id"]) not in refused_ids:
                     _upsert_condition(cur, cond_ev)
 
             max_imported_id = max((int(e["id"]) for e in to_import), default=0)
             new_last_id = max(db_last_id, file_last_id, max_imported_id)
-            chained_imported = [e for e in to_import if e.get("entry_hash")]
+            chained_imported = [e for e in taken if _HEX64.match(str(e.get("entry_hash") or ""))
+                                and _HEX64.match(str(e.get("prev_hash") or ""))]
 
             # first enable of a file trail whose oldest events were pruned: its first chained event follows a hash
             # the database never holds, so record it as a prune (prune_log, the chain head, and a chained
@@ -567,7 +579,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                 hole = {"anchor_hash": first_prev, "below_id": str(files_pruned_below), "keep_days": "0",
                         "partition": "events-files", "removed": "0"}
             named = trail_word.named_records(
-                cur, [(int(e["id"]), str(e["entry_hash"]) if e.get("entry_hash") else None) for e in all_file_events],
+                cur, [(int(e["id"]), str(e["entry_hash"]) if e.get("entry_hash") else None, str(e.get("kind") or ""),
+                       str(e.get("at") or "")) for e in all_file_events],
                 trail_word.claimed_heads(file_store.root), db_last_id)
             # the start first: its rule allows no database row before it
             for record in ([hole] if hole else []) + gaps + named:
@@ -575,19 +588,26 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             word, who = trail_word.given()
             if to_import or gaps or word:
                 verdict = _verdict(conn)
+                breaks = list(verdict.breaks) + not_taken
                 # the list is worked out again here, under the chain head's lock and in the transaction that writes
-                if not verdict.ok and verdict.breaks and word == trail_word.code_of(verdict.breaks):
-                    for record in trail_word.records(verdict.breaks, word, who):
+                if breaks and word == trail_word.code_of(breaks):
+                    records = trail_word.records(breaks, word, who)
+                    if refused_ids:     # named for ever as not taken, like any other file event left out
+                        records.append({"partition": trail_word.PASSED, "ids": id_ranges(sorted(refused_ids))})
+                    for record in records:
                         append_pruned(cur, record, ensured_months, backup_role)
                     verdict = _verdict(conn)
-                if not verdict.ok:
-                    raise SwitchOnStopped("Enterprise was not switched on and no event was imported. "
-                                          + (f"File event {broken} prev_hash does not match preceding chained file"
-                                             " event. " if broken else "")
-                                          + stop_words(verdict.broken_id, way)
-                                          + trail_word.listing(list(verdict.breaks), "features apply"))
+                    breaks = list(verdict.breaks)
+                if not verdict.ok or breaks:
+                    raise SwitchOnStopped(
+                        "Enterprise was not switched on and no event was imported. "
+                        + (f"File event {broken} prev_hash does not match preceding chained file event. "
+                           if broken else "")
+                        + (stop_words(verdict.broken_id, way, bool(breaks)) if not verdict.ok else
+                           "A file event cannot be taken into the event trail. Do not change the event files.")
+                        + trail_word.listing(breaks, "features apply"))
 
-    return len(to_import)
+    return len(taken)
 
 
 def append_pruned(

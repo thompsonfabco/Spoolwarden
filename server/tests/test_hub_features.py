@@ -39,7 +39,7 @@ def test_breaks_in_the_event_trail_are_listed_and_only_the_shown_code_is_sent(hu
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(look, what) { for (let i = 0; i < 100; i++) { const v = look(); if (v) return v; await sleep(100); } throw new Error("waited for " + what); }
 const log = "Nothing was changed. Not explained:\\n"
-  + Array.from({ length: 60 }, (_, i) => `  not explained: events ${10 * i + 3} to ${10 * i + 4}; 2026-01-01T00:00:00Z to 2026-01-02T00:00:00Z`).join("\\n")
+  + Array.from({ length: 60 }, (_, i) => `  not explained: events ${10 * i + 3} to ${10 * i + 4}; 2026-01-01T00:00:00Z to 2026-01-02T00:00:00Z; link: events are missing`).join("\\n")
   + "\\n  sudo spoolwarden features apply --trail-word 0A1B2-C3D4E\\n";
 const real = window.fetch.bind(window), sent = [];
 const answer = (body) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));

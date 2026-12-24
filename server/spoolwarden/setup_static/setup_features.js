@@ -429,7 +429,7 @@ export function modulesCard() {
 
 // ----- breaks in the event trail: the list the last apply stopped with, and the word to go on past exactly it -----
 // the lines `trail_word.listing` writes into the apply log
-const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to (\S+)/g;    // one listed break
+const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to ([^\s;]+); ([a-z_]+):/g;    // one listed entry: ids, dates, kind
 const TRAIL_CODE = /--trail-word ([0-9A-F]{5}-[0-9A-F]{5})/;    // the line that gives the word
 
 async function applyLog() {
@@ -448,9 +448,10 @@ async function showTrail(place, box) {
   try { text = await applyLog(); } catch { return; }      // no log to read: nothing to show
   const last = text.slice(text.lastIndexOf("Nothing was changed. Not explained:"));
   const word = TRAIL_CODE.exec(last);
-  const items = [...last.matchAll(TRAIL_BREAK)].map(([, first, end, before, from, to]) => {
+  const items = [...last.matchAll(TRAIL_BREAK)].map(([, first, end, before, from, to, kind]) => {
     const values = { first: first || before, last: end, from: from === "start" ? SW.t("features_trail_start") : from, to };
-    return h("li", { textContent: SW.t(first ? "features_trail_break" : "features_trail_none", values) });
+    const where = SW.t(first ? "features_trail_break" : "features_trail_none", values);
+    return h("li", { textContent: `${where}: ${SW.t(`features_trail_kind_${kind}`)}` });
   });
   if (!word || !items.length) return;
   const field = SW.field({ label: SW.t("features_trail_field", { code: word[1] }), mono: true, name: "trail_word" });

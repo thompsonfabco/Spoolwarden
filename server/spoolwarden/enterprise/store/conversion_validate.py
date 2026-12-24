@@ -212,10 +212,12 @@ class _Check:
         there = self._existing(row)
         from . import trail_word
 
-        anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
+        if int(row.values["id"]) in trail_word.passed_over(self.connection):
+            return      # named in the trail as not taken
+        head = self.connection.execute("SELECT last_id FROM audit.chain_head").fetchone()
         if there is not None:
             self.find(row.table, key, "collision", wanted, _digest(there))
-        elif int(row.values["id"]) > anchor and int(row.values["id"]) not in trail_word.passed_over(self.connection):
+        elif head is None or int(row.values["id"]) > head[0]:     # below it, the activation records name it
             self.find(row.table, key, "missing", wanted)
 
     def _existing(self, row: core.Row) -> dict | None:
@@ -354,12 +356,10 @@ def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | No
     """What the activation records of the events that are not in the trail: what the file store's retention removed,
     then the breaks at a database head. `way`: see `event_import.removal`."""
     from ... import config, watch
-    from ...import_adapters.events import chain_gaps, file_trail
+    from ...import_adapters.events import _scan_folder, chain_gaps, file_trail
     from . import event_import, trail_word
 
-    trail = file_trail(source.state / "events")
-    if trail is None:
-        return None
+    trail = file_trail(source.state / "events")    # None when anything of the files is refused: no gap is judged then
     with connection.transaction(), connection.cursor() as cur:
         hole = event_import.removal(cur, trail, watch.keep_days_now(config.load()),
                                     lambda: _database_trail(connection), way)
@@ -370,10 +370,11 @@ def _removal(connection: Any, source: core.Source, way: list) -> list[dict] | No
             last_id = int(row[0])
             if int(row[1]) and (hole is None or hole["partition"] != "events-hole"):     # else that record links them
                 before = (int(row[1]), bytes(row[2]).hex())
-    gaps, _broken = chain_gaps((e for e in trail.chain if e[0] > last_id), trail.heads, trail.unchained, before,
-                               trail.old_until, trail.note)
+    gaps = [] if trail is None else chain_gaps((e for e in trail.chain if e[0] > last_id), trail.heads, trail.unchained,
+                                               before, trail.old_until, trail.note)[0]
     with connection.transaction(), connection.cursor() as cur:
-        files = [(ident, entry_hash) for ident, _after, entry_hash in trail.chain] + [(i, None) for i in trail.unchained]
+        files = [(ev["id"], ev.get("entry_hash"), ev["kind"], ev["at"])
+                 for ev in _scan_folder(source.state / "events")[0]]
         named = trail_word.named_records(cur, files, trail_word.claimed_heads(source.state / "events"), last_id)
     return (([hole] if hole else []) + gaps + named) or None
 
@@ -426,9 +427,11 @@ def validate(connection: Any, run_id: str, source: core.Source, adapters=import_
         check.findings.append(Finding("", "audit.event", ci._canonical([broken]) if broken else "", "chain"))
         from . import event_import
 
-        way_on = event_import.stop_words(broken or 0, way) + trail_word.listing(breaks, "datastore migrate --resume")
+        way_on = (event_import.stop_words(broken or 0, way, bool(breaks))
+                  + trail_word.listing(breaks, "datastore migrate --resume"))
     holes = [note for note in getattr(verdict, "notes", ()) if "the file store's record accounts for them" in note
-             or "a removal looks the same here" in note]
+             or "a removal looks the same here" in note or "not explained" in note
+             or "are in the event files" in note or "are named by the event files" in note]
     chosen = {(c["table"], c["key"], c["source"], c["target"]) for c in connection.execute(
         "SELECT choices FROM sw_meta.migration_run WHERE run_id = %s", (run_id,)).fetchone()[0]}
     findings = [f for f in check.findings
