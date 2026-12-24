@@ -34,7 +34,9 @@ def current_setup_code_grant() -> str:
 
 def _root_recovery_hint() -> str:
     """Keep the network refusal separate from the command the owner can run on the Hub."""
-    from .. import enterprise
+    from .. import datastore_mode, enterprise
+    if datastore_mode.switching_on():    # nothing to recover: the Hub is back when the switch-on has finished
+        return ""
     try:
         if not enterprise.auth_enabled():
             return ""

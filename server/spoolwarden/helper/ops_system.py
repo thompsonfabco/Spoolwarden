@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from spoolwarden import config, hostlayout, modules, trusted
+from spoolwarden import config, datastore_mode, hostlayout, modules, trusted
 from spoolwarden.backup import policy as backup_policy
 from spoolwarden.core.plugins import AccessRule, OpSpec
 
@@ -151,15 +151,30 @@ def _module(req: dict) -> dict:
         if err:
             raise Refused(400, err)
         mark = config.MODULE_NOTICE_BY_PAGE.set(name == "enterprise" and not want)   # the page gives the SIEM notice
+        switch_on = name == "enterprise" and want
+        if switch_on:
+            datastore_mode.mark_switch_on()    # before the save: readers see the switch from then on
         try:
             config.save(cfg, from_helper=True)
         except modules.ModuleError as exc:
+            datastore_mode.clear_switch_on()
             raise Refused(409, str(exc)) from None
         finally:
             config.MODULE_NOTICE_BY_PAGE.reset(mark)
+    if switch_on:    # this change's event waits in the service spool, whose folder the job may not have made yet
+        from spoolwarden.apply import executor
+        try:
+            executor._ensure_service_spool_parent()
+        except (executor.ApplyError, datastore_mode.DatastoreRefused) as exc:
+            log.warning("the job makes the service spool folder: %s", exc)
     _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
                            names=",".join(sorted(answers)) if answers else None)
-    _jobs._start_apply(checked=True)
+    try:
+        _jobs._start_apply(checked=True)
+    except Refused:
+        if switch_on:
+            datastore_mode.clear_switch_on()    # saved but not running: nothing is being switched on
+        raise
     notes = notes + backup_policy.enterprise_backup_note(on, chosen)
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(cfg))}
 
