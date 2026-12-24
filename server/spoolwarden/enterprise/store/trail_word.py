@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import datastore_mode as dm
+from ... import datastore_mode as dm
 
 WORD_FILE = "trail-word.json"       # the given word and who gave it, root's alone, beside the mode record
 WORD_AGE_S = 3600                   # a word nothing used is dropped after this
@@ -102,7 +102,14 @@ def _ids(ranges: str) -> set[int]:
     return out
 
 
-def _old_gaps(cur: Any, last_id: int, explained: set[str]) -> list[dict[str, str]]:
+def passed_over(connection: Any) -> set[int]:
+    """Ids of the file events a switch on did not take and named in the trail."""
+    rows = connection.execute("SELECT value_names, value_values FROM audit.event WHERE kind = 'audit.pruned'").fetchall()
+    told = [dict(zip(names, values)) for names, values in rows]
+    return {i for data in told if data.get("partition") == PASSED for i in _ids(data.get("ids", ""))}
+
+
+def _old_gaps(cur: Any, last_id: int, explained: set[str], merged: set[tuple]) -> list[dict[str, str]]:
     """Gaps the database held before this version wrote to it: named as an older version's."""
     from ...import_adapters.events import id_ranges
 
@@ -112,20 +119,32 @@ def _old_gaps(cur: Any, last_id: int, explained: set[str]) -> list[dict[str, str
     # a database this version made took every migration in one transaction
     if len(applied) != 2 or applied[FIRST_MIGRATION] <= applied[BEFORE_MIGRATION]:
         return []
+    # an older version's rows lie below the first one stored after the update: a later break is no older version's
+    cur.execute("SELECT coalesce(min(id), %s) FROM audit.event WHERE stored_at >= %s",
+                (last_id + 1, applied[FIRST_MIGRATION]))
+    below = min(int(cur.fetchone()[0]), last_id + 1)
     cur.execute(
         "SELECT b_id, b_hash, id, prev_hash FROM (SELECT id, prev_hash, stored_at, lag(id) OVER w AS b_id,"
-        " lag(hash) OVER w AS b_hash FROM audit.event WHERE hash IS NOT NULL AND id <= %s WINDOW w AS (ORDER BY id)) x"
-        " WHERE prev_hash <> b_hash AND stored_at < %s ORDER BY id", (last_id, applied[FIRST_MIGRATION]))
+        " lag(hash) OVER w AS b_hash FROM audit.event WHERE hash IS NOT NULL WINDOW w AS (ORDER BY id)) x"
+        " WHERE prev_hash IS DISTINCT FROM b_hash AND id < %s AND stored_at < %s ORDER BY id",
+        (below, applied[FIRST_MIGRATION]))
+    found = cur.fetchall()
+    cur.execute("SELECT coalesce(max(below_id), 0), array_agg(encode(anchor_hash, 'hex')) FROM audit.prune_log")
+    pruned, anchors = cur.fetchone()
     out = []
-    for before_id, before, ident, after in cur.fetchall():
-        first, last = int(before_id) + 1, int(ident) - 1
+    for before_id, before, ident, after in found:
+        start = before is None      # the trail's first chained event: what it follows is not there
+        first = int(pruned if start else before_id) + 1
+        last = int(ident) - 1
+        before = "0" * 64 if start else bytes(before).hex()
+        anchor = bytes(after).hex()
         cur.execute("SELECT id FROM audit.event WHERE id >= %s AND id <= %s ORDER BY id", (first, last))
         kept = [int(r[0]) for r in cur.fetchall()]
         removed = last - first + 1 - len(kept)
-        anchor = bytes(after).hex()
-        if removed <= 0 or anchor in explained:
+        if removed <= 0 or anchor in explained or (before, anchor) in merged \
+                or (start and (anchor == "0" * 64 or anchor in (anchors or []))):
             continue
-        values = {"anchor_hash": anchor, "before_hash": bytes(before).hex(), "below_id": str(last),
+        values = {"anchor_hash": anchor, "before_hash": before, "below_id": str(last),
                   "first_id": str(first), "keep_days": "0", "partition": "events-old", "removed": str(removed)}
         if kept:
             values["unchained"] = id_ranges(kept)
@@ -142,11 +161,19 @@ def named_records(cur: Any, files: Iterable[tuple[int, str | None]], heads: Iter
 
     cur.execute("SELECT value_names, value_values FROM audit.event WHERE kind IN ('audit.pruned', 'audit.chain_merge')")
     told = [dict(zip(names, values)) for names, values in cur.fetchall()]
-    explained = {v for data in told for n, v in data.items() if n in ("anchor_hash", "file_base_hash")}
+    explained = {data["anchor_hash"] for data in told if data.get("anchor_hash")}
     named = {i for data in told if data.get("partition") in (PASSED, LOST) for i in _ids(data.get("ids", ""))}
     cur.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log")
     pruned = int(cur.fetchone()[0])
-    out = _old_gaps(cur, last_id, explained) if last_id else []
+    merged = set()      # (database head, file base) of the breaks a chain merge accounts for: its base is there, or was pruned
+    for data in told:
+        base, base_id = data.get("file_base_hash", ""), data.get("file_base_id", "")
+        if not base:
+            continue
+        cur.execute("SELECT 1 FROM audit.event WHERE hash = %s", (bytes.fromhex(base),))
+        if cur.fetchone() is not None or (base_id.isdigit() and 0 < int(base_id) <= pruned):
+            merged.add((data.get("db_head_hash"), base))
+    out = _old_gaps(cur, last_id, explained, merged) if last_id else []
     files = list(files)
 
     def held(ident: int, entry_hash: str | None) -> bool:

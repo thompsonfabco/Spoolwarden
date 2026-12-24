@@ -58,9 +58,13 @@ const seen = { count: items().length, first: items()[0].textContent, scrolls: li
 input.value = "11111-11111"; button.click(); await sleep(300);
 seen.wrong = sent.length;
 input.value = "0a1b2-c3d4e"; button.click();
-await until(() => sent.length, "the word to be sent");
+const dialog = await until(() => document.querySelector("dialog[open]"), "the question for the setup code");
+dialog.querySelector("input").value = "__CODE__";
+dialog.querySelector('[data-action="confirm"]').click();
+for (let i = 0; i < 40 && !sent.length; i++) await sleep(100);
+if (!sent.length) return { stuck: [...document.querySelectorAll("dialog[open], .dialog, .result, [role=status], [role=alert]")].map((e) => e.className + ": " + e.textContent.slice(0, 160)), err: box.textContent.slice(-300), lock: JSON.stringify(window.SW && SW.lock) };
 seen.sent = sent[0].trail_word;
 return seen;
 """)
-    assert page["count"] == 60 and page["first"].startswith("Events 3 to 4 (2026-01-01"), page
+    assert page.get("count") == 60 and page["first"].startswith("Events 3 to 4 (2026-01-01"), page
     assert page["scrolls"] and page["wrong"] == 0 and page["sent"] == "0A1B2-C3D4E", page

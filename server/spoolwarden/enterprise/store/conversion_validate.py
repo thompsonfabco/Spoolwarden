@@ -210,12 +210,12 @@ class _Check:
         if self.tables.has(row.table, row.values, row.values):
             return
         there = self._existing(row)
-        anchor, newest = self.connection.execute(
-            "SELECT coalesce(max(below_id), 0), (SELECT coalesce(max(last_id), 0) FROM audit.chain_head)"
-            " FROM audit.prune_log").fetchone()
+        from . import trail_word
+
+        anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
         if there is not None:
             self.find(row.table, key, "collision", wanted, _digest(there))
-        elif int(row.values["id"]) > max(anchor, newest):    # an older one is named in the trail (`_removal`)
+        elif int(row.values["id"]) > anchor and int(row.values["id"]) not in trail_word.passed_over(self.connection):
             self.find(row.table, key, "missing", wanted)
 
     def _existing(self, row: core.Row) -> dict | None:

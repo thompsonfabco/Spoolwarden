@@ -9,10 +9,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from test_w01_t06_8_chain import History, _edit, connection, no_late_note, superuser  # noqa: F401 - fixtures
+from test_w01_t06_8_chain import RUN, History, _edit, connection, no_late_note, superuser  # noqa: F401 - fixtures
 from test_w01_t06_8_trail import _activate, _ago, _keep, _new_database, _stored, _verdict
 
-from spoolwarden.enterprise.store import datastore_mode, event_import, trail_word
+from spoolwarden.enterprise.store import conversion_validate as cv, event_import, trail_word
+from spoolwarden.import_adapters import events
 from spoolwarden.events.sqlite_backend import EventStore
 
 CODE = re.compile(r"--trail-word ([0-9A-F]{5}-[0-9A-F]{5})")    # the word the stop message prints
@@ -20,7 +21,7 @@ CODE = re.compile(r"--trail-word ([0-9A-F]{5}-[0-9A-F]{5})")    # the word the s
 
 @pytest.fixture(autouse=True)
 def word_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr(datastore_mode, "record_path", lambda: tmp_path / "authority" / "datastore-mode.xml")
+    monkeypatch.setattr(trail_word, "_path", lambda: tmp_path / trail_word.WORD_FILE)    # the mode record itself stays as it is
 
 
 @pytest.fixture
@@ -140,7 +141,7 @@ def test_the_conversion_lists_the_break_and_takes_the_word(history):
     code = CODE.search(report.way_on)[1]
     assert "datastore migrate --resume" in report.way_on
     trail_word.give(code, "root")
-    _done, report = history.convert()
+    report = cv.validate(history.connection, RUN, history.source, events.ADAPTERS)    # `migrate --resume`
     assert report.ok, report.findings
     _activate(history)
     assert f"events {ids[2]} to {ids[2]}: not explained" in _notes(history)
@@ -225,3 +226,40 @@ def test_events_of_a_lost_database_are_named_without_a_later_file_event(history,
     _new_database(superuser)
     history.on()
     assert re.search(rf"events [\d,-]*{ids[-1]} are named by the event files", _notes(history))
+
+
+def test_a_gap_a_release_imported_over_passes(history, superuser):
+    """Finding 1 as a release leaves it: file events its retention removed, then its switch on over the gap, with the
+    chain merge naming the removed event as the file branch's base."""
+    _keep(3650)
+    history.off()
+    history.on()
+    history.stored()
+    history.off()
+    ids = [history.filed() for _ in range(4)]
+    _take_out(history, *ids[:2])
+    trail_word.give(_stop(history)[1], "owner")
+    with pytest.MonkeyPatch.context() as release:      # the release looked at no gap and wrote no record
+        release.setattr(event_import, "append_pruned", lambda *_a, **_kw: None)
+        release.setattr(cv, "_verdict", lambda *_a: type("Ok", (), {"ok": True})())
+        history.on()
+    trail_word.clear()
+    _upgraded_from_the_release(superuser)
+    assert not _verdict(history).ok
+    history.off()
+    history.filed()
+    history.on()
+    assert f"events {ids[0]} to {ids[1]} (2 ids) are missing; an earlier version" in _notes(history)
+
+
+def test_a_start_the_database_already_lacked_is_an_older_versions(history, superuser):
+    """Finding 1, a quiet home Hub: what the release imported starts after events its retention removed."""
+    history.off()
+    history.on()
+    ids = [history.stored() for _ in range(3)]
+    superuser.execute("DELETE FROM audit.event WHERE id <= %s", (ids[0],))
+    _upgraded_from_the_release(superuser)
+    history.off()
+    history.filed()
+    history.on()
+    assert re.search(rf"events \d+ to {ids[0]} \(\d+ ids\) are missing; an earlier version", _notes(history))
