@@ -16,6 +16,7 @@ Anything refused raises Refused (an OSError): nothing is done through it. `suppo
 machine), where the callers keep their plain path operations."""
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import stat
@@ -466,6 +467,28 @@ def makedirs(path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         return
     os.close(open_dir_of(path, create=True))
+
+
+def flush_filesystems(folders: list[Path]) -> None:
+    """Write out the file systems that hold `folders`, each once; OSError when one does not take it (a full or failing
+    disk). A missing folder is passed over. Not os.sync(), which reports nothing and waits for every disk (POSIX only)."""
+    if os.name != "posix":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    done: set[int] = set()      # device numbers already written out
+    for folder in folders:
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            device = os.fstat(fd).st_dev
+            if device not in done:
+                if libc.syncfs(fd):
+                    raise OSError(ctypes.get_errno(), "the file system could not be written out", str(folder))
+                done.add(device)
+        finally:
+            os.close(fd)
 
 
 def fsync_dir(path) -> None:

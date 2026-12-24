@@ -8,7 +8,7 @@ import pytest
 
 import sw_pg
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import apply, cli, config, database_ask, readiness, updates
+from spoolwarden import apply, cli, config, database_ask, modules, readiness, updates
 from spoolwarden.apply import Action
 from spoolwarden.cli import cmd_core, context
 from spoolwarden.enterprise.store import migrate
@@ -47,6 +47,21 @@ def pg_store(pg_db):
 @pytest.fixture
 def hub(moved_pg, pg_cluster, pg_db, monkeypatch):
     """The Hub of that database: `update` as root, the units and the checks after them stubbed, the migrations real."""
+    return _stubbed(pg_cluster, pg_db, monkeypatch)
+
+
+@pytest.fixture
+def split_hub(pg_cluster, pg_db, monkeypatch):
+    """The same database behind a Hub with split stores (the settings in files), as an old dump put back leaves it."""
+    cfg = config.load()
+    cfg.setdefault("modules", {}).update(server=True, enterprise=True)
+    modules.native_settings(cfg)    # no earlier inventory to move first
+    config.save(cfg)
+    return _stubbed(pg_cluster, pg_db, monkeypatch)
+
+
+def _stubbed(pg_cluster, pg_db, monkeypatch):
+    """(a reader of the schema version, the action lists handed to apply.execute)."""
     import psycopg
 
     def execute(actions, **_kw):
@@ -129,3 +144,28 @@ def test_every_place_names_the_one_command(hub, capsys):
     text = said.out + said.err
     assert _COMMAND in text and "db migrate" not in text, text
     assert _COMMAND in database_ask._UNREAD["schema_incompatible"][1]
+
+
+@pytest.mark.datastore_legacy_split
+def test_update_brings_an_old_schema_up_on_split_stores(split_hub, capsys):
+    schema, applied = split_hub
+    assert config.load()["modules"]["enterprise"] is True    # the files load whatever the schema is
+    assert cli.main(["update"]) == 0, capsys.readouterr()
+    said = capsys.readouterr().out
+    assert schema() == _LATEST and Action("enterprise_db", "on") in applied[-1]
+    assert "database is older" in said and "did not finish" not in said and "The Hub is back" in said
+    assert not cmd_core._database_behind(config.load())    # the next `update` asks the release server again
+
+
+def test_status_names_an_update_cut_after_its_migrations(hub, pg_cluster, pg_db, monkeypatch):
+    import psycopg
+
+    from spoolwarden import status
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="sw_owner")) as conn:
+        migrate.run_migrations(conn, pre_dump=False)
+    monkeypatch.setattr(updates, "_installer_runs", lambda: False)    # other installs may run on the test host
+    updates._write_state(failed=updates.current_version())
+    rows = {row.key: row for row in status.rows(config.load(), live_key=False)}
+    row = rows["hub.update-unfinished"]
+    assert row.state == status.FAIL and _COMMAND in row.fix and updates.current_version() in row.text

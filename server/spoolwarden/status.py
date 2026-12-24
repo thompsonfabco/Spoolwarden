@@ -804,6 +804,17 @@ def device_warning(*, paired: bool = False, readers: bool = False) -> Row | None
     return DeviceWarning(len(outdated), tuple(names))
 
 
+def _update_rows() -> Iterator[Row]:
+    """An update that was cut once the new program was in place, with the one command that ends it."""
+    from . import updates
+
+    if updates.cut_short() and not updates.under_way() and not updates.half_install():    # half installed: the wrapper says
+        yield Row(FAIL, catalogue_text("check_update_unfinished", "the update to {version} did not finish",
+                                       version=updates.current_version()),
+                  catalogue_text("check_update_unfinished_fix", "finish it: sudo {command} update"),
+                  group="Hub", key="hub.update-unfinished")
+
+
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
          station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
          master_key: str | None = None) -> Iterator[Row]:
@@ -842,6 +853,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
         yield from _marked(inventory_rows(cfg, on), settings=True)
+    yield from _update_rows()
     if "enterprise" in on and "server" in on:
         yield from _marked(_forwarded_loopback_rows(), settings=True)
 

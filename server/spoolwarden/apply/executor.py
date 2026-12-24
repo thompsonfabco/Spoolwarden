@@ -1375,6 +1375,8 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
         with _activating(ex, actions, lock):    # until the run is ended, the status does not call it stopped
             try:
                 _execute(ex, actions, step, lock)
+                if not ex.dry:
+                    _write_out(ex)
             finally:
                 if lock is not None:
                     lock.release()
@@ -1382,6 +1384,19 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
                 _finish_activation(ex)
     finally:
         os.umask(umask)
+
+
+def _write_out(ex: _Exec) -> None:
+    """What the run put down is on the disk when it ends (the program is already marked installed): the packages pip
+    added, the unit files and their links, the firmware."""
+    from .. import safe_fs
+    folders = (hostlayout.OPT_DIR, "/etc/systemd/system", hostlayout.STATE_DIR)    # where a run puts files
+    try:
+        safe_fs.flush_filesystems([_under(ex.root, folder) for folder in folders])
+    except OSError as e:
+        print("FAIL writing the installed files out to the disk")
+        print(f"     fix: check df -h and journalctl -k, then {_AGAIN}")
+        raise ApplyError(f"writing the installed files out to the disk: {e}") from e
 
 
 @contextlib.contextmanager
