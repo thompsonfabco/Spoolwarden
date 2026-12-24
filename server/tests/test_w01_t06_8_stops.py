@@ -9,7 +9,7 @@ import pytest
 
 from test_w01_t06_8_chain import RUN, History, _edit, connection, no_late_note, superuser  # noqa: F401 - fixtures
 from test_w01_t06_8_trail import _activate, _ago, _keep, _new_database, _unchained, _verdict
-from test_w01_t06_8_word import CODE, _notes, _stop, word_folder  # noqa: F401 - fixture
+from test_w01_t06_8_word import CODE, _notes, _stop, _upgraded_from_the_release, word_folder  # noqa: F401 - fixture
 
 from spoolwarden.enterprise import db_cli
 from spoolwarden.enterprise.siem import formatters
@@ -137,7 +137,12 @@ def test_a_prune_log_entry_no_record_shows_is_listed(history, superuser):
 
 def test_a_prune_log_entry_whose_records_month_was_dropped_is_not_unmatched(history, superuser):
     """Finding 1: one old event moves the oldest date back; retention has removed the record since."""
-    _trail(history)
+    _keep(3650)
+    history.off()
+    history.on()
+    history.off()
+    history.filed(now=_ago(60))                      # the oldest date the trail shows
+    history.on()
     insert = ("INSERT INTO audit.prune_log (at, partition_name, below_id, anchor_hash, removed, keep_days)"
               " VALUES (%s, %s, 1, decode(repeat('ab', 32), 'hex'), 1, 365)")
     superuser.execute(insert, (_ago(10), "audit.event_y2001m01"))
@@ -193,6 +198,7 @@ def test_a_month_put_back_after_it_was_named_lost_converts(history, superuser):
         trail_word.give(CODE.search(words)[1], "owner")
         history.on()
         trail_word.clear()
+    assert "are in the event files and were not taken" in _notes(history)
     history.off()
     history.filed()
     _done, report = history.convert()
@@ -205,7 +211,10 @@ def test_a_file_event_at_an_id_retention_passed_is_named(history, superuser):
     history.on()
     history.off()
     ids = [history.filed(), history.filed()]
-    superuser.execute("UPDATE audit.chain_head SET last_id = last_id + 20000, pruned_below = last_id + 20000")
+    superuser.execute("UPDATE audit.chain_head SET last_id = last_id + 20000")
+    superuser.execute("INSERT INTO audit.prune_log (at, partition_name, below_id, anchor_hash, removed, keep_days)"
+                      " VALUES (%s, 'audit.event_y2001m01', 30000, decode(repeat('ab', 32), 'hex'), 1, 365)",
+                      (_ago(2500),))                   # a busy database's retention: an old month, high ids
     history.on()
     assert f"events {ids[0]}-{ids[1]} are in the event files and were not taken" in _notes(history)
 
@@ -219,6 +228,44 @@ def test_an_unhashed_file_event_whose_id_another_event_holds_is_named(history, s
     assert history.stored() == ident
     history.on()
     assert f"events {ident} are in the event files and were not taken" in _notes(history)
+
+
+def test_a_gap_before_a_row_the_database_wrote_is_not_an_older_versions(history, superuser):
+    """Finding 5: only a gap that what came from the files follows can be an import's."""
+    history.off()
+    history.on()
+    ids = [history.stored() for _ in range(3)]
+    superuser.execute("DELETE FROM audit.event WHERE id = %s", (ids[1],))
+    _upgraded_from_the_release(superuser)
+    history.off()
+    history.filed()
+    words, _code = _stop(history)
+    assert f"events {ids[1]} to {ids[1]};" in words and "; link: " in words
+
+
+def test_a_switch_on_with_nothing_to_import_lists_what_does_not_verify(history, superuser):
+    history.off()
+    history.on()
+    ids = [history.stored() for _ in range(3)]
+    superuser.execute("DELETE FROM audit.event WHERE id = %s", (ids[1],))
+    words, code = _stop(history)
+    assert f"events {ids[1]} to {ids[1]};" in words
+    trail_word.give(code, "owner")
+    history.on()
+    assert "not explained" in _notes(history)
+
+
+def test_a_dropped_month_takes_no_event_above_the_id_it_was_dropped_below(history, superuser):
+    history.off()
+    history.on()
+    at = _ago(10)
+    superuser.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days)"
+                      " VALUES (%s, 5000, decode(repeat('ab', 32), 'hex'), 1, 365)",
+                      (f"audit.event_y{at.year}m{at.month:02d}",))
+    files = [(ident, None, "device.paired", at.strftime("%Y-%m-%dT%H:%M:%SZ")) for ident in (4000, 6000)]
+    with history.connection.cursor() as cur:
+        records = trail_word.named_records(cur, files, [], 10_000)
+    assert [r["ids"] for r in records if r["partition"] == trail_word.PASSED] == ["6000"]
 
 
 def test_every_failure_of_the_conversions_check_has_its_line_and_the_word(history, superuser):
@@ -263,6 +310,8 @@ def test_a_failure_nobody_foresaw_is_listed_with_its_text_and_has_a_word(history
         monkeypatch.setattr(formatters, "_verify_one_row", broken)
     words, code = _stop(history)
     assert f"; other: {trail_word.KINDS['other']}: RuntimeError: no such thing" in words, words
+    if where == "at one event":         # named at that event, so the rest of the trail is still checked
+        assert any(f"events {ident} to {ident};" in line and "RuntimeError" in line for line in words.splitlines()), words
     trail_word.give(code, "owner")
     history.on()
     assert "not explained" in _notes(history)

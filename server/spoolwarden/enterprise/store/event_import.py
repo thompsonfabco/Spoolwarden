@@ -586,7 +586,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             for record in ([hole] if hole else []) + gaps + named:
                 append_pruned(cur, record, ensured_months, backup_role)
             word, who = trail_word.given()
-            if to_import or gaps or word:
+            if to_import or gaps or word or db_chain_id:     # a held trail is checked at every switch on
                 verdict = _verdict(conn)
                 breaks = list(verdict.breaks) + not_taken
                 # the list is worked out again here, under the chain head's lock and in the transaction that writes

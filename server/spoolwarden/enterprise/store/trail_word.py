@@ -227,13 +227,14 @@ def named_records(cur: Any, files: Iterable[tuple[int, str | None, str, str]], h
             merged.add((data.get("db_head_hash"), base))
     out = _old_gaps(cur, last_id, explained, merged) if last_id else []
     files = list(files)
-    cur.execute("SELECT partition_name FROM audit.prune_log")
-    dropped = dropped_months(str(r[0]) for r in cur.fetchall())
+    cur.execute("SELECT partition_name, max(below_id) FROM audit.prune_log GROUP BY partition_name")
+    # month -> the highest id the prune log dropped it below
+    dropped = {month: int(below) for name, below in cur.fetchall() for month in dropped_months([str(name)])}
 
-    def retired(at: str) -> bool:
-        """Retention took the event of this date: the prune log says so."""
+    def retired(ident: int, at: str) -> bool:
+        """Retention took this event: the prune log dropped the month of its date, up to an id at or above its own."""
         when = iso_time.parse_utc(at)
-        return when is not None and (when.year, when.month) in dropped
+        return when is not None and ident <= dropped.get((when.year, when.month), 0)
 
     def held(ident: int, entry_hash: str | None, kind: str = "", at: str = "") -> bool:
         if entry_hash is None and kind:     # without a hash: the same kind at the same time, not the id alone
@@ -246,7 +247,7 @@ def named_records(cur: Any, files: Iterable[tuple[int, str | None, str, str]], h
         return cur.fetchone() is not None
 
     passed = sorted({i for i, h, kind, at in files
-                     if i <= last_id and i not in passed_named and not held(i, h, kind, at) and not retired(at)})
+                     if i <= last_id and i not in passed_named and not held(i, h, kind, at) and not retired(i, at)})
     if passed:
         out.append({"partition": PASSED, "ids": id_ranges(passed)})
     coming = {h for i, h, _kind, _at in files if i > last_id}       # what a conversion has yet to put in
