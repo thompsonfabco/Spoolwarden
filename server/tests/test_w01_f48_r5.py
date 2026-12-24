@@ -3,6 +3,7 @@ a pair, and every stopped restore or abandon has a way on. The Hubs and their st
 test_w01_f48_abandon; the databases are real PostgreSQL ones."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import functools
 import os
@@ -16,7 +17,7 @@ import pytest
 import test_w01_f48_abandon as hubs
 from spoolwarden import safe_fs
 from spoolwarden.enterprise.store import activation_archive, conversion_seals
-from spoolwarden.enterprise.store.restore import bound_live, bound_run, command, swap
+from spoolwarden.enterprise.store.restore import bound_live, bound_run, command, marks, swap
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from test_w01_f48_abandon import new_machine, same_hub    # noqa: F401 - fixtures
@@ -393,8 +394,11 @@ def test_a_restore_killed_anywhere_ends_whole(unbegun, point):
     resumed = code == 0
     if code == 99 and restore_journal.load() is not None:
         journal = restore_journal.load()
-        if hub.new and journal.phase == "rebound" and journal.done:     # the stand-in record died with the child
-            restore_files._bind_new(hub.raw, journal)
+        if hub.new and journal.phase == "rebound":
+            with contextlib.closing(hub.raw("postgres", True)) as admin:
+                bound = marks.is_bound(admin, journal.live_db, journal.restore_id)
+            if bound:     # the stand-in record died with the child, whether or not the journal says done
+                restore_files._bind_new(hub.raw, journal)
         rc, said = hubs._say(command.resume)
         resumed = rc == 0
         if not resumed:
