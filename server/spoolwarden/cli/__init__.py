@@ -528,6 +528,12 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
         except KeyboardInterrupt:
             output.out("Stopped.")
             return output.INTERRUPTED
+        except ValueError as e:
+            if type(e).__name__ != "SecretsError":      # by name: its module loads the cryptography
+                raise
+            output.error(f"{str(e).rstrip('.')}.", "run sudo spoolwarden modules apply, which hands the Hub's keys out "
+                                                   "again, then run the command again.")
+            return output.FAILED
         except moved_store.Unreachable as exc:     # last: the name is looked up only when nothing above matched
             return _database_unreachable(exc)
 

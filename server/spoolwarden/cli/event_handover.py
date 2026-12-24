@@ -74,7 +74,11 @@ def finish(sink: HandoverSink, api_factory) -> None:
         reason = sink.send(api_factory()) if sink.items else ""
     except Exception as e:  # noqa: BLE001 - the notice is the point; a failure here must not hide the command's own result
         log.warning("command line events not handed over: %s", type(e).__name__)
-        reason = catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
+        if type(e).__name__ == "SecretsError":      # the Hub answered: it is this command that has no key
+            reason = catalogue_text("cli_events_reason_key", "this command could not read the Hub's key ({detail})",
+                                    detail=str(e)[:200])
+        else:
+            reason = catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
     if reason:
         count = len(sink.items)
         # a warning on standard error that `--quiet` does not drop and that is not the command's error (its exit code stays)
