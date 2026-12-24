@@ -1,4 +1,4 @@
--- Undo of 0079_w01_print_file_cleanup.sql. Bytes that were cleaned up stay gone, and an older release does not
+-- Undo of 0080_w01_print_file_cleanup.sql. Bytes that were cleaned up stay gone, and an older release does not
 -- know why.
 DROP TRIGGER plate_file_kept ON production.plate;
 DROP TRIGGER job_file_kept ON production.job;

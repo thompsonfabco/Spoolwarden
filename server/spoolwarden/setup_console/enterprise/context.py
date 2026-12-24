@@ -628,9 +628,9 @@ class EnterpriseRouteCtx:
                                 403,
                             )
                 await anyio.to_thread.run_sync(trusted_proxy_nets)     # any reread off the event loop
-                if not page._lan(request):
+                if not await anyio.to_thread.run_sync(page._lan, request):
                     return JSONResponse({"error": HOME_ONLY}, 403)
-                if not page._host_ok(request):
+                if not await anyio.to_thread.run_sync(page._host_ok, request):
                     return JSONResponse({"error": BAD_HOST}, 403)
                 if check_origin and request.method in ("POST", "DELETE") and not page._origin_ok(request):
                     return JSONResponse({"error": "bad origin"}, 403)

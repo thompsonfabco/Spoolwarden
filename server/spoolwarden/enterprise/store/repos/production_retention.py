@@ -1,4 +1,4 @@
-"""Print files cleaned up after their last use (migration 0079): the setting, the run's steps and what was cleaned."""
+"""Print files cleaned up after their last use (migration 0080): the setting, the run's steps and what was cleaned."""
 
 
 def read(tx):

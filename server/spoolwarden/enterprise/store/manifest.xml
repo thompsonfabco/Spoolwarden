@@ -104,6 +104,7 @@
   <table schema="production" name="run_inspection" template="ops" view-name="production_inspection" backup="data">
     <column name="reason" class="internal"/>
     <read role="service_r" access="views" levels="self" consistency="fresh"/>
+    <definer role="sw_ctx" ops="select"/>
     <policy name="production_inspection_scope" mode="restrictive" command="select" roles="sw_views"
             using="EXISTS (SELECT 1 FROM production.plate p WHERE p.plate_id=run_inspection.plate_id AND ctx.production_visible(p.owner_id) AND ctx.has('production.jobs.view',1::smallint))"/>
     <policy name="scope_run_inspection" mode="restrictive" roles="sw_views sw_owner sw_ctx"
@@ -2029,7 +2030,7 @@
     <policy name="hub_usage_state_inventory_address" mode="restrictive" command="select" roles="sw_inventory_w" using="kind = 'address'"/>
   </table>
   <function schema="api" name="usage_audit_on" args="" owner="sw_owner" execute="sw_inventory_w"/>
-  <!-- ======== 0079 w01_print_file_cleanup -->
+  <!-- ======== 0080 w01_print_file_cleanup -->
   <!-- How long print files are kept (the Hub's service and `config set` write it) and which bytes were cleaned up. -->
   <table schema="production" name="file_retention" template="ops" backup="data">
     <read role="owner helper_r helper_w backup service_r service_w" access="direct"/>

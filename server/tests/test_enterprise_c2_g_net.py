@@ -273,6 +273,7 @@ OUTSIDE = {
     "inventory_migration.py": "read-only capture and identity checks on fixed local inventory ports",
     "moonraker_takeover.py": "resolve registered printer names before validating and pinning one private IPv4 peer",
     "__main__.py": "uvicorn serving the Hub",
+    "datastore_status.py": "asyncio tasks and events for the status sign-in lookups; no connection",
     "_vendor/segno/__init__.py": "vendored QR library",
     "apply/executor.py": "apply-time health checks and resolve()",
     "apply/station_sync.py": "Weigh Station sync checks",
