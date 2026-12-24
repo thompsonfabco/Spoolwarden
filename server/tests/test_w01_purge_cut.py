@@ -141,6 +141,9 @@ def template():
         shutil.rmtree(top, ignore_errors=True)
 
 
+RUN_FOLDERS = ("run/spoolwarden-listener", "run/spoolwarden-inventory", "run/spoolwarden-cli")   # left by services
+
+
 class Hub:
     """One stand-in Hub below `root`: `local`, `remote` or `two` clusters."""
 
@@ -151,8 +154,9 @@ class Hub:
             self.port = s.getsockname()[1]
         for name in ("stubs", "bin", "rel", "kept", "etc/spoolwarden-authority", "etc/filament-kit/enterprise",
                      "etc/systemd/system", "opt/filament-kit/venv/bin", "var/lib/filament-kit", "run/spoolwarden-db",
-                     "usr/local/bin"):
+                     "usr/local/bin", *RUN_FOLDERS):
             (root / name).mkdir(parents=True, exist_ok=True)
+        (root / "run/spoolwarden-listener/bridge.secret").write_text("x\n")
         stubs = {**PLAIN, "systemctl": SYSTEMCTL, "pg_conftool": CONFTOOL, "pg_dropcluster": DROP}
         for name, text in stubs.items():
             self._program(root / "bin" / name, text)
@@ -239,7 +243,7 @@ class Hub:
     def assert_purged(self) -> None:
         for gone in ("opt/filament-kit", "etc/filament-kit", "etc/spoolwarden-authority", "var/lib/filament-kit",
                      "etc/spoolwarden-export-trust/database-removed",
-                     "etc/spoolwarden-export-trust/finish-purge.sh"):
+                     "etc/spoolwarden-export-trust/finish-purge.sh", *RUN_FOLDERS):
             assert not (self.root / gone).exists(), gone
         assert not list((self.root / "var/lib/postgresql").glob("*/spoolwarden/PG_VERSION"))
         assert not self.held()

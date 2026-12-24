@@ -105,6 +105,7 @@ PURGE_TREES=(/etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /
     /var/lib/filament-kit-station /var/backups/filament-kit "${MODE_RECORD%/*}" /opt/filament-kit
     /var/lib/spoolwarden-vision /var/lib/filament-kit-vision /opt/spoolwarden-vision /opt/filament-kit-vision
     /var/lib/spoolwarden-inventory /var/lib/spoolwarden-conversion /var/lib/spoolwarden-authority-archive
+    /run/spoolwarden-listener /run/spoolwarden-inventory /run/spoolwarden-cli
     "$RUN_DB_DIR" "$SYSTEMD_DIR"/filament-kit*.service.d "$SYSTEMD_DIR"/spoolwarden-datastore-check.service.d
     "$SYSTEMD_DIR"/postgresql@*-spoolwarden.service.d)
 if [ "$KIT_SPOOLMAN" -eq 1 ]; then
@@ -1220,6 +1221,9 @@ if [ "$PURGE" -eq 1 ]; then
     # the local label reader's data, under its current and its old name
     rm -rf /var/lib/spoolwarden-vision /var/lib/filament-kit-vision
     rm -rf /var/lib/spoolwarden-inventory
+    # run folders that outlive their services (stopped above): the listener's start secret, the writer locks and the
+    # empty mount point of the command line's credentials
+    rm -rf /run/spoolwarden-listener /run/spoolwarden-inventory /run/spoolwarden-cli
     # a conversion's copies of the sources, database dump and secrets: a stopped run's snapshot and what abandon kept
     rm -rf /var/lib/spoolwarden-conversion
     rm -rf /var/lib/spoolwarden-authority-archive      # the sources a conversion moved away
