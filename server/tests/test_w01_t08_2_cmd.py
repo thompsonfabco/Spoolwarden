@@ -137,7 +137,7 @@ def test_a_remote_server_is_refused_before_anything_is_checked_on_it(closed, mon
     monkeypatch.setattr(command, "database_hub", lambda: True)
     monkeypatch.setattr(command.policy, "_scratch_parent", lambda: tmp_path)
     monkeypatch.setattr(command.restore_flow, "_take_job_password", lambda _path: None)
-    monkeypatch.setattr(command.verifier, "verify", lambda _path: SimpleNamespace())
+    monkeypatch.setattr(command.verifier, "verify", lambda _path, **_kw: SimpleNamespace())
     monkeypatch.setattr(command, "_manifest", lambda _found: _manifest())
     monkeypatch.setattr(command, "_require_open", lambda: None)
     monkeypatch.setattr(command.conninfo, "load_config", lambda: SimpleNamespace(mode="remote"))
