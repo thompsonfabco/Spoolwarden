@@ -64,7 +64,17 @@ def _viewer_grant(principal: companion_auth.PrincipalProof, endpoint_id: str, bo
             endpoint_id=endpoint_id,
             callback=_verify_camera,
         )
+    except store.StoreBusy:     # not a refused camera: the caller says to try again
+        raise
     except (store.PermissionDenied, store.StoreError, modules.ModuleError):
+        return False
+
+
+def _still(check) -> bool:
+    """A running stream's re-check: a right that cannot be read now ends the stream, as a refused one does."""
+    try:
+        return bool(check())
+    except store.StoreBusy:
         return False
 
 
@@ -184,6 +194,8 @@ def verify_ticket(raw_ticket: str, endpoint_id: str) -> dict | None:
                 ticket_hash=ticket_hash,
                 endpoint_id=endpoint_id,
             )
+    except store.StoreBusy:     # not a ticket that does not hold
+        raise
     except (store.StoreError, modules.ModuleError):
         return None
 
@@ -297,6 +309,13 @@ async def _enforce_sa_camera_policy(principal: companion_auth.PrincipalProof) ->
 
 async def handle(request) -> JSONResponse | StreamingResponse:
     """HTTP handler for GET/POST /api/production/v1/gateway/endpoints/{id}/camera."""
+    try:
+        return await _handle(request)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
+
+
+async def _handle(request) -> JSONResponse | StreamingResponse:
     if not _capability_enabled("native_slicer"):
         return _reply({"error": "not_found"}, 404)
     if any(k.lower() in FORBIDDEN_QUERY_KEYS for k in request.query_params):
@@ -325,14 +344,15 @@ async def handle(request) -> JSONResponse | StreamingResponse:
         if verified is None:
             return _reply({"error": "unauthorized"}, 401)
         ticket_ok = lambda: verify_ticket(ticket_hdr, endpoint_id) is not None
-        verify_fn = ticket_ok
+        verify_fn = lambda: _still(ticket_ok)
         issued = _issued_ticket(ticket_hdr) if bound else None
         if issued is not None:
             # the ticket SQL knows the endpoint revision only: a recovery hold shows in the binding, read again here
             principal, binding = issued
-            verify_fn = lambda: ticket_ok() and _viewer_grant(principal, endpoint_id, bound) == binding
-            if not await run_in_threadpool(verify_fn):
+            holds = lambda: ticket_ok() and _viewer_grant(principal, endpoint_id, bound) == binding
+            if not await run_in_threadpool(holds):
                 return _reply({"error": "forbidden"}, 403)
+            verify_fn = lambda: _still(holds)
     else:
         principal = companion_auth.proof(request)
         if principal is None:
@@ -349,7 +369,7 @@ async def handle(request) -> JSONResponse | StreamingResponse:
             return _reply({"error": "forbidden"}, 403)
         binding = granted if bound else None
         # a stream stays tied to the binding it was opened for, not to whatever the endpoint points at later
-        verify_fn = lambda: check() == granted
+        verify_fn = lambda: _still(lambda: check() == granted)
 
     if camera_source is None:
         return _reply({"error": "camera_unavailable"}, 503)

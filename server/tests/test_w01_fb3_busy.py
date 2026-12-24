@@ -14,6 +14,7 @@ import pytest
 from spoolwarden import modules
 from spoolwarden.enterprise import store
 from spoolwarden.plugins.print_management import gateway_status_api, service
+from spoolwarden.plugins.print_management.gateway import media_relay
 
 PLUGIN = Path(service.__file__).parent              # the Print Management sources
 ROUTES = sorted([*PLUGIN.glob("*_api.py"), *PLUGIN.glob("gateway/*.py")])    # every module that answers a request
@@ -56,6 +57,17 @@ def test_the_gateway_status_route_answers_503_when_no_connection_is_free_for_the
     reply = asyncio.run(gateway_status_api.handle(request))
     assert reply.status_code == 503 and reply.headers["Retry-After"] == "2"
     assert json.loads(reply.body)["error"] == "ent_db_unavailable"
+
+
+def test_a_busy_database_is_no_refused_camera(monkeypatch):
+    monkeypatch.setattr(media_relay.companion_auth, "scoped_tx", _busy)
+    monkeypatch.setattr(media_relay.companion_auth, "proof", lambda request: SimpleNamespace(principal_kind="user"))
+    monkeypatch.setattr(media_relay, "_capability_enabled", lambda cap: True)
+    request = SimpleNamespace(method="GET", headers={}, query_params={}, path_params={"id": str(uuid4())},
+                              app=SimpleNamespace(state=SimpleNamespace()))
+    reply = asyncio.run(media_relay.handle(request))
+    assert reply.status_code == 503 and json.loads(reply.body)["error"] == "ent_db_unavailable"
+    assert media_relay._still(_busy) is False       # a running stream ends, as before
 
 
 def _names(handler: ast.ExceptHandler) -> str:
