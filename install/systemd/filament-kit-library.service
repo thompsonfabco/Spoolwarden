@@ -18,6 +18,9 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/filament-kit
 ProtectHome=yes
 NoNewPrivileges=yes
+# this job is open to the internet: in its own user namespace it opens no /proc/<pid>/root, environ or memory of the
+# other processes of its account, so not the master key the Hub was given
+PrivateUsers=yes
 PrivateTmp=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

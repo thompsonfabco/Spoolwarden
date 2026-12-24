@@ -10,7 +10,7 @@ import anyio.to_thread
 import uvicorn
 from uvicorn.main import STARTUP_FAILURE
 
-from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, moved_store, watch
+from . import config, datastore_mode, demo, event_sink, logging_cfg, modules, moved_store, procguard, watch
 from .api import create_app
 from .inventory import outbox
 from .bridge import camera, discovery, family, mapping, registry, usage
@@ -296,6 +296,7 @@ def _wake_pending_build() -> None:
 def main() -> None:
     cfg = config.load_for_start()
     logging_cfg.configure(cfg)
+    procguard.close_to_account()      # before any secret is read: the catalog update shares this account
     etc = config.paths().etc
     on = modules.enabled(cfg)
     sm = configured_client(cfg, default=InventoryClient)
