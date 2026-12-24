@@ -852,10 +852,20 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
     return moved or changed
 
 
+def _require_key_or_none(ex: _Exec) -> None:
+    """Before anything is changed: ApplyError when the master key is missing and would have to be made again."""
+    from ..enterprise import secrets_store
+    try:
+        secrets_store.check_may_make_key(root=ex.root)
+    except (secrets_store.SecretsError, OSError) as e:
+        raise ApplyError(str(e)) from e
+
+
 def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> bool:
     """`enterprise key-mode` and `key-import`: the key where the switch puts it, systemd reloaded and the units that
     hold the key restarted, so every one has the same key. True when anything changed."""
     ex = _Exec(run, Path("."), Path(root))
+    _require_key_or_none(ex)
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
@@ -1202,6 +1212,14 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
 
     `resources` defaults to config.paths().opt / "resources" (what install.sh copies there). `step(sentence)` is told
     when each of step_names(actions) starts (steps.py)."""
+    # a master key that is gone and cannot be made again stops the apply before it changes anything (D778)
+    check = _Exec(run, Path("."), Path(root))
+    if not check.dry and any(a.kind == "enterprise_key_mode" for a in actions):
+        try:
+            _require_key_or_none(check)
+        except ApplyError as e:
+            print(e)
+            _fail(Action("enterprise_key_mode"), e)
     demo.stop()                  # the system is not configured, restarted or installed into in the demo
     if resources is None:
         resources = config.paths().opt / "resources"

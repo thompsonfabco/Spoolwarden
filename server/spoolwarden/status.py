@@ -1334,6 +1334,9 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
+    from .enterprise import key_anew
+    for one in key_anew.status_rows():      # what waits to be entered again since `key-start-anew`
+        yield Row(INFO, one["text"], one["fix"], group="Hub", key=one["key"])
     for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
         raw_state = str(one.get("state") or "fail")
         state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL

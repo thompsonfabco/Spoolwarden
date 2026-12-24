@@ -6660,6 +6660,8 @@
   "ent_db_check_locks_low": "Восстановление базы данных Enterprise будет отклонено: max_locks_per_transaction равно {value}",
   "ent_db_check_server_ca": "Копия сертификата ЦС сервера базы данных отсутствует или повреждена, поэтому сервер не считается доверенным",
   "ent_db_check_server_ca_fix": "Создайте копию заново: sudo {command} features apply",
+  "ent_secrets_set_aside": "Секреты, сохранённые до получения хабом нового главного ключа, не открываются: {count}. Введите их заново.",
+  "ent_secrets_set_aside_fix": "Заново введите секреты входа и интеграций, коды принтеров и токены. Если старый ключ найдётся: sudo {command} enterprise key-import FILE",
   "ent_db_check_server_ca_differs": "Файл ЦС сервера базы данных отличается от копии, с которой подключается Hub",
   "ent_db_check_server_ca_differs_fix": "Примите новый файл: sudo {command} features apply",
   "ent_db_restore_id_gap": "Не все выданные базой данных идентификаторы удалось прочитать, поэтому новые идентификаторы начинаются на {gap} выше самого большого из известных.",

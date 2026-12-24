@@ -7949,6 +7949,9 @@
     <string name="ent_db_check_locks_low">A restore of the Enterprise database would be refused: max_locks_per_transaction is %1$s</string>
     <string name="ent_db_check_server_ca">The copy of the database server\'s CA certificate is missing or damaged, so the server is not trusted</string>
     <string name="ent_db_check_server_ca_fix">Make the copy again: sudo spoolwarden features apply</string>
+    <!-- 1=count -->
+    <string name="ent_secrets_set_aside">Stored secrets from before the Hub got a new master key cannot be opened: %1$d. Enter them again.</string>
+    <string name="ent_secrets_set_aside_fix">Enter sign-in and integration secrets, printer codes and tokens again. If the old key is found: sudo spoolwarden enterprise key-import FILE</string>
     <string name="ent_db_check_server_ca_differs">The database server\'s CA file differs from the copy the Hub connects with</string>
     <string name="ent_db_check_server_ca_differs_fix">Take the file over: sudo spoolwarden features apply</string>
     <!-- 1=gap -->

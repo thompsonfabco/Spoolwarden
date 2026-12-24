@@ -5936,6 +5936,8 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_locks_low": "A restore of the Enterprise database would be refused: max_locks_per_transaction is {value}",
   "ent_db_check_server_ca": "The copy of the database server's CA certificate is missing or damaged, so the server is not trusted",
   "ent_db_check_server_ca_fix": "Make the copy again: sudo spoolwarden features apply",
+  "ent_secrets_set_aside": "Stored secrets from before the Hub got a new master key cannot be opened: {count}. Enter them again.",
+  "ent_secrets_set_aside_fix": "Enter sign-in and integration secrets, printer codes and tokens again. If the old key is found: sudo spoolwarden enterprise key-import FILE",
   "ent_db_check_server_ca_differs": "The database server's CA file differs from the copy the Hub connects with",
   "ent_db_check_server_ca_differs_fix": "Take the file over: sudo spoolwarden features apply",
   "ent_db_restore_id_gap": "The ids the database had given out could not all be read, so new ids start {gap} higher than the highest known.",
