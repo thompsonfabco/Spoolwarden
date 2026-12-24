@@ -418,7 +418,8 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `features units` | The service files the features need, one per line | (none) |
 | `config [--numbered]` | The settings menu | Settings |
 | `config show` | All settings, in menu order | Settings |
-| `config set <key> <value>` | Change one setting | Settings, one field |
+| `config set <key> <value>` (or `<key> --file PATH`) | Change one setting; a list or an object as JSON | Settings, one field |
+| `config get <key>` | One setting's value, as `config set` takes it | Settings, one field |
 | `config theme [<theme>]` | Show or set the theme for new devices | Settings > Appearance > Theme for new devices |
 | `locations` (same as `locations list`) | The storage locations in fill order | Settings > Storage locations |
 | `locations add <name> [--type bulk\|containers] [--limit N] [--count N] [--takes any\|none\|MATERIALS] [--overflow]` | Add a location | Add a location |
@@ -468,7 +469,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `undo [<event id>] [-y]` | Undo a spool or slot change (root; asks) | (none) |
 | `usage [--by month] [--printer PRINTER]` | Show filament used by printers | (none) |
 | `export <dataset> [--out FILE] [--days N] [--printer PRINTER]` | Export Hub data as CSV (root) | Spools |
-| `import spools\|locations <file> [-y]` | Import spools or locations from CSV (root; asks) | Spools |
+| `import spools\|locations <file> [--again] [-y]` | Import spools or locations from CSV (root; asks) | Spools |
 | `report [--out FILE]` | Collect a redacted Hub report (root) | Logs |
 | `status --history [--days 7\|30]` | Show check changes in the last 7 or 30 days | (none) |
 | `pair --home-assistant [--control] [--text] [--no-wait]` | Pair Home Assistant (`--control` grants printer and slot control) | (none) |
@@ -855,7 +856,7 @@ While the web app is open, a new alert also shows as a short message. The page a
 while it is hidden, so an alert that came meanwhile shows when you open it again.
 
 With the app closed, the phone gets a notification only through **Web Push**. It is off by default and works only at the `web`
-Feature's address, not at the Hub's own address. It needs `"web": {"push": true}`, `pip install 'spoolwarden[push]'` and a
+Feature's address, not at the Hub's own address. It needs `sudo spoolwarden config set web.push on`, `pip install 'spoolwarden[push]'` and a
 way out to the browsers' push services for the web service (the steps are under
 [Claude connector and web app](#claude-connector-and-phone-web-app)). Then, in the web app's **Settings**, **Alerts on this
 phone**, switch on **Notify this phone** and allow notifications. On an iPhone this works only from the Home Screen:
@@ -932,6 +933,10 @@ and, when it is another disk, **The backups disk**, each with `41 GB free of 117
 and the space each takes: **Backups** (with a button, **Open Backups**), **Photos of recently added spools** (with how
 many records Recently added keeps), **Label Reader on this Hub** (a link to **Settings**, **Label Reader**), **Events**
 and **Logs**.
+
+### Old print files
+
+With Print Management, print files are kept for ever until you set a number of days. On the Hub page, open **Production**, **Print files**, enter **Days since a file was last used** (7 to 3650, or 0 to keep them for ever) and press **Save**. Before a smaller number is saved, the page says how many files and how much space the next clean-up would remove. A removed file cannot be brought back; the job and its history stay, and uploading the same file again brings it back. The command line is `sudo spoolwarden config set print_files.keep_days 90`. See [Cleaning up old print files](enterprise.md#cleaning-up-old-print-files).
 
 ## Bambu Lab printers
 
@@ -1223,19 +1228,22 @@ then installs them in every Bambu Studio folder on the PC ([Stable and Beta Bamb
 ## Slicer presets in Orca Slicer
 
 The Hub can also build filament Slicer presets for Orca Slicer, for your Bambu Lab printers and for other printers Orca
-Slicer knows (for example a Sovol). This is off until you ask for it in `/etc/filament-kit/config.json`:
+Slicer knows (for example a Sovol). This is off until you ask for it with `sudo spoolwarden config set`:
 
-- `"presets_orca": true` makes Orca Slicer presets for the Bambu Lab printers the Hub knows, for every nozzle Orca
-  has for them except 0.2. To choose the nozzles, add for example `"presets_orca_nozzles": ["0.4", "0.6", "0.8"]`.
-- `"slicer_printers"` adds printers that are not Bambu Lab ones. Each entry names the printer as Orca Slicer
-  does and its nozzles:
+- `sudo spoolwarden config set presets_orca on` makes Orca Slicer presets for the Bambu Lab printers the Hub knows, for every nozzle Orca
+  has for them except 0.2. To choose the nozzles, run for example
+  `sudo spoolwarden config set presets_orca_nozzles '["0.4", "0.6", "0.8"]'`.
+- `slicer_printers` adds printers that are not Bambu Lab ones. Each entry names the printer as Orca Slicer
+  does and its nozzles. Put the list in a file, for example `printers.json`:
 
   ```
-  "slicer_printers": [
+  [
     {"name": "Sovol SV08 MAX", "slicer": "orca", "nozzles": ["0.4", "0.6", "1.0"],
      "label": "SV08 MAX"}
   ]
   ```
+
+  Then run `sudo spoolwarden config set slicer_printers --file printers.json`, and `sudo spoolwarden presets build`.
 
   `label` (optional) is the printer's name in the preset names. `compatible_printers` (optional) gives, for each
   nozzle, the name of the printer preset in Orca Slicer that the filament preset belongs to. Leave it out unless
@@ -1245,6 +1253,18 @@ Slicer knows (for example a Sovol). This is off until you ask for it in `/etc/fi
   example: `"compatible_printers": {"0.4": "My SV08 MAX 0.4"}`.
 
 Then run `sudo spoolwarden presets build` (or wait for the next sync).
+
+Instead of editing the file you can use the command, which also works when the Hub keeps its data in PostgreSQL
+(there the file's values of these settings are not read, and Checks names them):
+
+```
+sudo spoolwarden config set presets_orca on
+sudo spoolwarden config set presets_orca_nozzles '["0.4", "0.6", "0.8"]'
+sudo spoolwarden config set slicer_printers --file printers.json
+spoolwarden config get slicer_printers
+```
+
+`printers.json` holds the list alone, from `[` to `]`.
 
 - Names look like `<brand> <line> @<printer> <nozzle>`, for example `SUNLU PLA+ 2.0 @SV08 MAX 0.4`.
 - Each line also has an **Orca Slicer parent**, the Orca system preset it starts from. The Hub picks one;
@@ -1317,8 +1337,8 @@ copy you downloaded earlier keeps being used when Spoolwarden is upgraded.
 - `sudo spoolwarden catalog update`: downloads the Filament Catalog, or a newer version, now.
 - `sudo spoolwarden catalog rollback`: goes back to the version before the last update, and says so. The daily
   check then skips the version you left until a newer one is published; `catalog update` by hand still installs it.
-  Rolling back again goes forward and clears that. To stop checks altogether, set
-  `/etc/filament-kit/config.json` to `"library": {"schedule": "off"}` (or `"weekly"`; the default is `"daily"`).
+  Rolling back again goes forward and clears that. To stop checks altogether, run
+  `sudo spoolwarden config set library.schedule off` (or `weekly`; the default is `daily`).
 - `sudo spoolwarden catalog add <file>`: adds or replaces your own entry from a JSON file.
 
 By default the Hub downloads `library.tar.gz` from the latest release. If you change `library.url`, the
@@ -1624,8 +1644,8 @@ the Hub stops in the middle. The device keeps the save until the Hub has answere
 
 What this does not cover:
 
-- **The Claude connector and CSV import** send no id. A stop of the Hub in the middle of one connector add does not double spools,
-  but asking a second time, or importing the same file twice, adds them again. Look at the list first.
+- **The Claude connector** sends no id. A stop of the Hub in the middle of one add does not double spools, but asking a second
+  time adds them again. Look at the list first.
 - **An inventory that a plugin provides** cannot recognise a repeated save. The devices then save as before, without
   the protection.
 - **A Hub with user sign-in** protects the app, the station and its own page. The public address of the `web` Feature saves as before
@@ -1637,15 +1657,42 @@ What this does not cover:
   you made to them meanwhile, and that change can then no longer be undone.
 - **Large saves.** While the Hub writes the history of several hundred spools, another save waits some seconds for its answer.
 
+## Importing a spool list twice
+
+The Hub knows a spool list by what is in the file. It does not matter whether the import was started on the Hub page, with
+`sudo spoolwarden import spools <file>` or through the API, or which browser or computer the file came from.
+
+- **The import stopped.** Import the same file again. Only the missing spools are added.
+- **The import is done.** Importing the file again adds nothing. You are told when it was last imported, how many spools it
+  had and how many times it has been imported, also when some of them are used up or removed since. After an answer that did
+  not arrive, this tells you whether the second import you asked for was made.
+- **The inventory was replaced or put back to an earlier state** (a restore, for example). Nothing is added. You are told how
+  many spools of that import are in the spool list now. If some are missing, import a file with only those.
+- **You want the same spools a second time**, for example the same order again. On the page press **Add all … again**, on the
+  command line add `--again`, in the API send `again=true`. If that second import stops, import the file again as usual,
+  without `--again`, to add the rest.
+- **The import cannot be finished** (the inventory refused a spool, or you gave the save up under **Checks**). Check the spool list, then import a file with only the missing spools.
+- **A file that you changed** is another file. Its spools are added, also those the old file had. Take the rows that are already
+  in the spool list out of the file first.
+- **One file can add 10000 spools at most.** Split a larger one.
+- **The command** `import spools` hands the file to the running Hub. When the Hub does not answer, it says so and adds nothing.
+- **An import that an earlier version left unfinished** is not known after an update: importing the file again adds all its
+  spools. Check the spool list first and import a file with only the missing ones.
+- **After 30 days** the Hub keeps less about an import. It still adds nothing by itself, but it may no longer know the day, and a
+  stopped import may no longer be finished by a repeat. Check the spool list, then import a file with only the missing spools.
+- **API.** Send `import_id` (any UUID) to ask for this. An import without `import_id` and without `again=true` adds the spools each
+  time. After an answer that did not arrive, send the file again without `again=true`, also when it was sent with it.
+- **No protection** with an inventory that a plugin provides, and in the demo.
+
 ## Tag readers and printer slots
 
 ### More tag readers
 
 Besides the Weigh Station, the Hub can read tags from other tag readers that report the last tag they saw, for
-example a Tag Reader on a printer. List them in `/etc/filament-kit/config.json`:
+example a Tag Reader on a printer. List them with:
 
 ```
-"tag_sources": [{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]
+sudo spoolwarden config set tag_sources '[{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]'
 ```
 
 Use `https://`: the readers serve HTTPS, and `sudo spoolwarden status` shows a failure for an `http://` address that is
@@ -1679,7 +1726,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   undo, and a re-map button. The camera is a picture stream on printers that have one and an HLS video on the
   rest (HLS plays in Safari on iPhone and Mac). The light button follows the printer's reported chamber light;
   the Hub switches both light nodes when a printer has two, as the old page did. Alerts to the phone
-  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `"web": {"push": true}` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
+  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `sudo spoolwarden config set web.push on` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
   web service reach the browsers' push services on the internet, which must be configured separately: the web service's
   systemd limits allow only your home network, so run `sudo systemctl edit filament-kit-web`, add `[Service]` and
   `IPAddressAllow=any`, save, and `sudo systemctl restart filament-kit-web`. The phone's Test button says when the
@@ -1695,10 +1742,10 @@ spools shows a preview first in both, as in the app.
    web access is only used at home: the connector's sign-in only works over https. The web service itself only
    listens on this computer, so something has to carry that address to it: the Hub's [Remote access](#remote-access)
    Feature, or a web server of your own that passes the path on to `http://127.0.0.1:8101`.
-2. Put it into `/etc/filament-kit/config.json`:
+2. Save it:
 
    ```
-   "web": {"public_url": "https://filament.example.com/filament"}
+   sudo spoolwarden config set web.public_url https://filament.example.com/filament
    ```
 
 3. Set the passphrase (at least 12 characters; you type it twice and each character shows as a `*`):
@@ -1756,7 +1803,7 @@ The sign-in pages (`/authorize`, `/login`) and the whole web app answer only add
 network. Elsewhere they say that they only work on the home network. Claude's servers reach the connector itself
 (`/mcp` and the token exchange) from the internet, so sign Claude in from home once. The home network is the
 `192.168.0.0/16` and `10.0.0.0/8` by default (not `172.16.0.0/12`, where Docker's bridges live); set your own
-in `"web": {"lan": ["198.51.100.0/24"]}` (each entry a network; `features apply` refuses a bad one). Five wrong passphrases
+on the Hub page under **Settings > Security > Home network ranges** (each entry a network; a bad one is refused). Five wrong passphrases
 lock the connector's sign-in for 10 minutes.
 
 ### The home network ranges (web.lan)
@@ -1767,14 +1814,14 @@ The ranges above are IPv4. A phone or computer that reaches the web address over
 1. On the Hub, find your prefix: `ip -6 addr show scope global`. A line such as
    `inet6 2001:db8:1234:5678::abcd/64` has the prefix `2001:db8:1234:5678::/64`: the first four groups of the address,
    then `::/64`. (`2001:db8` is the range reserved for examples; yours comes from your provider and can change.)
-2. Edit `/etc/filament-kit/config.json` (for example `sudo nano /etc/filament-kit/config.json`) and set the list. Your list
+2. On the Hub page, open **Settings > Security > Home network ranges** and set the list, separated by spaces. Your list
    replaces the default, so keep the IPv4 ranges you want in it:
 
    ```
-   "web": {"lan": ["192.168.0.0/16", "10.0.0.0/8", "2001:db8:1234:5678::/64"]}
+   192.168.0.0/16 10.0.0.0/8 2001:db8:1234:5678::/64
    ```
 
-3. Apply it: `sudo spoolwarden features apply`. It refuses an entry that is not a network.
+3. Save. An entry that is not a network is refused.
 
 ## Remote access
 
@@ -1787,9 +1834,9 @@ free). Switching it on then stops with `Remote access needs port 443, and the Hu
 changed. A Hub installed with Remote access chosen takes 8710 instead, and so does a Hub that kept 8710.
 
 1. Do [Claude connector and web app](#claude-connector-and-phone-web-app) first (`web.public_url` set).
-   Its host name is the public name; you can also write it as `"remote": {"hostname": "filament.example.com"}`,
-   which must then be the same name. Optional in `"remote"`: `"email"` (certbot's expiry mails) and
-   `"acme_window"`, see the port 80 note below.
+   Its host name is the public name; you can also set it with `sudo spoolwarden config set remote.hostname filament.example.com`,
+   which must then be the same name. Optional: `remote.email` (certbot's expiry mails) and
+   `remote.acme_window`, see the port 80 note below, each set the same way.
 2. Make the name point to your home's public address (DNS), and to this computer at home.
 3. Turn it on:
 
@@ -1916,7 +1963,8 @@ tool of yours, in this shape:
 ```
 
 The Feature needs a Label Reader, `ai_intake` or `local_intake`, so turn one on first (the order history is used by Claude's reads only). Then turn `orders` on; at a terminal it asks for the path to
-the file (it is saved as `orders.file` in `/etc/filament-kit/config.json`):
+the file (change it later with `sudo spoolwarden config set orders.file <path>`, which, like the Hub page, takes
+only an existing `.json` file in the Hub's state folder, `/var/lib/filament-kit`):
 
 ```
 sudo spoolwarden features on label-reader
@@ -1962,9 +2010,9 @@ A Hub that still runs Spoolman is moved to the built-in inventory by an update y
 [Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).
 
 Automatic updates: `sudo spoolwarden features on updates` (off by default) checks once a day and installs a
-new release on its own; it never reinstalls a version you rolled back from. For a weekly check, set
-`"updates": {"schedule": "weekly"}` in `/etc/filament-kit/config.json`. For a private repository, put a GitHub
-token in a file only root can read and set `"updates": {"token_file": "/etc/filament-kit/github_token"}`.
+new release on its own; it never reinstalls a version you rolled back from. For a weekly check, run
+`sudo spoolwarden config set updates.schedule weekly`. For a private repository, put a GitHub
+token in a file only root can read and run `sudo spoolwarden config set updates.token_file /etc/filament-kit/github_token`.
 
 ### Updating Slicer Sync
 

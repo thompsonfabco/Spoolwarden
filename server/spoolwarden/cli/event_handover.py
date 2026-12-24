@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 
-from .. import event_kinds, event_sink, events, output
+from .. import event_kinds, event_sink, events, hub_jobs, output
 from ..station.page import catalogue_text
 
 log = logging.getLogger(__name__)  # keeps the technical cause out of the notice the owner reads
@@ -46,6 +46,25 @@ class HandoverSink(event_sink.NullSink):
         did not all arrive, or "" when it did (or there was nothing). Unlisted kinds are never posted (`_say_unlisted`)."""
         return self._post(api) if self.items else ""
 
+    def send_to_job_socket(self) -> str | None:
+        """For a run without the master key in ENTERPRISE_PG (the daily catalog job), which cannot pair: the catalog
+        events through the Hub's job socket. None when this is no such run or the socket is not there (the usual way is
+        tried then); else as `send`."""
+        from .. import datastore_mode, library
+        if not self.items or any(i["kind"] != "catalog.changed" for i in self.items):
+            return None
+        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG or library.key_here():
+            return None
+        try:
+            reply = hub_jobs.ask({"op": hub_jobs.EVENTS, "events": self.items})
+        except hub_jobs.Unreachable:
+            return None
+        ids = reply.get("ids")
+        if reply.get("ok") is True and isinstance(ids, list) and len(ids) == len(self.items):
+            return ""
+        return catalogue_text("cli_events_reason_refused", "the Hub refused them ({detail})",
+                              detail=str(reply.get("why") or "no confirmation")[:200])
+
     def _post(self, api) -> str:
         from ..web.slots import SlotError      # only when the Hub answered: the command line runs without the web extra
 
@@ -71,10 +90,16 @@ def finish(sink: HandoverSink, api_factory) -> None:
     try:
         if not sink.items and not sink.unlisted:
             return
-        reason = sink.send(api_factory()) if sink.items else ""
+        reason = sink.send_to_job_socket()
+        if reason is None:
+            reason = sink.send(api_factory()) if sink.items else ""
     except Exception as e:  # noqa: BLE001 - the notice is the point; a failure here must not hide the command's own result
         log.warning("command line events not handed over: %s", type(e).__name__)
-        reason = catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
+        if type(e).__name__ == "SecretsError":      # the Hub answered: it is this command that has no key
+            reason = catalogue_text("cli_events_reason_key", "this command could not read the Hub's key ({detail})",
+                                    detail=str(e)[:200])
+        else:
+            reason = catalogue_text("cli_events_reason_down", "the Hub is not running or does not answer")
     if reason:
         count = len(sink.items)
         # a warning on standard error that `--quiet` does not drop and that is not the command's error (its exit code stays)

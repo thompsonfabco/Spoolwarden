@@ -1125,10 +1125,26 @@ def _wake_builder() -> None:
     _write_atomic(_dir() / "rebuild-request", b"", 0o644, state_owned=True)
 
 
-def wake_pending() -> None:
-    """ENTERPRISE_PG: start a build for a request that was recorded but not woken (a stop between the two)."""
-    if moved_store.in_database("C05") and _pending_request() is not None:
-        _wake_builder()
+_woken_at: float | None = None   # the request's time when this process last woke a build for it
+
+
+def wake_pending(again: bool = False) -> None:
+    """ENTERPRISE_PG: start a build for a recorded request that no build has handled: a stop between the two, or a
+    database that stopped under the build. The Hub asks at its start and in its 5-minute round: a request is woken once,
+    and once more (`again`) when the database is back after an outage."""
+    global _woken_at
+    if not moved_store.in_database("C05"):
+        return
+    req = _pending_request()
+    if req is None or (not again and req["at"] == _woken_at):
+        return
+    _wake_builder()
+    _woken_at = req["at"]
+
+
+def request_waiting() -> bool:
+    """ENTERPRISE_PG: a recorded request waits for a build, so the Hub wakes one for it (wake_pending)."""
+    return moved_store.in_database("C05") and _pending_request() is not None
 
 
 def _request() -> dict | None:

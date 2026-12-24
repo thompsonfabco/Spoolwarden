@@ -214,6 +214,7 @@ MESSAGES = {
     "event_enterprise_removed": "Enterprise removed",
     "event_enterprise_removal_unreadable": "An unfinished Enterprise removal has a record that cannot be read",
     "check_siem_ok": "SIEM forwarding working ({waiting} events waiting)",
+    "check_siem_last_failed": "SIEM forwarding: the last delivery failed ({error}); {waiting} events waiting, they are kept and sent again",
     "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
     "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
     "check_siem_cursor": "SIEM forwarding cannot save how far it got ({error}); the position is kept in memory until the Hub restarts",

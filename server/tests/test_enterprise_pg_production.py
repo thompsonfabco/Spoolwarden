@@ -131,6 +131,7 @@ def test_production_scope_requires_verified_identity_and_grant(pg_role_conn):
         "material_reservation", "command_intent", "command_outbox", "admission_context",
         "idempotency_receipt", "receipt_tombstone", "usage_input", "upload_session",
         "artifact_blob", "artifact_chunk", "upload_chunk",
+        "file_retention", "artifact_blob_cleaned",
         "lifecycle_edge", "lifecycle_fact", "job_review", "submission_question", "submission_review",
         "run_inspection", "run_observation", "submission_archive",
         "scope_deployment", "scope_domain", "scope_membership", "scope_project_map", "scope_pool_map",

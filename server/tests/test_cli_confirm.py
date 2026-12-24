@@ -186,7 +186,7 @@ def _local_intake_remove(m, rec, tmp_path):
     m.setattr(lii, "installed", lambda: {"version": "0.2.0"})
     m.setattr(lii, "remove", lambda **k: rec("remove")())
     m.setattr(modules, "enabled", lambda cfg: {"server", "local_intake"})
-    m.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): 0)
+    m.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(), **_: 0)
     return ["local-intake", "remove"], "Remove the local label reader 0.2.0 from this machine? Its settings are kept."
 
 

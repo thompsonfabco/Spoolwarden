@@ -692,7 +692,9 @@ export function renderJobView(root, query) {
         h("dt", {}, SW.t("prod_owner")), h("dd", {}, job.owner_id || SW.t("common_unknown")),
         h("dt", {}, SW.t("prod_destination")), h("dd", {}, job.destination || job.pool_id || job.printer_id || SW.t("common_unknown")),
         h("dt", {}, SW.t("prod_qty_label")), h("dd", {}, `${job.accepted_quantity ?? 0}/${job.requested_quantity ?? job.quantity ?? 1}`),
-        job.hold_reason ? [h("dt", {}, SW.t("prod_hold_reason")), h("dd", {}, job.hold_reason)] : null);
+        job.hold_reason ? [h("dt", {}, SW.t("prod_hold_reason")), h("dd", {}, job.hold_reason)] : null,
+        job.file_cleaned_at ? [h("dt", {}, SW.t("prod_files_cleaned_label")), h("dd", {}, SW.t("prod_files_cleaned",
+          { when: new Date(job.file_cleaned_at).toLocaleString(document.documentElement.lang) }))] : null);
 
       const resolvedJobId = job.id || job.job_id || jobId;
       const rawPlates = job.plates && job.plates.length

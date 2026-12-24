@@ -103,15 +103,9 @@ def _check(req: dict) -> dict:
 
 
 def _orders_file(value: str) -> None:
-    state = config.paths().state.resolve()
-    p = Path(value)
-    try:
-        real = p.resolve(strict=True)
-    except (OSError, RuntimeError):
-        real = None
-    if (not p.is_absolute() or p.suffix.lower() != ".json" or real is None or not real.is_file()
-            or state not in real.parents):
-        raise Refused(400, f"orders.file must be an existing .json file in {state}")
+    problem = modules.orders_file_error(value)
+    if problem:
+        raise Refused(400, problem)
 
 
 def _answers(raw) -> dict[str, str]:
@@ -141,31 +135,48 @@ def _module(req: dict) -> dict:
         raise Refused(409, "this page is the Hub's: switch it off at the Hub: sudo spoolwarden features off server")
     answers = _answers(req.get("settings"))
     _jobs._not_applying()
-    cfg = config.load()
-    on = modules.enabled(cfg)
-    if (name in on) == want:
-        return {"changed": False, "notes": []}
-    chosen, notes = modules.toggle(on, name)
-    need = [k for k in modules.missing_settings(chosen, cfg) if k not in answers and k != "station.allow"]
-    if need:
-        raise Refused(400, f"{name} needs {', '.join(need)} first", needs=need)
-    err = cli._apply_selection(cfg, chosen, ask=lambda prompt: answers.get(_PROMPT_KEYS.get(prompt, "")))
-    if err is None:
-        err = _plan_error(cfg)
-    if err:
-        raise Refused(400, err)
-    mark = config.MODULE_NOTICE_BY_PAGE.set(name == "enterprise" and not want)   # the page gives the SIEM notice
-    try:
-        config.save(cfg, from_helper=True)
-    except modules.ModuleError as exc:
-        raise Refused(409, str(exc)) from None
-    finally:
-        config.MODULE_NOTICE_BY_PAGE.reset(mark)
+    with config.editing():
+        cfg = config.load()
+        on = modules.enabled(cfg)
+        if (name in on) == want:
+            return {"changed": False, "notes": []}
+        chosen, notes = modules.toggle(on, name)
+        need = [k for k in modules.missing_settings(chosen, cfg) if k not in answers and k != "station.allow"]
+        if need:
+            raise Refused(400, f"{name} needs {', '.join(need)} first", needs=need)
+        err = cli._apply_selection(cfg, chosen, ask=lambda prompt: answers.get(_PROMPT_KEYS.get(prompt, "")))
+        if err is None:
+            err = _plan_error(cfg)
+        if err:
+            raise Refused(400, err)
+        mark = config.MODULE_NOTICE_BY_PAGE.set(name == "enterprise" and not want)   # the page gives the SIEM notice
+        try:
+            config.save(cfg, from_helper=True)
+        except modules.ModuleError as exc:
+            raise Refused(409, str(exc)) from None
+        finally:
+            config.MODULE_NOTICE_BY_PAGE.reset(mark)
     _emit_settings_changed(group="modules", feature=name, on="true" if want else "false",
                            names=",".join(sorted(answers)) if answers else None)
     _jobs._start_apply(checked=True)
     notes = notes + backup_policy.enterprise_backup_note(on, chosen)
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(cfg))}
+
+
+def _print_drain_end(req: dict) -> dict:
+    """The Hub page's way out of a Print management drain; job intake stays closed."""
+    from spoolwarden.plugins.print_management import service
+
+    _jobs._not_applying()
+    try:
+        ended = service.end_drain(from_helper=True)
+    except modules.DrainError as exc:
+        raise Refused(409, str(exc), code=f"print_end_drain_{exc.stage}") from None
+    except modules.ModuleError as exc:
+        raise Refused(409, str(exc)) from None
+    if ended:
+        _emit_settings_changed(group="modules", feature="print_management", names="draining")
+    return {"changed": ended}
 
 
 def _mode(req: dict) -> dict:
@@ -177,28 +188,29 @@ def _mode(req: dict) -> dict:
                            f"sudo spoolwarden features setup {_SETUP_NAME[mode]} --hub ADDRESS")
     answers = _answers(req.get("settings"))
     _jobs._not_applying()
-    cfg = config.load()
-    notes: list[str] = []
-    try:
-        out = modules.set_mode(cfg, mode, say=notes.append)
-        for key, value in answers.items():
-            modules.set_setting(out, key, value)
-        need = [k for k in modules.missing_settings(modules.enabled(out), out)
-                if k not in answers and k != "station.allow"]
-        if need:
-            raise Refused(400, f"{mode} needs {', '.join(need)} first", needs=need)
-        modules.validate(out)
-    except modules.ModuleError as e:
-        raise Refused(400, str(e)) from None
-    if out == cfg:
-        return {"changed": False, "notes": notes}
-    err = _plan_error(out)
-    if err:
-        raise Refused(400, err)
-    try:
-        config.save(out, from_helper=True)
-    except modules.ModuleError as exc:
-        raise Refused(409, str(exc)) from None
+    with config.editing():
+        cfg = config.load()
+        notes: list[str] = []
+        try:
+            out = modules.set_mode(cfg, mode, say=notes.append)
+            for key, value in answers.items():
+                modules.set_setting(out, key, value)
+            need = [k for k in modules.missing_settings(modules.enabled(out), out)
+                    if k not in answers and k != "station.allow"]
+            if need:
+                raise Refused(400, f"{mode} needs {', '.join(need)} first", needs=need)
+            modules.validate(out)
+        except modules.ModuleError as e:
+            raise Refused(400, str(e)) from None
+        if out == cfg:
+            return {"changed": False, "notes": notes}
+        err = _plan_error(out)
+        if err:
+            raise Refused(400, err)
+        try:
+            config.save(out, from_helper=True)
+        except modules.ModuleError as exc:
+            raise Refused(409, str(exc)) from None
     _emit_settings_changed(group="modules", names="mode")
     _jobs._start_apply(checked=True)
     return {"changed": True, "notes": notes, "modules": sorted(modules.enabled(out))}
@@ -705,6 +717,7 @@ _SET_RULE = AccessRule(min_role="system.settings", allow_local_setup=True, step_
 OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("check", {}, _ADMIN_RULE, _check),
     OpSpec("module", {"name": _n_text(64), "on": _n_flag, "settings": _n_obj}, _FEAT_RULE, _module, "settings.changed"),
+    OpSpec("print_drain_end", {}, _FEAT_RULE, _print_drain_end, "settings.changed"),
     OpSpec("mode", {"mode": _n_text(64), "settings": _n_obj}, _FEAT_RULE, _mode, "settings.changed"),
     OpSpec("apply", {}, _FEAT_RULE, _apply),
     OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag,

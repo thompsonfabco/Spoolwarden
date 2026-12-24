@@ -1,8 +1,10 @@
 """Route table definitions and page, asset, twin, library, and preset handlers."""
 from __future__ import annotations
 
+import functools
 import html
 import re
+import time
 from urllib.parse import quote, urlencode
 
 import anyio
@@ -10,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import __version__, config, datastore_mode, event_sink, shared_files
+from ... import __version__, config, datastore_mode, datastore_status, event_sink, shared_files
 from .. import pages
 from ..slots import SlotError, _datastore_error
 from .state import (
@@ -71,6 +73,7 @@ class IntakeRoutesMixin:
             ("/intake/api/activity", self.activity_twin, ["GET"]),
             ("/intake/api/events/{event}/undo", self.undo_twin, ["POST"]),
             ("/intake/api/health", self.health_twin, ["GET"]),
+            ("/intake/api/datastore-status", self.datastore_status_twin, ["GET"]),
             ("/intake/api/analytics", self.analytics_twin, ["GET"]),
             ("/intake/api/export/{name}", self.export_twin, ["GET"]),
             ("/intake/api/presets", self.presets, ["GET"]),
@@ -99,7 +102,8 @@ class IntakeRoutesMixin:
             ("/intake/api/library/local", self.library_add, ["POST"]),
             ("/intake/api/library/local/{id}/remove", self.library_remove, ["POST"]),
         )
-        return [Route(p, self.api(fn), methods=m) for p, fn, m in table]
+        # the status checks the address itself and signs in only for a full answer: none may be readable (D741)
+        return [Route(p, fn if p == "/intake/api/datastore-status" else self.api(fn), methods=m) for p, fn, m in table]
 
     def _routes(self) -> list[Route]:
         routes = self._asset_routes() + self._api_routes()
@@ -416,6 +420,37 @@ class IntakeRoutesMixin:
             return await anyio.to_thread.run_sync(self.kit.post, f"/api/events/{quote(event, safe='')}/undo", {})
         except SlotError as e:
             return self._kit_refusal(e)
+
+    async def datastore_status_twin(self, request: Request):
+        """The Hub's status. An answer for the caller's rights and the Hub's refusal of this unit go through this page's
+        own sign-in; the public one, and "the Hub did not answer", reach any home caller, because no sign-in may be
+        readable then (D741). The sign-in gets what the Hub left of datastore_status.ASK_SECONDS."""
+        if not self._lan(request):
+            return JSONResponse({"error": "home network only"}, 403)
+        asked = time.monotonic()
+
+        def public():
+            return JSONResponse(datastore_status.unanswered(), headers={"Cache-Control": "no-store"})
+
+        async def signed_in(reply):
+            async def told(_request):
+                return reply
+
+            left = datastore_status.ASK_SECONDS - (time.monotonic() - asked)
+            return await datastore_status.limited(request, self.api(told)(request), public, seconds=left)
+
+        try:
+            said = await anyio.to_thread.run_sync(
+                functools.partial(self.kit.get, "/api/datastore-status", timeout=datastore_status.ASK_SECONDS))
+        except SlotError as e:
+            if e.code != "unreachable":
+                return await signed_in(self._kit_refusal(e))
+            said = await anyio.to_thread.run_sync(datastore_status.unanswered)
+        if not said.get("available"):
+            return JSONResponse(said, headers={"Cache-Control": "no-store"})
+
+        reply = await signed_in(said)
+        return public() if reply.status_code == 503 else reply      # no sign-in can be read here now
 
     async def health_twin(self, request: Request):
         days = request.query_params.get("days", "7")

@@ -1006,17 +1006,20 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     kept, the old settings come back when the listener does not start or the port is not its own. Returns the policy as written."""
     from . import apply, config
 
-    keep = [r for r in (cfg.get("native_moonraker") or {}).get("nfc_readers", []) if r in policy.clients]
-    if keep:
-        policy = Policy.parse({**policy.config(), "nfc_readers": keep})
-    before = config.load_raw()
-    config.save({**before, "native_moonraker": policy.config()})
+    with config.editing():
+        before = config.load_raw()
+        keep = [r for r in (before.get("native_moonraker") or cfg.get("native_moonraker") or {}).get("nfc_readers", [])
+                if r in policy.clients]
+        if keep:
+            policy = Policy.parse({**policy.config(), "nfc_readers": keep})
+        written = {**before, "native_moonraker": policy.config()}
+        config.save(written)
     try:
         _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write()),
                    apply.Action("daemon_reload"), apply.Action("enable", UNIT), apply.Action("wait_http", URL + READY)],
                   policy.policy_action(armed=True, printer_edits=printer_edits(cfg)), retry="try again.")
     except TakeoverError:
-        config.save(before)
+        config.put_back(written, before)
         raise
     return policy
 
@@ -1065,9 +1068,10 @@ def disable(cfg: dict) -> None:
         apply.execute([policy.policy_action(armed=False)])      # closed first, so nothing is admitted while it stops
     except (OSError, ValueError):
         pass
-    raw = config.load_raw()
-    if "native_moonraker" in raw:
-        config.save({k: v for k, v in raw.items() if k != "native_moonraker"})
+    with config.editing():
+        raw = config.load_raw()
+        if "native_moonraker" in raw:
+            config.save({k: v for k, v in raw.items() if k != "native_moonraker"})
     if clients.clients:     # the D12 clients keep the listener: it stays up for them alone (plan 3.3)
         sync_clients({k: v for k, v in config.load().items() if k != "native_moonraker"}, clients)
         return

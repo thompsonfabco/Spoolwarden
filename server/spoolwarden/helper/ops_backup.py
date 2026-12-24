@@ -20,9 +20,10 @@ def _backup_keep(req: dict) -> dict:
     if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 365:
         raise Refused(400, "days must be a whole number from 1 to 365", field="days")
     _jobs._not_applying()
-    cfg = config.load()
-    cfg.setdefault("backup", {})["keep_days"] = days
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        cfg.setdefault("backup", {})["keep_days"] = days
+        config.save(cfg)
     _emit_settings_changed(group="backup", names="keep_days")
     return {"days": days}
 

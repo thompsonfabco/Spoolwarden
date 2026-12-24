@@ -29,19 +29,21 @@ import http.client
 import io
 import json
 import logging
+import math
 import re
 import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, moved_store, storage, storage_api
+from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, moved_store, save_identity, storage, storage_api
 from .alerts_api import say
+from .inventory import import_once, save_replay
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
 from .profiles import lines as lines_mod
 from .profiles.errors import ProfileError
 from .secret_text import secrets
-from .inventory_client import log_refusal, refusal_body, refusal_text
+from .inventory_client import InventoryError, log_refusal, refusal_body, refusal_text
 from .spoolman import Spoolman, SpoolmanError
 from .station.page import say as catalogue_say
 
@@ -88,8 +90,12 @@ RECENT_FILAMENT_FIELDS = (
 class CsvError(ValueError):
     """Base error for CSV export/import failures."""
 
-    def __init__(self, message: str, *, status: int = 400, code: str = "bad_request"):
+    def __init__(self, message: str, *, status: int = 400, code: str = "bad_request", spool_ids=(), rows_added=(),
+                 row_unknown: int | None = None):
         super().__init__(message)
+        self.spool_ids = list(spool_ids)  # the spools of a stopped import that are in the inventory
+        self.rows_added = list(rows_added)  # the same by file row: {n, count, spool_ids}
+        self.row_unknown = row_unknown  # the row of which one spool more may be there
         self.message = message
         self.status = status
         self.code = code
@@ -614,6 +620,8 @@ def _parse_float(raw: str, column: str, problems: list[dict[str, str]], *, defau
         return default
     try:
         val = float(s)
+        if not math.isfinite(val):      # "nan" and "inf" are no weight, and no record or answer can carry them
+            raise ValueError
     except ValueError:
         problems.append({"column": column, "text": say("csv_enter_number", column=column)})
         return default
@@ -722,14 +730,29 @@ def rows_of_spools(data: bytes | str, spool_ids: list[int]) -> list[dict[str, An
     return out
 
 
+def _imported_text(known: import_once.Known, total: int, hint: str) -> str:
+    """Why a repeat of this import adds nothing, and how to add the file again."""
+    state = "old" if not known.date else known.state      # without a record there is no day to tell
+    text = catalogue_say(f"csv_import_{state}", date=known.date, count=total, there=known.there, total=total,
+                         times=known.turn + 1)      # how often and when last: after a lost answer this tells what happened
+    return f"{text} {catalogue_say(hint, count=total)}"
+
+
 def import_spools(
     sm: Spoolman,
     data: bytes | str,
     *,
     dry_run: bool = True,
     rules: dict | None = None,
+    import_id: str | None = None,
+    again: bool = False,
+    hint: str = "csv_again_api",
 ) -> dict[str, Any]:
-    """Parse and validate a spools CSV, optionally adding new spools to Spoolman (additive only)."""
+    """Parse and validate a spools CSV, optionally adding new spools to Spoolman (additive only). With `import_id`
+    or `again` the file's spools are added once, however often and by whomever it is asked
+    (`inventory.import_once`): `before` is how many of them are there from an earlier try, `add` leaves them out, and
+    `message` says what happened. `imported` (whole, old, ended, changed) means nothing is added without `again`; `unfinished`,
+    that a repeat still has records to write up. `hint`: the sentence that tells this client how to say `again`."""
     rows_raw = _decode_csv(data)
     if not rows_raw:
         return {"rows": [], "add": 0, "dry": bool(dry_run)}
@@ -757,13 +780,56 @@ def import_spools(
         results.append({"n": idx, "ok": True, "problems": [], "line": desc})
 
     total_add = sum(item["count"] for _, item in valid_entries)
+    if total_add > import_once.MOST:        # before anything is asked about its parts: a mistyped count would take minutes
+        raise CsvError(catalogue_say("csv_too_many_spools", count=total_add, most=import_once.MOST), code="too_many_spools")
     out: dict[str, Any] = {"rows": results, "add": total_add, "dry": bool(dry_run)}
 
     if valid_entries:
         items_only = [item for _, item in valid_entries]
-        try:
-            # add_and_link, as the app's add does: it also records each item's product line and its base preset
-            add_res = inventory.add_and_link(sm, items_only, rules_eff, bool(dry_run), None)
+        known = None
+        if import_id is not None:
+            try:
+                save_identity.save_id(import_id)
+            except ValueError as e:
+                raise CsvError(str(e), status=400, code="invalid_import_id") from e
+        if import_id is not None or again:
+            try:
+                known = import_once.status(sm, items_only, again=again)
+            except save_replay.SaveUnsupported:     # another inventory or the demo: no marks, so as without an id
+                pass
+            except save_replay.SaveError as e:
+                cause = e.__cause__
+                if isinstance(cause, (InventoryError, datastore_mode.DatastoreRefused)):
+                    raise cause
+                else:
+                    raise CsvError(str(e), status=503, code=e.code) from e
+        rows = [valid_entries[place][0] + 1 for place in range(len(items_only))]
+        stands = known is not None and known.state in import_once.NEEDS_WORD
+        there = [0] * len(items_only)
+        if known is not None:
+            there = [len(ids) for ids in import_once.by_item(items_only, known.have)]
+            before = sum(there)
+            out.update(add=0 if stands else total_add - before, before=before, total=total_add)
+            if stands:
+                out.update(imported=known.state, unfinished=known.state == "whole" and bool(known.todo),
+                           message=_imported_text(known, total_add, hint))
+            elif known.state == "open":
+                out["message"] = catalogue_say("csv_import_some_there", count=before)
+        # what is still to be added, and the place of each of these items in `items_only`
+        rest: list[tuple[int, dict[str, Any]]] = []
+        for place, item in enumerate(items_only):
+            if there[place] >= item["count"]:
+                results[valid_entries[place][0]]["line"] = catalogue_say("csv_line_added_before")
+                continue
+            if there[place]:
+                results[valid_entries[place][0]]["line"] = catalogue_say("csv_line_added_part", made=there[place],
+                                                                         count=item["count"])
+            elif stands:
+                results[valid_entries[place][0]]["line"] = catalogue_say("csv_line_not_added")
+            if not stands:
+                rest.append((place, {**item, "count": item["count"] - there[place]}))
+
+        def tell(add_res, places: list[int], texts: dict[int, list[str]]) -> None:
             # the add's other lines ("new vendor ...") belong to no row: a row's line is the sentence of its own item
             sentences = [t for t in add_res.lines if t.startswith(("Added ", "Would add "))]
             taken = 0
@@ -772,10 +838,45 @@ def import_spools(
                 text = "; ".join(sentences[taken:taken + pieces])
                 taken += pieces
                 pos = entry.get("index")
-                if text and isinstance(pos, int) and 0 <= pos < len(valid_entries):
-                    results[valid_entries[pos][0]]["line"] = text
-            if not dry_run:
-                out["spool_ids"] = list(add_res.spool_ids)
+                if text and isinstance(pos, int) and 0 <= pos < len(places):
+                    texts.setdefault(places[pos], []).append(text)
+
+        texts: dict[int, list[str]] = {}
+        try:
+            if rest and (known is None or dry_run or not out["before"]):
+                # add_and_link, as the app's add does: it also records each item's product line and its base preset.
+                # With an id the whole file is checked by a preview first, so that it is taken whole or not at all
+                try:
+                    add_res = inventory.add_and_link(sm, [dict(it) for _, it in rest], rules_eff,
+                                                     bool(dry_run) or known is not None, None)
+                except inventory.ItemsInvalid as e:
+                    e.problems = [{**p, "item": rest[p["item"]][0]}
+                                  if isinstance(p.get("item"), int) and 0 <= p["item"] < len(rest) else p
+                                  for p in e.problems]
+                    raise
+                tell(add_res, [place for place, _ in rest], texts)
+                if not dry_run and known is None:
+                    out["spool_ids"] = list(add_res.spool_ids)
+            if not dry_run and known is not None:
+                ids: list[int] = []
+                if not stands or known.state == "whole":
+                    texts = {}
+                    for part, res, made_now in import_once.add(sm, items_only, rules_eff, rows, known):
+                        tell(res, [place for place, _ in part if there[place] < items_only[place]["count"]], texts)
+                        ids += made_now
+                out.update(add=len(ids), spool_ids=ids)
+                if not ids and not stands and total_add:     # another try made them meanwhile
+                    now = import_once.status(sm, items_only)
+                    if now.state in import_once.NEEDS_WORD:
+                        out.update(imported=now.state, message=_imported_text(now, total_add, hint))
+            for place, text in texts.items():
+                results[valid_entries[place][0]]["line"] = "; ".join(text)
+        except import_once.Stopped as e:
+            text = str(e)
+            if again and hint == "csv_again_api" and e.code == "csv_import_stopped":
+                text = f"{text} {catalogue_say('csv_import_no_again_api')}"      # its "again" would add all once more
+            raise CsvError(text, status=502 if e.code == "csv_import_stopped" else 409, code=e.code,
+                           spool_ids=e.spool_ids, rows_added=e.rows_added, row_unknown=e.row_unknown) from e
         except inventory.ItemsInvalid as e:
             for prob in e.problems:
                 item_pos = prob.get("item")

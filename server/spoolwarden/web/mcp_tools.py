@@ -196,10 +196,19 @@ class Tools:
         return (self._hub_saves and datastore_mode.read_mode().mode == datastore_mode.HOME
                 and not enterprise.auth_enabled(self.cfg()))
 
-    def add_by_hub(self, fields: dict, *, save: dict | None = None, ai_note: bool = False) -> dict:
-        """The Hub's answer to an add. `save`: the page's `save_id` and `save_sender`."""
+    def asks_hub_to_add(self) -> bool:
+        """The page's Add is the Hub's: as `asks_hub`, and in ENTERPRISE_PG with and without a sign-in, because only the
+        Hub writes the records of saves there."""
+        from .. import datastore_mode
+        return self.asks_hub() or (self._hub_saves and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG)
+
+    def add_by_hub(self, fields: dict, *, save: dict | None = None, ai_note: bool = False,
+                   person: tuple[str, str] | None = None) -> dict:
+        """The Hub's answer to an add. `save`: the page's `save_id` and `save_sender`. `person`: (session token,
+        browser address) of a signed-in visitor, so that the Hub judges and records the add as theirs."""
         body = {**fields, "by": self._who()}
-        out = self._ask_hub("/api/web/add", {"save_replay_v1": {**body, **save}} if save else body, keyed=save is not None)
+        out = self._ask_hub("/api/web/add", {"save_replay_v1": {**body, **save}} if save else body, keyed=save is not None,
+                            person=person)
         return self._with_note(out, ai_note, "dry run: nothing written. Show the user, then call again with dry_run=false.")
 
     @staticmethod
@@ -211,11 +220,15 @@ class Tools:
     def _with_note(out: dict, ai_note: bool, note: str) -> dict:
         return {**out, "output": f"{out.get('output') or ''}\n{note}".strip()} if ai_note and out.get("dry") else out
 
-    def _ask_hub(self, path: str, body: dict, *, keyed: bool = False) -> dict:
+    def _ask_hub(self, path: str, body: dict, *, keyed: bool = False, person: tuple[str, str] | None = None) -> dict:
         """HubRefusal when the Hub refuses, is older, or does not answer in time. A save with an id then says `save_state`:
         what the Hub said, else "open", so that the page keeps it."""
         try:
-            return self.kit().post(path, body)
+            kit = self.kit()
+            if person is None:
+                return kit.post(path, body)
+            token, client = person      # this unit's own token vouches for the browser's address
+            return kit.post(path, body, bearer=token, headers={"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": kit._token()})
         except slots.SlotError as e:
             dry = body.get("dry_run", False) is True
             fields = {k: v for k, v in e.reply.items() if k != "by_hub"} or (dict(e.body) if isinstance(e.body, dict) else {})
@@ -224,9 +237,9 @@ class Tools:
             if e.http is None and e.code == "unreachable":
                 say_ = "save_hub_silent" if keyed or dry else "save_hub_silent_plain"
                 raise HubRefusal(say(say_), 503, {"error": "hub_unreachable", **fields}) from e
-            if e.http in (403, 404, 405) and not e.reply.get("by_hub"):
+            if e.http in ((404, 405) if person else (403, 404, 405)) and not e.reply.get("by_hub"):
                 raise HubRefusal(say("save_hub_old"), 503, {**fields, "error": "hub_too_old"}) from e
-            raise HubRefusal(str(e), e.http if e.http and e.http != 401 else 502, {"error": e.code or "refused", **fields}) from e
+            raise HubRefusal(str(e), e.http if e.http and (e.http != 401 or person) else 502, {"error": e.code or "refused", **fields}) from e
 
     def _still_on_reader(self, uid: str):
         """The check that a spool's tag is still the readers' last tap: TapChanged with what the person sees."""

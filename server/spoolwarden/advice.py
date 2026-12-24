@@ -3,7 +3,7 @@ when it runs. A line `Fix: <one of these>` below a secret's name stays in a clea
 there is hidden. `tests/test_advice_lines.py` reads the program and fails when this list and what it prints differ."""
 from __future__ import annotations
 
-from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, WEB_UNIT
+from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, LIBRARY_UNIT, WEB_UNIT
 
 ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Add --out <file.svg>.',
@@ -12,6 +12,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Check that the inventory is running, then save again. Nothing else was saved.',
     'Check the Enterprise database connection and permissions: sudo spoolwarden enterprise db status',
     'Check the database service: sudo spoolwarden enterprise db status',
+    'Check the database: sudo spoolwarden enterprise db status',
     "Check the database service: sudo spoolwarden enterprise db status. If the server's CA certificate was changed: sudo spoolwarden features apply",
     'Choose one Bulk storage location for sealed spools.',
     'Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)',
@@ -23,8 +24,10 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Save the storage locations again; the Hub finishes the rename first.',
     'Save the tag source again to trust the new certificate.',
     'Send {locations: [...]}, every location in fill order.',
+    'Set it again: sudo spoolwarden config set remote.acme_window 03:30',
     'Show storage use (Hub page, Overview)',
     'Start the database cluster: sudo spoolwarden enterprise db start',
+    "The Hub uses the database's values. Change a setting on its page or with: sudo spoolwarden config set KEY VALUE. The next save takes these out of the file.",
     "Turn on an administrator's sign-in method, or make a local administrator active, then run: sudo spoolwarden enterprise db maintain",
     'Update it: on that machine run sudo spoolwarden update.',
     'Update the Label Reader on that machine, then change its address to https:// in Settings > Label Reader.',
@@ -36,10 +39,13 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'change the rows and apply again.',
     'change the selection and apply again (q leaves).',
     'change them later with: sudo spoolwarden locations',
+    'check it with:',
     'check that it is on, then try again.',
     'check that the Hub and the inventory service are running, then try again.',
     "check that the Hub's state folder can be written.",
+    'check that the database answers and has free space; until then do not stop the Hub, which has them only in memory',
     'check that the spools you added last are in the list once and have their tags, then remove the files',
+    'check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record',
     'check the SIEM target under Enterprise, SIEM Forwarding',
     "check the address, or leave the serial empty to take the printer's own.",
     'check the inventory settings: spoolwarden config',
@@ -90,6 +96,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'run it without --json.',
     'run spoolwarden locations to review the current list, then retry the change.',
     'run sudo spoolwarden datastore verify and check the Hub log',
+    "run sudo spoolwarden modules apply, which hands the Hub's keys out again, then run the command again.",
     'run sudo spoolwarden pair --weigh-station on the Hub, then sudo spoolwarden weigh-station pair here',
     'run the install command again: curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh (they live in /opt/' + HUB_USER + '/resources/remote)',
     'run the same command again; it finishes where it stopped.',
@@ -110,6 +117,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'separate several with commas.',
     'set it first, then run this again:',
     'set web.public_url in config.json (e.g. https://mcp.example.com/filament)',
+    'spoolwarden config set <key> <value>',
     'spoolwarden label-reader corrections',
     'spoolwarden locations',
     'spoolwarden spools lists the numbers.',
@@ -119,6 +127,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'stop the waiting: spoolwarden printer load <name> auto --stop',
     'sudo certbot renew; see the remote section of the guide',
     'sudo journalctl -u ' + BUILD_UNIT.removesuffix('.service') + ' -n 50',
+    'sudo journalctl -u ' + LIBRARY_UNIT.removesuffix('.service') + ' -n 50',
     'sudo spoolwarden catalog update',
     'sudo spoolwarden config',
     'sudo spoolwarden datastore revalidate',
@@ -138,6 +147,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'to bring in an old Spoolman inventory, run: sudo spoolwarden inventory import --from-url URL --yes (or --from-file PATH)',
     'to bring in the inventory of another machine, run:',
     'to bring in the inventory of another machine, run: sudo spoolwarden inventory import --from-url URL --yes',
+    'to change it, run:',
     'turn an engine on first:',
     'turn it on first:',
     'turn on Use TLS for Syslog under Enterprise, SIEM Forwarding',

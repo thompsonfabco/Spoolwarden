@@ -244,16 +244,17 @@ def _setting(req: dict) -> dict:
         if err:
             raise Refused(400, err, field="value")
     _jobs._not_applying()
-    cfg = config.load()
-    modules.set_setting(cfg, key, value.rstrip("/") if key == "station.url" and value else (value or None))
-    try:
-        modules.validate(cfg)
-    except modules.ModuleError as e:
-        raise Refused(400, str(e)) from None
-    err = _plan_error(cfg)
-    if err:
-        raise Refused(400, err)
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        modules.set_setting(cfg, key, value.rstrip("/") if key == "station.url" and value else (value or None))
+        try:
+            modules.validate(cfg)
+        except modules.ModuleError as e:
+            raise Refused(400, str(e)) from None
+        err = _plan_error(cfg)
+        if err:
+            raise Refused(400, err)
+        config.save(cfg)
     _emit_settings_changed(group=key.split(".")[0], names=key)
     _jobs._start_apply(checked=True)
     return {}
@@ -269,20 +270,21 @@ def _general(req: dict) -> dict:
     except ValueError as e:
         raise Refused(400, f"{key} {e}", field="value") from None
     _jobs._not_applying()
-    cfg = config.load()
-    if key == SHARE_KEY and (why := _share_refusal(cfg, value)):
-        raise Refused(400, f"{key} {why}", field="value")
-    if key == "web.lan" and (why := _lan_lockout_refusal(req, value)):
-        raise Refused(400, f"{key} {why}", field="value")
-    before = general_value(cfg, key)
-    _set_nested(cfg, key, value)
-    if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
-        then = "apply"          # the apply job rewrites the listener's policy file as root
-    if then == "apply" and (err := _plan_error(cfg)):
-        raise Refused(400, err)
-    if req.get("dry_run") is True:
-        return {"key": key, "dry_run": True}
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        if key == SHARE_KEY and (why := _share_refusal(cfg, value)):
+            raise Refused(400, f"{key} {why}", field="value")
+        if key == "web.lan" and (why := _lan_lockout_refusal(req, value)):
+            raise Refused(400, f"{key} {why}", field="value")
+        before = general_value(cfg, key)
+        _set_nested(cfg, key, value)
+        if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
+            then = "apply"          # the apply job rewrites the listener's policy file as root
+        if then == "apply" and (err := _plan_error(cfg)):
+            raise Refused(400, err)
+        if req.get("dry_run") is True:
+            return {"key": key, "dry_run": True}
+        config.save(cfg)
     _emit_settings_changed(group="general", names=key, **setting_changes({key: before}, {key: value}))
     if then == "apply":
         _jobs._start_apply(checked=True)
@@ -311,26 +313,27 @@ def _general_group(req: dict) -> dict:
     if errors:
         raise Refused(400, "nothing was changed: " + "; ".join(errors.values()), errors=errors)
     _jobs._not_applying()
-    cfg = config.load()
-    share = SHARE_KEY in checked and (general_value(cfg, SHARE_KEY) is True) != checked[SHARE_KEY]
-    if why := _share_refusal(cfg, checked.get(SHARE_KEY)):
-        errors = {SHARE_KEY: f"{SHARE_KEY} {why}"}
-        raise Refused(400, f"nothing was changed: {errors[SHARE_KEY]}", errors=errors)
-    if "web.lan" in checked and (why := _lan_lockout_refusal(req, checked["web.lan"])):
-        errors = {"web.lan": f"web.lan {why}"}
-        raise Refused(400, f"nothing was changed: {errors['web.lan']}", errors=errors)
-    before = {key: general_value(cfg, key) for key in checked}
-    for key, value in checked.items():
-        _set_nested(cfg, key, value)
-    applies = any(GENERAL[k][1] == "apply" for k in checked)
-    if PRINTER_EDITS_KEY in checked and _policy_differs(cfg):
-        applies = True          # the apply job rewrites the listener's policy file as root
-    restarts = any(GENERAL[k][1] == "restart" for k in checked)
-    if applies and (err := _plan_error(cfg)):
-        raise Refused(400, f"nothing was changed: {err}")
-    if req.get("dry_run") is True:
-        return {"keys": list(checked), "dry_run": True}
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        share = SHARE_KEY in checked and (general_value(cfg, SHARE_KEY) is True) != checked[SHARE_KEY]
+        if why := _share_refusal(cfg, checked.get(SHARE_KEY)):
+            errors = {SHARE_KEY: f"{SHARE_KEY} {why}"}
+            raise Refused(400, f"nothing was changed: {errors[SHARE_KEY]}", errors=errors)
+        if "web.lan" in checked and (why := _lan_lockout_refusal(req, checked["web.lan"])):
+            errors = {"web.lan": f"web.lan {why}"}
+            raise Refused(400, f"nothing was changed: {errors['web.lan']}", errors=errors)
+        before = {key: general_value(cfg, key) for key in checked}
+        for key, value in checked.items():
+            _set_nested(cfg, key, value)
+        applies = any(GENERAL[k][1] == "apply" for k in checked)
+        if PRINTER_EDITS_KEY in checked and _policy_differs(cfg):
+            applies = True          # the apply job rewrites the listener's policy file as root
+        restarts = any(GENERAL[k][1] == "restart" for k in checked)
+        if applies and (err := _plan_error(cfg)):
+            raise Refused(400, f"nothing was changed: {err}")
+        if req.get("dry_run") is True:
+            return {"keys": list(checked), "dry_run": True}
+        config.save(cfg)
     _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
     if applies:
         _jobs._start_apply(checked=True)

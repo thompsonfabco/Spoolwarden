@@ -43,7 +43,8 @@ def recover_mapping(mapper) -> None:
 def discovery_callback(manager):
     """The SSDP listener's `on_found`. A configured printer the manager is connected to keeps its IP whatever an
     announcement says (an announce from elsewhere cannot steer the Access Code to another host); the registry
-    logs every IP change of a configured printer. An unreadable registry is logged at most once a minute."""
+    logs every IP change of a configured printer. An unreadable registry, or a database that does not give it, is
+    logged at most once a minute."""
     last_error = [float("-inf")]
 
     def found(info: dict) -> None:
@@ -55,11 +56,14 @@ def discovery_callback(manager):
         keep = manager.state(serial) in CONNECTED
         try:
             registry.detected(serial, info["ip"], info.get("model", ""), info.get("name", ""), keep_ip=keep)
-        except registry.RegistryError as e:
+        except (registry.RegistryError, datastore_mode.DatastoreRefused, moved_store.StoreError) as e:
             now = time.monotonic()
             if now - last_error[0] >= REGISTRY_ERROR_EVERY:
                 last_error[0] = now
-                log.error("printer discovery: %s", e)
+                if isinstance(e, registry.RegistryError):
+                    log.error("printer discovery: %s", e)
+                else:
+                    log.warning("printer discovery paused (%s): %s", *datastore_mode.pause_note(e))
     return found
 
 
@@ -77,13 +81,15 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     starts before the printers and stops after them."""
     @asynccontextmanager
     async def lifespan(app):
-        from . import webhooks
+        from . import hub_jobs, webhooks
         from .enterprise.store.datastore_epoch import EpochWorker
         epoch_worker = EpochWorker()
         webhook_stop = webhooks.start()
         listener = None
+        jobs = None            # the socket on which the catalog job asks for what needs the master key
         started = []
         try:
+            jobs = hub_jobs.start()
             epoch_worker.start()
             _make_push_key()
             _wake_pending_build()
@@ -118,6 +124,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
             if gateway_camera is not None:
                 app.state.gateway_camera_source = None
             webhook_stop.set()
+            if jobs is not None:
+                await anyio.to_thread.run_sync(jobs.stop)
             try:
                 for events_part in (epoch_worker, enterprise_scheduler, loop, watcher):
                     if events_part is not None:
@@ -229,6 +237,8 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
         from . import status
         return status.collect()
     loop = watch.Loop(inventory=sm, watcher=watcher, rows=check_rows)
+    from .profiles import builds
+    loop.build_wake = builds.wake_pending
     if ctx is not None:
         from .core.maintenance import MaintenanceLoop
 

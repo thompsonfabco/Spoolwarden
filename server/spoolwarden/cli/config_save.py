@@ -148,7 +148,7 @@ class _ConfigSaveMixin:
         if not ok:
             return
         try:
-            config.save(new)
+            new = config.save_changes(now, new)    # only the staged fields, over what is stored by now
         except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
             self.ui.error(f"nothing was saved: {str(e).rstrip('.')}. Your changes are still here.")
             return
@@ -156,11 +156,11 @@ class _ConfigSaveMixin:
         try:
             self.write_secrets(done)
         except datastore_mode.DatastoreRefused as exc:
-            config.save(now)
+            config.put_back(new, now)
             self._secret_refused(exc, done)
             return
         except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
-            config.save(now)
+            config.put_back(new, now)
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""
             self.ui.error(f"not everything was saved: {str(e).rstrip('.')}. The settings are as before{kept}. Your changes are still here.")
             return
@@ -168,7 +168,7 @@ class _ConfigSaveMixin:
             try:
                 self._apply_share_corrections_change(new, bool(self.staged["share_corrections"]), self._delete_waiting)
             except datastore_mode.DatastoreRefused as exc:
-                config.save(now)
+                config.put_back(new, now)
                 self._secret_refused(exc, done)
                 return
         if "printer_edits" in self.staged:

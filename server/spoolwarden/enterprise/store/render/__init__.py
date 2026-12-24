@@ -109,6 +109,14 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
     ensure_installer_policy(conn)
 
 
+def refresh_rows(conn: Any) -> None:
+    """The rows a render writes (manager scopes, the first policy version), without its grants and policies."""
+    manifest = _load_manifest()
+    with conn.cursor() as cur:
+        _render_manager_scopes(cur, manifest, additive=False)
+    ensure_installer_policy(conn)
+
+
 def ensure_installer_policy(conn: Any) -> int | None:
     """Write the first `policy.document` version (actor_type 'installer', today's defaults) when none exists.
 

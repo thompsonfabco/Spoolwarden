@@ -1,2 +1,2 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schema version="77" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>
+<schema version="80" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>

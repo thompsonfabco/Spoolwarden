@@ -59,6 +59,7 @@ def test_discovery_and_rollback():
         ("POST", "/api/production/v1/webhooks/{id}/replay"),
         ("GET", "/api/production/v1/jobs"), ("GET", "/api/production/v1/artifacts/{id}"),
         ("GET", "/api/production/v1/artifacts/{id}/download"), ("GET", "/api/production/v1/events"),
+        ("GET", "/api/production/v1/file-retention"), ("POST", "/api/production/v1/file-retention"),
         ("GET", "/api/production/v1/gateway/endpoints"), ("POST", "/api/production/v1/gateway/endpoints"),
         ("PATCH", "/api/production/v1/gateway/endpoints/{id}"),
         ("POST", "/api/production/v1/attempts/{id}/stage"), ("POST", "/api/production/v1/attempts/{id}/start"),
@@ -99,6 +100,7 @@ def test_discovery_and_rollback():
         "print_management.usage_reconciliation",
         "print_management.upload_cleanup",
         "print_management.receipt_retention",
+        "print_management.file_cleanup",
         "print_management.dispatch_reconcile",
         "print_management.reservation_reconciliation",
         "print_management.service_schedules",
@@ -452,6 +454,7 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
                 expected_present = {
                     "print_management.usage_reconciliation",
                     "print_management.upload_cleanup",
+                    "print_management.file_cleanup",
                     "print_management.receipt_retention",
                     "print_management.dispatch_reconcile",
                     "print_management.reservation_reconciliation",
@@ -485,9 +488,11 @@ def test_unavailable_operations_through_public_dispatchers(monkeypatch, tmp_path
         if mode == "manual_core":
             from spoolwarden.enterprise.store.repos import production_jobs
             monkeypatch.setattr(production_jobs, "retention_tick", lambda: scheduled.append("retention"))
-        assert maintenance.MaintenanceLoop(config_loader=lambda: cfg).tick() == (7 if mode in {"observe_only", "manual_core"} else 0)
+            from spoolwarden.plugins.print_management import file_cleanup
+            monkeypatch.setattr(file_cleanup, "run", lambda: scheduled.append("files"))   # observe_only runs it: it does nothing
+        assert maintenance.MaintenanceLoop(config_loader=lambda: cfg).tick() == (8 if mode in {"observe_only", "manual_core"} else 0)
         assert scheduled == (
-            ["usage", "retention", "reconcile"] if mode == "manual_core"
+            ["usage", "retention", "files", "reconcile"] if mode == "manual_core"
             else ["usage", "reconcile"] if mode == "observe_only" else []
         )
         # The existing feature list still goes through its usual parser and config handler.

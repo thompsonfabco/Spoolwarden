@@ -105,6 +105,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
     "intake.pending_read": _c("read_id body created_at"),
     "intake.pending_read_photo": _c("read_id n jpeg"),
     "intake.read_stamp": _c("id taken_at device"),
+    "intake.save_record": _c("key record aside reserved finished"),
     "inventory.field": _c("entity key name order unit field_type default_value choices multi_choice"),
     "inventory.filament": _c("id vendor_id payload payload_json"),
     "inventory.import_report": _c(
@@ -224,6 +225,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
         "approval_id reference_id artifact_id owner_id project_key reviewer_id configuration_digest "
         "configuration_revision policy_revision approved_at expires_at"),
     "production.artifact_blob": _c("digest byte_length chunk_count created_at"),
+    "production.artifact_blob_cleaned": _c("digest byte_length cleaned_at"),
     "production.artifact_blob_hold": _c("digest expected_byte_length reason detected_at resolved_at resolved_by evidence"),
     "production.artifact_chunk": _c("digest seq data chunk_sha256"),
     "production.artifact_reference": _c(
@@ -286,6 +288,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
     "production.external_run": _c(
         "run_id printer_id owner_id registry_generation project_id pool_id source_family started_at last_state "
         "ended_at"),
+    "production.file_retention": _c("singleton keep_days counted_until run_at run_files run_bytes"),
     "production.gateway_client_binding": _c(
         "service_account_id owner_id client_kind allowed_endpoints allowed_projects allowed_profiles "
         "allowed_operations require_mtls max_requests_per_min revision enabled created_at revoked_at"),

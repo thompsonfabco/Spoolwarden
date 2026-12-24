@@ -257,6 +257,7 @@ SPLIT_MARKER = ".settings-in-database"                                # in etc: 
 START_COPY = "settings-last-known.json"   # its file name in those folders
 START_KEYS = ("server_name",)             # top-level database keys a start needs
 START_WEB_KEYS = ("public_url", "lan")    # and the names in `web`
+START_SETUP_KEYS = ("hosts",)           # the owner's own names for the setup page, in `setup`
 
 
 def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
@@ -345,11 +346,12 @@ def load_bootstrap() -> dict:
 def _start_part(cfg: dict) -> dict:
     """The settings of `cfg` that the last known copy holds (START_KEYS, START_WEB_KEYS), and nothing else."""
     part = {k: cfg[k] for k in START_KEYS if k in cfg}
-    web = cfg.get("web")
-    if isinstance(web, dict):
-        kept = {k: web[k] for k in START_WEB_KEYS if k in web}
-        if kept:
-            part["web"] = kept
+    for section, keys in (("web", START_WEB_KEYS), ("setup", START_SETUP_KEYS)):
+        held = cfg.get(section)
+        if isinstance(held, dict):
+            kept = {k: held[k] for k in keys if k in held}
+            if kept:
+                part[section] = kept
     return part
 
 
@@ -600,6 +602,70 @@ def _save_lock(etc_dir: Path):
             lock = locks.ProcessLock(etc_dir / SAVE_LOCK, opener=_open_save_lock)
             _SAVE_LOCKS[etc_dir] = lock
         return lock
+
+
+def editing():
+    """Held around a read of the settings, a change and its `save`, so that of two changes at once none is lost."""
+    return _save_lock(_xml_file().parent)
+
+
+def _lay(now: dict, before: dict, after: dict, ours: bool) -> None:
+    """Put on `now` what `after` changes against `before`; with `ours` only where `now` still holds what `before` says."""
+    for key in before.keys() | after.keys():
+        had, has = key in before, key in after
+        if had and has and before[key] == after[key]:
+            continue
+        old, new = before.get(key), after.get(key)
+        if isinstance(new, dict) and isinstance(now.get(key), dict) and (not had or isinstance(old, dict)):
+            _lay(now[key], old or {}, new, ours)
+        elif ours and (key in now) != had or ours and had and now[key] != old:
+            continue
+        elif has:
+            now[key] = copy.deepcopy(new)
+        else:
+            now.pop(key, None)
+
+
+def with_changes(now: dict, before: dict, after: dict) -> dict:
+    """`now` with the fields that `after` changed against `before`; every other field as it is in `now`."""
+    out = copy.deepcopy(now)
+    _lay(out, before, after, False)
+    return out
+
+
+def save_changes(before: dict, after: dict, **kw) -> dict:
+    """For a saver that read the settings (`before`) long before it saves (`after`): only what it changed is laid over
+    the settings as stored now, so a change saved meanwhile stays. Returns what was saved."""
+    with editing():
+        cfg = with_changes(load(), before, after)
+        save(cfg, **kw)
+        return cfg
+
+
+def put_back(written: dict, previous: dict) -> None:
+    """Undo a save (`previous` -> `written`): the fields it changed, and only where they still hold what it wrote."""
+    with editing():
+        cfg = load_raw()
+        _lay(cfg, written, previous, True)
+        save(cfg)
+
+
+def unused_file_keys() -> list[str]:
+    """ENTERPRISE_PG: the database keys a settings file holds with another value than the one in effect, so an edit of
+    the file that does nothing. [] in the file modes."""
+    if not _in_database():
+        return []
+    held = split_bootstrap(load_files_raw())[1]
+    if not held:
+        return []
+    used = load()
+    out: list[str] = []
+    for key, value in held.items():
+        if isinstance(value, dict) and isinstance(used.get(key), dict):
+            out += [f"{key}.{name}" for name, v in value.items() if used[key].get(name) != v]
+        elif used.get(key) != value:
+            out.append(key)
+    return sorted(out)
 
 
 # set by the setup helper while it saves an Enterprise switch-off: the page gives the SIEM notice afterwards, because

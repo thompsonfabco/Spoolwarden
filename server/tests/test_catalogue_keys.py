@@ -115,12 +115,12 @@ def test_no_text_uses_a_reserved_placeholder_for_anything_but_its_name():
     """build_tokens fills {product} and {command} (tokens/build_tokens.py RESERVED) with the app and the command NAME in every
     generated copy. A text that puts a whole command, or anything else, in one of them reads wrong there ("To undo it:
     spoolwarden"). {command} must stand as the program name: followed by its arguments, or by the `;` of "is now called
-    {command}; ..."; a whole command that the code builds has its own placeholder."""
+    {command}; ..."; a whole command that the code builds has its own placeholder. {check_unit} is the name of the datastore check's systemd unit, without .service."""
     import re
     import sys
     sys.path.insert(0, str(ROOT / "tokens"))
     import build_tokens
-    assert set(build_tokens.RESERVED) == {"product", "command"}, "a new reserved placeholder: say here how it may be used"
+    assert set(build_tokens.RESERVED) == {"product", "command", "check_unit"}, "a new reserved placeholder: say here how it may be used"
     bad = []
     for key, value in CATALOGUE.items():
         for text in (value.values() if isinstance(value, dict) else [value]):
