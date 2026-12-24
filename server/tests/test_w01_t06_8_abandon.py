@@ -174,7 +174,7 @@ def test_abandon_writes_out_the_file_systems_it_wrote_to_and_no_other(hub, datab
             flushed.append((os.fstat(fd).st_dev, (hub.state / "gone.xml").exists(), not freezer.run_file().exists()))
             return 0
 
-    monkeypatch.setattr(recovery.ctypes, "CDLL", lambda *a, **k: Libc())
+    monkeypatch.setattr("ctypes.CDLL", lambda *a, **k: Libc())
     monkeypatch.setattr(os, "sync", lambda: pytest.fail("every disk was waited for"))
     recovery.abandon(run=units.run, is_active=units.active)
     device = os.stat(hub.state).st_dev
