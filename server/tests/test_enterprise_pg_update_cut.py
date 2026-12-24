@@ -39,6 +39,12 @@ def pg_db(pg_cluster, pg_template_db, tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def pg_store(pg_db):
+    """No store is opened before the test: the harness's own opens all of them, which this schema refuses."""
+    return {}
+
+
+@pytest.fixture
 def hub(moved_pg, pg_cluster, pg_db, monkeypatch):
     """The Hub of that database: `update` as root, the units and the checks after them stubbed, the migrations real."""
     import psycopg
