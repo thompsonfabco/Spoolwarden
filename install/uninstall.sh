@@ -252,14 +252,13 @@ if [ -z "$UNITS" ]; then
 fi
 # BEGIN stop
 STOPPED=()                                              # the units that ran, started again when the purge stops short
+OURS=()                                                 # the units this run stops
 for u in $UNITS; do                                     # all are asked before any is stopped: one takes others with it
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
+    OURS+=("$u")
     ! systemctl is-active -q "$u" 2>/dev/null || STOPPED+=("$u")
 done
-for u in $UNITS; do
-    if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
-    systemctl stop "$u" 2>/dev/null || true
-done
+for u in "${OURS[@]}"; do systemctl stop "$u" 2>/dev/null || true; done
 start_again() {
     local u
     for u in "${STOPPED[@]}"; do systemctl start "$u" 2>/dev/null || echo "Start it by hand: sudo systemctl start $u"; done

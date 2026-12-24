@@ -22,6 +22,7 @@ from test_w01_t07_3 import NAMESPACE, _empty_live, _export, connection  # noqa: 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "install" / "uninstall.sh"       # the script under test
 PASSWORD = "a made-up password"             # the made-up password of the backup of the root test
+PG_MARKER = ".fk-installed"                 # the installer's record in a cluster's settings folder
 posix = pytest.mark.skipif(os.name != "posix", reason="a shell script and Linux paths")     # the Hub is Linux
 
 
@@ -148,7 +149,7 @@ def test_what_is_left_without_a_program_to_check_with_refuses(hub, left):
 def test_the_installed_check_is_given_every_path_and_its_refusal_ends_the_script(hub):
     hub.record()
     hub.cluster()
-    (hub.path / "pgetc" / "16" / "spoolwarden" / ".fk-installed").write_text("data_folder=/seen/before\n",
+    (hub.path / "pgetc" / "16" / "spoolwarden" / PG_MARKER).write_text("data_folder=/seen/before\n",
                                                                              encoding="utf-8")
     (hub.path / "pgetc" / "17" / "spoolwarden").mkdir(parents=True)     # a second cluster, named like the first
     hub.program(answer=1)
@@ -378,7 +379,7 @@ def test_a_hub_on_postgresql_gets_its_driver_and_cluster_back_before_its_setting
         encoding="utf-8")
     (venv / "bin" / "python").chmod(0o755)
     hub.cluster()
-    (hub.path / "pgetc" / "16" / "spoolwarden" / ".fk-installed").touch()
+    (hub.path / "pgetc" / "16" / "spoolwarden" / PG_MARKER).touch()
     script = f'die() {{ echo "$*" >&2; exit 1; }}; AGAIN=again; VENV={venv}\n' + _driver_block() + "echo READS\n"
     done = subprocess.run(["bash", "-euc", script], env=hub.env, capture_output=True, text=True, timeout=30)
     log = hub.stubs / "systemctl"
