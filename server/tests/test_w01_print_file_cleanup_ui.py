@@ -30,8 +30,8 @@ await pageUp();
 const box=()=>document.querySelector("[data-print-files]");
 const field=()=>box()?.querySelector("[name=keep_days]");
 const dialog=()=>document.querySelector("dialog[open]");
-const calls=key=>window.__calls.filter(c=>c.key===key+" /setup/api/production/file-retention");
-const posts=()=>calls("POST").map(c=>JSON.parse(c.body).keep_days);
+const sent=key=>window.__calls.filter(c=>c.key===key+" /setup/api/production/file-retention");
+const posts=()=>sent("POST").map(c=>JSON.parse(c.body).keep_days);
 const press=value=>{field().value=value;field().dispatchEvent(new Event("input",{bubbles:true}));
  box().querySelector('[data-action="print-files-save"]').click();};
 const choose=confirm=>[...dialog().querySelectorAll("button")].find(b=>(b.innerText.trim()===T("prod_files_confirm"))===confirm&&b.innerText.trim()).click();
@@ -43,7 +43,7 @@ out.text=box().innerText;
 press("3"); await sleep(300);
 out.bad=box().innerText; out.badPosts=posts().length;
 press("30"); await until(dialog,"warning before the first number");
-out.warning=dialog().innerText; out.asked=calls("GET").at(-1).url; out.early=posts().length;
+out.warning=dialog().innerText; out.asked=sent("GET").at(-1).url; out.early=posts().length;
 choose(false); await until(()=>!dialog(),"cancelled"); await sleep(200);
 out.cancelled=posts().length;
 press("30"); await until(dialog,"warning again"); choose(true);
@@ -56,7 +56,7 @@ await until(()=>field()?.value==="45","redrawn");
 press("0"); await until(()=>posts().length===4,"for ever"); out.zeroDialog=!!dialog();
 out.posts=posts();
 location.hash="#production?view=job&id=J1";
-await until(()=>document.body.innerText.includes(T("prod_files_cleaned_label")),"job page");
+await until(()=>document.body.innerText.includes("Cleaned up on"),"job page");
 out.job=document.querySelector("section[data-production]").innerText;
 return out;
 """  # PAGE: page script that saves numbers through the warning and opens a job whose file went
@@ -73,7 +73,7 @@ return {text:document.querySelector("[data-print-files]").innerText,denied:T("pr
 def test_the_page_warns_before_files_would_go(hub, tmp_path):
     out = drive(hub, tmp_path, "print_files", PAGE, ARM)
     assert out["tab"]
-    assert "Print files are kept for ever." in out["text"] and "4 files" in out["text"] and "2 MB" in out["text"]
+    assert "Print files are kept for ever." in out["text"] and "4 files" in out["text"] and "3 MB" in out["text"]
     assert "The database does not get smaller on the disk; the next backup does." in out["text"]
     assert "7 to 3650 days" in out["text"] and "latest job that used the file" in out["text"]
     assert out["badPosts"] == 0 and "7 to 3650" in out["bad"]

@@ -3,7 +3,7 @@
 DROP TRIGGER plate_file_kept ON production.plate;
 DROP TRIGGER job_file_kept ON production.job;
 DROP FUNCTION production.refuse_cleaned_file();
-DROP FUNCTION api.production_file_cleaned_at(uuid);
+DROP FUNCTION ctx.production_file_cleaned_at(uuid);
 DROP FUNCTION api.production_file_cleanup_still(text);
 DROP FUNCTION api.production_file_cleanup_marked();
 DROP FUNCTION api.production_file_cleanup_take(text,boolean);

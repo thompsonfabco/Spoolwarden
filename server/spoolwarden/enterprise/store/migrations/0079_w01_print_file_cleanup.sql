@@ -87,16 +87,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
     FROM production.file_cleanup_due(p_days,NULL) d WHERE ctx.task()='production_artifact_seal' ORDER BY d.digest
 $$;
 
--- One file, in its own transaction: marked cleaned, and the database's bytes removed. It never waits for a lock: a
--- file an upload or a new job holds right now is left for the next run. p_files: the bytes are files, which the
+-- One file, in its own transaction: marked cleaned, and the database's bytes removed. It gives up on a lock at once:
+-- a file an upload or a new job holds right now is left for the next run. p_files: the bytes are files, which the
 -- caller has seen and removes after this commit. Bytes that are lost are never marked cleaned.
 CREATE FUNCTION api.production_file_cleanup_take(p_digest text,p_files boolean) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='100ms' AS $$
 DECLARE size bigint;
 BEGIN
   IF ctx.task() IS DISTINCT FROM 'production_artifact_seal' THEN RETURN false; END IF;
-  IF NOT pg_try_advisory_xact_lock(hashtextextended('production:blob:'||p_digest,0))
-    OR NOT pg_try_advisory_xact_lock(hashtextextended('production:cleaned:'||p_digest,0)) THEN RETURN false; END IF;
+  BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('production:blob:'||p_digest,0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('production:cleaned:'||p_digest,0));
+  EXCEPTION WHEN lock_not_available THEN RETURN false; END;
+  PERFORM set_config('lock_timeout','0',true);
   SELECT d.byte_length INTO size FROM production.file_cleanup_due(NULL,p_digest) d;
   IF NOT FOUND OR (NOT p_files AND NOT EXISTS(SELECT 1 FROM production.artifact_blob WHERE digest=p_digest))
     THEN RETURN false; END IF;
@@ -114,19 +117,14 @@ $$;
 
 -- Held while the caller removes the file: false when an upload of the same file has taken its place.
 CREATE FUNCTION api.production_file_cleanup_still(p_digest text) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='100ms' AS $$
 BEGIN
-  IF ctx.task() IS DISTINCT FROM 'production_artifact_seal'
-    OR NOT pg_try_advisory_xact_lock(hashtextextended('production:blob:'||p_digest,0)) THEN RETURN false; END IF;
+  IF ctx.task() IS DISTINCT FROM 'production_artifact_seal' THEN RETURN false; END IF;
+  BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('production:blob:'||p_digest,0));
+  EXCEPTION WHEN lock_not_available THEN RETURN false; END;
   RETURN EXISTS(SELECT 1 FROM production.artifact_blob_cleaned WHERE digest=p_digest);
 END $$;
-
--- When one file's bytes were cleaned up, or NULL.
-CREATE FUNCTION api.production_file_cleaned_at(p_artifact uuid) RETURNS timestamptz
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-  SELECT c.cleaned_at FROM production.artifact a JOIN production.artifact_blob_cleaned c ON c.digest=a.digest
-    WHERE a.artifact_id=p_artifact
-$$;
 
 -- No job is accepted for bytes that are gone or going. The owner's own sessions (restore, import) load records as
 -- they were.
@@ -136,7 +134,7 @@ DECLARE content text;
 BEGIN
   IF pg_catalog.pg_has_role(session_user,'sw_owner','MEMBER') THEN RETURN NEW; END IF;
   SELECT digest INTO content FROM production.artifact WHERE artifact_id=NEW.artifact_id;
-  PERFORM pg_advisory_xact_lock_shared(hashtextextended('production:cleaned:'||content,0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('production:cleaned:'||content,0));
   IF EXISTS(SELECT 1 FROM production.artifact_blob_cleaned WHERE digest=content) THEN
     RAISE EXCEPTION 'the print file was cleaned up' USING ERRCODE='23514',CONSTRAINT='production_file_cleaned';
   END IF;
@@ -149,7 +147,19 @@ CREATE TRIGGER plate_file_kept BEFORE INSERT ON production.plate
   FOR EACH ROW EXECUTE FUNCTION production.refuse_cleaned_file();
 REVOKE ALL ON FUNCTION api.production_file_cleanup_begin(),api.production_file_cleanup_candidates(integer),
   api.production_file_cleanup_take(text,boolean),api.production_file_cleanup_marked(),
-  api.production_file_cleanup_still(text),api.production_file_cleaned_at(uuid) FROM PUBLIC;
+  api.production_file_cleanup_still(text) FROM PUBLIC;
+
+-- When the bytes of one file the reader can see were cleaned up, or NULL.
+GRANT CREATE ON SCHEMA ctx TO sw_ctx;
+SET LOCAL ROLE sw_ctx;
+CREATE FUNCTION ctx.production_file_cleaned_at(p_artifact uuid) RETURNS timestamptz
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+  SELECT c.cleaned_at FROM production.artifact a JOIN production.artifact_blob_cleaned c ON c.digest=a.digest
+    WHERE a.artifact_id=p_artifact
+$$;
+REVOKE ALL ON FUNCTION ctx.production_file_cleaned_at(uuid) FROM PUBLIC;
+RESET ROLE;
+REVOKE CREATE ON SCHEMA ctx FROM sw_ctx;
 
 -- Stored bytes never change; those of a committed artifact go only when its file is marked cleaned.
 CREATE OR REPLACE FUNCTION production.keep_artifact_payload() RETURNS trigger

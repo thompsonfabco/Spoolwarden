@@ -44,6 +44,6 @@ def still(tx, digest) -> bool:
 
 
 def cleaned_at(tx, artifact_id):
-    tx.cur.execute("SELECT api.production_file_cleaned_at(%s)", (artifact_id,))
+    tx.cur.execute("SELECT ctx.production_file_cleaned_at(%s)", (artifact_id,))
     value = tx.cur.fetchone()[0]
     return value.isoformat() if value is not None else None

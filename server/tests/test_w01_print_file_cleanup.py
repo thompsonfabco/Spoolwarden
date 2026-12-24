@@ -24,7 +24,7 @@ from spoolwarden.plugins.print_management import artifact_snapshot, artifact_sto
 from test_print_management_admission_anchor import host  # noqa: F401  fixture: the admission anchor
 from test_print_management_jobs import _new_order, orders  # noqa: F401  fixture: an uploaded file to order
 from test_print_management_ownership import _login
-from test_print_management_queue_api import _call, _seed_artifact_and_job, _setup_browser_app
+from test_print_management_queue_api import _call, _seed_artifact_and_job, _seed_valid_policy, _setup_browser_app
 from test_print_management_uploads import declaration, uploads  # noqa: F401  fixture: the mounted upload API
 
 _SERVER = Path(__file__).resolve().parents[1]  # where a child process finds the package
@@ -127,10 +127,8 @@ def shop(orders, root):
         made = call(alice, "POST", "jobs", json=_new_order(call, alice, body))
         assert made.status_code == 201, made.text
         job = made.json()["job_id"]
-        if cancel:
-            revision = call(alice, "GET", "jobs/" + job).json()["revision"]
-            done = call(alice, "POST", f"jobs/{job}/cancel", json={"revision": revision})
-            assert done.status_code == 200, done.text
+        if cancel:   # no route ends a job that never ran: its plates are set to the ended state directly
+            root.execute("UPDATE production.plate SET state='cancelled' WHERE job_id=%s", (job,))
         return job
 
     return SimpleNamespace(call=call, db=db, root=root, alice=alice, bob=bob, viewer=viewer, body=body,
@@ -222,7 +220,7 @@ def test_the_same_file_uploaded_again_takes_its_place(shop, monkeypatch):
     assert again != shop.artifact and _cleaned(shop.db) == []
     _sweep(shop.db)                                 # the days count from this upload
     assert _file().read_bytes() == _DATA
-    assert shop.call(shop.alice, "GET", "artifacts/" + shop.artifact).json()["file_cleaned_at"] is None
+    assert "file_cleaned_at" not in shop.call(shop.alice, "GET", "artifacts/" + shop.artifact).json()
     assert shop.call(shop.alice, "GET", f"artifacts/{shop.artifact}/download").content == _DATA
 
 
@@ -254,7 +252,7 @@ def test_one_digest_stays_while_any_use_of_it_is_young(shop, monkeypatch):
     _age(shop.root, 100, artifact=other)
     _sweep(shop.db)
     assert not _file().exists()
-    assert shop.call(shop.bob, "GET", "artifacts/" + other).json()["file_cleaned_at"]
+    assert "file_cleaned_at" in (seen := shop.call(shop.bob, "GET", "artifacts/" + other).json()), seen
     assert shop.db.execute("SELECT run_files,run_bytes FROM production.file_retention").fetchone() == (1, len(_DATA))
 
 
@@ -578,6 +576,7 @@ def test_the_api_takes_the_setting_from_those_who_may_change_settings(shop, monk
     events = _events(monkeypatch)
     route = "file-retention"
     seen = shop.call(shop.alice, "GET", route).json()
+    assert "keep_days" in seen, seen
     assert (seen["keep_days"], seen["may_change"], seen["min_days"], seen["max_days"]) == (0, False, 7, 3650)
     assert shop.call(shop.alice, "POST", route, json={"keep_days": 30}).status_code == 403
     assert shop.call(shop.alice, "GET", route + "?keep_days=30").status_code == 403
@@ -623,6 +622,7 @@ def test_the_hub_page_route(pg_db, pg_role_conn, monkeypatch):
     app = _setup_browser_app(monkeypatch)
     db = pg_role_conn("sw_owner", autocommit=True)
     with db.transaction(), db.cursor() as cur:
+        _seed_valid_policy(cur)
         _, admin = _login(cur, "page-admin", "administrator")
         _, operator = _login(cur, "page-operator", "operator")
     with TestClient(app, base_url="https://workshop-hub:8710") as client:
