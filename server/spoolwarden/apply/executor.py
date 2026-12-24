@@ -655,7 +655,7 @@ def _regrant_web_access() -> None:
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
-    from ..enterprise.store import cluster
+    from ..enterprise.store import cluster, event_import, trail_word
 
     on = state == "on" or state is True
     if ex.dry:
@@ -738,6 +738,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None,
                                               **migration)
             dropins = dict(major=info.major, local=True)
+        trail_word.unmark_stopped()
 
         deferred = after_recompute is not None
 
@@ -758,6 +759,13 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             after_recompute.append(finish_enable)
     except ApplyError:
         raise
+    except event_import.SwitchOnStopped as e:
+        if was_off:
+            # no unit has the database's group yet: saved as on, every page would ask a database it cannot reach
+            trail_word.mark_stopped()
+            modules.save_enterprise(False)
+            print("Enterprise is off again in the settings until the word is given. The Hub goes on as before.")
+        raise ApplyError(str(e)) from e
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
 

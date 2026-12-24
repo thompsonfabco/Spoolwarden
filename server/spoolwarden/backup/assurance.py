@@ -10,6 +10,8 @@ from .archive import listing, open_for_download
 from .policy import WEBHOOK_DB, InDemo, NATIVE_MEMBER, BackupError, _scratch_parent, read_password
 from .verifier import verify
 
+_SCRATCH = ".assurance-"  # starts the name of a check's private folder in the backups folder
+
 
 def _archive_config(zf):
     name = "files/etc/filament-kit/config.json"
@@ -42,7 +44,10 @@ def _coverage(zf, manifest, cfg=None):
         return "unknown"
     backend = cfg.get("inventory_backend", "spoolman")
     if backend == "native":
-        return "native" if manifest.native_inventory else "missing"
+        if manifest.native_inventory:
+            return "native"
+        # a Hub that keeps its data in PostgreSQL has the inventory in the dump, and no file of its own
+        return "native" if manifest.enterprise_db and bio.enterprise_dump_holds_inventory(manifest.enterprise_db_xml) else "missing"
     if backend != "spoolman" or not modules._not_a_remote_url(cfg.get("spoolman_url") or ""):
         return "external"
     return "spoolman" if manifest.spoolman else "missing"
@@ -64,7 +69,7 @@ def _drill(zf, manifest, target, coverage):
         if item.root == "var/lib/filament-kit" and item.path == WEBHOOK_DB:
             bio.disarm_restored_webhooks(destination)
         copied += 1
-    if coverage in ("native", "spoolman"):
+    if coverage in ("native", "spoolman") and manifest.inventory:     # not one that is in the dump
         db_path = target / "inventory.db"
         copy(NATIVE_MEMBER if manifest.native_inventory else "spoolman/spoolman.db", db_path)
         with closing(bio.sqlite_ro(db_path)) as db:
@@ -88,7 +93,10 @@ def inspect_retained(name, drill=False):
     password = read_password() if entry.encrypted else None
     if entry.encrypted and not password:
         return {"integrity": "unverified", "drill": "unverified", "inventory": "unknown", "enterprise": False}
-    with bio.scratch_dir(_scratch_parent(), ".assurance-") as scratch:
+    parent = _scratch_parent()
+    if parent is not None:
+        bio.remove_dead_scratch(parent, _SCRATCH)      # what a check ended by its time limit left
+    with bio.scratch_dir(None, _SCRATCH) if parent is None else bio.owned_scratch_dir(parent, _SCRATCH) as scratch:
         path = scratch / "candidate"
         try:
             fd, _ = open_for_download(name, password)

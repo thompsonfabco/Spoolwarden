@@ -1166,6 +1166,7 @@ window.SW_TEXT = Object.freeze({
   "features_trail_kind_anchor": "the trail does not match what the SIEM was told",
   "features_trail_kind_other": "the check failed in a way it does not know",
   "features_trail_meaning": "These events may have been removed by someone, and nobody can tell afterwards.",
+  "features_trail_leave": "Enterprise stays off until you give the word. To leave it off, press Apply again.",
   "features_trail_start": "the start",
   "features_trail_none": "No number is missing before event {first}, but it does not follow on ({from} to {to})",
   "features_trail_break": "Events {first} to {last} ({from} to {to})",

@@ -1748,6 +1748,15 @@ def verify_isolated_production_blobs(manifest_xml_bytes: bytes, artifacts_dir: P
     return {"verified": verified, "held": held}
 
 
+def enterprise_dump_holds_inventory(manifest_xml):
+    """True when the dump with this manifest is a converted Hub's, whose inventory is in the database."""
+    from . import datastore_mode
+    from .enterprise.store.restore.models import parse_dump_manifest
+
+    manifest = parse_dump_manifest(parse_xml(manifest_xml))
+    return manifest.mode == datastore_mode.ENTERPRISE_PG and "inventory.spool" in manifest.row_counts
+
+
 def inventory_epoch_member(cfg):
     """Map archived configuration to its generation member without touching the live generation."""
     from .inventory_identity import selection_key
