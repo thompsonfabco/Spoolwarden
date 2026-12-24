@@ -16,5 +16,7 @@ ExecStart=/opt/filament-kit/venv/bin/filament-kit update --scheduled
 # failed, start every enabled kit unit again. Plain systemctl, so it works even with a half-installed venv.
 ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then systemctl list-unit-files --state=enabled --no-legend "filament-kit*" | while read -r unit _; do systemctl start --no-block "$$unit"; done; fi'
 Nice=10
+# a step that still works asks for more (spoolwarden/progress.py), so this ends no long backup
+NotifyAccess=all
 TimeoutStartSec=1h
 # no IPAddressDeny: GitHub's address ranges change

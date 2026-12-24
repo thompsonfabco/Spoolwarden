@@ -23,7 +23,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from spoolwarden import config, demo, moved_store, setup_code
+from spoolwarden import config, demo, moved_store, progress, setup_code
 
 from ..envnames import env_for_old, new_name
 from .protocol import Refused
@@ -606,7 +606,9 @@ def run_job(name: str, cmd: list[str] | None = None) -> int:
             # One write, so a reader never finds the first line of this run without its id. A port change names its own run.
             fh.write(header(name) + "\n" + ("" if name == "port_change" else run_line(_take_run(name))))
             fh.flush()
-        code = _exec_job_cmd(name, cmd, fh)
+        # the unit's limit ends a job that stands still, not one that is long; the log's time says it still works
+        with progress.while_working(lambda: os.utime(fh.name)):
+            code = _exec_job_cmd(name, cmd, fh)
         if port_job is not None and code == 0:
             with port_handoff.supervise(old_port, port, port_job, deadline) as publish:
                 ready = _port_ready(port)

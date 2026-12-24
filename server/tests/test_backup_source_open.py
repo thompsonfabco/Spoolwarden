@@ -462,7 +462,7 @@ def _stop_at(box, monkeypatch, mount, step, place, how):
     else:
         _inject(monkeypatch, line, "__import__('time').sleep(60)")
     if how == "time limit":
-        monkeypatch.setattr(backup_source, "_TIMEOUT_S", 3)
+        monkeypatch.setattr(backup_source.progress, "LIMIT_S", 3)
     return path
 
 
@@ -480,7 +480,7 @@ def test_a_stopped_copy_leaves_nothing(box, monkeypatch, mount, step, place, how
     try:
         if how == "ctrl-c":
             signal.alarm(3)
-        said = {"killed": "ended with status -9", "time limit": "not finished within 3 s", "ctrl-c": ""}[how]
+        said = {"killed": "ended with status -9", "time limit": "no progress for 3 s", "ctrl-c": ""}[how]
         with pytest.raises(KeyboardInterrupt if how == "ctrl-c" else backup.BackupError, match=said):
             _take(box, path)
     finally:
