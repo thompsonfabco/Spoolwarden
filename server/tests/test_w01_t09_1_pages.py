@@ -117,13 +117,7 @@ window.fetch = async (url, init) => {
 const CASES = __CASES__;
 say.body = CASES.home;
 __OPEN__
-// the setup page draws its Overview again once its state has arrived: take the panel that stays
-let held = null, since = 0;
-const panel = await seen(() => {
-  const p = document.querySelector("section.datastore");
-  if (p !== held) { held = p; since = performance.now(); }
-  return p && p.dataset.state !== "loading" && performance.now() - since > 3000 ? p : null;
-}, "the database panel");
+const panel = await seen(() => { const p = document.querySelector("section.datastore"); return p && p.dataset.state !== "loading" ? p : null; }, "the database panel");
 const snap = () => ({ state: panel.dataset.state, text: panel.innerText.replace(/\s+/g, " ").trim(),
   codes: [...panel.querySelectorAll("figure.code pre code")].map((c) => c.textContent),
   copies: panel.querySelectorAll('figure.code [data-action="copy"]').length,
@@ -154,6 +148,7 @@ out.focusable = [...panel.querySelectorAll("button, pre")].every((e) => e.tabInd
 document.documentElement.style.fontSize = "200%"; await wait(50);
 out.largeWide = snap().wide;
 document.documentElement.style.fontSize = "";
+out.kept = panel.isConnected && document.querySelectorAll("section.datastore").length === 1;
 const still = say.calls; await wait(16000); out.timerReads = say.calls - still;
 say.body = CASES.__SHOW__; await panel.refresh(); panel.scrollIntoView();
 return out;
@@ -235,6 +230,7 @@ def _check(page: dict, answers: dict) -> None:
         assert TEXTS["datastore_unreached_now"] not in got["text"]
     assert page["copied"] and page["focusable"] and not page["largeWide"]
     assert page["timerReads"] == 0
+    assert page["kept"]      # a redraw of the section keeps the panel and asks nothing again
 
 
 @posix_only

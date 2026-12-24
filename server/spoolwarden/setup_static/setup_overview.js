@@ -401,13 +401,16 @@ function checksView(rows) {
     shown.length ? checksTable(grouped(shown), label) : null, fold] };
 }
 
+let databasePanel = null;      // kept while the Overview is on screen: a redraw of the section reads nothing again
+
 export function overviewTab() {
   const banner = h("div"), body = h("div"), badges = h("span", { class: "overview__badges" });
   const note = h("div", { role: "status" });     // the hidden-values note
   const histNote = h("div", { class: "overview__history", role: "status" });      // "Could not read the history", with Try again
   Object.assign(ovHist, { days: 7, data: null, state: "loading", token: ovHist.token + 1 });
   let checkedAt = Date.now();
-  const database = databaseStatus({ load: () => api("datastore-status"), title: "card__title" });
+  if (!databasePanel?.isConnected) databasePanel = databaseStatus({ load: () => api("datastore-status"), title: "card__title" });
+  const database = databasePanel;
   const show = (r) => {
     checkedAt = Date.now();
     const view = checksView(r.rows);
