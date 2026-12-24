@@ -3,7 +3,13 @@ and a status stream that ended because the database had no connection free."""
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
+
+from test_w01_t06_3 import posix_only
+from test_w01_t09_1 import _listens
 
 from spoolwarden.bridge import connection, registry
 from spoolwarden.enterprise import store
@@ -54,3 +60,15 @@ def test_a_busy_database_does_not_end_a_status_stream_and_nothing_is_sent_unchec
 
 def test_a_stream_whose_right_stays_unreadable_ends(monkeypatch):
     assert _stream(monkeypatch, ["busy"] * 9, [0.0, 1.0, 2.0, 3.0, 4.0]) == [b": heartbeat\n\n"] * 3
+
+
+@posix_only
+def test_a_web_unit_that_has_just_ended_is_one_that_does_not_listen():
+    """The unit that found its port taken ends while the test is still asking: its folder of open files is then not
+    this account's to read."""
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)     # ended and not yet collected
+        assert _listens(ended.pid, 1) is False
+    finally:
+        ended.wait(20)
