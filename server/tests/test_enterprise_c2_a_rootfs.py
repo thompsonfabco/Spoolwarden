@@ -1192,6 +1192,7 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("cli.py", "cmd_local_intake_corrections_package", ".write_bytes"): (1, OPERATOR),
     ("cli.py", "cmd_reader_setup", "os.chown"): (1, OPERATOR + " (rs.out_ok checked it is a new file or theirs)"),
     ("cli.py", "cmd_restore", ".unlink"): (1, ROOTONLY + " (backup.take_upload)"),
+    ("cli.py", "cmd_uninstall", ".write_bytes"): (1, "the installed removal script, into its own mkdtemp folder"),
     ("cli.py", "cmd_uninstall", ".write_text"): (1, "inside its own mkdtemp folder (0700, root's)"),
     ("cli.py", "cmd_uninstall", "shutil.rmtree"): (1, "its own mkdtemp folder (0700, root's)"),
     ("cli.py", "cmd_uninstall", "tempfile.mkdtemp"): (1, "a new 0700 folder of root's"),

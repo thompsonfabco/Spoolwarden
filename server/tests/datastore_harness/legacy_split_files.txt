@@ -388,5 +388,6 @@ test_w01_t06_8_credit.py
 test_w01_t09_1.py
 test_w01_scoped_import.py
 test_w01_purge_guard.py
+test_w01_purge_cut.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py

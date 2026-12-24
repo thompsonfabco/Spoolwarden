@@ -35,6 +35,7 @@ _STUBS = {      # stand-ins on PATH: systemd and the cluster's own psql (through
                  'case "$1" in\n'
                  '  start) case "$2" in postgresql@*) [ -e "$STUBS/dead" ] && exit 1; rm -f "$STUBS/down" ;; esac ;;\n'
                  '  is-active) for u; do :; done; grep -qxF "$u" "$STUBS/active" 2>/dev/null; exit $? ;;\n'
+                 '  show) for u; do :; done; if grep -qxF "$u" "$STUBS/active" 2>/dev/null; then echo active; else echo inactive; fi ;;\n'
                  '  stop) [ -e "$STUBS/stuck" ] || { grep -vxF "$2" "$STUBS/active" > "$STUBS/left" 2>/dev/null;\n'
                  '        mv -f "$STUBS/left" "$STUBS/active" 2>/dev/null; } ;;\n'
                  'esac\nexit 0\n',
@@ -73,6 +74,8 @@ def hub(tmp_path):
            "AUTHORITY_DIR": str(tmp_path / "authority"), "EXPORT_TRUST_DIR": str(tmp_path / "trust"),
            "SPOOLWARDEN_ETC": str(tmp_path / "etc"), "PG_ETC": str(tmp_path / "pgetc"),
            "PG_VAR": str(tmp_path / "pgvar"), "SYSTEMD_DIR": str(tmp_path / "systemd"),
+           "PURGE_RUN_DIR": str(tmp_path / "run"), "SYSTEMD_CONTROL_DIR": str(tmp_path / "control"),
+           "PG_BIN": str(tmp_path / "pgbin"),
            "SPOOLMAN_OPT": str(tmp_path / "spoolman"), "STUB_LOG": str(tmp_path / "asked"), "STUBS": str(stubs)}
 
     def program(answer: int = 0, decide: int = 0) -> None:
@@ -195,8 +198,11 @@ def test_the_one_check_runs_with_the_services_stopped_and_a_no_starts_every_one_
     hub.program(decide=says)
     (hub.stubs / "active").write_text("a.service\nb.service\n", encoding="utf-8")    # c.service did not run
     script = ('UNITS="a.service b.service c.service"; KIT_SPOOLMAN=0; PURGE=1; NEEDS_PROOF=1; PROVER=x\n'
+              f'PURGE_RUN_DIR={hub.path}/run; CONTROL_DIR={hub.path}/control; EXPORT_TRUST_DIR={hub.path}/trust\n'
+              f'REMOVED_MARK={hub.mark}; FINISH={hub.path}/trust/finish-purge.sh; SETTINGS_DIR={hub.path}/etc\n'
+              'DATA_MAJORS=(); CLUSTERS=(); ARGS=(--purge)\n'
               f'FK_VENV={hub.path}/opt/venv; proof_args=()\n'
-              + _part("# BEGIN stop", "# END decision") + "echo REMOVING\n")
+              + _part("# BEGIN hold", "# END decision") + "echo REMOVING\n")
     done = subprocess.run(["bash", "-euc", script], env=hub.env, capture_output=True, text=True, timeout=30)
     log = (hub.stubs / "systemctl").read_text(encoding="utf-8").splitlines()
     asked = log.index("decide")
@@ -218,8 +224,10 @@ def test_the_database_is_removed_next_after_the_check_and_before_anything_of_the
 
 @posix
 def test_a_cluster_that_cannot_be_removed_keeps_the_program_and_the_record(hub):
-    block = _part('    if [ "${NEEDS_PROOF:-0}" -eq 1 ] && [ -n "$LEFT_PG" ]; then', '    if [ -n "$LEFT_PG" ]; then')
-    script = 'start_again() { echo AGAIN; }; NEEDS_PROOF=1; LEFT_PG=" 16/spoolwarden"\n' + block + "echo REMOVING\n"
+    block = _part('    if [ "${NEEDS_PROOF:-0}${GOING_ON:-0}" != 00 ] && [ -n "$LEFT_PG" ]; then', '    if [ -n "$LEFT_PG" ]; then')
+    script = ('start_again() { echo AGAIN; }; hold_release() { :; }; pg_wake() { :; }; pg_show() { :; }\n'
+              f'REMOVED_MARK={hub.mark}; FINISH={hub.path}/finish; GONE_PG=""; NEEDS_PROOF=1; LEFT_PG=" 16/spoolwarden"\n'
+              + block + "echo REMOVING\n")
     done = subprocess.run(["bash", "-euc", script], env=hub.env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "REMOVING" not in done.stdout and "AGAIN" in done.stdout, done.stderr
     assert "Nothing else was removed" in done.stdout
@@ -247,7 +255,7 @@ def test_a_database_that_takes_no_connections_cannot_be_asked(hub, closed):
 
 # ---------------------------------------------------------------- the script: a purge that was cut off
 
-_MARK = "the database of cluster 16/spoolwarden was removed by this purge at 2026-01-02T03:04:05Z\n"     # as the script writes it
+_MARK = "being removed: cluster 16/spoolwarden (2026-01-02T03:04:05Z)\n"     # as the script writes it before a drop
 
 
 @posix
@@ -293,17 +301,13 @@ def test_a_cluster_an_earlier_purge_removed_is_not_asked_for_again(hub):
         (hub.path / "pgvar" / version / "spoolwarden").mkdir(parents=True)
     (hub.path / "pgvar" / "17" / "spoolwarden" / "PG_VERSION").write_text("17\n", encoding="utf-8")
     (hub.path / "bin" / "pg_conftool").write_text("#!/bin/sh\n", encoding="utf-8")
-    hub.mark.write_text(_MARK, encoding="utf-8")
+    hub.mark.write_text("the database of cluster 16/spoolwarden was removed by this purge at 2026-01-02T03:04:05Z\n",
+                        encoding="utf-8")                  # as the script writes it after a drop
     hub.program(answer=1)
     assert hub.run("--purge").returncode == 1
     asked = hub.asked.read_text(encoding="utf-8").splitlines()
     named = [b for a, b in zip(asked, asked[1:]) if a == "--cluster"]
     assert sorted(named) == ["15/spoolwarden", "17/spoolwarden"]
-
-
-def test_the_installer_removes_the_mark():
-    text = SCRIPT.with_name("install.sh").read_text(encoding="utf-8")
-    assert "\nrm -f /etc/spoolwarden-export-trust/database-removed " in text
 
 
 @posix
@@ -836,3 +840,15 @@ def test_as_root_an_encrypted_backup_is_read_whole_before_it_counts(moved_pg, pg
     for said in ("cannot be read whole", "the password file", f"the proof {tmp_path / 'purged'}", "another installation"):
         assert said in done.stderr, done.stderr
     assert PASSWORD not in done.stdout + done.stderr
+
+
+@posix
+def test_the_check_is_asked_on_the_socket_the_script_names(pg_cluster, pg_db, monkeypatch):
+    from spoolwarden.enterprise.store import admin_ops
+
+    monkeypatch.setattr(admin_ops, "_owner_connect_kwargs", lambda database_xml=None: {
+        "host": "/nowhere", "port": pg_cluster.port, "dbname": pg_db, "user": "sw_owner", "connect_timeout": 5})
+    found = pp._connect_at(str(pg_cluster.socket_dir))
+    assert found is not None and found.execute("SELECT current_database()").fetchone()[0] == pg_db
+    found.close()
+    assert pp._connect_at("/nowhere") is None

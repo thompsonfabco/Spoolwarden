@@ -381,10 +381,13 @@ COUNT | N7 | server/spoolwarden/update_migration.py | 0
 COUNT | N7 | server/spoolwarden/web/ | 38
 # +1: the installed Hub unit name in the first-enable plan of test_w01_t07_8.py
 # +19: F100: the installed unit names in test_w01_unit_rights.py
-COUNT | N1 | server/tests/ | 863
+# +18: the installed unit and folder names in the purge tests (test_w01_purge_cut.py, test_installer_fixes.py)
+COUNT | N1 | server/tests/ | 881
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1018
+# +3: db/line and the purge branch counted anew (F100 names and the purge tests)
+# +2: the same tests
+COUNT | N4 | server/tests/ | 1023
 # +4: F100: test_w01_unit_rights.py names the units and their folders
 COUNT | N5 | server/tests/ | 48
 COUNT | N6 | server/tests/ | 296

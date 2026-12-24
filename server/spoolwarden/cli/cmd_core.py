@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse as _argparse
+import hashlib
 import os
 import shlex
 import shutil
@@ -202,6 +203,21 @@ def _kept_release() -> tuple[str, Path] | None:
     return None
 
 
+def _installed_removal() -> bytes | None:
+    """The removal script install.sh keeps beside the program, only when it is this release's own and undamaged."""
+    from .. import updates
+
+    opt = config.paths().opt
+    try:
+        version, digest = (opt / "uninstall.sh.sha256").read_text(encoding="ascii").split()
+        script = (opt / "uninstall.sh").read_bytes()
+    except (OSError, ValueError):
+        return None
+    if version != updates.current_version() or hashlib.sha256(script).hexdigest() != digest:
+        return None
+    return script
+
+
 def _confirm_update(cfg: dict, *, rollback: bool, yes: bool) -> int | None:
     from .. import release, updates
 
@@ -266,11 +282,13 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None =
         return output.USAGE
     if not context._no_systemd() and not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden uninstall"))
-    kept = _kept_release()
-    if kept is None:
+    script = _installed_removal()                       # this release's own: it knows the proof a purge asks for
+    kept = None if script is not None or purge else _kept_release()     # a plain uninstall removes no data
+    if script is None and kept is None:
         ver = updates.current_version()
         output.error(
-            "no copy of a release is kept, so there is no removal script to run.",
+            "the removal script of this release is missing or damaged beside the program, so nothing was removed."
+            if purge else "no copy of a release is kept, so there is no removal script to run.",
             f"download spoolwarden-{ver}.tar.gz from the releases page, unpack it, then in its folder run:",
             cmd=shlex.join(["sudo", "./uninstall.sh", *(["--purge"] if purge else []), *proof]),
         )
@@ -284,13 +302,17 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None =
     stop = context._confirm(msg, doing, yes=yes, word="purge" if purge else None)
     if stop is not None:
         return stop
-    ver, tarball = kept
+    ver, tarball = kept if kept is not None else (updates.current_version(), None)
     running = updates.current_version()
     if ver != running:
         output.note(f"using the removal script of {ver}, the newest kept release; no copy of {running} is kept.")
     work = Path(tempfile.mkdtemp(prefix="filament-kit-uninstall-"))
     try:
-        root = release.extract(tarball, ver, work)
+        if script is not None:
+            root = work
+            (root / "uninstall.sh").write_bytes(script)
+        else:
+            root = release.extract(tarball, ver, work)
         cmd = ["bash", str(root / "uninstall.sh")] + (["--purge"] if purge else []) + proof
         if run is not None:
             rc, last = run(cmd), ""

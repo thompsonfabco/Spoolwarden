@@ -31,6 +31,7 @@ usage() {
     exit 2
 }
 PURGE=0
+ARGS=("$@")                                             # as given: the line that finishes a cut purge repeats them
 PROOF=()                                                # the proof a purge is given, passed on to its check
 case "${1:-}" in
     "") ;;
@@ -63,7 +64,11 @@ fi
 # next, before anything else of the Hub.
 MODE_RECORD="${AUTHORITY_DIR:-/etc/spoolwarden-authority}/datastore-mode.xml"
 EXPORT_TRUST_DIR=${EXPORT_TRUST_DIR:-/etc/spoolwarden-export-trust}  # the export's public key; no purge removes it
-REMOVED_MARK="$EXPORT_TRUST_DIR/database-removed"  # a purge removed a cluster's database: run again, it finishes
+REMOVED_MARK="$EXPORT_TRUST_DIR/database-removed"  # written before a purge removes a database: run again, it finishes
+FINISH="$EXPORT_TRUST_DIR/finish-purge.sh"              # this script, kept with the mark while a purge is under way
+PURGE_RUN_DIR=${PURGE_RUN_DIR:-/run/spoolwarden-purge}  # what a purge holds down and how to let it go; gone at a reboot
+CONTROL_DIR=${SYSTEMD_CONTROL_DIR:-/run/systemd/system.control}  # a mask here counts over a unit file in /etc
+PG_BIN=${PG_BIN:-/usr/lib/postgresql}                   # the server programs, by version
 PROVER=spoolwarden.enterprise.store.purge_proof             # the installed program's check
 HAS_PROVER=0
 if [ -x "$FK_VENV/bin/python" ] && "$FK_VENV/bin/python" -I -c "import $PROVER" >/dev/null 2>&1; then HAS_PROVER=1; fi
@@ -171,6 +176,13 @@ database_left() {
     for f in "$PG_VAR"/*/spoolwarden/PG_VERSION; do [ ! -f "$f" ] || return 0; done
     return 1
 }
+# An earlier purge that was cut off may still hold units down: they are let go before anything is asked of them.
+if [ "$PURGE" -eq 1 ] && [ -f "$PURGE_RUN_DIR/release.sh" ]; then
+    bash "$PURGE_RUN_DIR/release.sh"
+    if database_left && [ -f "$PURGE_RUN_DIR/running" ]; then
+        while IFS= read -r u; do systemctl start "$u" 2>/dev/null || true; done < "$PURGE_RUN_DIR/running"
+    fi
+fi
 # A Hub on files is purged as it always was, unless its cluster holds a conversion that was activated. Without a mode
 # record and without Enterprise there is nothing only this Hub holds.
 NEEDS_PROOF=0
@@ -190,12 +202,12 @@ case "$READ_MODE" in
         fi ;;
 esac
 # A purge that was cut off is checked again as long as a database is here. Once it is gone, the mark the purge wrote
-# then lets the rest finish: there is nothing left to compare a proof with.
-if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ] && [ -f "$REMOVED_MARK" ] && [ ! -L "$REMOVED_MARK" ] \
-        && ! database_left; then
-    NEEDS_PROOF=0
+# before removing it lets the rest finish: there is nothing left to compare a proof with.
+GOING_ON=0                                              # this run finishes a purge that removed the database
+if [ "$PURGE" -eq 1 ] && [ -f "$REMOVED_MARK" ] && [ ! -L "$REMOVED_MARK" ] && ! database_left; then
+    GOING_ON=1 NEEDS_PROOF=0
     echo "An earlier purge did not finish; going on with it:"
-    cat -- "$REMOVED_MARK"
+    grep -v '^finish with: ' -- "$REMOVED_MARK" || true
 fi
 if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
     if [ "$HAS_PROVER" -eq 1 ]; then
@@ -219,6 +231,7 @@ if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
             echo "the program that checks a backup before a purge is not. Install Spoolwarden again (sudo ./install.sh"
             echo "from the release file; it binds to the kept record), then export or back up and run the purge with"
             echo "--backup. Or, only if nothing there is needed, remove these by hand and purge again:"
+            [ ! -e "$REMOVED_MARK" ] || echo "  (before installing: sudo rm $REMOVED_MARK)"
             for d in "$PG_ETC"/*/spoolwarden; do
                 [ ! -d "$d" ] || echo "  sudo systemctl stop postgresql@$(basename "$(dirname "$d")")-spoolwarden"
             done
@@ -250,27 +263,179 @@ if [ -z "$UNITS" ]; then
     UNITS="filament-kit-setup.socket filament-kit-setup@.service filament-kit-setup-job@.service filament-kit-setup-apply.service filament-kit-web.service filament-kit-station.service filament-kit-station-pair.path filament-kit-station-pair.service filament-kit-station-ota.path filament-kit-station-ota.service filament-kit-build.path filament-kit-build.service filament-kit-library.timer filament-kit-library.service filament-kit-backup.timer filament-kit-backup.service filament-kit-update.timer filament-kit-update.service filament-kit-egress.timer filament-kit-egress.service filament-kit-db-maint.timer filament-kit-db-maint.service filament-kit-ldap-sync.timer filament-kit-ldap-sync.service filament-kit.service spoolman.service"
     UNITS="$UNITS filament-kit-moonraker-inventory.service filament-kit-inventory.service spoolwarden-datastore-check.service spoolwarden-archive-expire.timer spoolwarden-archive-expire.service"
 fi
+# A line "# STEP name" stands in front of every step that stops or removes something: the list the tests cut a purge at.
+# BEGIN hold
+# While the one check runs and the database is removed, nothing of the Hub can run and nobody but root reaches the
+# cluster. Everything held is written down with a script that lets it go; a reboot lets it go too.
+hold_begin() {
+    install -d -m 0755 "$PURGE_RUN_DIR"
+    cat > "$PURGE_RUN_DIR/release.sh" <<'RELEASE'
+#!/usr/bin/env bash
+# What a full removal held down, let go: its private database servers stop and its masks go.
+cd -- "$(dirname -- "$0")" || exit 0
+if [ -f private ]; then
+    while IFS=$'\t' read -r ctl conf; do
+        (cd / && runuser -u postgres -- "$ctl" -D "$conf" -m fast -w stop) </dev/null >/dev/null 2>&1 || true
+    done < private
+fi
+if [ -f held ]; then
+    while IFS= read -r link; do
+        if [ -L "$link" ] && [ "$(readlink "$link")" = /dev/null ]; then rm -f -- "$link"; fi
+    done < held
+    systemctl daemon-reload 2>/dev/null || true
+fi
+rm -f -- private held pg_hba.conf release.sh sock/.s.PGSQL.* sock/log-*
+rmdir sock 2>/dev/null || true
+RELEASE
+}
+hold_release() { [ ! -f "$PURGE_RUN_DIR/release.sh" ] || bash "$PURGE_RUN_DIR/release.sh"; }
+hold_down() {               # hold_down UNIT: a runtime mask, also over a unit file of /etc
+    install -d -m 0755 "$CONTROL_DIR"
+    if [ -L "$CONTROL_DIR/$1" ] && [ "$(readlink "$CONTROL_DIR/$1")" = /dev/null ]; then return 0; fi
+    echo "$CONTROL_DIR/$1" >> "$PURGE_RUN_DIR/held"
+    ln -s /dev/null "$CONTROL_DIR/$1"
+}
+unit_instances() {          # unit_instances TEMPLATE: the instances systemd knows, running or not
+    systemctl list-units --all --plain --no-legend "${1%.service}*.service" 2>/dev/null | awk '{ print $1 }'
+}
+pg_private() {              # pg_private MAJOR: starts that cluster for root alone: no address, a socket in our folder
+    local ctl="$PG_BIN/$1/bin/pg_ctl" conf="$PG_ETC/$1/spoolwarden" sock="$PURGE_RUN_DIR/sock"
+    [ -x "$ctl" ] && [ -f "$conf/postgresql.conf" ] || return 1
+    mkdir -p "$sock" && chgrp postgres "$sock" && chmod 0770 "$sock" || return 1
+    echo "local all all trust" > "$PURGE_RUN_DIR/pg_hba.conf" && chmod 0644 "$PURGE_RUN_DIR/pg_hba.conf" || return 1
+    printf '%s\t%s\n' "$ctl" "$conf" >> "$PURGE_RUN_DIR/private"
+    # options of this start only: no file of the cluster changes, so a cut leaves its ordinary settings
+    (cd / && runuser -u postgres -- "$ctl" -D "$conf" -w -t 60 -l "$sock/log-$1" \
+        -o "-c hba_file=$PURGE_RUN_DIR/pg_hba.conf -c listen_addresses= -c unix_socket_directories=$sock -c max_logical_replication_workers=0 -c autovacuum=off" \
+        start) </dev/null >/dev/null 2>&1
+}
+pg_shut_out() {             # pg_shut_out MAJOR: the socket folder is root's alone, and whoever got in before is put out
+    local port
+    port=$(pg_show "$1" port)
+    "$PG_BIN/$1/bin/psql" -X -qtA -v ON_ERROR_STOP=1 -h "$PURGE_RUN_DIR/sock" -p "${port:-5432}" -U postgres -d postgres \
+        -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+            WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'" </dev/null >/dev/null
+}
+hold_private_stop() {
+    local ctl conf
+    [ -f "$PURGE_RUN_DIR/private" ] || return 0
+    while IFS=$'\t' read -r ctl conf; do
+        (cd / && runuser -u postgres -- "$ctl" -D "$conf" -m fast -w stop) </dev/null >/dev/null 2>&1 || true
+    done < "$PURGE_RUN_DIR/private"
+    rm -f -- "$PURGE_RUN_DIR/private"
+}
+not_checked() {
+    echo "Nothing was removed. $*" >&2
+    exit 1
+}
+# pg_private_all: every cluster with data, stopped, held and started again for root alone.
+pg_private_all() {
+    local v answered started=()
+    for v in $(printf '%s\n' "${DATA_MAJORS[@]}" | sort -u); do
+        answered=0
+        ! pg_ask "$v" postgres 'SELECT 1' >/dev/null || answered=1
+        ! systemctl is-active -q "postgresql@$v-spoolwarden.service" 2>/dev/null \
+            || { STOPPED=("postgresql@$v-spoolwarden.service" "${STOPPED[@]}")
+                 echo "postgresql@$v-spoolwarden.service" >> "$PURGE_RUN_DIR/running"; }
+        systemctl stop "postgresql@$v-spoolwarden.service" 2>/dev/null || true
+        hold_down "postgresql@$v-spoolwarden.service"
+        systemctl daemon-reload 2>/dev/null || true
+        if pg_private "$v"; then
+            started+=("$v")
+        elif [ "$answered" -eq 1 ] || ! printf '%s\n' "${PROOF[@]}" | grep -qxF -- "--discard-database=$v/spoolwarden"; then
+            not_checked "PostgreSQL cluster $v/spoolwarden could not be started where only this purge reaches it."
+        fi
+    done
+    [ "${#started[@]}" -gt 0 ] || return 0
+    chown root:root "$PURGE_RUN_DIR/sock" && chmod 0700 "$PURGE_RUN_DIR/sock" \
+        || not_checked "The socket folder $PURGE_RUN_DIR/sock could not be closed to others."
+    for v in "${started[@]}"; do
+        pg_shut_out "$v" || not_checked "Other sessions of PostgreSQL cluster $v/spoolwarden could not be ended."
+    done
+    proof_args+=(--pg-folder "$PURGE_RUN_DIR/sock")
+}
+# Before a database goes: a mark on disk says which, and how to finish.
+mark_write() {
+    local c now finish="sudo ./uninstall.sh" word
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    install -d -m 0755 "${EXPORT_TRUST_DIR:?}"
+    if [ -f "$0" ]; then
+        [ "$0" -ef "$FINISH" ] || cp -- "$0" "$FINISH"
+        finish="sudo bash $(printf '%q' "$FINISH")"
+    fi
+    local last=""                                       # a file named from here has to be found from anywhere
+    for word in "${ARGS[@]}"; do
+        case "$last" in --backup | --backup-password-file) word=$(realpath -ms -- "$word") ;; esac
+        finish+=" $(printf '%q' "$word")"
+        last=$word
+    done
+    {
+        if grep -qs 'mode="remote"' "$SETTINGS_DIR/enterprise/database.xml"; then
+            echo "being removed: the Hub; its remote database is left alone, checked at $now"
+        fi
+        for c in "${CLUSTERS[@]}"; do
+            [ ! -f "$PG_VAR/$c/PG_VERSION" ] && [[ " ${DATA_MAJORS[*]} " != *" ${c%/*} "* ]] \
+                || echo "being removed: cluster $c ($now)"
+        done
+        echo "finish with: $finish"
+    } >> "$REMOVED_MARK"
+    sync -- "$REMOVED_MARK" "$EXPORT_TRUST_DIR"
+}
+# END hold
+
 # BEGIN stop
 STOPPED=()                                              # the units that ran, started again when the purge stops short
 OURS=()                                                 # the units this run stops
 for u in $UNITS; do                                     # all are asked before any is stopped: one takes others with it
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then continue; fi
     OURS+=("$u")
+    case "$u" in *@.service) for i in $(unit_instances "$u"); do OURS+=("$i"); done ;; esac
+done
+for u in "${OURS[@]}"; do
     ! systemctl is-active -q "$u" 2>/dev/null || STOPPED+=("$u")
 done
-for u in "${OURS[@]}"; do systemctl stop "$u" 2>/dev/null || true; done
 start_again() {
     local u
+    hold_release
     for u in "${STOPPED[@]}"; do systemctl start "$u" 2>/dev/null || echo "Start it by hand: sudo systemctl start $u"; done
     echo "The Hub's services were started again." >&2
 }
+if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
+    # STEP hold-begin
+    trap start_again EXIT                               # from the first stop: also when the line drops
+    hold_begin
+    printf '%s\n' "${STOPPED[@]}" > "$PURGE_RUN_DIR/running"
+fi
+# STEP stop
+for u in "${OURS[@]}"; do systemctl stop "$u" 2>/dev/null || true; done
 # END stop
 # BEGIN decision
-# The one check that decides, with the Hub's services stopped. Nothing is removed unless it says yes.
+# The one check that decides. Nothing is removed unless it says yes.
 if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
-    trap start_again EXIT                               # also when it is cancelled or the line drops
+    # STEP hold-units
+    for u in "${OURS[@]}"; do hold_down "$u"; done
+    systemctl daemon-reload 2>/dev/null || true
+    for u in $UNITS; do                                 # an instance that came up meanwhile
+        case "$u" in *@.service) for i in $(unit_instances "$u"); do OURS+=("$i"); hold_down "$i"; done ;; esac
+    done
+    for u in "${OURS[@]}"; do
+        case "$u" in *@.service) continue ;; esac       # a template runs as its instances only
+        systemctl stop "$u" 2>/dev/null || true
+        state=$(systemctl show -p ActiveState --value "$u" 2>/dev/null) || state=""
+        case "$state" in
+            inactive | failed) ;;
+            *) not_checked "$u did not stop (it is ${state:-not seen}), so it could still take changes." ;;
+        esac
+    done
+    # STEP private
+    pg_private_all
+    # STEP check
     "$FK_VENV/bin/python" -I -m "$PROVER" "${proof_args[@]}" || exit 1
-    trap - EXIT
+    # STEP mark
+    mark_write
+    # STEP private-stop
+    hold_private_stop
+    trap hold_release EXIT                              # from here a cut lets go of what is held and starts nothing
 fi
 # END decision
 
@@ -333,8 +498,13 @@ for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
     case "$ver" in *[!0-9]*|"") continue ;; esac
     PG_MAJORS="$PG_MAJORS $ver"
 done
+# STEP cluster-stop
 for v in $PG_MAJORS; do
-    systemctl disable --now "postgresql@${v}-spoolwarden.service" 2>/dev/null || true
+    if [ "${PURGE:-0}" -eq 1 ]; then                    # stays enabled until it is dropped: a cut leaves it as it was
+        systemctl stop "postgresql@${v}-spoolwarden.service" 2>/dev/null || true
+    else
+        systemctl disable --now "postgresql@${v}-spoolwarden.service" 2>/dev/null || true
+    fi
 done
 # END enterprise-db check
 
@@ -678,6 +848,12 @@ if [ "$PURGE" -eq 1 ]; then
             again_drop=1                                # other settings may be left
             data=$noted                                 # the cluster was dropped before: no data is deleted without settings
             here=$(pg_marker_value "$1" data_mount)
+            # this purge marked it and was cut off after the drop: the data is gone from the mount it was on
+            if [ -z "$gone" ] && [ "${GOING_ON:-0}" -eq 1 ] && [ -n "$noted" ] \
+                    && grep -qsF "being removed: cluster $1/spoolwarden" "${REMOVED_MARK:-}" \
+                    && { [ ! -e "$noted" ] || pg_empty_folder "$noted"; } && [ "$(pg_mount_of "$noted")" = "$here" ]; then
+                gone=1
+            fi
             if [ -z "$gone" ]; then                     # nobody saw the data go: the closing words must not say so
                 UNSEEN="$UNSEEN The database was not found: it may still be ${noted:+in $noted on a disk that is not mounted, }in another folder or on another disk."
             fi
@@ -686,6 +862,7 @@ if [ "$PURGE" -eq 1 ]; then
             # shellcheck disable=SC2064
             for signal in HUP INT TERM; do trap "pg_cut_off $signal $1 $(printf '%q %q' "$data" "$here")" "$signal"; done
             if [ -n "$(pg_system_id "$data")" ]; then
+                # STEP cluster-drop
                 pg_run_drop "$1"
             else                                        # half deleted, or emptied and used for something else
                 own=$(pg_names own "$data" | tr '\0' ' ')
@@ -707,6 +884,7 @@ if [ "$PURGE" -eq 1 ]; then
                     return 1
                 fi
             fi
+            # STEP drop-noted
             if pg_note_gone "$1" "$data" "$here"; then gone=1; fi
             trap - HUP INT TERM
             if [ -z "$gone" ] && { [ ! -e "$data" ] || pg_empty_folder "$data"; }; then
@@ -736,6 +914,14 @@ if [ "$PURGE" -eq 1 ]; then
         pg_note "$1" "settings_gone" "settings_gone=1" || true
         inside=$(pg_marker_value "$1" inside_mount)
         [ -z "$inside" ] || UNSEEN="$UNSEEN Files on the disk that was mounted at $inside were not deleted."
+    }
+    pg_other_clusters() {   # every cluster on the machine that is not Spoolwarden's, as MAJOR/NAME
+        local f
+        for f in "${PG_ETC:-/etc/postgresql}"/*/*/postgresql.conf; do
+            [ -e "$f" ] || continue
+            f=${f%/postgresql.conf}
+            [ "${f##*/}" = spoolwarden ] || echo "$(basename -- "${f%/*}")/${f##*/}"
+        done
     }
     pg_apt_remove() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout="${DPKG_LOCK_TIMEOUT:-300}" remove -y -q "$@" </dev/null; }
     pg_still_installed() {  # pg_still_installed PACKAGE...: those that are there; all of them when nothing can tell
@@ -771,21 +957,42 @@ if [ "$PURGE" -eq 1 ]; then
             done
             if pg_drop "$v"; then
                 GONE_PG="$GONE_PG $v"
-                [ "${NEEDS_PROOF:-0}" -eq 0 ] || pg_mark_removed "$v"
+                # STEP drop-marked
+                [ "${NEEDS_PROOF:-0}${GOING_ON:-0}" = 00 ] || pg_mark_removed "$v"
             fi
             rm -f "${PG_COMMON_DIR:-/etc/postgresql-common}/createcluster.d/50-spoolwarden.conf"
         else
             echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no $PG_MARKER marker)."
         fi
     done
-    if [ "${NEEDS_PROOF:-0}" -eq 1 ] && [ -n "$LEFT_PG" ]; then     # it has to be checkable by the next purge
-        for c in $LEFT_PG; do systemctl enable --now "postgresql@${c%/*}-spoolwarden.service" >/dev/null 2>&1 || true; done
-        start_again
+    if [ "${NEEDS_PROOF:-0}${GOING_ON:-0}" != 00 ] && [ -n "$LEFT_PG" ]; then    # it has to be checkable by the next purge
+        hold_release
+        intact=1
+        for c in $LEFT_PG; do
+            systemctl enable --now "postgresql@${c%/*}-spoolwarden.service" >/dev/null 2>&1 || true
+            pg_wake "${c%/*}" || intact=0
+        done
+        # nothing was removed at all: the Hub is as it was, and the mark of a removal goes
+        if [ "${GOING_ON:-0}" -eq 0 ] && [ -z "$GONE_PG" ] && [ "$intact" -eq 1 ]; then
+            rm -f -- "${REMOVED_MARK:?}" "${FINISH:?}"
+        fi
+        # the Hub starts again only where its database can still be there
+        hub_here=0
+        [ -n "$GONE_PG" ] || hub_here=1
+        hub_port=$(sed -n 's/.* port="\([0-9]*\)".*/\1/p' "${SETTINGS_DIR:-/nonexistent}/enterprise/database.xml" 2>/dev/null | head -n 1) || hub_port=""
+        for c in $LEFT_PG; do
+            [ -z "$hub_port" ] || [ "$(pg_show "${c%/*}" port)" != "$hub_port" ] || hub_here=1
+        done
+        [ "${GOING_ON:-0}" -eq 1 ] || [ "$hub_here" -eq 0 ] || start_again
+        trap - EXIT
         echo "Nothing else was removed: PostgreSQL cluster$LEFT_PG is left, and with it the Hub's program, settings and record, so that it can be checked again. When it can be removed, run ./uninstall.sh --purge from the release file again, with the same proof."
         exit 1
     fi
+    # STEP packages
     if [ -n "$LEFT_PG" ]; then                          # the cluster that is left needs them, the shared ones too
         [ -z "$KIT_PG_PKGS" ] || echo "Left the PostgreSQL packages:$KIT_PG_PKGS"
+    elif [ -n "$KIT_PG_PKGS" ] && [ -n "$(pg_other_clusters)" ]; then
+        echo "Left the PostgreSQL packages:$KIT_PG_PKGS. Other PostgreSQL clusters are on this machine: $(pg_other_clusters | paste -sd ' ')"
     elif [ -n "$KIT_PG_PKGS" ]; then
         # shellcheck disable=SC2086
         if ! pg_apt_remove $KIT_PG_PKGS; then
@@ -801,8 +1008,10 @@ if [ "$PURGE" -eq 1 ]; then
         fi
     done
     if [ -z "$LEFT_PG$LEFT_PKGS" ]; then
+        # STEP pg-files
         for v in $GONE_PG; do pg_own_files "$v" || true; done
     fi
+    # STEP pg-rest
     rm -f "${TMPFILES_DIR:-/etc/tmpfiles.d}/spoolwarden-db.conf"
     rm -rf "${RUN_DB_DIR:-/run/spoolwarden-db}"
     if getent group spoolwarden-db >/dev/null 2>&1; then
@@ -816,8 +1025,12 @@ if [ "$PURGE" -eq 1 ]; then
     rm -f "${CREDSTORE_DIR:-/etc/credstore.encrypted}/spoolwarden-enterprise-web-key"
     systemctl daemon-reload 2>/dev/null || true
     # END enterprise-db purge
+    # STEP release
+    hold_release                                        # the database is gone: the units go next
+    trap - EXIT
 fi
 
+# STEP units
 for u in $UNITS; do
     if [ "$u" = spoolman.service ] && [ "$KIT_SPOOLMAN" -eq 0 ]; then
         continue
@@ -826,8 +1039,10 @@ for u in $UNITS; do
     rm -f "$SYSTEMD_DIR/$u"
 done
 systemctl daemon-reload 2>/dev/null || true
+# STEP moonraker
 rm -rf "$SYSTEMD_DIR/filament-kit-station.service.d" "$SYSTEMD_DIR/filament-kit-moonraker-inventory.service.d"
 rm -f /etc/filament-kit-moonraker-inventory.json
+# STEP run-folder
 # BEGIN run-folder removal
 # systemd leaves the helper's socket file behind when its unit stops. Only the helper's own two files go, then the empty folder.
 if [ -d "$SETUP_RUN_DIR" ] && [ ! -L "$SETUP_RUN_DIR" ]; then
@@ -838,6 +1053,7 @@ fi
 # END run-folder removal
 
 systemctl daemon-reload
+# STEP udev
 # The station's udev rule. Its other system changes (brltty removed, ModemManager off, sleep masked,
 # audio levels) are left as they are.
 # (99-filament-kit-station.rules is its name before it was renamed to sort after the ops station's rule.)
@@ -850,6 +1066,7 @@ if id -u filament-kit-station >/dev/null 2>&1; then
     userdel filament-kit-station || true
 fi
 
+# STEP avahi
 rm -f "$AVAHI_SERVICE"
 systemctl reload avahi-daemon 2>/dev/null || true
 rm -f /usr/local/bin/spoolwarden /usr/local/bin/filament-kit
@@ -857,6 +1074,7 @@ rm -f /usr/local/bin/spoolwarden /usr/local/bin/filament-kit
 # mcp-route wrote), its router conf and its deploy hook. nginx, certbot, the certificate (/etc/mcp-router/tls),
 # mcp-route, its hook and other routes stay. While /etc/nginx/mcp.d holds routes the kit did not add (the owner's
 # amazon and h2d routes), the router conf stays too: once the ops router is gone it is what serves them.
+# STEP remote
 # BEGIN remote-files removal
 # Each file is moved aside, not deleted, until nginx accepts the configuration without it: when it does not (a conf of
 # someone else's still names a kit route), every file is put back and nginx keeps running as before.
@@ -918,6 +1136,7 @@ rm -rf "$REMOTE_KEPT"
 # The local label reader (local_intake) has its own unit and prefix: its own uninstaller removes them, from the release
 # folder the kit kept, before /opt/filament-kit (which holds that folder and its record) goes. The version is read as
 # digits and dots only, so the path stays inside the root-owned store.
+# STEP reader
 LI_STORE=/opt/filament-kit/local-intake
 if [ -f "$LI_STORE/installed.json" ]; then
     LI_VER=$(sed -n 's/.*"version": *"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$LI_STORE/installed.json" | head -n 1)
@@ -937,6 +1156,7 @@ if [ -f "$LI_STORE/installed.json" ]; then
         echo "/opt/filament-kit-vision) may be left."
     fi
 fi
+# STEP program
 rm -rf /opt/filament-kit
 if [ "$KIT_SPOOLMAN" -eq 1 ]; then
     rm -rf /opt/spoolman /opt/spoolman.new /opt/spoolman.old "$SYSTEMD_DIR/spoolman.service.d"
@@ -948,6 +1168,7 @@ else
     KEPT_SPOOLMAN=""
 fi
 
+# STEP purge-data
 if [ "$PURGE" -eq 1 ]; then
     rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
     rm -rf "${AUTHORITY_DIR:-/etc/spoolwarden-authority}"   # the database mode record and its locks
@@ -968,6 +1189,7 @@ if [ "$PURGE" -eq 1 ]; then
         rmdir "$SYSTEMD_DIR/certbot.timer.d" 2>/dev/null || true
         systemctl daemon-reload 2>/dev/null || true
     fi
+    # STEP users
     KIT_USERS="filament-kit filament-kit-web spoolwarden-inventory"
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
         KIT_USERS="$KIT_USERS spoolman"
@@ -978,11 +1200,14 @@ if [ "$PURGE" -eq 1 ]; then
             userdel "$u" || true
         fi
     done
-    if [ -z "$HAD_SETTINGS$GONE_PG$LEFT_PG" ]; then      # an earlier purge removed the record of a database it did not find
+    # an earlier purge removed the record of a database it did not find (none where the mark says what it removed)
+    if [ -z "$HAD_SETTINGS$GONE_PG$LEFT_PG" ] && [ "${GOING_ON:-0}" -eq 0 ]; then
         UNSEEN="$UNSEEN No settings or database of it were found here: data that an earlier purge did not find may still be there."
     fi
+    # STEP mark-removed
     if [ -z "$LEFT_PG" ]; then                          # nothing is left that a later purge would have to check
-        rm -f "${REMOVED_MARK:-}"
+        rm -f "${REMOVED_MARK:-}" "${FINISH:-}"
+        if [ -n "${PURGE_RUN_DIR:-}" ]; then rm -f -- "$PURGE_RUN_DIR/running"; rmdir "$PURGE_RUN_DIR" 2>/dev/null || true; fi
         rmdir "${EXPORT_TRUST_DIR:-/nonexistent}" 2>/dev/null || true
     fi
     ALL_DATA=", including all data"                     # only where this purge or an earlier one saw the data go

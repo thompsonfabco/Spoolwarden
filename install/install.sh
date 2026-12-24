@@ -619,6 +619,16 @@ done
 
 # ---------- 0. checks ----------
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
+# BEGIN unfinished purge
+# A full removal that was cut off is finished first: installing over it could leave a machine that does neither.
+PURGE_MARK="${EXPORT_TRUST_DIR:-/etc/spoolwarden-export-trust}/database-removed"
+if [ -e "$PURGE_MARK" ] || [ -L "$PURGE_MARK" ]; then
+    finish=$(sed -n 's/^finish with: //p' "$PURGE_MARK" 2>/dev/null | tail -n 1) || finish=""
+    die "a full removal of Spoolwarden did not finish on this machine; nothing was changed. Finish it with: ${finish:-sudo $HERE/uninstall.sh --purge}"
+fi
+# one cut before it marked anything may still hold units down
+if [ -f "${PURGE_RUN_DIR:-/run/spoolwarden-purge}/release.sh" ]; then bash "${PURGE_RUN_DIR:-/run/spoolwarden-purge}/release.sh"; fi
+# END unfinished purge
 [ -n "$WHEEL" ] || die "no spoolwarden-*.whl or filament_kit-*.whl found next to install.sh"
 case "${WHEEL##*/}" in
     spoolwarden-*) [ -n "$STUB_WHEEL" ] || die "spoolwarden-*.whl needs the stub filament_kit-*.whl next to install.sh" ;;
@@ -1198,7 +1208,6 @@ for entry in /proc/"$BASHPID"/fd/*; do
 done
 prepare_install "$@"
 [ -d "$AUTHORITY_DIR" ] || install -d -o root -g root -m 755 "$AUTHORITY_DIR"
-rm -f /etc/spoolwarden-export-trust/database-removed   # installed again: an earlier purge's mark says nothing now
 values=()
 for field in "${INSTALL_FIELDS[@]}"; do values+=("${!field}"); done
 installer_owner "${values[@]}" "${MIGRATE_FLAGS[@]}"
@@ -1239,12 +1248,20 @@ begin_program_files
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
     rm -rf "$VENV"
 fi
-rm -f "$FK_MARKER"
+rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
 release_name=${WHEEL##*/}; release_name=${release_name#*-}
 printf '%s\n' "${release_name%%-*}" > "$OPT/installed-release"
+# BEGIN removal script
+# This release's own removal script, kept beside its program: `spoolwarden uninstall --purge` runs no other.
+if [ -f "$HERE/uninstall.sh" ]; then
+    install -m 0755 "$HERE/uninstall.sh" "$OPT/uninstall.sh"
+    removal_sum=$(sha256sum < "$OPT/uninstall.sh")
+    printf '%s %s\n' "${release_name%%-*}" "${removal_sum%% *}" > "$OPT/uninstall.sh.sha256"
+fi
+# END removal script
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 end_program_files
 # BEGIN database driver

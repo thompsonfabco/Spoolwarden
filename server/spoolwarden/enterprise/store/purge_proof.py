@@ -213,6 +213,18 @@ def _connect() -> Any | None:
     return connection
 
 
+def _connect_at(folder: str) -> Any | None:
+    """The same database through the socket in `folder`, where the script has started it for itself alone."""
+    from . import admin_ops
+
+    try:
+        import psycopg
+
+        return psycopg.connect(**{**admin_ops._owner_connect_kwargs(), "host": folder}, autocommit=True)
+    except Exception:  # noqa: BLE001 - any reason it cannot be asked
+        return None
+
+
 def _cutover(state: dm.ModeState, connection: Any | None) -> str:
     """This installation's cutover id: the record's, else the database's."""
     if state.record is not None and state.record.cutover_id:
@@ -432,7 +444,7 @@ def prove(args: argparse.Namespace) -> None:
     if mode in dm.FILE_MODES and not args.activated:
         return
     said = mode if state.record is not None else "unreadable or missing"
-    connection = _connect()
+    connection = _connect_at(args.pg_folder) if args.pg_folder else _connect()
     try:
         makeable = mode == dm.ENTERPRISE_PG and connection is not None
         if args.backup is None:
@@ -496,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cluster", action="append", default=[])   # a local cluster, as MAJOR/NAME (repeated)
     parser.add_argument("--remote", action="store_true")    # the Hub's database is on another machine
     parser.add_argument("--read")                           # the mode the script read; "" when it could not
+    parser.add_argument("--pg-folder", help="the folder of the socket the script started the local cluster on")
     parser.add_argument("--activated", action="store_true")  # a file mode, but the cluster holds a conversion
     parser.add_argument("--preview", action="store_true")   # before the question: information, nothing decided
     args = parser.parse_args(argv)
