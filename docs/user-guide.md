@@ -856,7 +856,7 @@ While the web app is open, a new alert also shows as a short message. The page a
 while it is hidden, so an alert that came meanwhile shows when you open it again.
 
 With the app closed, the phone gets a notification only through **Web Push**. It is off by default and works only at the `web`
-Feature's address, not at the Hub's own address. It needs `sudo spoolwarden config set web.push on`, `pip install 'spoolwarden[push]'` and a
+Feature's address, not at the Hub's own address. It needs **Settings > Security, Alerts to phones while the web app is closed** on the Hub page (or `sudo spoolwarden config set web.push on`), `pip install 'spoolwarden[push]'` and a
 way out to the browsers' push services for the web service (the steps are under
 [Claude connector and web app](#claude-connector-and-phone-web-app)). Then, in the web app's **Settings**, **Alerts on this
 phone**, switch on **Notify this phone** and allow notifications. On an iPhone this works only from the Home Screen:
@@ -1726,7 +1726,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   undo, and a re-map button. The camera is a picture stream on printers that have one and an HLS video on the
   rest (HLS plays in Safari on iPhone and Mac). The light button follows the printer's reported chamber light;
   the Hub switches both light nodes when a printer has two, as the old page did. Alerts to the phone
-  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `sudo spoolwarden config set web.push on` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
+  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; the Hub page (**Settings > Security**) or `sudo spoolwarden config set web.push on` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
   web service reach the browsers' push services on the internet, which must be configured separately: the web service's
   systemd limits allow only your home network, so run `sudo systemctl edit filament-kit-web`, add `[Service]` and
   `IPAddressAllow=any`, save, and `sudo systemctl restart filament-kit-web`. The phone's Test button says when the
@@ -2010,8 +2010,8 @@ A Hub that still runs Spoolman is moved to the built-in inventory by an update y
 [Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).
 
 Automatic updates: `sudo spoolwarden features on updates` (off by default) checks once a day and installs a
-new release on its own; it never reinstalls a version you rolled back from. For a weekly check, run
-`sudo spoolwarden config set updates.schedule weekly`. For a private repository, put a GitHub
+new release on its own; it never reinstalls a version you rolled back from. For a weekly check, choose it under
+**Settings > Security** on the Hub page, or run `sudo spoolwarden config set updates.schedule weekly`. For a private repository, put a GitHub
 token in a file only root can read and run `sudo spoolwarden config set updates.token_file /etc/filament-kit/github_token`.
 
 ### Updating Slicer Sync

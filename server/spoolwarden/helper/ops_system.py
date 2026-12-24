@@ -76,6 +76,17 @@ def _restart_kit() -> None:
                         f"sudo systemctl restart {hostlayout.HUB_UNIT.removesuffix('.service')}")
 
 
+def _restart_web() -> None:
+    """Restart the web unit if it runs, so a setting it reads at start takes effect."""
+    if not _jobs._no_systemd():
+        try:
+            subprocess.run(["systemctl", "try-restart", "--no-block", hostlayout.WEB_UNIT], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=30, check=False)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            _incomplete(f"the change is saved, but the web service did not restart ({type(e).__name__}); at the Hub: "
+                        f"sudo systemctl restart {hostlayout.WEB_UNIT.removesuffix('.service')}")
+
+
 def _check(req: dict) -> dict:
     """Base install: {}. Enterprise ON: issues a 60 s per-request `auth.code_grant`."""
     if not _is_enterprise_request():

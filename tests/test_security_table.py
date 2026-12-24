@@ -38,7 +38,6 @@ LINK_TARGETS = {"backups", "features", "devices", "enterprise"}
 PENDING_HELPER_KEYS = {
     "security.require_code", "security.code_tries", "security.device_idle_days", "security.passphrase_required",
     "security.login_tries", "security.connector_days", "security.private_only", "security.mdns", "trusted.days",
-    "web.push", "updates.schedule",
 }
 
 
@@ -159,6 +158,12 @@ def test_every_hub_row_key_is_a_helper_key_or_a_known_route():
             assert key not in general, f"{r['id']}: {key} is in GENERAL now; drop it from PENDING_HELPER_KEYS"
         else:
             assert key in general, (r["id"], key)
+
+
+def test_the_installed_package_holds_the_table():
+    project = (ROOT / "server" / "pyproject.toml").read_text(encoding="utf-8")
+    data = re.search(r"^spoolwarden = \[(.*)\]$", project, re.M).group(1)
+    assert f'"{TABLE.name}"' in data
 
 
 def test_app_rows_use_app_keys_and_hub_rows_do_not():

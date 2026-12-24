@@ -11,7 +11,7 @@ from spoolwarden.core.plugins import AccessRule, OpSpec
 
 from . import _jobs
 from .ops_printers import station_url_error
-from .ops_system import _HOSTNAME, _plan_error, _restart_kit
+from .ops_system import _HOSTNAME, _plan_error, _restart_kit, _restart_web
 from .protocol import Refused, _n_flag, _n_obj, _n_raw, _n_text, _n_value, _text
 from .tx import _emit_settings_changed
 
@@ -148,6 +148,13 @@ def _log_level(value) -> str:
     return level
 
 
+def _schedule(value) -> str:
+    from spoolwarden import updates
+    if not isinstance(value, str) or value not in updates.SCHEDULES:
+        raise ValueError("must be one of: " + ", ".join(updates.SCHEDULES))
+    return value
+
+
 GENERAL = {
     "server_name": (lambda v: _one_line(v, 100), None),
     "model": (_model, "restart"),
@@ -165,6 +172,8 @@ GENERAL = {
     "label_reader.share_corrections": (_bool, None),
     "log_level": (_log_level, None),
     "inventory_printer_edits": (_bool, None),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
+    "web.push": (_bool, "restart_web"),          # the web unit reads it when it starts
+    "updates.schedule": (_schedule, None),       # read at each timer run
 }
 
 
@@ -290,6 +299,8 @@ def _general(req: dict) -> dict:
         _jobs._start_apply(checked=True)
     elif then == "restart":
         _restart_kit()
+    elif then == "restart_web":
+        _restart_web()
     out = {"key": key, "restarts": then == "restart", "applies": then == "apply"}
     if key == SHARE_KEY and (before is True) != value:
         _jobs._start_job("local_intake_share", checked=True)
@@ -339,6 +350,8 @@ def _general_group(req: dict) -> dict:
         _jobs._start_apply(checked=True)
     if restarts:
         _restart_kit()
+    if any(GENERAL[k][1] == "restart_web" and before[k] != value for k, value in checked.items()):
+        _restart_web()
     out = {"keys": list(checked), "restarts": restarts, "applies": applies}
     if share:
         _jobs._start_job("local_intake_share", checked=True)

@@ -194,7 +194,7 @@ function passportPanel(view, record) {
         const ref = ev.link ? spX("a", { href: ev.link }, when(ev.at)) : spX("time", { dateTime: ev.at }, when(ev.at));
         list.append(spX("li", {}, ref, " · " + about.join(" · ")));
       }
-      timeline.replaceChildren(spX("p", {}, tx("passport_coverage", {
+      timeline.replaceChildren(spX("p", {}, tx(data.coverage === "complete" ? "passport_coverage_complete" : "passport_coverage", {
         earliest: data.earliest ? when(data.earliest) : tx("common_unknown")
       })), ...(data.unbound_history ? [spX("p", {}, tx("passport_unbound"))] : []), list);
     } catch (e) {
