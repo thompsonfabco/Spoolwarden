@@ -1385,8 +1385,12 @@ def test_a_folder_seal_at_the_deepest_level_is_found(tmp_path):
 
 
 @posix_only
-def test_check_start_names_restore_resume_while_a_restore_is_open(rec_dir):
-    from spoolwarden.enterprise.store.restore import journal
+def test_check_start_names_restore_resume_while_a_restore_is_open(rec_dir, monkeypatch):
+    from spoolwarden.enterprise.store.restore import journal, situation
+
+    # as root finds a restore that both words go on with: which word does is asked of the databases
+    both = situation.Decision((situation.RESUME, situation.ABANDON))
+    monkeypatch.setattr(situation, "decide_now", lambda *_a: both)
 
     assert dm._RESTORE_JOURNAL_NAME == journal.NAME
     _write(dm.Record(mode=dm.HOME, generation=1))

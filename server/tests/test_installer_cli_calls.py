@@ -100,7 +100,7 @@ def test_installer_owner_and_shell_calls_stay_visible():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not BASH, reason="Linux installer owner and Bash")
-@pytest.mark.parametrize("case", ["restore", "protected", "keyed", "key-refused", "modules", "guided", "migration"])
+@pytest.mark.parametrize("case", ["restore", "protected", "hosted", "keyed", "key-refused", "modules", "guided", "migration"])
 def test_installer_request_order_and_exec_identity(tmp_path, case):
     """Keep real owner dispatch and rename sites with inert preparation, preflight and CLI."""
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
@@ -136,6 +136,7 @@ prepare_install() {
     case "$CASE" in
         restore) RESTORE="$PWD/old backup.zip" ;;
         protected) RESTORE="$PWD/old backup.enc" PASSWORD_FILE="$PWD/password file" ;;
+        hosted) RESTORE="$PWD/old backup.zip" WITH_HOST_FILES=1 ;;
         keyed | key-refused) RESTORE="$PWD/old backup.zip" CUSTOM=enterprise KEY_FILE="$PWD/key file" ;;
         guided) GUIDED=1 ;;
         migration) MIGRATE=3; MIGRATE_FLAGS=(--import-anyway --repoint-printers) ;;
@@ -164,7 +165,7 @@ prepare_install() {
     assert lines.count(notice) == 1
     # a restore never activates a fresh database: neither the set-up apply before it, nor the restore's own run
     flags = [line.split("|") for line in (tmp_path / "fresh.log").read_text(encoding="utf-8").splitlines()]
-    fresh = "1" if case in ("restore", "protected", "keyed") else ""
+    fresh = "1" if case in ("restore", "protected", "hosted", "keyed") else ""
     assert flags and all(flag == fresh for _, flag in flags), flags
     if case == "keyed":
         assert [words for words, _ in flags] == ["modules apply", "enterprise key-import", "restore --yes"]
@@ -178,11 +179,12 @@ prepare_install() {
             "arg <modules>", "arg <apply>", "guided <>", f"exec {children[2]}",
             "arg <update-migrate>", "arg <finish>", "guided <>", "request <finished>",
         ]
-    elif case in ("restore", "protected"):
+    elif case in ("restore", "protected", "hosted"):
         backup = str(tmp_path / ("old backup.enc" if case == "protected" else "old backup.zip"))
         password = [str(tmp_path / "password file")] if case == "protected" else []
-        request = ["restore", backup, *password]
-        argv = ["restore", "--yes", *(["--password-file", *password] if password else []), backup]
+        hosted = ["--with-host-files"] if case == "hosted" else []
+        request = ["restore", backup, *password, *hosted]
+        argv = ["restore", "--yes", *(["--password-file", *password] if password else []), *hosted, backup]
         assert lines[2:] == [*(f"request <{s}>" for s in request), f"exec {proc.pid}",
                              *(f"arg <{s}>" for s in argv), "guided <>"]
     elif case == "keyed":       # the key is imported after the set-up and before the restore
@@ -217,7 +219,10 @@ def test_the_wrapper_runs_every_root_command_as_root(tmp_path, path):
     (["--modules=enterprise", "--restore=backup.zip", "--key-file=key"], False, "run this at a terminal"),
     (["--modules=enterprise", "--restore=backup.zip", "--key-file"], False, "usage:"),
     (["--modules", "enterprise", "--restore", "backup.zip", "--key-file", "key"], True, ""),
-], ids=["no-restore", "no-enterprise", "no-file", "no-terminal", "no-value", "accepted"])
+    (["--with-host-files"], False, "--with-host-files requires --restore"),
+    (["--modules", "enterprise", "--restore", "backup.zip", "--key-file", "key", "--with-host-files"], True, ""),
+], ids=["no-restore", "no-enterprise", "no-file", "no-terminal", "no-value", "accepted", "host-files-alone",
+        "host-files"])
 def test_installer_checks_key_file_before_anything_is_set_up(tmp_path, args, terminal, error):
     text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
     helpers = "".join(re.findall(r"^(?:die|usage)\(\) \{.*\}\n", text, re.M))
