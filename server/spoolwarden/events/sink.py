@@ -70,10 +70,18 @@ def _no_database_yet() -> bool:
         return False
 
 
+def handover_open() -> bool:
+    """True while the last apply's database drop-ins are there: with Enterprise off in the settings, the apply has not
+    yet handed the numbering and the chain to the files, so the events are still the database's."""
+    from ..apply.executor import enterprise_was_on
+    return enterprise_was_on()
+
+
 def enterprise_log() -> bool:
     """`_use_pg` without the demo: True when this installation's events belong in the Enterprise log.
 
-    In LEGACY_SPLIT they do, unless readable settings turn Enterprise off. Lost settings (none, or none that name the
+    In LEGACY_SPLIT they do, unless readable settings turn Enterprise off and the apply has handed the events to the
+    files (`handover_open`). Lost settings (none, or none that name the
     modules: the rule of datastore_mode.enterprise_auth_forced) turn nothing off: this process's last readable answer
     stands, and without one it is the Enterprise log. Settings that cannot be read raise EventStoreUnknown there."""
     from .. import datastore_mode, modules
@@ -95,7 +103,7 @@ def enterprise_log() -> bool:
         cfg = config.load_bootstrap()
         if split and ("modules" not in cfg or datastore_mode.modules_damaged(cfg)):
             return _USE_PG_LAST[-1] if _USE_PG_LAST else True
-        on = "enterprise" in modules.enabled(cfg)
+        on = "enterprise" in modules.enabled(cfg) or (split and handover_open())
     except Exception as exc:  # noqa: BLE001 - any failure to read the settings
         if _USE_PG_LAST:
             log.warning("the settings could not be read (%s); events stay in the store this process used", exc)

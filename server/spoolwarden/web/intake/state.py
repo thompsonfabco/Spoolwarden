@@ -703,7 +703,7 @@ class IntakeStateMixin:
             return res
 
         def _can_read_audit() -> bool:
-            if not _auth_on(self.tools.cfg):
+            if not audit_read.still_on(_auth_on(self.tools.cfg)):
                 return True
             user = getattr(request.state, "user", None)
             if user is None or self._builtin_permissions(str(user.get("role") or "")) is not None:

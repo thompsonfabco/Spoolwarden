@@ -60,7 +60,7 @@ def routes(page) -> list[tuple]:
         # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
         # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code. A
         # verified caller's feed is read in that caller's own database context (v_auditor.event or v_self.event)
-        if enterprise.auth_enabled():
+        if audit_read.still_on(enterprise.auth_enabled()):
             who = audit_read.hub_caller(request)
             if user is not None:
                 decision = await anyio.to_thread.run_sync(lambda: audit_read.decide(user, caller=who))

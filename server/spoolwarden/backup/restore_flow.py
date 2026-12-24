@@ -141,6 +141,12 @@ def _stop_kit(run: Callable[[list[str]], int]) -> bool:
     return run(["systemctl", "is-active", "--quiet", *units]) != 0
 
 
+def _apply(run: Callable[[list[str]], int]) -> int:
+    """The restore's own apply, let through the hold on the audit spools that the restore itself has."""
+    with bio.lend_restore_hold():
+        return run([WRAPPER, "modules", "apply", "--no-pair"])
+
+
 def test_fault() -> str | None:
     """The armed test-only fault point (`restore_after_swap`) or None. Armed by the environment variable, or by the file
     `test-fault` in the settings folder when it is owned by root and not group- or world-writable; anything else is
@@ -784,7 +790,7 @@ def _swap_in_archive(
         why = f"{type(e).__name__}: {e.strerror if isinstance(e, OSError) else e}"
         if isinstance(e, datastore_mode.DatastoreRefused):
             why = _refusal_text(e)
-        if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+        if _has_data() and _apply(run) == 0:
             out(f"error: the restore stopped ({why}); what was here is back in place and running again.")
         else:
             out(
@@ -958,7 +964,7 @@ def restore(
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
         if not _stop_kit(run):
-            if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+            if _has_data() and _apply(run) == 0:
                 out("error: the Hub's services could not be stopped; nothing was changed and the Hub is running again.")
             else:
                 out("error: the Hub's services could not be stopped; nothing was changed. Start Spoolwarden again "
@@ -979,7 +985,7 @@ def restore(
         try:
             kept_host = _host_files_bytes(_base_host_files_kept(m.modules))
         except OSError as e:
-            if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:
+            if _has_data() and _apply(run) == 0:
                 out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed and the Hub is running again.")
             else:
                 out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed. Start Spoolwarden again with: sudo spoolwarden features apply")
@@ -1034,7 +1040,7 @@ def restore(
             out(f"The backup is from {m.host}, this machine is {host()}: the Hub gets a new certificate. Pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
         out("The data is back. Setting up the features it names (this installs their packages and may take a while)...")
         step("Starting the services")
-        rc = run([WRAPPER, "modules", "apply", "--no-pair"])
+        rc = _apply(run)
         for i in m.items:
             try:
                 _own(here[i.root], i, folders.get(i.root))

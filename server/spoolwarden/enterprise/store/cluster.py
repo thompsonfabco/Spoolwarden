@@ -6,6 +6,7 @@ Configuration is rendered from one table (`CLUSTER_CONFIG_TABLE`, future tuning-
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -1135,6 +1136,43 @@ def end_all_sessions(conn: Any) -> None:
         )
 
 
+def _close_event_trail(conn: Any) -> None:
+    """Shut the database's event writers out, before the carry reads the head. The head's row lock first, so a writer
+    in the middle commits and its event is in the head; every insert after that is refused as "not now" (55P03), and
+    the writer keeps its event in the audit spool. The next switch on lets them in again (`event_import.open_trail`,
+    in the import's own transaction)."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '60s'")
+        cur.execute("SELECT last_id FROM audit.chain_head FOR UPDATE")
+        cur.execute("CREATE OR REPLACE FUNCTION audit.event_closed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                    "RAISE EXCEPTION 'the event trail is closed: Enterprise is off or being switched' "
+                    "USING ERRCODE = '55P03'; END $$")
+        cur.execute("CREATE OR REPLACE TRIGGER event_closed BEFORE INSERT ON audit.event "
+                    "FOR EACH ROW EXECUTE FUNCTION audit.event_closed()")
+
+
+def switch_on_mark() -> Path:
+    """Beside database.xml from a switch on's start until a switch off ends: without it (and without the drop-ins)
+    a switch off has no reason to ask the database anything."""
+    return database_xml_path().with_name("switch-on-began")
+
+
+def trail_left_open(*, db_cfg: dict[str, Any] | None = None, events_dir: Path | None = None) -> bool:
+    """A switch on took the trail over and no switch off has shut it, whatever the drop-ins say: the database takes
+    events and holds every number the files do. False when it cannot be asked."""
+    from ... import events
+
+    try:
+        import psycopg
+        with psycopg.connect(**_owner_connect_kwargs(db_cfg)) as conn:
+            row = conn.execute(
+                "SELECT h.last_id, EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'event_closed' "
+                "AND tgrelid = 'audit.event'::regclass) FROM audit.chain_head h").fetchone()
+    except Exception:  # noqa: BLE001 - a database that cannot be asked: the drop-ins alone decide
+        return False
+    return row is not None and not row[1] and int(row[0]) >= events.EventStore(events_dir).last_id()
+
+
 def migrate_and_import_events(
     *,
     db_cfg: dict[str, Any] | None = None,
@@ -1149,6 +1187,9 @@ def migrate_and_import_events(
     committed before the import (an import that fails cannot keep them) and before any unit starts, so nothing minted
     while the module was last on, or brought back by a restore made while it was off, is honoured again.
 
+    A switch on (`end_sessions` with an import) shuts the trail with the migrations: no writer gets a number before
+    the import is in, and one that stops or is cut leaves the trail shut. The import opens it (`import_from_files`).
+
     Skip the file import when PostgreSQL already owns the events.
     Returns (schema_version, imported_event_count).
     """
@@ -1158,7 +1199,17 @@ def migrate_and_import_events(
     kwargs = _owner_connect_kwargs(db_cfg)
     try:
         with psycopg.connect(**kwargs) as conn:
-            version = migrate.run_migrations(conn)
+            if end_sessions:    # before the trail can open: a cut from here on still gets it carried back
+                switch_on_mark().parent.mkdir(parents=True, exist_ok=True)
+                switch_on_mark().touch()
+            switching_on = end_sessions and import_events
+            with migrate._tx_context(conn) if switching_on else contextlib.nullcontext():
+                version = migrate.run_migrations(conn)
+                if switching_on:
+                    _close_event_trail(conn)
+            if not import_events:
+                event_import.open_trail(conn)
+                conn.commit()
             if end_sessions:
                 if import_events:       # a switch on that would stop, stops before the sessions end
                     event_import.check_switch_on(conn, events_dir=events_dir)
@@ -1207,6 +1258,12 @@ def carry_events_to_files(
     except Exception:  # noqa: BLE001 - DB unreachable on disable: carry past events/db-high.xml
         conn = None
     try:
+        if conn is not None:
+            try:
+                _close_event_trail(conn)
+            except Exception as exc:  # noqa: BLE001 - a head that may still move is not carried
+                raise ClusterError(f"the database's event writers could not be shut out ({type(exc).__name__}: "
+                                   f"{exc}); run the apply again") from exc
         return event_import.carry_to_files(conn=conn, events_dir=events_dir)
     finally:
         if conn is not None:

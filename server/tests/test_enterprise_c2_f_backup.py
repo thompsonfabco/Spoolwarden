@@ -579,6 +579,8 @@ ATTRIBUTES = {
             # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
             # could not keep an active break-glass
             "read_dir_files", "carry_dir_files", "break_glass_dropped", "audit_restore_guard", "_RestoreSlot",
+            # the restore's own apply is let through the hold that guard sets
+            "lend_restore_hold",
             # Fixed Hub locks, archive member mapping, restored epoch rotation, and isolated dump sidecar check.
             "inventory_snapshot", "telemetry_snapshot", "inventory_epoch_member", "rotate_restored_inventory",
             "enterprise_archive_status", "disarm_restored_webhooks", "disarm_webhook_copy",
