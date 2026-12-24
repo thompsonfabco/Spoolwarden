@@ -402,8 +402,6 @@ async def handle_submit(request) -> JSONResponse:
         if exc.constraint == "production_file_cleaned":    # submitted for a file whose bytes were cleaned up
             return _reply({"error": "file_cleaned"}, 409)
         return _reply({"error": "unavailable"}, 503)
-    except store.StoreBusy as exc:
-        return service.busy_reply(exc)
     except (modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
 
