@@ -26,7 +26,7 @@ def pg_db(pg_cluster, pg_template_db, tmp_path, monkeypatch):
     from spoolwarden.enterprise.store import reset_for_tests
 
     with _fresh_owner_db(pg_cluster) as (name, owner):
-        assert migrate.run_migrations(owner, to_version=_OLD, render=False, pre_dump=False) == _OLD
+        assert migrate.run_migrations(owner, to_version=_OLD, pre_dump=False) == _OLD
         etc = tmp_path / "etc"
         etc.mkdir(exist_ok=True)
         monkeypatch.setenv("FK_ETC", str(etc))
