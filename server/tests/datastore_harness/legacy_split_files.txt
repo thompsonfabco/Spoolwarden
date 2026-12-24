@@ -112,6 +112,7 @@ test_enterprise_pg_manual_storage.py
 test_enterprise_pg_migrations.py
 test_enterprise_pg_perf.py
 test_enterprise_pg_plugin.py
+test_enterprise_pg_pool_exit.py
 test_enterprise_pg_print_settlement.py
 test_enterprise_pg_production.py
 test_enterprise_pg_production_event_paging.py
