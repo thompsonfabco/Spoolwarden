@@ -81,13 +81,15 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
     starts before the printers and stops after them."""
     @asynccontextmanager
     async def lifespan(app):
-        from . import webhooks
+        from . import hub_jobs, webhooks
         from .enterprise.store.datastore_epoch import EpochWorker
         epoch_worker = EpochWorker()
         webhook_stop = webhooks.start()
         listener = None
+        jobs = None            # the socket on which the catalog job asks for what needs the master key
         started = []
         try:
+            jobs = hub_jobs.start()
             epoch_worker.start()
             _make_push_key()
             _wake_pending_build()
@@ -122,6 +124,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
             if gateway_camera is not None:
                 app.state.gateway_camera_source = None
             webhook_stop.set()
+            if jobs is not None:
+                await anyio.to_thread.run_sync(jobs.stop)
             try:
                 for events_part in (epoch_worker, enterprise_scheduler, loop, watcher):
                     if events_part is not None:

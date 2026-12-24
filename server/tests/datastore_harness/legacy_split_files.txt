@@ -386,3 +386,4 @@ test_w01_t06_8_credit.py
 test_w01_scoped_import.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
+test_w01_catalog_token.py
