@@ -195,6 +195,12 @@
    "0x[0-9a-f]*|[0-9]+"
   ]
  },
+ "enterprise/key_anew.py::_from_word": {
+  "reason": "regular expression",
+  "values": [
+   "(ok|stops|missing):(\\d+):(\\d+):(\\d+)"
+  ]
+ },
  "enterprise/ldap_auth.py::_id_filter": {
   "reason": "an LDAP search filter (either form of a stable id), not a federated external id",
   "values": [
