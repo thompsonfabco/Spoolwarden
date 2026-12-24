@@ -297,7 +297,8 @@ class DatastoreTruthTest {
     }
 
     @Test fun commandsAreShownWithoutBackticks() {
-        val todo = shown(status(MIGRATING)).single { it.startsWith("What to do") }
+        val stopped = status(MIGRATING, """"reason":"conversion_stopped"""") // a running move shows no command
+        val todo = shown(stopped).single { it.startsWith("What to do") }
         assertTrue(todo, "sudo spoolwarden datastore migrate --resume" in todo)
         assertFalse(todo, "`" in todo)
     }

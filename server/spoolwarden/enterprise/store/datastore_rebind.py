@@ -159,11 +159,13 @@ def _write_database_name(name: str) -> None:
 
 def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = False,
                confirmed: tuple[int, int] | None = None, hold: bool = False, above: int = 0,
-               mark: Any = None) -> dm.Record:
+               mark: Any = None, replaced: bool = False) -> dm.Record:
     """Bind `database_name` as the dataset of the record `expected`: raise its epoch above the higher of its own and
     the record's, then write ENTERPRISE_PG with the row's generation and this cluster's system identifier; with `hold`
     (a restore) the record stays RECOVERY_REQUIRED instead, for the restore to release. A restore also gives `above`,
     the epoch of the database it keeps, and `mark` (restore/marks.Mark), set on the database in the transaction that raises its epoch.
+    `replaced`: the database is a loaded backup that takes the record's place (remote_restore), not a renamed one, so the
+    record's own database may still exist.
 
     The database may be older than the record (a restored or promoted copy). The caller holds the transition lock and
     has established that this database is the intended one; here only the cutover id must match the record's (and,
@@ -182,7 +184,8 @@ def bind_above(database_name: str, expected: dm.Record, *, same_cluster: bool = 
         cur.execute("SET LOCAL lock_timeout = '2s'")
         system, cutover, generation, found = _read(cur)
         _same_dataset(cutover, expected)
-        _renamed_away(cur, database_name, expected)
+        if not replaced:
+            _renamed_away(cur, database_name, expected)
         if confirmed is not None and (found, generation) != confirmed:
             raise _refuse("the database changed since it was confirmed",
                           action="nothing was re-bound; run `sudo spoolwarden datastore rebind` again")

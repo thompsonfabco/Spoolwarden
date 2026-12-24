@@ -16,6 +16,8 @@ internal enum class HubState(val badge: StatusKind?, @StringRes val sentence: In
     Offline(StatusKind.Offline, R.string.hub_state_offline),
     /** The Hub answers and refuses requests. */
     Refusing(StatusKind.NeedsLook, R.string.hub_state_refusing),
+    /** The Hub moves its database: it takes no requests until that ends, and nothing is wrong. */
+    Moving(StatusKind.Waiting, R.string.datastore_web_wait),
     CertificateChanged(StatusKind.NeedsLook, R.string.hub_state_certificate),
     NoLongerPaired(StatusKind.NeedsLook, R.string.common_not_paired_notice),
     NeedsLocalNetwork(StatusKind.NeedsLook, R.string.hub_state_network),
@@ -35,7 +37,7 @@ internal fun hubState(connection: Connection, notice: PairNotice?, config: Serve
         Connection.NeedsLocalNetwork -> HubState.NeedsLocalNetwork
         Connection.Checking -> HubState.Checking
         is Connection.Online -> HubState.Connected
-        is Connection.Refusing -> HubState.Refusing
+        is Connection.Refusing -> if (connection.moving) HubState.Moving else HubState.Refusing
         Connection.Offline -> HubState.Offline
         is Connection.CertChanged -> HubState.CertificateChanged
     }

@@ -508,6 +508,47 @@ def test_an_armed_fault_fails_the_restore_after_the_swap_and_the_swap_back_keeps
     assert not list(kit.glob("*" + backup.OLD)) and "running again" in out
 
 
+def _leftovers(place) -> list:
+    """The restore's own siblings still lying in `place`."""
+    return [*place.glob("*" + backup.OLD), *place.glob("*" + backup.NEW)]
+
+
+def _new_place(kit, monkeypatch, present) -> dict:
+    """The folders pointed at a place where only the folders named in `present` exist: name -> folder."""
+    place = kit / "new-machine"
+    place.mkdir(mode=0o755)
+    (place / "native").mkdir(mode=0o755)        # the service's StateDirectory, not a folder the restore puts in place
+    for env, leaf in (("ETC", "etc"), ("STATE", "state"), ("OPT", "opt"), ("WEB_STATE", "state-web"),
+                      ("NATIVE_INVENTORY_DB", "native/inventory.db")):
+        monkeypatch.setenv("SPOOLWARDEN_" + env, str(place / leaf))
+    for name in present:
+        (place / name).mkdir(mode=0o755)
+    return {name: place / name for name in ("etc", "state", "state-web", "etc-station")}
+
+
+@pytest.mark.parametrize("present", [(), ("etc",), ("state", "state-web")], ids=["none", "settings", "states"])
+def test_a_restore_makes_the_folders_that_are_not_there(kit, monkeypatch, capsys, present):
+    monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
+    z = backup.create()
+    folders = _new_place(kit, monkeypatch, present)
+    assert backup.restore(z, yes=True, run=Runner()) == 0, capsys.readouterr().out
+    assert (folders["etc"] / "cert.pem").read_text() == "CERT\n"
+    assert (folders["state"] / "devices.json").read_text() == '[{"id": "d1"}]\n'
+    assert not _leftovers(folders["etc"].parent)
+
+
+@pytest.mark.parametrize("present", [(), ("etc",), ("state", "state-web")], ids=["none", "settings", "states"])
+def test_a_failed_restore_takes_away_the_folders_it_made(kit, monkeypatch, capsys, present):
+    z = backup.create()
+    folders = _new_place(kit, monkeypatch, present)
+    monkeypatch.setenv("SPOOLWARDEN_TEST_FAULT", "restore_after_swap")
+    assert backup.restore(z, yes=True, run=Runner()) == 1
+    out = capsys.readouterr().out
+    assert "injected test fault" in out and "what was here is back in place" in out and "incomplete" not in out
+    assert {name for name, folder in folders.items() if folder.exists()} == set(present)
+    assert not _leftovers(folders["etc"].parent)
+
+
 def test_an_unarmed_restore_is_not_touched_by_the_fault_code(kit, monkeypatch, capsys):
     monkeypatch.delenv("SPOOLWARDEN_TEST_FAULT", raising=False)
     z = backup.create()

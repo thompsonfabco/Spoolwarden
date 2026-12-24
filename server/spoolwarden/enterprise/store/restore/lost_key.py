@@ -28,7 +28,6 @@ _PROVIDERS = (
 # the authenticator seeds: each opens only with this Hub's root MFA key, which is in no backup
 _TOTP_SEEDS = ("SELECT c.user_id, c.id, t.seed_enc FROM identity.credential_totp t JOIN identity.credential c "
                "ON c.id = t.credential_id WHERE c.state = 'active'")
-_READ_TIMEOUT_S = 600   # reading one table of the dump
 # how the line of the accounts whose authenticator codes cannot work begins; the system log is found by it
 CODES_LOST = "Authenticator codes cannot work on this machine"
 # the same seeds with the account's name, for the line that names them

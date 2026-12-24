@@ -598,7 +598,9 @@ ATTRIBUTES = {
              "CopyFailed", "copy_for_root"},
     # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing
     "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
-               "load_bootstrap", "paths"},
+               "load_bootstrap", "paths",
+               # the settings' save lock, held over the swap of their folder; it opens the lock file and nothing else
+               "editing"},
     "conninfo": {"database_xml_path"},
     # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
     "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS",
@@ -624,7 +626,8 @@ ATTRIBUTES = {
     "re": {"compile", "escape", "fullmatch", "sub"},
     "release": {"ReleaseError", "parse_version"},
     "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
-                "supported"},
+                "supported",
+                "LockWaitExpired"},     # an exception class: a save lock held too long rolls the swap back
     "secrets": {"token_hex"},
     "sessions": {"clear_seals", "revoke_all_sessions"},
     "siem": {"audit_state", "notice_restore"},
