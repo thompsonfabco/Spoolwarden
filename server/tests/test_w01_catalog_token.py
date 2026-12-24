@@ -371,10 +371,12 @@ def test_a_hub_whose_port_is_taken_leaves_the_running_hub_s_socket(pg):
     from spoolwarden import __main__ as hub_main
 
     running = hub_jobs.start()
+    made = os.stat(hub_jobs.SOCKET).st_ino
     try:
         with socket.create_server(("127.0.0.1", 0)) as taken, pytest.raises(SystemExit):
             hub_main.serve(_no_app, types.SimpleNamespace(begin_stop=lambda: None), host="127.0.0.1",
                            port=taken.getsockname()[1], lifespan="off")
+        assert os.stat(hub_jobs.SOCKET).st_ino == made
         assert hub_jobs.ask({"op": "token"})["ok"] is True
     finally:
         running.stop()
