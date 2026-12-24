@@ -360,7 +360,10 @@ def _collect_health_snapshot() -> dict[str, Any]:
         actual = getattr(exc, "actual", None)
         required = getattr(exc, "required", req_ver)
         compat = getattr(exc, "compatible_from", None)
-        if actual is not None and required is not None and int(actual) < int(required):
+        if actual is None:    # no schema to read (an empty database): there is no number to tell
+            store_refusal = datastore_mode.refusal_fields(
+                datastore_mode.DatastoreRefused("enterprise_unfinished", str(exc)))
+        elif required is not None and int(actual) < int(required):
             schema_old = (int(actual), int(required))
             schema_version = int(actual)
         else:
@@ -385,6 +388,11 @@ def _collect_health_snapshot() -> dict[str, Any]:
             audit_spool.check_service_spool_parent()
         except datastore_mode.DatastoreRefused as exc:
             store_refusal = datastore_mode.refusal_fields(exc)
+
+    switch = datastore_mode.switch_on_refusal()
+    if switch is not None and (not connected or role_failed or schema_old or schema_new or store_refusal):
+        store_refusal = datastore_mode.refusal_fields(switch)    # why the database is not there, in one row
+        role_failed = role_why = schema_old = schema_new = None
 
     if disk_percent is None and mode == "local":
         disk_percent = _measure_disk_percent(mode)

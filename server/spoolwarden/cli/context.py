@@ -507,6 +507,18 @@ def _plan_after_migration() -> tuple[dict, list]:
 @acl.persons_apply()
 def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
+    from .. import datastore_mode
+    mine = datastore_mode.claim_switch_on()    # the page's mark: held by this run and ended however it ends
+    rc = 1
+    try:
+        rc = _apply_saved(pairing=pairing)
+    finally:
+        if mine:
+            datastore_mode.end_switch_on(rc == 0)
+    return rc
+
+
+def _apply_saved(*, pairing: bool) -> int:
     if not _require_root():
         return output.NEEDS_SUDO
     from .. import datastore_mode, enterprise_removal

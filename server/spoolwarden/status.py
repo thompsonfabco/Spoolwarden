@@ -1174,7 +1174,11 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     except OSError as exc:      # the settings live in a database that does not answer and nothing was read before
         bad, worst = ("unreadable", str(exc)), None
     why = database_ask.unread() if bad and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG else ""
-    if why == "away":
+    switch = datastore_mode.switch_on_refusal() if why == "away" else None
+    if switch is not None:    # the switch-on is why they cannot be read
+        fields = datastore_mode.refusal_fields(switch)
+        yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
+    elif why == "away":
         from .station.page import say as page_say     # these settings are in the database: no file is at fault
         yield Row(FAIL, page_say("ent_db_unavailable_banner"),
                   page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
@@ -1414,6 +1418,11 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
         if rights is not None:      # the database answers: the row names the role and the right
             yield Row(FAIL, store_refused.what_of(str(rights)), store_refused.fix_of(rights.check), group="Hub",
                       key="hub.enterprise-db")
+            return
+        switch = datastore_mode.switch_on_refusal()
+        if switch is not None:
+            fields = datastore_mode.refusal_fields(switch)
+            yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.enterprise-db")
             return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),

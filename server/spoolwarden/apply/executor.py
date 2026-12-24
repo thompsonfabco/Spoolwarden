@@ -878,6 +878,16 @@ def _ensure_service_spool_parent() -> None:
         raise ApplyError(f"Cannot provision the Enterprise service folder: {exc}") from exc
 
 
+def _keep_service_spool_parent() -> None:
+    """Every apply leaves the folder there, Enterprise or not: the first switch on from the page keeps its event in the
+    spool under it, and neither the page's helper (read-only there) nor the server makes it."""
+    from .. import datastore_mode
+    try:
+        _ensure_service_spool_parent()
+    except (ApplyError, datastore_mode.DatastoreRefused) as e:
+        print(f"warning: {e}")
+
+
 def _ensure_root_audit_spool() -> None:
     """Root's audit spool folder (settings folder, enterprise/audit-spool) made before a unit needs it: the backup unit
     lists it writable with "-", which skips a folder that is not there when the unit starts, and its parent stays
@@ -1433,18 +1443,23 @@ def _write_out(ex: _Exec) -> None:
 
 @contextlib.contextmanager
 def _switching_on(ex: _Exec, actions: list[Action]):
-    """While a run turns the Enterprise database on, a store refused under HOME says so (datastore_mode.switching_on).
-    A real run's end removes the mark, the page's one included."""
+    """While a run turns the Enterprise database on, a database that is not there is said to be starting
+    (datastore_mode.switch_on_refusal). A run with the database step takes the page's mark too, and ends it."""
     from .. import datastore_mode
-    if ex.dry:
+    database = [a for a in actions if a.kind == "enterprise_db"]    # the database step of this run, if it has one
+    if ex.dry or not database:
         yield
         return
-    if any(a.kind == "enterprise_db" and a.arg in ("on", True) for a in actions):
-        datastore_mode.mark_switch_on()
+    starts = any(a.arg in ("on", True) for a in database) and (
+        _enterprise_db_was_off(ex) or datastore_mode.read_mode().mode == datastore_mode.HOME)
+    mine = datastore_mode.claim_switch_on(starts)
+    ok = False
     try:
         yield
+        ok = True
     finally:
-        datastore_mode.clear_switch_on()
+        if mine:
+            datastore_mode.end_switch_on(ok)
 
 
 @contextlib.contextmanager
@@ -1621,6 +1636,8 @@ def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing
     `pairing=False` (modules set/enable/disable, config menu) prints the status only, no QR code."""
     demo.stop()                  # no wait for the server, no unit started in the demo
     ex = _Exec(run, Path("."), Path(root))
+    if not ex.dry:
+        _keep_service_spool_parent()
     on = modules.enabled(cfg)
     host = socket.gethostname()
     if "server" in on:
