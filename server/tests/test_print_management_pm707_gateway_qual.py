@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -17,8 +18,9 @@ from spoolwarden import backup, config, demo
 from spoolwarden.api import create_app
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.family import Printers
-from spoolwarden.enterprise import policy
-from spoolwarden.plugins.print_management import service
+from spoolwarden.core.hooks import DefaultAuthorizationProvider
+from spoolwarden.enterprise import policy, store
+from spoolwarden.plugins.print_management import gateway_status_api, service
 from spoolwarden.plugins.print_management.external_runs import ExternalRuns
 from test_enterprise_pg_restore_scope import _release
 from test_print_management_load_at027 import _FleetReports
@@ -39,6 +41,9 @@ _PHASE_TIMEOUT_S = 120  # Overall limit for one cap phase (open, hold, probe, re
 # queues behind them, and on a loaded test host that wait passed 5 s. The AT-043 revocation limit (5 s) is checked
 # separately in _watch_until_close.
 _PROBE_TIMEOUT_S = 30  # Hang guard for one cap probe and for held streams to end after release (see above).
+# A slow database answers 503 (no free connection), which says nothing about a cap: the cap phases ask again after this
+# pause, within their phase limit.
+_BUSY_RETRY_S = 1  # Pause before a cap phase repeats a request answered 503.
 
 
 def _sse_scope(url: str, token: str, port: int, query: dict | None = None) -> dict:
@@ -64,8 +69,10 @@ async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: as
 
     No time limit of its own: the stream ends when release is set, or when the server ends it, which the
     caller checks before each cap probe. The caller bounds the whole phase with _run_phase.
+    An open answered 503 (database busy) is repeated.
     """
     first = True
+    busy = False  # Whether the current open was answered 503.
 
     async def receive():
         nonlocal first
@@ -76,13 +83,20 @@ async def _hold_sse(app, url: str, token: str, ready: asyncio.Event, release: as
         return {"type": "http.disconnect"}
 
     async def send(message):
+        nonlocal busy
         if message["type"] == "http.response.start":
-            assert message["status"] == 200, message["status"]
-        elif message.get("body"):
+            busy = message["status"] == 503
+            assert busy or message["status"] == 200, message["status"]
+        elif message.get("body") and not busy:
             ready.set()
 
     try:
-        await app(_sse_scope(url, token, 3456), receive, send)
+        while True:
+            await app(_sse_scope(url, token, 3456), receive, send)
+            if not busy:
+                break
+            await asyncio.sleep(_BUSY_RETRY_S)
+            first = True
     finally:
         ready.set()
 
@@ -120,6 +134,15 @@ async def _probe_sse_status(app, url: str, token: str, query: dict | None = None
     except TimeoutError:
         pytest.fail(f"cap probe of {url} did not end within {_PROBE_TIMEOUT_S}s (status {status})")
     return status, b"".join(body)
+
+
+async def _probe_cap_status(app, url: str, token: str) -> tuple[int, bytes]:
+    """Probe a cap, repeating a 503 (database busy); the caller's phase limit bounds the repeats."""
+    while True:
+        status, body = await _probe_sse_status(app, url, token)
+        if status != 503:
+            return status, body
+        await asyncio.sleep(_BUSY_RETRY_S)
 
 
 def _probe_events(app, url: str, token: str, cursor: str) -> tuple[int, dict | None]:
@@ -333,13 +356,16 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
                     tasks.append((ready, asyncio.create_task(_hold_sse(app, f"{route}/{ep0}/events", tok0, ready, release))))
                 await asyncio.gather(*(r.wait() for r, _ in tasks))
                 _assert_holds_alive(tasks, broker, {uid0: 20})
-                status, body = await _probe_sse_status(app, f"{route}/{ep0}/events", tok0)
+                status, body = await _probe_cap_status(app, f"{route}/{ep0}/events", tok0)
                 assert status == 429, f"per-user cap probe got {status}, not 429 (accepted as a stream)"
                 assert json.loads(body)["error"] == "subscription_limit"
             finally:
                 await _release_holds(release, tasks)
 
-        _run_phase("per-user cap phase", _check_per_user_cap())
+        with monkeypatch.context() as cap_patch:
+            # The cap phases count held streams, so slow reads must not end one (the busy ending has its own test).
+            cap_patch.setattr(gateway_status_api, "BUSY_STREAM_S", float("inf"))
+            _run_phase("per-user cap phase", _check_per_user_cap())
         assert broker._subscribers.get(uid0, 0) == 0
         broker.release(uid0)
         broker.release("missing-user-id")
@@ -362,13 +388,15 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
                     _assert_holds_alive(tasks, broker, {users[i][0]: 20 for i in range(u_idx + 1)})
                 _, tok5, _d5 = users[5]
                 ep5 = user_endpoints[5]
-                status, body = await _probe_sse_status(app, f"{route}/{ep5}/events", tok5)
+                status, body = await _probe_cap_status(app, f"{route}/{ep5}/events", tok5)
                 assert status == 429, f"Hub cap probe got {status}, not 429 (accepted as a stream)"
                 assert json.loads(body)["error"] == "subscription_limit"
             finally:
                 await _release_holds(release, tasks)
 
-        _run_phase("Hub cap phase", _check_hub_cap())
+        with monkeypatch.context() as cap_patch:
+            cap_patch.setattr(gateway_status_api, "BUSY_STREAM_S", float("inf"))  # As in the per-user cap phase.
+            _run_phase("Hub cap phase", _check_hub_cap())
         assert sum(broker._subscribers.values()) == 0
 
         # 4. Cross-scope cursor forgery denial & tampered cursor denial.
@@ -423,6 +451,34 @@ def test_at043_gateway_fanout_caps_revocation_and_disabled_routes(pg_store, pg_r
         sess_chunks, sess_elapsed = asyncio.run(_watch_until_close(app, f"{route}/{ep5}/events", tok5, _revoke_session))
         assert sess_elapsed <= 5.0 and len(sess_chunks) == 1 and b"event: snapshot" in sess_chunks[0]
         assert sum(broker._subscribers.values()) == 0
+
+
+def test_at043_stream_ends_when_reads_stay_busy(monkeypatch):
+    """A stream whose right cannot be read sends heartbeats for BUSY_STREAM_S (4 s), then ends."""
+    clock = [0.0]  # Simulated monotonic seconds, advanced only by the stream's own pauses.
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    def busy(*_args):
+        raise store.StoreBusy()
+
+    monkeypatch.setattr(gateway_status_api, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(gateway_status_api, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(gateway_status_api, "_authorized", busy)
+    # An app built by an earlier test can leave its own provider registered, which would end the stream before any read.
+    providers = SimpleNamespace(authorization=DefaultAuthorizationProvider())  # The built-in authorization only.
+    monkeypatch.setattr(gateway_status_api, "get_providers", lambda: providers)
+
+    async def _drain():
+        chunks = []
+        async for chunk in gateway_status_api._events(None, None, None, None, None, None, None):
+            chunks.append(chunk)
+            if len(chunks) > 4:  # One past the expected end, so a stream that never ends fails instead of hanging.
+                break
+        return chunks
+
+    assert asyncio.run(_drain()) == [b": heartbeat\n\n"] * 4
 
 
 def test_at043_post_restore_disables_endpoints_and_invalidates_cursors(pg_store, pg_role_conn, tmp_path, monkeypatch):
