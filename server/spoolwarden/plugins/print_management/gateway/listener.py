@@ -384,6 +384,10 @@ async def handle_submit(request) -> JSONResponse:
         return _reply({"error": exc.error_code}, exc.status_code)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.ConstraintViolation as exc:
+        if exc.constraint == "production_file_cleaned":    # submitted for a file whose bytes were cleaned up
+            return _reply({"error": "file_cleaned"}, 409)
+        return _reply({"error": "unavailable"}, 503)
     except (modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
 
