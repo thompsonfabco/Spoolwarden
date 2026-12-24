@@ -43,6 +43,7 @@ ROOT_ONLY_MODULES: dict[str, str] = {
 
 # Single functions in shared modules that only root calls.
 ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("cli/cmd_config.py", "_set_keep_days"): "`config set` is a root command",
     ("cli/cmd_enterprise.py", "_enable_local_accounts"): "`enterprise enable-local-accounts` is a root command",
     ("cli/cmd_enterprise.py", "_reset_mfa"): "`enterprise reset-mfa` is a root command",
     ("cli/cmd_enterprise.py", "_rotate_master_key"): "`enterprise rotate-master-key` is a root command",

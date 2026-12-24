@@ -2,6 +2,7 @@
 -- know why.
 DROP TRIGGER plate_file_kept ON production.plate;
 DROP TRIGGER job_file_kept ON production.job;
+DELETE FROM audit.kind WHERE name = 'extension.print_management.files_cleaned';
 DROP FUNCTION production.refuse_cleaned_file();
 DROP FUNCTION ctx.production_file_cleaned_at(uuid);
 DROP FUNCTION api.production_file_cleanup_still(text);

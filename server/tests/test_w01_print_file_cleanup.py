@@ -166,6 +166,16 @@ def test_nothing_goes_while_no_days_are_set(shop, monkeypatch):
 
 
 @_LINUX
+def test_a_run_leaves_its_event_in_the_store(shop, monkeypatch):
+    shop.order()
+    _age(shop.root, 31)
+    _keep(shop.db, 30)
+    monkeypatch.setattr(file_cleanup.event_sink, "_sink", file_cleanup.event_sink.StoreSink())
+    file_cleanup.run()
+    assert shop.root.execute("SELECT count(*) FROM audit.event WHERE kind=%s", (_EVENT,)).fetchone() == (1,)
+
+
+@_LINUX
 def test_only_the_bytes_of_an_old_file_go(shop, monkeypatch):
     job = shop.order()
     assert shop.call(shop.alice, "GET", f"artifacts/{shop.artifact}/download").status_code == 200
@@ -536,7 +546,6 @@ def test_restoring_a_backup_from_before_the_clean_up(host, pg_role_conn, root, t
     from spoolwarden.plugins.print_management import admission_anchor
     from test_enterprise_pg_restore_scope import _dump, _release, _seed_policy
 
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "state"))
     config.save({**config.DEFAULTS, "modules": {"server": True, "enterprise": True, "print_management": True},
                  "print_management": {"profile": "manual_core"}})
     owner = pg_role_conn("sw_owner")

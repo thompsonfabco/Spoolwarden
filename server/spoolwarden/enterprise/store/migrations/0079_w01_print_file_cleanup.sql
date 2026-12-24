@@ -218,3 +218,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 RESET ROLE;
 REVOKE CREATE ON SCHEMA api FROM sw_api;
+
+-- The event of one run; the catalogue matches event_kinds.py.
+INSERT INTO audit.kind (name, security, writer)
+VALUES ('extension.print_management.files_cleaned', false, 'any');

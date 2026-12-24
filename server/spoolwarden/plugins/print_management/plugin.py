@@ -188,13 +188,12 @@ def _status(_args):
         return 1
     if result["state"] == "DRAINING":
         result["end_drain"] = service.END_DRAIN_COMMAND
-    from ...enterprise import store
     from . import file_cleanup
 
     try:
         with file_cleanup.reader() as tx:
             result["print_files"] = file_cleanup.status(tx)
-    except store.StoreError:
+    except Exception:  # noqa: BLE001 - the status still prints when the database cannot say
         result["print_files"] = None
     print(json.dumps(result))
     return 0

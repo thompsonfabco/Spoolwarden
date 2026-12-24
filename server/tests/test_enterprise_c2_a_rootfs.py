@@ -1889,6 +1889,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "plugins/print_management/artifact_snapshot.py": READ + " (content-addressed artifact snapshot verification and owner-locked state dir)",
     "plugins/print_management/artifact_store.py": "service-owned content-addressed artifact quarantine and object store",
     "plugins/print_management/dispatch.py": READ + " (content-addressed artifact file read during printer dispatch)",
+    "plugins/print_management/file_cleanup.py": "removes cleaned files from the service-owned content-addressed artifact store",
     "plugins/print_management/gateway/qualification.py": OPERATOR + " (operator-supplied gateway qualification manifest JSON file)",
     "plugins/print_management/private_api.py": READ + " (O_NOFOLLOW content-addressed artifact download stream)",
     "plugins/print_management/reservations.py": OPERATOR + " (operator-supplied material review JSON file)",
