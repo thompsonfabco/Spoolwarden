@@ -20,6 +20,7 @@ from spoolwarden.enterprise.store.restore import situation
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
+from spoolwarden.plugins.print_management import service as print_management
 
 pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="the files are restored on a Linux Hub only")    # safe_fs needs folder descriptors
 
@@ -273,8 +274,10 @@ def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(
     monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
     monkeypatch.setattr(restore_files.bound_live, "fence",
                         lambda connect, name, *, new_machine: done.append(f"fence {name} {new_machine}"))
+    monkeypatch.setattr(print_management, "approve_restored", lambda: done.append("approve"))
     restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
-    assert done == ["spool", "bind spool", "fence spool True"]    # the same hold as on the same Hub
+    # the same hold as on the same Hub, and only then this machine's approval of Print Management
+    assert done == ["spool", "bind spool", "fence spool True", "approve"]
 
 
 def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:

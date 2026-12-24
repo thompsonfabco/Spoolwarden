@@ -146,6 +146,24 @@ def next_approval(before, after, record, *, reconcile, from_helper: bool = False
     return desired
 
 
+def approve_restored() -> str | None:
+    """The local approval of the restored settings on a new machine, after root's restore of the whole Hub: a backup
+    carries no approval, and without one Print Management stays unavailable until it is switched off and on. A machine
+    that has one keeps it. The line for the owner when the restored settings cannot be approved, else None."""
+    try:
+        etc = config.paths().etc    # the settings folder the approval lives in
+        with config._save_lock(etc):
+            cfg = config.load_raw()
+            if (cfg.get("modules") or {}).get("print_management") and config.print_management_activation() is None:
+                record = policy_record(cfg)    # the approval, the same bytes a save of these settings writes
+                config._write(etc / config.PRINT_MANAGEMENT_MARKER, lambda fh: fh.write(record))
+    except Exception as e:  # noqa: BLE001 - the data is restored by now: this is said, it never fails the restore
+        return (f"Print Management may stay unavailable: its approval could not be written ({type(e).__name__}: {e}). "
+                "If it was on, switch it off and on: sudo spoolwarden features off print_management, then sudo "
+                "spoolwarden features on print_management")
+    return None
+
+
 def _store_reader():
     """The database reader of the calling process: root (the command line, the helper) has the helper's role only, the
     Hub the service's (pg_ident)."""

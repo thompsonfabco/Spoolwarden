@@ -781,6 +781,10 @@ on the Hub and the master key the Hub has; the password is typed only if the sav
 Hub's database. Accounts, devices, tokens and roles that you have since removed or narrowed are not brought back (see
 "Never-wider rules"). `--disaster`, on the same machine only, skips those rules and always asks.
 
+**Switch the old Hub off first.** When the restore goes to another machine, switch the old Hub off before you begin
+and leave it off. Two Hubs would both send work to the same printers, and whatever is written on the old one after its
+backup is lost.
+
 **New or reinstalled machine.** From a release tarball of the backup's release or newer:
 
 ```bash
@@ -789,14 +793,19 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
 
 - Do not set Enterprise up first with `features on enterprise`: on an empty Hub that activates an empty database of its
   own, and the backup is then refused as another installation's. The refusal names `install.sh --restore`.
-- The installer does not ask for the typed word, and without `--password-file` it cannot open the backup. It reads the
-  backup, the password file and the key file; the one thing typed is the key file's passphrase.
+- The installer does not ask for the typed word `restore`, and without `--password-file` it cannot open the backup. It
+  asks, in this order:
+  1. The display name shown in the phone app. Enter keeps the machine's name.
+  2. `Use the default storage locations? [Y/n]`. Enter keeps them.
+  3. The passphrase of the key file.
+  4. Whether to replace this Hub's master key with the one in the file, `[y/N]`. Answer `y`. Enter means no: no key is
+     imported, nothing is restored, and the installer stops; go on as below.
 - The backup password is in no backup. The one that opened the zip becomes the new machine's backup password, so the
   nightly backup goes on; `sudo spoolwarden backup password` changes it.
 - Nothing is sent outward from a new machine until you turn it on again: webhook rules, project subscriptions, queued
   deliveries, library pointers, forwarding the audit trail to a log server and automatic certificate renewal. Inventory
   changes still waiting to be sent are not sent.
-- `--key-file` asks for the passphrase at the terminal. If the installer stops after setting Enterprise up, import the
+- `--key-file` needs a terminal. If the installer stops after setting Enterprise up, import the
   key with `sudo spoolwarden enterprise key-import KEYFILE` if that is still to do, then run
   `sudo spoolwarden restore ZIP`.
 - `database.xml` is never restored: the new machine keeps the one its set-up wrote. It keeps its own certificate too,
@@ -808,7 +817,7 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
   `sudo spoolwarden enterprise reset-mfa USERNAME` for each; if sign-in then asks for an enrolment code,
   `sudo spoolwarden enterprise mfa-enrol-code USERNAME`.
 
-**A home backup** (of a Hub not on PostgreSQL). On a Hub already set up, `sudo spoolwarden restore ZIP`; type
+**A home backup** (of a Hub not on PostgreSQL). If it goes to another machine, switch the old Hub off first. On a Hub already set up, `sudo spoolwarden restore ZIP`; type
 `restore`, and the backup password if the zip is encrypted and the saved one does not open it. On a new machine,
 `sudo ./install.sh --restore ZIP --password-file FILE`: nothing is typed, and the password is read from the file. No
 master key is involved.

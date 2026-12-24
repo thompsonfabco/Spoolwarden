@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shlex
 from pathlib import Path
 
 from .. import apply, config, datastore_mode, event_sink, modules, output, secret_input
@@ -228,6 +229,10 @@ def _enterprise_key_import(args, secrets_store) -> int:
         stop = context._confirm("Replace this Hub's enterprise master key with the one in the file? What either key opens stays readable.", "replacing the master key", yes=getattr(args, "yes", False))
         if stop is not None:
             state = "import_cancelled"
+            if stop == output.CANCELLED:        # the safe answer: say how to go on, above all inside install.sh
+                output.result(f"No key was imported. To import it, run `sudo spoolwarden enterprise key-import "
+                              f"{shlex.quote(str(args.file))}` and answer y. If you are restoring a backup, then run "
+                              "`sudo spoolwarden restore BACKUP` with your backup file.")
             return stop
         try:
             state = "import_failed"

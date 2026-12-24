@@ -409,6 +409,7 @@ def test_a_new_machine_confirmation_says_what_comes_back(monkeypatch, tmp_path):
     said: list[str] = []      # every line shown before the question
     command.restore(tmp_path / "in.zip", yes=False, ask=lambda _prompt: "no", out=said.append)
     assert files.NEW_MACHINE_LINE in said and said[-1] == "Nothing changed."
+    assert command.restore_flow.OLD_HUB_LINE in said and "off" in command.restore_flow.OLD_HUB_LINE      # said before the answer is taken
 
 
 # ---------------------------------------------------------------- lists at random, sync bindings, claims, the limit

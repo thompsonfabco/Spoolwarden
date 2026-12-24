@@ -286,7 +286,8 @@ def apply(conn, live: dict[str, Any], manifest: DumpManifest, dump_file: Path, w
 def fence(connect, database: str, *, new_machine: bool = False) -> None:
     """After the re-bind, on the restored database: a new admission epoch on the host that admits prints. Not before:
     the epoch file is the live database's too until it is replaced. A resume does it again. A host admits prints when
-    it has that file; a new machine has none yet, so there the restored database's own epoch says it."""
+    it has that file. A new machine has none yet and no backup carries the database's epoch, so there is nothing to
+    compare the backup's work with: it may be behind the printers, and is held every time."""
     hosted = os.path.lexists(config.paths().etc / config.PRINT_ADMISSION_ANCHOR)
     if not (hosted or new_machine):
         return
@@ -295,9 +296,5 @@ def fence(connect, database: str, *, new_machine: bool = False) -> None:
         if not hosted:
             cur.execute("SELECT to_regclass('production.control') IS NOT NULL")
             if not cur.fetchone()[0]:
-                return
-            cur.execute("SELECT admission_epoch FROM production.control WHERE singleton")
-            found = cur.fetchone()
-            if found is None or found[0] is None:
                 return
         admission_anchor.prepare(cur, recover=True)
