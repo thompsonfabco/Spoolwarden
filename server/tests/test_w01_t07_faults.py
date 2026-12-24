@@ -145,7 +145,7 @@ def old_record(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the Windows Hub is always HOME")
 def test_a_seal_under_an_old_record_is_not_ready(old_record):
-    assert readiness.probe() == {"ready": True, "mode": dm.LEGACY_SPLIT}
+    assert readiness.probe() == {"ready": True, "mode": dm.LEGACY_SPLIT, "action": dm.SPLIT_ACTION}
     dm.seal_path(old_record / "config.xml").write_text("cutover", encoding="utf-8")
     answer = readiness.probe()
     assert answer["ready"] is False and answer["mode"] == dm.RECOVERY_REQUIRED
@@ -191,7 +191,9 @@ def test_a_render_with_nothing_to_change_locks_nothing(pg_store, pg_cluster, pg_
             reader.execute(f"SELECT * FROM {name} LIMIT 0")
         started = time.monotonic()
         run()                                   # an exclusive lock would wait for them, and fail after its lock timeout
-        assert time.monotonic() - started < 2
+        # The shortest lock timeout of a run is 5 s and these locks are never released, so a run that waited for one
+        # took at least that; a loaded machine alone has taken 2.4 s.
+        assert time.monotonic() - started < 5
     with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as conn:
         conn.execute("REVOKE SELECT ON restore_state.restore_pending FROM sw_service_r")
     assert not may_read()

@@ -17,9 +17,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from .... import progress
 from ..errors import StoreError
 
-LIMIT_S = 300.0  # longest a dump or restore step may make no progress before it is ended
+LIMIT_S = progress.LIMIT_S  # longest a dump or restore step may make no progress before it is ended
 UNASKED_LIMIT_S = 1800.0  # the same for a load whose remote server cannot be asked whether it works
 ACTIVE_ONLY_LOG_S = 1800.0  # a remote load that only says "active" this long gets one log line
 _ASK_CONNECT_S = 10  # longest the second connection to a remote server may take to open
@@ -52,20 +53,11 @@ def _poll_s() -> float:
     return min(1.0, LIMIT_S / 10)
 
 
-class _Clock:
-    """How long one mark has stayed the same."""
-
-    def __init__(self) -> None:
-        self.reset()
-
-    def reset(self) -> None:
-        self.mark: object = None  # the last thing seen
-        self.since = time.monotonic()  # when it was first seen
+class _Clock(progress.Clock):
+    """The progress clock, with this module's limit."""
 
     def stalled(self, mark: object, limit: float | None = None) -> bool:
-        if mark != self.mark:
-            self.mark, self.since = mark, time.monotonic()
-        return time.monotonic() - self.since >= (LIMIT_S if limit is None else limit)
+        return super().stalled(mark, LIMIT_S if limit is None else limit)
 
 
 def file_size(path: Path) -> int:

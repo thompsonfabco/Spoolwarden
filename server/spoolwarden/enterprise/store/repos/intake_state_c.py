@@ -40,7 +40,9 @@ def secret(tx: Any, code: str) -> str | None:
 
 def has_secret(tx: Any, code: str) -> bool:
     """True when a secret of store `code` is stored. It is not opened: one that does not open is stored too."""
-    return SINGLE in forms.Sealed(code).keys(tx)
+    from ...secrets_store import set_aside
+    row = forms.Sealed(code).records.get(tx, SINGLE)
+    return row is not None and not set_aside(row["value_enc"])
 
 
 def set_secret(tx: Any, code: str, value: str) -> None:

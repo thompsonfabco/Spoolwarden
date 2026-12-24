@@ -16,6 +16,7 @@ from spoolwarden import __version__, backup_io as bio, datastore_mode as dm, saf
 from spoolwarden.backup import policy
 from spoolwarden.enterprise.store import activation_archive
 from spoolwarden.enterprise.store.restore import bound_run
+from spoolwarden.enterprise.store.restore import situation
 from spoolwarden.enterprise.store.restore import files as restore_files
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from spoolwarden.import_adapters import core
@@ -30,6 +31,7 @@ CUTOVER = "0f8fad5b-d9cb-469f-a165-70867728950e"           # the installation th
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     """The four roots, the journal's folder and a work folder, all below tmp_path."""
+    monkeypatch.setattr(restore_journal, "_move", lambda *a, **k: None)    # the record is a stand-in: nothing to hold
     folders = {name: tmp_path / "host" / name for name in (ETC, STATE, WEB, STATION)}
     for folder in folders.values():
         folder.mkdir(parents=True)
@@ -99,10 +101,11 @@ def test_a_file_changed_during_the_restore_is_not_discarded(host):
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     restore_files.apply(_journal())
-    (host.roots[ETC] / "config.xml").write_bytes(b"other")
-    with pytest.raises(restore_journal.Refused) as refused:
-        restore_files.undo(_journal())
-    assert refused.value.code == "foreign" and (host.roots[ETC] / "config.xml").read_bytes() == b"other"
+    live = host.roots[ETC] / "config.xml"
+    live.write_bytes(b"other")
+    restore_files.give_back(_journal())
+    assert str(live) in "".join(restore_files.closing_lines(_journal(), abandoned=True))
+    assert live.read_bytes() == b"other"
 
 
 def test_apply_does_nothing_once_the_re_bind_began(host):
@@ -114,19 +117,19 @@ def test_apply_does_nothing_once_the_re_bind_began(host):
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"the Hub's own since" and host.own.exists()
 
 
-@pytest.mark.parametrize("step, content", [("apply", b"new"), ("undo", b"old")])
-def test_a_changed_file_moved_aside_lets_the_restore_go_on(host, step, content):
+@pytest.mark.parametrize("step, abandoned", [("apply", False), ("give_back", True)])
+def test_a_file_removed_after_it_was_put_in_place_stays_removed(host, step, abandoned):
     live = host.roots[ETC] / "config.xml"
     live.write_bytes(b"old")
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     restore_files.apply(_journal())
-    live.write_bytes(b"other")
-    with pytest.raises(restore_journal.Refused):
-        getattr(restore_files, step)(_journal())
-    live.rename(host.tmp / "aside")
+    if abandoned:
+        restore_files.give_back(_journal())
+    live.unlink()
     getattr(restore_files, step)(_journal())
-    assert live.read_bytes() == content
+    assert not live.exists()
+    assert str(live) in "".join(restore_files.closing_lines(_journal(), abandoned=abandoned))
 
 
 def test_an_abandoned_new_machine_gets_its_archived_stores_back(host, monkeypatch):
@@ -244,9 +247,16 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
     _archive(host, {(ETC, "config.xml"): b"new"})
     restore_files.prepare(_journal("verified"), _manifest(), host.work)
     swapped = restore_journal.completed(_journal())
-    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=None))
-    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: None)
+    record = SimpleNamespace(mode=dm.ENTERPRISE_PG, database_name="spool", epoch=1,    # as the re-bind leaves it
+                             cutover_id=CUTOVER)
+    monkeypatch.setattr(dm, "read_mode", lambda *a: SimpleNamespace(record=record))
+    monkeypatch.setattr(bound_run.swap, "database_names", lambda _admin: {"spool", "spool_before_restore"})
+    bound: list[dict] = []    # the arguments of the re-bind, which marks the database in its own transaction
+    monkeypatch.setattr(bound_run.datastore_rebind, "bind_above", lambda *a, **k: bound.append(k))
     monkeypatch.setattr(bound_run.swap, "open_database", lambda *a: None)
+    monkeypatch.setattr(bound_run.marks, "is_bound", lambda *a: bool(bound))     # there are no databases to mark
+    monkeypatch.setattr(bound_run.marks, "put", lambda *a: None)
+    monkeypatch.setattr(situation, "row", lambda *a, **k: None)
     bound_run._forward(None, swapped)
     assert (host.roots[ETC] / "config.xml").read_bytes() == b"new" and not host.own.exists()
 
@@ -254,7 +264,11 @@ def test_the_run_places_the_files_on_its_way_from_the_swap_to_the_re_bind(host, 
 def test_a_new_machine_database_left_closed_by_a_stop_is_opened_before_the_bind(host, monkeypatch):
     done = []
     monkeypatch.setattr(restore_files.swap, "open_database", lambda admin, name: done.append(name))
-    monkeypatch.setattr(restore_files, "apply", lambda journal: None)
+    monkeypatch.setattr(restore_files, "apply", lambda journal, **_k: None)
+    monkeypatch.setattr(restore_files.marks, "is_bound", lambda *_a: False)    # there are no databases to mark
+    monkeypatch.setattr(restore_files.marks, "put", lambda *_a: None)
+    monkeypatch.setattr(restore_files.bound_run, "_proven_swapped", lambda *_a: None)
+    monkeypatch.setattr(restore_files.bound_run, "_proven_bound", lambda *_a: None)
     monkeypatch.setattr(restore_files, "finish", lambda journal: None)
     monkeypatch.setattr(restore_files, "_bind_new", lambda connect, journal: done.append("bind " + journal.live_db))
     restore_files._forward_new(None, None, restore_journal.completed(_journal(start="")))
@@ -268,12 +282,14 @@ def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     monkeypatch.setattr(dm, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(dm, "read_mode", lambda *a: state)
     monkeypatch.setattr(restore_files, "_admit_new", lambda *a: None)
+    monkeypatch.setattr(restore_files, "_ask_archive", lambda: None)    # the machine's stores are not asked here
     monkeypatch.setattr(restore_files.conninfo, "load_config", lambda: SimpleNamespace(dbname="spool"))
     monkeypatch.setattr(restore_files.bound_run, "_services_stopped", lambda: done.append("services"))
     monkeypatch.setattr(restore_files, "prepare", lambda *a: done.append("prepare"))
     monkeypatch.setattr(restore_files, "undo", lambda journal: done.append("undo"))
     monkeypatch.setattr(restore_files.swap, "database_names", lambda admin: databases)
     monkeypatch.setattr(restore_files.swap, "create_scratch", lambda *a: done.append("create"))
+    monkeypatch.setattr(restore_files.marks, "put", lambda *a: None)
     monkeypatch.setattr(restore_files.swap, "lock_down_scratch", lambda *a: None)
     monkeypatch.setattr(restore_files.swap, "swap", lambda *a: done.append("swap"))
     monkeypatch.setattr(restore_files.swap, "abandon", lambda *a, **k: done.append("abandon"))
@@ -282,11 +298,14 @@ def _new_machine(host, monkeypatch, databases: set[str]) -> SimpleNamespace:
     monkeypatch.setattr(restore_files.target, "make_inert", lambda *a: SimpleNamespace(lines=lambda: []))
     monkeypatch.setattr(restore_files.db_verifier, "verify_audit_chain", lambda cur: done.append("audit"))
     monkeypatch.setattr(restore_files.rls_policies, "check_rls_gate", lambda conn: done.append("gate"))
+    raised = []      # (live next number, gap) the reader counter was raised with
+    monkeypatch.setattr(restore_files.bound_live, "raise_reader_counter",
+                        lambda cur, live_next, gap: raised.append((live_next, gap)))
     connection = MagicMock()
     connection.execute.return_value.fetchone.return_value = None      # the install's database is not bound
     manifest = SimpleNamespace(sha256="s", cutover_id=CUTOVER, mode=dm.ENTERPRISE_PG)
     run = lambda: restore_files.restore_new(lambda *a: connection, host.tmp / "dump", manifest, host.work)
-    return SimpleNamespace(run=run, done=done)
+    return SimpleNamespace(run=run, done=done, raised=raised)
 
 
 def _stop(code: str):
@@ -325,6 +344,13 @@ def test_a_service_started_during_the_load_stops_a_new_machine_restore_before_th
     assert new.done[-2:] == ["abandon", "undo"] and restore_journal.load() is None
 
 
+def test_a_new_machine_restore_skips_the_source_hubs_reader_numbers_and_says_what_came_back(host, monkeypatch):
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files, "_forward_new",
+                        lambda *a: restore_files.bound_run._notes().read_text(encoding="utf-8").splitlines())
+    assert new.run() == [restore_files.NEW_MACHINE_LINE] and new.raised == [(1, 1000)]
+
+
 def test_a_new_machine_restore_checks_the_audit_chain_and_runs_the_gate_as_owner(host, monkeypatch):
     new = _new_machine(host, monkeypatch, {"spool"})
     monkeypatch.setattr(restore_files.rls_policies, "check_rls_gate", _stop("gate"))
@@ -358,3 +384,19 @@ def test_a_new_machine_restore_stopped_before_the_first_rename_is_not_resumed(ho
     with pytest.raises(restore_journal.Refused) as refused:
         restore_files.resume_new(lambda *a: MagicMock())
     assert refused.value.code == "stale" and restore_journal.load() is not None
+
+
+def test_a_new_machine_restore_asks_about_the_activation_archive_before_the_swap(host, monkeypatch):
+    ask = restore_files._ask_archive    # the real question; `_new_machine` replaces it
+    new = _new_machine(host, monkeypatch, {"spool"})
+    monkeypatch.setattr(restore_files, "_ask_archive", ask)
+    monkeypatch.setattr(restore_files.core.Source, "installed", classmethod(lambda cls: None))
+    monkeypatch.setattr(restore_files.conversion_seals, "places", lambda _live: [])
+
+    def refuse(*_args, **_kwargs):
+        raise restore_files.conversion_freeze.FreezeRefused("activation_archive", "a bad link")
+
+    monkeypatch.setattr(restore_files.activation_archive, "check_archivable", refuse)
+    with pytest.raises(restore_journal.Refused) as refused:
+        new.run()
+    assert refused.value.code == "archive" and not {"create", "swap"} & set(new.done), new.done

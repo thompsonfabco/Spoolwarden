@@ -165,7 +165,8 @@ function buildCard(v) {
   return card(SW.t("presets_build_title"),
     h("p", {}, b ? (v.orca_presets == null ? SW.t("presets_build_summary_plain", { stamp: b.stamp, presets: v.presets, count: b.problems || 0 })
       : SW.t("presets_build_summary", { stamp: b.stamp, presets: v.presets, orca: v.orca_presets, count: b.problems || 0 })) : SW.t("presets_build_none")),
-    a && !a.ok ? h("p", {}, SW.status("failed", { text: SW.t("presets_build_failed", { error: a.error }) })) : null,
+    a && a.wait ? h("p", {}, SW.status("note", { text: SW.t(a.wait) })) : null,
+    a && !a.ok && !a.wait ? h("p", {}, SW.status("failed", { text: SW.t("presets_build_failed", { error: a.error }) })) : null,
     v.waiting_text ? h("p", {}, SW.status("note", { text: v.waiting_text })) : null,
     v.orca_guidance ? h("p", {}, SW.status("note", { text: SW.t("presets_orca_guidance") })) : null,
     pcFailureLine(v.pc),

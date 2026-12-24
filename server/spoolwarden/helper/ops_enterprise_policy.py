@@ -178,10 +178,7 @@ def _policy_typed_cols(norm_pol: dict) -> dict:
     toggles = norm_pol.get("toggles") or {}
     sess_cfg = norm_pol.get("sessions") or {}
     pw_cfg = norm_pol.get("password") or {}
-    siem_cfg = norm_pol.get("siem") or {}
-    ev_keep = int((config.load().get("events") or {}).get("keep_days", 400) or 400)
-    siem_keep = int(siem_cfg.get("retention_days") or 0)
-    eff_keep = max(365, min(3650, min(ev_keep, siem_keep) if siem_keep > 0 else ev_keep))
+    eff_keep = policy.effective_audit_keep_days(norm_pol)[0]
     return {
         "toggles_on": [k for k, v in sorted(toggles.items()) if v is True and k != "admins_local_only"],
         "admins_local_only": bool(toggles.get("admins_local_only", False)),

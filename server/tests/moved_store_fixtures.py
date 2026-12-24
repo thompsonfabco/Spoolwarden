@@ -18,13 +18,16 @@ def moved_pg(pg_store, pg_cluster, pg_db, monkeypatch, tmp_path_factory):
     import sw_epg
 
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", "A" * 43 + "=")
-    bound = pytest.MonkeyPatch()    # the host record's patches: undone after the harness's own check
+    # the host record's patches, undone after the harness's own check. On Windows the only one is `read_mode`, which a
+    # test may patch again: it goes on the test's own MonkeyPatch, so both are undone in the right order.
+    bound = monkeypatch if datastore_mode.windows() else pytest.MonkeyPatch()
     try:
         with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as connection:
             sw_epg._bind(connection, pg_db, tmp_path_factory.mktemp("host-record"), bound)
         yield pg_store
     finally:
-        bound.undo()
+        if bound is not monkeypatch:
+            bound.undo()
 
 
 @pytest.fixture

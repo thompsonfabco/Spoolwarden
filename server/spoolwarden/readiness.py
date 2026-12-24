@@ -53,7 +53,8 @@ def probe() -> dict[str, str | bool]:
             _cache = None
             if not state.ok:
                 return {"ready": False, "mode": state.mode, "reason": state.reason, "action": state.action}
-            return _sealed() or {"ready": True, "mode": state.mode}
+            split = {"action": dm.SPLIT_ACTION} if state.mode == dm.LEGACY_SPLIT else {}
+            return _sealed() or {"ready": True, "mode": state.mode, **split}
 
         # read_mode reuses the same record object only while the file is unchanged.
         if _cache is not None and _cache[0] is state.record and monotonic() < _cache[1]:

@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, output, secret_input
+from .. import address_cli, config, database_ask, getting_started, history_cli, hostlayout, modules, output, progress, secret_input
 from .. import status as status_rows
 from . import cmd_features, context
 from .common import GroupMissing, _err_line, _input_ended
@@ -282,6 +282,11 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None =
         return output.USAGE
     if not context._no_systemd() and not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden uninstall"))
+    from .. import datastore_mode
+    held = datastore_mode.restore_held_text()     # an older release's removal script would not ask
+    if held:
+        output.error(held)
+        return 1
     script = _installed_removal()                       # this release's own: it knows the proof a purge asks for
     kept = None if script is not None or purge else _kept_release()     # a plain uninstall removes no data
     if script is None and kept is None:
@@ -360,7 +365,9 @@ def _handle_update(args, **_kw) -> int:
         stop = _confirm_update(cfg, rollback=args.rollback, yes=args.yes)
         if stop is not None:
             return stop
-    return updates.rollback(cfg) if args.rollback else updates.update(cfg, scheduled=args.scheduled)
+    # the timer's unit has a limit of its own, which must not end an update whose backup is long
+    with progress.while_working():
+        return updates.rollback(cfg) if args.rollback else updates.update(cfg, scheduled=args.scheduled)
 
 
 COMMANDS: tuple[CommandSpec, ...] = (    # this module's commands, in the order help lists them

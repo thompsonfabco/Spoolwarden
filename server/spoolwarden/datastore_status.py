@@ -11,6 +11,7 @@ import asyncio
 import calendar
 import contextlib
 import hashlib
+import html
 import json
 import logging
 import os
@@ -40,7 +41,7 @@ _PASSED = {                                 # readiness reason -> the components
     "schema_mismatch": ((), "schema"),
     "write_unavailable": (("schema",), ""),
     "privilege_missing": (("schema",), "privileges"),
-    "listener_pending": (("schema", "privileges"), "listener"),
+    "listener_pending": (("schema", "privileges"), ""),    # the listener is waiting, not failed
     "inventory_unavailable": (("schema", "privileges", "listener"), "inventory"),
 }
 _KEYS = frozenset({"format", "run", "phase", "done", "total", "observed", "mode", "generation", "cutover", "reason",
@@ -49,6 +50,7 @@ _RUN = re.compile(r"[0-9a-f-]{0,36}")       # a run id
 _CODE = re.compile(r"[a-z_.]{0,64}")        # a reason code or an action id
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")    # when a checkpoint was written
 _CUTOVER = re.compile(r"[0-9a-f]{0,16}")    # the digest of a record's cutover id
+_BARE = re.compile(r"sudo spoolwarden(?: (?:--)?[a-z][a-z-]*)+")    # a command a text writes without backticks
 UNANSWERED = "hub_unanswered"               # a reason of the status alone: the Hub was asked and did not say
 STOPPED = "conversion_stopped"              # a reason of the status alone: a run ended without finishing or abandoning
 REASONS = {             # the reasons only this status gives -> one plain sentence
@@ -63,7 +65,8 @@ ACTIONS = {             # their action ids -> the one action that helps
 }
 _RUN_FILE = "migration-run.xml"             # conversion_freeze.RUN_FILE: it is there while a run is unfinished
 _ENDED = ("", "finished", "abandoned")      # the phases after which nothing of a run is left to do
-_STOPPABLE = ("", "migrating", UNANSWERED, "listener_pending", "inventory_unavailable")    # reasons a dead run replaces
+_PASSING = (UNANSWERED, "listener_pending", "inventory_unavailable")    # what a move that runs makes of the Hub for a while
+_STOPPABLE = ("", "migrating", *_PASSING)    # reasons a dead run replaces
 _BLOCKING = (UNANSWERED, "database_unreachable", "database_binding_mismatch", "cutover_unreadable",
              "stale_dataset")               # readiness reasons with which no sign-in can be read
 _holding: set[str] = set()                  # the folders whose run lock this process holds
@@ -101,6 +104,18 @@ def told(record: Path | None = None) -> dm.ModeState:
         return dm.ModeState(dm.RECOVERY_REQUIRED, "sealed_source", record=state.record,
                             record_action=dm.RECORD_ACTIONS["sealed_source"])
     return state
+
+
+def code_html(text: str) -> str:
+    """A reason or an action as HTML of a page without scripts: each command in its own <code>, to select and copy, and
+    no backtick on the page."""
+    out = []
+    for index, piece in enumerate(text.split("`")):
+        if index % 2:
+            out.append(f"<code>{html.escape(piece)}</code>")
+        else:
+            out.append(_BARE.sub(r"<code>\g<0></code>", html.escape(piece)))
+    return "".join(out)
 
 
 # ---- the file ----
@@ -456,6 +471,38 @@ def ask_hub() -> dict | None:
     return {"ready": False, "reason": reason} if known else None
 
 
+def _mine(state: dm.ModeState, last: dict | None) -> dict | None:
+    """The checkpoint when the record that holds now wrote it, else None."""
+    held = (state.record.generation if state.record else 0, _digest(state.record))
+    return last if last is not None and (last["generation"], last["cutover"]) == held else None
+
+
+def is_running(record: Path | None = None) -> bool:
+    """True while a process of this host is carrying a move on."""
+    return _alive(record)
+
+
+def _as_of_now(state: dm.ModeState, reason: str, action: str, ident: str, last: dict | None,
+               record: Path | None) -> tuple[str, str, str]:
+    """(reason, action, action id) with the run's own say over them: while a move runs, what it does to the Hub is told
+    as the move (wait, no command); once it has stopped without ending, the command that ends it."""
+    if (reason in _PASSING and state.mode != dm.RECOVERY_REQUIRED and _alive(record)
+            and (state.mode == dm.MIGRATING or (last is not None and last["phase"] not in _ENDED))):
+        return "migrating", dm.ACTIONS["migrating"], "migrating"
+    stopped = _stopped(state, reason, last, record)
+    return (STOPPED, ACTIONS[stopped], stopped) if stopped else (reason, action, ident)
+
+
+def stopped_move(reason: str) -> tuple[str, str] | None:
+    """(sentence, action) for a refusal that says the database is being moved although the move has stopped, else
+    None: the refusal's own words then stand."""
+    if reason != "migrating":
+        return None
+    state = told()
+    ident = _stopped(state, reason, _mine(state, load()[1]), None)
+    return (REASONS[STOPPED], ACTIONS[ident]) if ident else None
+
+
 def _live(state: dm.ModeState, ready: Callable[[], dict | None] | None) -> tuple[str, str, str, dict | None]:
     """(reason, action, action id, the readiness answer): the record's, and in ENTERPRISE_PG the Hub's over it."""
     from . import readiness
@@ -483,6 +530,7 @@ def withheld(ready: Callable[[], dict | None] | None = None) -> dict:
     and nothing more."""
     state = told()
     reason, action, ident, _answer = _live(state, ready)
+    reason, action, ident = _as_of_now(state, reason, action, ident, _mine(state, load()[1]), None)
     return {"format": FORMAT, "available": False, "mode": state.mode, "reason": reason, "action": action,
             "action_id": ident, **_unit(reason)}
 
@@ -495,8 +543,11 @@ def blocked(ready: Callable[[], dict | None]) -> dict | None:
 
 def unanswered() -> dict:
     """The public answer of a web unit whose Hub did not answer."""
-    return {"format": FORMAT, "available": False, "mode": told().mode, "reason": UNANSWERED,
-            "action": ACTIONS[UNANSWERED], "action_id": UNANSWERED}
+    state = told()
+    reason, action, ident = _as_of_now(state, UNANSWERED, ACTIONS[UNANSWERED], UNANSWERED,
+                                       _mine(state, load()[1]), None)
+    return {"format": FORMAT, "available": False, "mode": state.mode, "reason": reason, "action": action,
+            "action_id": ident}
 
 
 def _stopped(state: dm.ModeState, reason: str, last: dict | None, record: Path | None) -> str:
@@ -528,7 +579,7 @@ def view(*, ready: Callable[[], dict | None] | None = None, last_backup: Callabl
     generation = state.record.generation if state.record else 0
     status, last = load(record)
     reason, action, ident, answer = _live(state, ready)
-    mine = last is not None and (last["generation"], last["cutover"]) == (generation, _digest(state.record))
+    mine = _mine(state, last) is not None
     progress, run = "none", {}
     if status == "unavailable" or (last is not None and not mine):
         progress = "unavailable"
@@ -536,9 +587,7 @@ def view(*, ready: Callable[[], dict | None] | None = None, last_backup: Callabl
         progress = "available"
         run = {key: last[key] for key in ("run", "phase", "done", "total", "observed")}
         run["observed_age_s"] = _age(last["observed"])
-    stopped = _stopped(state, reason, last if mine else None, record)
-    if stopped:
-        reason, action, ident = STOPPED, ACTIONS[stopped], stopped
+    reason, action, ident = _as_of_now(state, reason, action, ident, _mine(state, last), record)
     backup_at = last["backup_at"] if last is not None else None
     if last_backup is not None and state.ok and (answer is None or answer.get("ready")):    # not of an unready Hub
         try:
@@ -568,5 +617,6 @@ def detail_lines(data: dict) -> list[str]:
     if asked or data["reason"] in readiness.READY_REASONS or data["reason"] in REASONS:    # over the record's own
         out += [f"not ready: {data['reason']}: {data['message']}", f"fix: {data['action']}"]
     if set(data["components"].values()) != {"unchecked"}:
-        out.append("readiness: " + ", ".join(f"{name} {state}" for name, state in data["components"].items()))
+        waiting = {"listener": "waiting"} if data["reason"] == "listener_pending" else {}
+        out.append("readiness: " + ", ".join(f"{name} {state}" for name, state in {**data["components"], **waiting}.items()))
     return out

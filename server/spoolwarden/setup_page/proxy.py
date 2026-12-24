@@ -59,8 +59,12 @@ class HelperClient:
                 s.connect(self.path)
                 s.sendall(json.dumps(req).encode("utf-8") + b"\n")
                 s.shutdown(socket.SHUT_WR)
-                data, fds, _flags, _addr = socket.recv_fds(s, 65536, 1)
-                while chunk := s.recv(65536):
+                data = b""  # the reply; a long operation sends spaces before it, so the file may come with a later part
+                while True:
+                    chunk, got, _flags, _addr = socket.recv_fds(s, 65536, 1)
+                    fds += got
+                    if not chunk:
+                        break
                     data += chunk
                     if len(data) > 1024 * 1024:
                         raise ValueError("reply too long")

@@ -133,8 +133,13 @@ class Hub:
         cluster, dbname = self.request.getfixturevalue("pg_cluster"), self.request.getfixturevalue("pg_db")
         self.monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", "A" * 43 + "=")
         settings = config.split_bootstrap(config.load_files_raw())[1]   # activation stores the Hub's settings
-        bound = pytest.MonkeyPatch()
-        self.request.addfinalizer(bound.undo)
+        from spoolwarden import datastore_mode
+
+        if datastore_mode.windows():       # only `read_mode` is patched there: see moved_store_fixtures.moved_pg
+            bound = self.monkeypatch
+        else:
+            bound = pytest.MonkeyPatch()
+            self.request.addfinalizer(bound.undo)
         with psycopg.connect(cluster.conninfo(dbname=dbname, user="postgres"), autocommit=True) as root:
             sw_epg._bind(root, dbname, self.source.root / "record", bound)
             with root.transaction(), root.cursor() as cur:

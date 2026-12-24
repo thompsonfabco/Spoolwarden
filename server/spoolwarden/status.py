@@ -391,6 +391,9 @@ def settlement_rows() -> Iterator[Row]:
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "printers.settlement", "Printers")
         return
+    except moved_store.Unreachable:
+        yield _unread_row("Print records", "printers.settlement", "Printers")
+        return
     except OSError as e:
         yield Row(FAIL, f"print records could not be read ({type(e).__name__}: {e})", group="Printers", key="printers.settlement")
         return
@@ -441,6 +444,9 @@ def save_rows() -> Iterator[Row]:
         rows = save_records.in_database()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.saves", "Hub")
+        return
+    except moved_store.Unreachable:
+        yield _unread_row("Records of saved spools", "hub.saves", "Hub")
         return
     except OSError as e:
         yield Row(FAIL, f"records of saved spools could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.saves")
@@ -521,6 +527,8 @@ def _library_safe() -> Iterator[Row]:
         fields = datastore_mode.refusal_fields(exc)
         yield Row(FAIL, f"Filament Catalog: {fields['message']} ({exc.reason})", fields["action"],
                   group="Filament Catalog", key="filament-catalog.unreadable")
+    except moved_store.Unreachable:
+        yield _unread_row("The Filament Catalog", "filament-catalog.unreadable", "Filament Catalog")
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
         yield Row(INFO, f"Filament Catalog: could not be read ({e.__class__.__name__}: {e})", group="Filament Catalog",
                   key="filament-catalog.unreadable")
@@ -614,6 +622,9 @@ def _profile_rows() -> Iterator[Row]:
         fields = datastore_mode.refusal_fields(exc)
         yield Row(FAIL, f"Slicer presets: {fields['message']} ({exc.reason})", fields["action"],
                   key="slicer-presets.build")
+        return
+    except moved_store.Unreachable:
+        yield _unread_row("The slicer presets' status", "slicer-presets.build", "")
         return
     except Exception as e:  # noqa: BLE001
         yield Row(FAIL, f"Slicer presets: status could not be read ({e.__class__.__name__}: {e})",
@@ -846,6 +857,10 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         else:
             yield Row(FAIL, f"certificate missing ({cert})", "run: sudo spoolwarden certificate",
                       group="Hub", key="hub.certificate")
+        split = datastore_mode.read_mode()
+        if split.ok and split.mode == datastore_mode.LEGACY_SPLIT:
+            yield Row(INFO, "part of this Hub's data is in its own files, the rest in PostgreSQL",
+                      "run: sudo spoolwarden datastore migrate", group="Hub", key="datastore.split")
         yield from _marked(storage_rows(api_up), settings=True)
         yield from _marked(alerts_rows(cfg), settings=True)
         yield from _marked(siem_rows(cfg), settings=True)
@@ -1159,6 +1174,9 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         from .enterprise import siem
         st = siem.status()
+    except moved_store.Unreachable:
+        yield _unread_row("SIEM forwarding", "hub.siem-forwarding", "Hub")
+        return
     except Exception as e:  # noqa: BLE001 - a status view never fails because one row could not be built
         yield Row(INFO, alerts_api.say("check_siem_unknown", reason=f"{e.__class__.__name__}: {e}"), group="Hub",
                   key="hub.siem-forwarding")
@@ -1252,7 +1270,10 @@ def datastore_rows() -> Iterator[Row]:
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
     if stopped:
         fix = shown["action"]
-    yield Row(FAIL if warning or stopped or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+    level = FAIL if warning or stopped or f["state"] != "ok" else OK
+    if f["state"] == "maintenance" and not warning and not stopped and datastore_status.is_running():
+        level = INFO    # a move that runs is no fault
+    yield Row(level, text, fix, group="Hub", key="hub.datastore-mode")
 
 
 def settings_file_rows() -> Iterator[Row]:
@@ -1334,6 +1355,9 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
+    from .enterprise import key_anew
+    for one in key_anew.status_rows():      # what waits to be entered again since `key-start-anew`
+        yield Row(INFO, one["text"], one["fix"], group="Hub", key=one["key"])
     for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
         raw_state = str(one.get("state") or "fail")
         state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL
@@ -1510,6 +1534,8 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
         yield Row(DETAIL, "connectors: none signed in yet", key="web.connectors")
     except PermissionError:
         yield Row(DETAIL, _oauth_unreadable(), key="web.connectors")
+    except moved_store.Unreachable:
+        yield _unread_row("The connector sign-ins", "web.connectors", "")
     except (OSError, ValueError, AttributeError) as e:
         yield Row(DETAIL, f"connectors: cannot read the OAuth state ({type(e).__name__})", key="web.connectors")
     slots = "the Hub's printer bridge" if "printers" in on else "none"
@@ -1549,5 +1575,13 @@ def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> l
     from .core.maintenance import health_rows
 
     out += _marked(health_rows(cfg), settings=True)
+    if "print_management" in on and not demo.is_on():
+        from .enterprise import store
+        from .plugins.print_management import file_cleanup
+
+        try:
+            out += _marked(file_cleanup.status_rows(), settings=True)
+        except (store.StoreError, OSError):
+            out.append(_unread_row("The print file clean-up setting", "extension.print_management.file_cleanup", "Hub"))
     out += waiting_rows()
     return out

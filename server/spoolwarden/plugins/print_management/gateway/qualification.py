@@ -164,6 +164,8 @@ async def handle(request) -> JSONResponse:
         )
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
     if rows is None:

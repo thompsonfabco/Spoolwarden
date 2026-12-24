@@ -421,6 +421,16 @@ def test_once_the_database_is_gone_no_check_program_and_no_proof_is_asked(make):
     hub.assert_purged()
 
 
+def test_a_record_that_names_postgresql_does_not_stop_a_cut_purge_whose_program_is_half_gone(make):
+    hub = make()
+    hub.purge(cut="drop-marked")
+    (hub.root / "etc/spoolwarden-authority/datastore-mode.xml").write_text("  <mode>ENTERPRISE_PG</mode>\n")
+    (hub.root / "opt/filament-kit/venv/bin/python").write_text("#!/bin/sh\nexit 1\n")      # it cannot be imported
+    hub.args = ["--purge"]
+    hub.purge(status=0)
+    hub.assert_purged()
+
+
 def test_two_clusters_cut_after_the_first_keep_everything_while_the_second_s_disk_is_away(make):
     hub = make("two")
     cut = hub.purge(cut="packages")

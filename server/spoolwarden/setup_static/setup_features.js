@@ -427,10 +427,54 @@ export function modulesCard() {
   return card(SW.t("nav_features"), h("div", { class: "coll__toolbar" }, filter), list, emptyFiltered);
 }
 
+// ----- breaks in the event trail: the list the last apply stopped with, and the word to go on past exactly it -----
+// the lines `trail_word.listing` writes into the apply log
+const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to ([^\s;]+); ([a-z_]+):/g;    // one listed entry: ids, dates, kind
+const TRAIL_CODE = /--trail-word ([0-9A-F]{5}-[0-9A-F]{5})/;    // the line that gives the word
+
+async function applyLog() {
+  let at = 0, all = "";
+  for (;;) {
+    const r = await api("apply?from=" + at);
+    if (r.name !== "apply" || r.running) return "";
+    all += r.text;
+    if (r.next === at) return all;
+    at = r.next;
+  }
+}
+
+async function showTrail(place, box) {
+  let text = "";
+  try { text = await applyLog(); } catch { return; }      // no log to read: nothing to show
+  const last = text.slice(text.lastIndexOf("Nothing was changed. Not explained:"));
+  const word = TRAIL_CODE.exec(last);
+  const items = [...last.matchAll(TRAIL_BREAK)].map(([, first, end, before, from, to, kind]) => {
+    const values = { first: first || before, last: end, from: from === "start" ? SW.t("features_trail_start") : from, to };
+    const where = SW.t(first ? "features_trail_break" : "features_trail_none", values);
+    return h("li", { textContent: [where, SW.t(`features_trail_kind_${kind}`)].join(": ") });
+  });
+  if (!word || !items.length) return;
+  const field = SW.field({ label: SW.t("features_trail_field", { code: word[1] }), mono: true, name: "trail_word" });
+  place.replaceChildren(
+    h("p", { textContent: SW.t("features_trail_title") }),
+    h("ul", { class: "features__trail" }, ...items),
+    h("p", { textContent: SW.t("features_trail_meaning") }),
+    field,
+    h("div", { class: "actions" }, SW.btn(SW.t("features_trail_button"), { cls: "btn--danger", run: async () => {
+      const typed = field._control.value.trim().toUpperCase();
+      SW.fieldError(field, typed === word[1] ? "" : SW.t("features_trail_wrong"));
+      if (typed !== word[1]) return;
+      const r = await change(box, "apply", { trail_word: typed }, () => say(box, SW.t("features_applying_again"), "info"));
+      if (r) { place.replaceChildren(); followApply(true, r); refreshHook(); }
+    } })));
+}
+
 // ----- applying again (the job strip is SW_JOBS', wired in setup_tabs.js) -----
 export function applyCard() {
   const box = boxFor("apply");
-  return h("div", { class: "features__apply" }, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
+  const trail = h("div", { class: "features__breaks", "aria-live": "polite" });
+  showTrail(trail, box);
+  return h("div", { class: "features__apply" }, trail, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
     h("div", { class: "actions" }, SW.btn(SW.t("features_apply_again"), { cls: "btn--ghost", run: async () => {
       const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"));
       if (r) { followApply(true, r); refreshHook(); }

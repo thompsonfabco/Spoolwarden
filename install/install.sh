@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spoolwarden installer for Ubuntu 24.04 or newer.
 # Run as root: sudo ./install.sh [--mode MODE | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP]
-#                                [--restore BACKUP.zip|.enc] [--password-file FILE] [--key-file FILE]
+#                                [--restore BACKUP.zip|.enc] [--password-file FILE] [--key-file FILE] [--with-host-files]
 # MODE: server (default), station, all-in-one. A first install at a terminal asks first whether to finish in the
 # browser (Guided Setup: the usual choices, no other question), else for the mode (and offers custom). A first install
 # of the Hub takes port 443 when it is free; when it is not (or Remote access, which uses 443, is chosen) the terminal
@@ -32,7 +32,7 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # get.sh deletes its unpacked folder, so telling people to rerun this script would point at nothing
 AGAIN='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
-usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE] [--key-file FILE]]" >&2; echo "       sudo ./install.sh --migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]" >&2; exit 2; }
+usage() { echo "usage: sudo ./install.sh [--mode server|station|all-in-one | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP] [--restore BACKUP.zip|.enc [--password-file FILE] [--key-file FILE] [--with-host-files]]" >&2; echo "       sudo ./install.sh --migrate [--import-anyway] [--trust-cert SHA256] [--repoint-printers]" >&2; exit 2; }
 # one host name or address: station.allow never takes a range
 bad_addr() { case "$1" in "" | */* | *"*"* | *" "*) return 0 ;; esac; return 1; }
 # The once-only line: printed at the end of an install that replaces a release still called
@@ -162,9 +162,26 @@ preparation_done() {
 # Only these parsed values cross the late standalone handoff, as separate
 # arguments. The phase protocol never accepts a command or a shell expression.
 INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR HUB_CLI MIGRATE
-                MODE CUSTOM SERVER_ADDR SETS RESTORE PASSWORD_FILE KEY_FILE GUIDED GUIDED_DEFAULT ASKED
+                MODE CUSTOM SERVER_ADDR SETS RESTORE PASSWORD_FILE KEY_FILE WITH_HOST_FILES GUIDED GUIDED_DEFAULT ASKED
                 HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
                 PYVER FK_MARKER OLD_NAME)
+
+# An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
+refuse_held_restore() {
+    local traces="" words="" record="$AUTHORITY_DIR/datastore-mode.xml"
+    local unsure='It cannot be told whether a database restore is unfinished, so nothing is installed: run `sudo spoolwarden datastore verify`'
+    [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] || traces=1
+    grep -qs '<reason>restore_interrupted</reason>' "$record" && traces=1
+    if [ -x "$VENV/bin/python" ]; then    # the installed program knows which word goes on, and asks the databases
+        if words=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(getattr(d, "restore_held_text", str)())' 2>/dev/null); then
+            [ -z "$words" ] || die "$words"
+            return 0
+        fi
+        if [ -n "$traces" ] || grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record"; then die "$unsure"; fi
+        return 0
+    fi
+    [ -z "$traces" ] || die "$unsure"
+}
 
 # A Hub whose data is in its database refuses a release older than the oldest that database allows, when this
 # script is run directly (the updater checks before it hands over). The same check is in get.sh.
@@ -476,6 +493,7 @@ SERVER_ADDR=""
 RESTORE=""
 PASSWORD_FILE=""
 KEY_FILE=""                # --key-file: a `enterprise key-export` file, imported between the set-up and the restore
+WITH_HOST_FILES=""         # --with-host-files: handed to the restore of --restore
 GUIDED=0                   # 1: the first question was answered Yes
 GUIDED_DEFAULT=y           # open point 5: the answer Enter gives (y or n)
 ASKED=""                   # the first-run marks this run earns by asking (firstrun.py): features
@@ -499,6 +517,7 @@ while [ $# -gt 0 ]; do
         --password-file=*) PASSWORD_FILE="${1#--password-file=}"; shift ;;
         --key-file) [ $# -ge 2 ] || usage; KEY_FILE="$2"; shift 2 ;;
         --key-file=*) KEY_FILE="${1#--key-file=}"; shift ;;
+        --with-host-files) WITH_HOST_FILES=1; shift ;;
         --migrate) MIGRATE=1; shift ;;
         --migrate-run) MIGRATE=2; shift ;;         # started by --migrate, as the unit
         --migrate-steps) MIGRATE=3; shift ;;       # started by --migrate-run: the work itself
@@ -510,7 +529,7 @@ while [ $# -gt 0 ]; do
 done
 if [ "$MIGRATE" -eq 0 ]; then
     [ "${#MIGRATE_FLAGS[@]}" -eq 0 ] || die "--import-anyway, --trust-cert and --repoint-printers go with --migrate"
-elif [ -n "$MODE$CUSTOM$SERVER_ADDR$RESTORE$PASSWORD_FILE" ] || [ "$CUSTOM_SET" -eq 1 ]; then
+elif [ -n "$MODE$CUSTOM$SERVER_ADDR$RESTORE$PASSWORD_FILE$WITH_HOST_FILES" ] || [ "$CUSTOM_SET" -eq 1 ]; then
     die "--migrate takes no other install option than --import-anyway, --trust-cert and --repoint-printers"
 fi
 if [ -n "$RESTORE" ]; then
@@ -522,6 +541,7 @@ if [ -n "$PASSWORD_FILE" ]; then
     [ -f "$PASSWORD_FILE" ] || die "$PASSWORD_FILE: no such password file"
     PASSWORD_FILE="$(cd "$(dirname "$PASSWORD_FILE")" && pwd)/$(basename "$PASSWORD_FILE")"
 fi
+[ -z "$WITH_HOST_FILES" ] || [ -n "$RESTORE" ] || die "--with-host-files requires --restore"
 if [ -n "$KEY_FILE" ]; then   # refused here, before anything is set up
     case ",$CUSTOM," in
         *,enterprise,*) [ -n "$RESTORE" ] || die "--key-file requires --restore" ;;
@@ -646,6 +666,7 @@ fi
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
     echo "note: this is WSL, which is not a supported server: a phone on your network cannot reach a server inside it."
 fi
+refuse_held_restore
 refuse_older_release || exit 1
 [ "$MIGRATE" -ne 1 ] || migrate_start
 [ "$MIGRATE" -ne 2 ] || migrate_run
@@ -1054,8 +1075,9 @@ def supervise(fd):
         elif phase == "applied" and fields == ["finished"]:
             return fd, fields
         elif ((phase == "install" and fields in (["modules"], ["guided"])) or
-              (phase in ("install", "set-up") and fields[0] == "restore" and len(fields) in (2, 3)
-               and all(os.path.isabs(x) for x in fields[1:]))):
+              (phase in ("install", "set-up") and fields[0] == "restore"
+               and len(paths := [x for x in fields[1:] if x != "--with-host-files"]) in (1, 2)
+               and all(os.path.isabs(x) for x in paths))):
             return fd, fields
         else:
             raise SystemExit("error: unexpected installer phase")
@@ -1173,8 +1195,10 @@ if terminal[0] == "restore":
     require(not aliases())
     # T07-8 / T08 5.2: the restored backup decides the database; its `modules apply` never activates a fresh one.
     os.environ["SPOOLWARDEN_NO_FRESH_ACTIVATION"] = "1"
-    password = ["--password-file", terminal[2]] if len(terminal) == 3 else []
-    argv = [cli, "restore", "--yes", *password, terminal[1]]
+    paths = [x for x in terminal[1:] if x != "--with-host-files"]
+    password = ["--password-file", paths[1]] if len(paths) == 2 else []
+    host_files = [x for x in terminal[1:] if x == "--with-host-files"]
+    argv = [cli, "restore", "--yes", *password, *host_files, paths[0]]
 else:
     if terminal[0] == "guided":
         os.environ["FK_GUIDED"] = "1"
@@ -1363,9 +1387,9 @@ fi
 if [ -n "${RESTORE:-}" ] && [ "$RESTORE_SETUP" -eq 0 ]; then
     if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi
     if [ -n "${PASSWORD_FILE:-}" ]; then
-        request_phase restore "$RESTORE" "$PASSWORD_FILE"
+        request_phase restore "$RESTORE" "$PASSWORD_FILE" ${WITH_HOST_FILES:+--with-host-files}
     else
-        request_phase restore "$RESTORE"
+        request_phase restore "$RESTORE" ${WITH_HOST_FILES:+--with-host-files}
     fi
     exit 0
 fi
@@ -1534,6 +1558,7 @@ if [ -n "$MODE" ]; then
     FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
 from spoolwarden import config, modules
+config.editing().acquire()     # held until this script ends: no other save between the read and the write
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
 mode = os.environ["FK_MODE"]
 if mode == "custom":
@@ -1618,9 +1643,9 @@ if (( RESTORE_SETUP )); then
     request_phase enterprise
     [ -z "${KEY_FILE:-}" ] || request_phase key-import "$KEY_FILE"
     if [ -n "${PASSWORD_FILE:-}" ]; then
-        request_phase restore "$RESTORE" "$PASSWORD_FILE"
+        request_phase restore "$RESTORE" "$PASSWORD_FILE" ${WITH_HOST_FILES:+--with-host-files}
     else
-        request_phase restore "$RESTORE"
+        request_phase restore "$RESTORE" ${WITH_HOST_FILES:+--with-host-files}
     fi
     exit 0
 fi

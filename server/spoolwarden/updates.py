@@ -563,7 +563,9 @@ def job_refusal(name: str, *, verified: str | None = None) -> str | None:
 
 
 def _job_refusal(name: str, verified: str | None) -> str | None:
-    problem = idle_problem()
+    from . import datastore_mode
+
+    problem = datastore_mode.restore_held_text() or idle_problem()
     if problem:
         return problem
     if name != "rollback":
@@ -605,6 +607,11 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
     if not _installed():
         print("error: Spoolwarden is not installed here (no settings file); install it with get.sh",
               file=sys.stderr)
+        return 1
+    from . import datastore_mode
+    held = datastore_mode.restore_held_text()     # before anything is asked of the release server
+    if held:
+        print(f"error: {held}", file=sys.stderr)
         return 1
     try:
         s = settings(cfg)
@@ -912,21 +919,22 @@ def _unfit_text(target: str, on: list[str]) -> str:
 def _modules_fit(target: str) -> bool:
     """Before installing `target`: refuse when a module it does not know is on, and drop such a module's false
     entry from the settings (the newer release wrote it when it was switched off). False on refusal."""
-    try:
-        raw, unknown = _unknown_to(target)
-    except (OSError, ValueError, ReleaseError) as e:
-        print(f"error: cannot check the settings' modules for the rollback: {e}", file=sys.stderr)
-        return False
-    mods = raw.get("modules") if isinstance(raw, dict) else None
-    on = [n for n in unknown if mods[n]]
-    if on:
-        output.err(f"error: {_unfit_text(target, on)}")
-        return False
-    if unknown:
-        for n in unknown:
-            del mods[n]
-        config.save(raw)
-        print(f"Removed {', '.join(unknown)} (off) from the settings' modules: Spoolwarden {target} does not know it.")
+    with config.editing():
+        try:
+            raw, unknown = _unknown_to(target)
+        except (OSError, ValueError, ReleaseError) as e:
+            print(f"error: cannot check the settings' modules for the rollback: {e}", file=sys.stderr)
+            return False
+        mods = raw.get("modules") if isinstance(raw, dict) else None
+        on = [n for n in unknown if mods[n]]
+        if on:
+            output.err(f"error: {_unfit_text(target, on)}")
+            return False
+        if unknown:
+            for n in unknown:
+                del mods[n]
+            config.save(raw)
+            print(f"Removed {', '.join(unknown)} (off) from the settings' modules: Spoolwarden {target} does not know it.")
     return True
 
 
@@ -979,6 +987,9 @@ def _target_schema_xml(target: str) -> bytes | None:
 def _mode_unfit_text(target: str) -> str | None:
     """Why the kept release `target` cannot take over a Hub whose record keeps database protection (ENTERPRISE_PG,
     MIGRATING, RECOVERY_REQUIRED), or None. Anything that cannot be verified refuses."""
+    held = datastore_mode.restore_held_text()
+    if held:
+        return held
     mode = datastore_mode.read_mode().mode
     if mode not in datastore_mode.AUTH_MODES:
         return None

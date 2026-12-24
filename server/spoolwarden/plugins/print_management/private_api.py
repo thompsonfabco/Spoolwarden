@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from ... import config, modules
 from ...datastore_mode import guard_store
 from ...enterprise import store
-from ...enterprise.store.repos import production
+from ...enterprise.store.repos import production, production_retention
 from . import artifact_store, service
 
 _JOB_STATUSES = frozenset({
@@ -89,6 +89,9 @@ def _read(request):
                 meta = production.artifact_metadata(tx, artifact_id)
                 if meta is None:
                     return None
+                cleaned = production_retention.cleaned_at(tx, artifact_id)
+                if cleaned is not None:
+                    meta["file_cleaned_at"] = cleaned
                 blob_status = production.artifact_blob_status(tx, artifact_id)
                 if blob_status is not None:
                     meta["blob_hold_reason"] = blob_status
@@ -101,11 +104,18 @@ def _read(request):
         return _reply({"error": "snapshot_required"}, 409)
     except ValueError:
         return _reply({"error": "invalid_request"}, 422)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except modules.ModuleError:
         return _reply({"error": "unavailable"}, 503)
     if result is None:
         return _reply({"error": "not_found"}, 404)
     return _reply(result)
+
+
+def _cleaned(when):
+    """The answer for a file whose bytes were cleaned up: gone on purpose, not damaged."""
+    return _reply({"error": "file_cleaned", "file_cleaned_at": when}, 410)
 
 
 def _download(proof, artifact_id):
@@ -117,8 +127,11 @@ def _download(proof, artifact_id):
     token, user_id = proof
     with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
         row = production.open_artifact(tx, artifact_id)
+        cleaned = production_retention.cleaned_at(tx, artifact_id) if row else None
     if not row:
         return _reply({"error": "not_found"}, 404)
+    if cleaned is not None:
+        return _cleaned(cleaned)
     digest, size = row
     path = artifacts_dir / digest
     guard_store("O40", artifacts_dir, backend="file")
@@ -149,8 +162,11 @@ def _download_stored(proof, artifact_id):
     token, user_id = proof
     with store.get("service").write.user(token, expected_user_id=user_id) as (tx, _):
         row = production.open_artifact(tx, artifact_id)
+        cleaned = production_retention.cleaned_at(tx, artifact_id) if row else None
     if not row:
         return _reply({"error": "not_found"}, 404)
+    if cleaned is not None:
+        return _cleaned(cleaned)
     digest, size = row
     try:
         # A second transaction: the access record above stays, as it does when the file is unavailable.

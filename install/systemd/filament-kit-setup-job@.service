@@ -10,6 +10,8 @@ After=spoolwarden-datastore-check.service
 [Service]
 Type=oneshot
 # a job may install packages (apt), download a release or the library
+# a step that still works asks for more (spoolwarden/progress.py), so this ends no long backup
+NotifyAccess=all
 TimeoutStartSec=60min
 # %i, not %I: the name goes through unchanged, and the job checks it against the closed list
 ExecStart=/opt/filament-kit/venv/bin/python -I -m spoolwarden.helper job-run %i

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import apply, config, hostlayout, modules, perms
+from spoolwarden import apply, config, hostlayout, modules, perms, pg_release
 from spoolwarden.apply import Action
 from spoolwarden.enterprise.store import cluster
 from spoolwarden.apply import systemd_units as apply_systemd_units
@@ -33,6 +33,15 @@ def _unit(name: str) -> configparser.ConfigParser:
     cp.optionxform = str
     cp.read_string((UNITS / name).read_text(encoding="utf-8"))
     return cp
+
+
+@pytest.fixture(autouse=True)
+def _ubuntu_24_04(monkeypatch):
+    """These tests are a 24.04 host's (PostgreSQL 16), whatever runs them; a test that names a file or a major says so."""
+    real = pg_release.distro_major
+    monkeypatch.setattr(pg_release, "distro_major",
+                        lambda os_release=None, **kw: 16 if os_release in (None, Path("/etc/os-release"))
+                        else real(os_release=os_release))
 
 
 class FakeRunner:
@@ -85,7 +94,7 @@ class FakeRunner:
 
 def test_enterprise_module_declares_pg_packages_and_db_maint_timer():
     mod = modules.MODULES["enterprise"]
-    assert mod.apt == ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
+    assert mod.apt == ("postgresql-common", "libpq5")   # apply.plan adds the versioned ones
     assert "filament-kit-egress.timer" in mod.units
     assert "filament-kit-db-maint.timer" in mod.units
     assert apply._unit_files("filament-kit-db-maint.timer") == [
@@ -101,7 +110,7 @@ def test_plan_module_off_has_zero_pg_packages_or_db_actions():
             cfg["station"]["allow"] = ["hub.example.lan"]
         acts = apply.plan(cfg, resolve=lambda h: [h])
         apts = set(_of(acts, "apt"))
-        assert not apts & set(cluster.PG_APT_PACKAGES)
+        assert not apts & set(pg_release.packages(16))
         assert not [a for a in acts if a.kind in ("enterprise_db_prep", "enterprise_db")]
         assert "filament-kit-db-maint.timer" not in _of(acts, "install_unit")
         assert "filament-kit-db-maint.timer" not in _of(acts, "enable")

@@ -118,6 +118,7 @@ test_enterprise_pg_production_event_paging.py
 test_enterprise_pg_production_memberships.py
 test_enterprise_pg_readiness_scope.py
 test_enterprise_pg_remote.py
+test_enterprise_pg_remote_hub.py
 test_enterprise_pg_repos.py
 test_enterprise_pg_reservations.py
 test_enterprise_pg_restore_scope.py
@@ -306,6 +307,9 @@ test_w01_at05_1.py
 test_w01_at06_5.py
 test_w01_at06_7.py
 test_w01_dump_speed.py
+test_w01_f122_pg_release.py
+test_w01_key_anew.py
+test_w01_keys.py
 test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
@@ -376,6 +380,9 @@ test_w01_t07_3_settings.py
 test_w01_backup_edges.py
 test_w01_t06_8_chain.py
 test_w01_t06_8_abandon.py
+test_w01_t06_8_trail.py
+test_w01_t06_8_stops.py
+test_w01_t06_8_word.py
 test_w01_commit_words.py
 test_w01_conv_intake.py
 test_w01_guest_faults.py
@@ -389,5 +396,17 @@ test_w01_t09_1.py
 test_w01_scoped_import.py
 test_w01_purge_guard.py
 test_w01_purge_cut.py
+test_w01_restore_ends.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
+test_w01_restore_load_pg.py
+test_import_once_pg.py
+test_w01_catalog_token.py
+test_w01_retention_policy.py
+test_w01_savers_pg.py
+test_w01_savers_split.py
+test_w01_print_file_cleanup.py
+test_w01_t08_4_pg.py
+test_orca_only_builds.py
+test_w01_f120_moved_conditions.py
+test_w01_retention_prune_pg.py

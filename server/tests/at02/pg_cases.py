@@ -16,7 +16,7 @@ from .pg_fixture import (_product_cluster, authority, bind, isolated_pg_paths, l
                          tls_service_hub, unavailable_pg)
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.auth import helper_client
-from spoolwarden.enterprise.store import conninfo, datastore_epoch, datastore_identity
+from spoolwarden.enterprise.store import conninfo, datastore_epoch, datastore_identity, server_ca
 from spoolwarden.enterprise.store.restore import pg_dump_restore
 
 # These cases supply isolated authority records and use a Linux PostgreSQL server.
@@ -471,11 +471,13 @@ def test_service_store_over_tls_through_the_delegate_role(tmp_path, monkeypatch)
         text = hub["xml"].read_text(encoding="utf-8")
         assert text.count(str(hub["ca"])) == 1
         hub["xml"].write_text(text.replace(str(hub["ca"]), str(other)), encoding="utf-8")
+        server_ca.sync(str(other))
         try:
             with pytest.raises(errors.StoreUnavailable) as refused:
                 pool.open_store("service")
             assert "SSL error" in str(refused.value)  # the other CA has the same name but cannot have signed it
         finally:
             hub["xml"].write_text(text, encoding="utf-8")
+            server_ca.sync(str(hub["ca"]))
         with closing(pool.open_store("service")):
             pass

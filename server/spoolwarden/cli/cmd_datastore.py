@@ -8,6 +8,7 @@ confirmation; `migrate --resume` does so too for a `migration_interrupted` recor
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 
@@ -26,7 +27,10 @@ def _require_root() -> bool:
 def _handle_show(args, **_kw) -> int:
     state = datastore_status.told()     # as /api/ready: a seal beside a file mode's stores is told
     status = datastore_status.view(ready=datastore_status.ask_hub)
-    print("\n".join(datastore_mode.show_lines(state) + datastore_status.detail_lines(status)))
+    lines = datastore_mode.show_lines(state)
+    if status["reason"] == datastore_status.STOPPED:    # the mode's own "wait" is untrue of a run that has stopped
+        lines = [line for line in lines if not line.startswith("fix: ")]
+    print("\n".join(lines + datastore_status.detail_lines(status)))
     return 0 if state.ok and not status["reason"] else 1
 
 
@@ -124,6 +128,11 @@ def _handle_rebind(args, **_kw) -> int:
     from . import context
 
     _follow_server_ca()    # features apply is refused while the record needs this rebind
+    if getattr(args, "archive", None):      # the older form has no archive
+        return _rebind_archive(args)
+    if getattr(args, "disaster", False) or getattr(args, "password_file", None):
+        _err_line("--disaster and --password-file go with --archive")
+        return 2
     try:
         seen = datastore_rebind.inspect(args.database or "")
         print(f"Server: {seen.server}, port {seen.port}")
@@ -148,6 +157,90 @@ def _handle_rebind(args, **_kw) -> int:
         return 1
     print(f"Database mode: {record.mode} written (epoch {record.epoch}). Run `sudo spoolwarden modules apply`.")
     return 0
+
+
+def _remote_step(step, failed) -> int:
+    """`step` (of enterprise.store.remote_restore), its refusals told to the owner; `failed()` says, after any other
+    error, what was not done."""
+    from ..enterprise.store.restore.journal import Refused
+
+    try:
+        return step()
+    except Refused as e:
+        _err_line(e.message)
+    except datastore_mode.DatastoreRefused as e:
+        _refusal_error(e)
+    except Exception as e:  # noqa: BLE001 - a refusal of the restore's steps, or a database that does not answer
+        _err_line(f"{failed()}: {type(e).__name__}: {e}")
+    return 1
+
+
+def _rebind_failed(database: str) -> str:
+    """What a failed `rebind --archive` says first: which database the Hub is bound to now."""
+    from ..enterprise.store import conninfo, remote_restore
+
+    record = datastore_mode.read_mode().record
+    bound = record.database_name if record else ""
+    with contextlib.suppress(Exception):      # settings that cannot be read leave what the record says
+        if remote_restore.bound_by_a_run(database):
+            return f"the Hub uses {database} now, but the command did not finish: run it again"
+        if bound != database and conninfo.load_config().dbname == database:
+            return f"database.xml names {database} now but the record still names {bound}: run the same command again"
+    if record and bound == database:      # the name does not tell the two servers apart
+        return (f"the database was not re-bound, the Hub is still bound to {bound} of the PostgreSQL server with "
+                f"cluster identifier {record.system_identifier}")
+    return f"the database was not re-bound, the Hub still uses {bound}"
+
+
+def _rebind_archive(args) -> int:
+    """`datastore rebind --database NAME --archive FILE`: bind a database a backup was loaded into."""
+    from ..enterprise.store import remote_restore
+    from . import context
+
+    if not args.database:
+        _err_line("--archive needs --database, the database the backup was loaded into")
+        return 2
+
+    def confirm(found) -> int | None:
+        print(f"Database: {found.database} holds what the backup records (the record names {found.bound}).")
+        print("Accounts and devices: as the backup had them." if found.disaster else
+              "Accounts and devices: no wider than the bound database has them now.")
+        return context._confirm("Bind this installation to the restored database?", "Re-binding the database",
+                                yes=args.yes, word="bind")
+
+    def step() -> int:
+        code, lines, record = remote_restore.rebind(
+            args.database, args.archive, confirm, disaster=args.disaster, yes=args.yes,
+            password_file=args.password_file)
+        for line in lines:
+            print(line)
+        if record is not None:
+            print(f"Database mode: {record.mode} written (epoch {record.epoch}). Run `sudo spoolwarden modules apply`.")
+        return code
+
+    return _remote_step(step, lambda: _rebind_failed(args.database))
+
+
+def _handle_migrate_schema(args, **_kw) -> int:
+    """Prepare an empty database for the data of a backup, and write out what is loaded into it."""
+    demo.stop()  # the record is the host's, never the demo's
+    if not _require_root():
+        return output.NEEDS_SUDO
+    from ..enterprise.store import remote_restore
+
+    _follow_server_ca()
+
+    def step() -> int:
+        remote_restore.prepare(args.database, args.archive, args.out, to_version=args.to,
+                               password_file=args.password_file)
+        print(f"Database {args.database} is ready for the data. Copy the folder {args.out} to the database server, and "
+              "have a PostgreSQL superuser run in it:")
+        print(f"  {remote_restore.pg_restore_command(args.database)}")
+        print(f"Then run `sudo spoolwarden datastore rebind --database {args.database} --archive {args.archive}`. The "
+              "folder holds the database unencrypted: remove every copy after the load.")
+        return 0
+
+    return _remote_step(step, lambda: "the database was not prepared")
 
 
 def _handle_clear(args, **_kw) -> int:
@@ -316,6 +409,12 @@ def _left_out(lines) -> list[str]:
 
 
 def _handle_migrate(args, **_kw) -> int:
+    from ..enterprise.store import trail_word
+
+    return trail_word.during(getattr(args, "trail_word", None), lambda: _migrate(args))
+
+
+def _migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from .. import enterprise_removal
     from ..enterprise.store import activation_archive, conversion_recovery
@@ -384,6 +483,8 @@ def _handle_migrate(args, **_kw) -> int:
         if done.pruned:
             print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
                   f"{max(done.pruned)}.")
+        for line in done.holes:
+            print(f"Recorded in the event trail: {line}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)
@@ -540,9 +641,23 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
                 help="read the facts again and leave RECOVERY_REQUIRED when they give HOME or LEGACY_SPLIT",
                 requires_root=True, handler=_handle_revalidate),
     CommandSpec(path=("datastore", "rebind"), help="bind the record to its PostgreSQL database again (asks)",
-                args=(ArgSpec(("--database",), {"metavar": "NAME", "help": "the database, when its name changed"}),
+                args=(ArgSpec(("--database",), {"metavar": "NAME", "help": "the database: after a change of name, or with --archive"}),
+                      ArgSpec(("--archive",), {"metavar": "FILE", "help": "the backup that was loaded into NAME"}),
+                      ArgSpec(("--password-file",), {"help": "read the backup password from this file"}),
+                      ArgSpec(("--disaster",), {"action": "store_true",
+                                                "help": "the accounts stay as the backup had them"}),
                       ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"})),
                 requires_root=True, handler=_handle_rebind),
+    CommandSpec(path=("datastore", "migrate-schema"),
+                help="bring an empty database to a backup's schema, for a restore on another server",
+                args=(ArgSpec(("--database",), {"metavar": "NAME", "required": True, "help": "the empty database"}),
+                      ArgSpec(("--archive",), {"metavar": "FILE", "required": True, "help": "the backup to restore"}),
+                      ArgSpec(("--out",), {"metavar": "DIR", "required": True,
+                                           "help": "a new folder for what is loaded"}),
+                      ArgSpec(("--to",), {"type": int, "metavar": "VERSION",
+                                          "help": "the schema version, checked against the backup's"}),
+                      ArgSpec(("--password-file",), {"help": "read the backup password from this file"})),
+                requires_root=True, handler=_handle_migrate_schema),
     CommandSpec(path=("datastore", "clear"), help="remove a record left by an earlier installation (asks)",
                 args=(ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question"}),),
                 requires_root=True, handler=_handle_clear),
@@ -556,7 +671,8 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
                 requires_root=True, handler=_handle_prepare_backup),
     CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",
-                args=(ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
+                args=(ArgSpec(("--trail-word",), {"metavar": "CODE", "help": "go on past the unexplained breaks in the event trail listed with this code"}),
+                      ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
                       ArgSpec(("--abandon",), {"action": "store_true", "help": "give it up and go back (asks)"}),
                       ArgSpec(("--resolve",), {"metavar": "REPORT", "help": "choose for the collisions of a report"}),
                       ArgSpec(("--keep",), {"choices": ("existing", "source"), "help": "what --resolve keeps"}),

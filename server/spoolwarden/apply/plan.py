@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import config, datastore_mode, hostlayout, modules, remote
+from .. import config, datastore_mode, hostlayout, modules, pg_release, remote
 from ..backup.policy import native_db
 from ..core.hooks import get_providers
 from ..inventory_backends import NATIVE_UNIT, NATIVE_URL
@@ -156,7 +156,11 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("disable", NATIVE_UNIT))
     if "enterprise" in on:
         acts.append(A("enterprise_db_prep"))
-    full = _uniq(p for n in MODULES if n in on for p in MODULES[n].apt)
+    versioned: tuple[str, ...] = ()  # Enterprise's packages whose names carry the PostgreSQL version
+    if "enterprise" in on:   # none when it is unknown: enterprise_db_prep refuses before anything is installed
+        versioned = pg_release.packages(pg_release.package_major())
+    full = _uniq(p for n in MODULES if n in on
+                 for p in (*(versioned if n == "enterprise" else ()), *MODULES[n].apt))
     acts += [A("apt", pkg) for pkg in full]
     # --no-install-recommends packages; one another module installs in full is left to that install
     acts += [A("apt_lean", pkg) for pkg in _uniq(p for n in MODULES if n in on for p in MODULES[n].apt_lean)

@@ -17,6 +17,9 @@ from .treehash import left_out_for, tree_hash
 
 REQUEST_RETRY = 15 * 60
 UPLOAD_BACKOFF = 6 * 3600
+# what a further PC with Bambu Studio says when the sync PC has none, so the build holds nothing for it
+NO_BAMBU_BUILD = ("the build has no Bambu Studio presets: Slicer Sync found no Bambu Studio on the sync PC. Install "
+                  "Bambu Studio on that PC, or open it once if it is installed, and let Slicer Sync run there")
 DOWNLOAD_DIR = re.compile(r"\.download\.[a-z0-9_]{8}\.tmp")  # a download folder as tempfile.mkdtemp names it here
 HEARTBEAT_EVERY = 3600
 LOUD_AFTER = 24 * 3600
@@ -1010,6 +1013,8 @@ class Run:
         if not build:
             return self.finish("no_build", "no build on the server yet")
         stamp = build.get("stamp")
+        if server.get("without_studio") and self.f is not None and not self.orca_on:
+            return self.finish("no_build", NO_BAMBU_BUILD)
         if (self.st.get("installed") or {}).get("stamp") == stamp:
             if self.f is not None and self.orca_on and not sync_diff.orca_went_in(self.st, self.d, stamp):
                 return self._install_secondary(stamp, server)

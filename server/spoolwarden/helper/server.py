@@ -10,7 +10,7 @@ import socket
 import sys
 import time
 
-from spoolwarden import config, datastore_mode, demo, hostlayout, logging_cfg
+from spoolwarden import config, datastore_mode, demo, hostlayout, logging_cfg, progress
 from spoolwarden.core.plugins import bootstrap_core_providers
 from spoolwarden.enterprise.store.errors import UNCONFIRMED_CODE, UNCONFIRMED_TEXT, unconfirmed_commits
 
@@ -182,7 +182,9 @@ def _handle_as(req, event_sink) -> dict:
 
 
 def _translate_store_error(exc: Exception) -> Refused | None:
-    from .. import datastore_mode
+    from .. import datastore_mode, safe_fs
+    if isinstance(exc, safe_fs.LockWaitExpired):    # a second saver gave up waiting: say who holds what
+        return Refused(503, str(exc), code="settings_busy")      # the page has its own words for it
     refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
     if refused is not None:
         log.warning("setup helper: datastore refusal: %s (%s)", refused.reason, refused.detail)
@@ -287,6 +289,20 @@ def _handle(req) -> dict:
                                       f"'{hostlayout.SETUP_TEMPLATE_UNIT.replace('@.service', '@*')}'"})
 
 
+# the operations whose time grows with a backup's size
+_LONG_OPS = frozenset({"backup_assurance", "backup_open", "restore_pin", "restore_password"})
+
+
+def _answer(req, reply_to) -> dict:
+    """The reply to ``req``. An operation in ``_LONG_OPS`` sends a space down the socket now and then while it works, so
+    the page's wait and the unit's limit end only one that stands still."""
+    op = req.get("op") if isinstance(req, dict) else None  # the operation asked for
+    if op not in _LONG_OPS or not _is_socket(reply_to.fileno()):
+        return handle(req)
+    with progress.while_working(lambda: os.write(reply_to.fileno(), b" ")):
+        return handle(req)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     logging_cfg.configure(config.load_bootstrap())
@@ -314,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
             req = json.loads(raw or b"null")
         except (ValueError, RecursionError):
             req = None
-        reply = handle(req)
+        reply = _answer(req, reply_to)
     fd_out = reply.pop("fd", None) if isinstance(reply, dict) else None
     data = json.dumps(reply).encode("utf-8") + b"\n"
     if fd_out is not None:

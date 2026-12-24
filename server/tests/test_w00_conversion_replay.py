@@ -617,6 +617,6 @@ def test_a_slow_start_of_the_hub_units_is_not_a_failure(monkeypatch, capsys) -> 
     monkeypatch.setattr(mig, "_systemctl", systemctl)
     monkeypatch.setattr(mig, "_wait_native", lambda: None)
     mig.finish({}, [hostlayout.HUB_UNIT], None, lambda text: None)
-    mig._revert({}, [hostlayout.HUB_UNIT], saved=False, moved=[], stopped=True, source_stopped=False,
+    mig._revert({}, {}, [hostlayout.HUB_UNIT], saved=False, moved=[], stopped=True, source_stopped=False,
                 reenable_source=False)
     assert capsys.readouterr().out.count("still starting") == 2

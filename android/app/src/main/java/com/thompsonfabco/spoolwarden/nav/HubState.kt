@@ -14,6 +14,10 @@ internal enum class HubState(val badge: StatusKind?, @StringRes val sentence: In
     Checking(null, R.string.hub_state_checking),
     Connected(StatusKind.Connected, R.string.hub_state_connected),
     Offline(StatusKind.Offline, R.string.hub_state_offline),
+    /** The Hub answers and refuses requests. */
+    Refusing(StatusKind.NeedsLook, R.string.hub_state_refusing),
+    /** The Hub moves its database: it takes no requests until that ends, and nothing is wrong. */
+    Moving(StatusKind.Waiting, R.string.datastore_web_wait),
     CertificateChanged(StatusKind.NeedsLook, R.string.hub_state_certificate),
     NoLongerPaired(StatusKind.NeedsLook, R.string.common_not_paired_notice),
     NeedsLocalNetwork(StatusKind.NeedsLook, R.string.hub_state_network),
@@ -33,6 +37,7 @@ internal fun hubState(connection: Connection, notice: PairNotice?, config: Serve
         Connection.NeedsLocalNetwork -> HubState.NeedsLocalNetwork
         Connection.Checking -> HubState.Checking
         is Connection.Online -> HubState.Connected
+        is Connection.Refusing -> if (connection.moving) HubState.Moving else HubState.Refusing
         Connection.Offline -> HubState.Offline
         is Connection.CertChanged -> HubState.CertificateChanged
     }
@@ -45,7 +50,11 @@ internal fun keepLastKnown(previous: HubState?, now: HubState): HubState =
 /** `host:port` of the Hub as the sheet shows it: the host that answered, else the best stored one. */
 fun hubAddress(connection: Connection, config: ServerConfig?): String {
     val cfg = config ?: return ""
-    val host = (connection as? Connection.Online)?.host ?: cfg.endpoints.firstOrNull().orEmpty()
+    val host = when (connection) {
+        is Connection.Online -> connection.host
+        is Connection.Refusing -> connection.host
+        else -> cfg.endpoints.firstOrNull().orEmpty()
+    }
     return "${if (':' in host) "[$host]" else host}:${cfg.port}"
 }
 

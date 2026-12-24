@@ -4,6 +4,7 @@ import { renderCommandView, renderJobView, renderQueueView, renderReconciliation
 import { renderAssignmentView } from "./setup_production_assignment.js";
 import { renderTasksView, renderWorkOrdersView, renderAutomationPanel } from "./setup_production_work_orders.js";
 import { renderAnalyticsView, renderMaintenanceView } from "./setup_production_analytics.js";
+import { filesVisible, renderPrintFiles } from "./setup_production_files.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
 const STATUS_POLL_MS = 10000; // How often a mounted production page reads the drain status again.
@@ -67,6 +68,7 @@ function subnav(active, st) {
       (hasProdPerm("production.fleet.view") || hasProdPerm("production.maintenance.manage"))) {
     tabs.push(["maintenance", SW.t("prod_nav_maintenance"), link({ view: "maintenance" })]);
   }
+  if (filesVisible()) tabs.push(["files", SW.t("prod_nav_files"), link({ view: "files" })]);
   const current = active === "job" || active === "command" ? "queue" : active;
   return h("nav", { class: "subnav", "aria-label": SW.t("prod_subnav") },
     tabs.map(([key, label, href]) => h("a", {
@@ -281,6 +283,7 @@ export function productionTab() {
   if (view === "tasks") { renderTasksView(root, query); return root; }
   if (view === "analytics") { renderAnalyticsView(root, query); return root; }
   if (view === "maintenance") { renderMaintenanceView(root, query); return root; }
+  if (view === "files") { renderPrintFiles(root); return root; }
   root.append(autoSlot);
   if (cachedStatus) renderAutomationPanel(autoSlot);
   const id = query.get("id"), filter = query.get("status");

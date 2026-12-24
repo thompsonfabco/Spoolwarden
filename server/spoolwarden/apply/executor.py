@@ -315,15 +315,20 @@ def _ask(prompt: str) -> str:
     return (sys.stdin.readline() or "").rstrip("\r\n")
 
 
+def _save_server_name(name: str) -> None:
+    with config.editing():
+        cfg = config.load()
+        cfg["server_name"] = name
+        config.save(cfg)
+
+
 def _server_setup(ex: _Exec, arg: str) -> None:
     """install.sh steps 5-6: first-run questions, key, certificate, avahi file."""
     from .. import cli  # cli imports apply; import here, not at module load
     etc = config.paths().etc
     if "server_name" not in _raw_config() and (not _can_ask() or _guided()):
         # nobody to ask (or Guided Setup: the page asks): keep the default, so a later apply at a keyboard asks no first-run questions
-        cfg = config.load()
-        cfg["server_name"] = socket.gethostname()
-        config.save(cfg)
+        _save_server_name(socket.gethostname())
     elif "server_name" not in _raw_config():
         from .. import output
         with output.shown():        # the context of the questions below
@@ -339,7 +344,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             with output.shown():        # the context of the screen below
                 print("Make your changes, then q to go back.")
             cli._storage_menu(cfg)
-        config.save(cfg)
+        _save_server_name(name or default_name)     # the settings as they are after the questions
 
     key_file = etc / cli.KEY_FILE
     if arg == "key" and _can_ask() and not _guided():
@@ -623,7 +628,7 @@ def _enterprise_db_prep(ex: _Exec) -> None:
         print("would prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf")
         return
     try:
-        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run)
+        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run, root=ex.root)
         cluster.ensure_createcluster_conf(root=ex.root, run=ex._run)
     except cluster.ClusterError as e:
         raise ApplyError(str(e)) from e
@@ -847,10 +852,20 @@ def _enterprise_key_mode(ex: _Exec) -> bool:
     return moved or changed
 
 
+def _require_key_or_none(ex: _Exec) -> None:
+    """Before anything is changed: ApplyError when the master key is missing and would have to be made again."""
+    from ..enterprise import secrets_store
+    try:
+        secrets_store.check_may_make_key(root=ex.root)
+    except (secrets_store.SecretsError, OSError) as e:
+        raise ApplyError(str(e)) from e
+
+
 def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> bool:
     """`enterprise key-mode` and `key-import`: the key where the switch puts it, systemd reloaded and the units that
     hold the key restarted, so every one has the same key. True when anything changed."""
     ex = _Exec(run, Path("."), Path(root))
+    _require_key_or_none(ex)
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
@@ -1197,6 +1212,14 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
 
     `resources` defaults to config.paths().opt / "resources" (what install.sh copies there). `step(sentence)` is told
     when each of step_names(actions) starts (steps.py)."""
+    # a master key that is gone and cannot be made again stops the apply before it changes anything (D778)
+    check = _Exec(run, Path("."), Path(root))
+    if not check.dry and any(a.kind == "enterprise_key_mode" for a in actions):
+        try:
+            _require_key_or_none(check)
+        except ApplyError as e:
+            print(e)
+            _fail(Action("enterprise_key_mode"), e)
     demo.stop()                  # the system is not configured, restarted or installed into in the demo
     if resources is None:
         resources = config.paths().opt / "resources"

@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .. import config, datastore_mode, inventory, library, modules, output, secret_input, spools_cli, steps
+from .. import config, datastore_mode, inventory, library, modules, output, procguard, secret_input, spools_cli, steps
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from . import context
@@ -76,6 +76,7 @@ def cmd_library_status() -> int:
 @_catalog_command
 def cmd_library_update(scheduled: bool) -> int:
     """Update the Filament Catalog from the signed release."""
+    procguard.close_to_account()      # this run holds the GitHub token: its crash report would too
     cfg = config.load()
     try:
         if scheduled:
@@ -326,8 +327,10 @@ def cmd_profiles_status() -> int:
     if v.get("orca_guidance"):
         _orca_note()
     la = v["last_attempt"]
-    if la and not la.get("ok") and la.get("error") and la["error"] not in (builds.NO_SYSTEM, builds.WAIT_LIVE):
+    if la and not la.get("ok") and la.get("error") and not builds.is_waiting(la) and la["error"] != builds.WAIT_LIVE:
         output.out(f"The last build attempt failed ({_when(la.get('at'))}): {str(la['error']).rstrip('.')}.")
+    if la and la.get("wait") in builds.WAIT_KEYS:
+        output.out(la["error"] + ".")
     if la and la.get("error") == builds.WAIT_LIVE:
         output.out("Waiting for the PC's next sync: the Slicer Sync runs every 10 minutes while Bambu Studio is closed, and the build follows its upload.")
     if v["waiting_text"]:

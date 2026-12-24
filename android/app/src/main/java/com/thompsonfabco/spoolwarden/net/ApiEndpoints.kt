@@ -104,6 +104,7 @@ internal object ApiEndpoints {
     val LIBRARY_LOCAL_FORM = listOf("api", "library", "local", "form")
     fun libraryLocal(id: String) = listOf("api", "library", "local", id)
     val HUB = listOf("api", "hub")
+    val DATASTORE_STATUS = listOf("api", "datastore-status") // the state of the Hub's database
     val DEMO_LEAVE = listOf("api", "demo", "leave")
 
     // ---- Built-in inventory: first run, report, fields, currency, tidy-up (0.8.0 Hub) ----

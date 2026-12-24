@@ -1395,6 +1395,30 @@
     <string name="features_always_on">Always on while this page is open.</string>
     <string name="features_apply_again">Apply the features again</string>
     <string name="features_apply_note">Features are applied in the background.</string>
+    <string name="features_trail_wrong">That is not the code shown here.</string>
+    <string name="features_trail_button">Record this and go on</string>
+    <!-- 1=code -->
+    <string name="features_trail_field">To go on all the same, with this kept in the event trail, type this code: %1$s</string>
+    <string name="features_trail_kind_link">events are missing, or one does not follow the one before it</string>
+    <string name="features_trail_kind_start">the start of the trail is missing</string>
+    <string name="features_trail_kind_head">the chain head names an event the trail does not end with</string>
+    <string name="features_trail_kind_changed">this event was changed: it does not match its hash</string>
+    <string name="features_trail_kind_too_long">this event does not match its hash: a text in it is at its limit and is kept shortened</string>
+    <string name="features_trail_kind_unhashed">this event has no hash that can be read</string>
+    <string name="features_trail_kind_record">a record of removed or unexplained events does not fit the events around it</string>
+    <string name="features_trail_kind_merge">the record that joins two branches does not fit the events around it</string>
+    <string name="features_trail_kind_prune_log">the database\'s prune log has a removal that no record in the trail shows</string>
+    <string name="features_trail_kind_refused">the database cannot take this file event; it stays in the event files only</string>
+    <string name="features_trail_kind_owner_kind">this file event has a kind only the database writes; it is not taken</string>
+    <string name="features_trail_kind_anchor">the trail does not match what the SIEM was told</string>
+    <string name="features_trail_kind_other">the check failed in a way it does not know</string>
+    <string name="features_trail_meaning">These events may have been removed by someone, and nobody can tell afterwards.</string>
+    <string name="features_trail_start">the start</string>
+    <!-- 1=first 2=from 3=to -->
+    <string name="features_trail_none">No number is missing before event %1$s, but it does not follow on (%2$s to %3$s)</string>
+    <!-- 1=first 2=last 3=from 4=to -->
+    <string name="features_trail_break">Events %1$s to %2$s (%3$s to %4$s)</string>
+    <string name="features_trail_title">The last apply stopped: the event trail does not verify, and nothing explains why. Nothing was changed.</string>
     <string name="features_applying_again">Applying the features again…</string>
     <string name="features_col_feature">Feature</string>
     <string name="features_col_needs">Needs</string>
@@ -1573,6 +1597,7 @@
     <string name="flash_writing_percent">Writing the firmware… %1$s %%</string>
     <string name="flash_refresh_boards">Refresh boards</string>
     <string name="hub_bad_origin">The Hub refused this change because the page was opened under a different address. Reload the page and try again.</string>
+    <string name="hub_settings_busy">Another change is still being saved, so the Hub gave up waiting. Reload the page to see what was saved, then try again.</string>
     <!-- 1=address -->
     <string name="hub_forbidden_name">Open the Hub page by the Hub\'s own name or address, for example %1$s. Other names can be added in Settings > Network and addresses.</string>
     <string name="hub_forbidden_network">This Hub page only opens from the home network.</string>
@@ -3530,6 +3555,10 @@
     <string name="presets_pc_failure">Slicer Sync failed: %1$s</string>
     <!-- 1=time 2=text -->
     <string name="presets_pc_failure_at">Slicer Sync failed (%1$s): %2$s</string>
+    <string name="presets_wait_orca_off">Slicer Sync found no Bambu Studio on its PC, and Orca Slicer presets are off on this Hub. For Bambu Lab printers, run on the Hub: sudo spoolwarden config set presets_orca on. For other printers, list them in a file and run: sudo spoolwarden config set slicer_printers --file printers.json (the user guide shows the file). Slicer Sync then sends Orca Slicer\'s presets at its next run</string>
+    <string name="presets_wait_orca">Slicer Sync found no Bambu Studio on its PC. Waiting for it to send Orca Slicer\'s presets</string>
+    <string name="presets_slot_needs_studio">Slicer Sync found no Bambu Studio on its PC, so there is no preset to set a Bambu AMS slot with. Install Bambu Studio on that PC, or open it once if it is installed, and let Slicer Sync run.</string>
+    <string name="presets_wait_sync">Slicer Sync has not sent all its presets yet. Waiting for its next run; if this stays, see the Slicer Sync log on that PC</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
     <string name="presets_result_build_requested">Build requested. The Hub builds the presets within a minute or two.</string>
@@ -4028,9 +4057,15 @@
     <!-- 1=count 2=reason -->
     <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
     <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
+    <!-- 1=count -->
+    <string name="cli_events_unconfirmed">the change was made, but the Hub did not answer in time about %1$d event log entries: they may or may not be recorded</string>
+    <string name="cli_events_unconfirmed_fix">look later with sudo spoolwarden events; the command is not repeated</string>
     <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
     <!-- 1=detail -->
     <string name="cli_events_reason_key">this command could not read the Hub\'s key (%1$s)</string>
+    <string name="catalog_token_hub_no_database">the stored GitHub token was not used: the Hub could not read it from the database</string>
+    <string name="catalog_token_hub_no_key">the stored GitHub token was not used: the Hub has no key to open it</string>
+    <string name="catalog_token_hub_unreachable">the stored GitHub token was not used: the Hub, which opens it, could not be reached</string>
     <!-- 1=detail -->
     <string name="cli_events_reason_refused">the Hub refused them (%1$s)</string>
     <!-- 1=kinds -->
@@ -6124,6 +6159,43 @@
     <string name="csv_bad_type">type: Use bulk or containers.</string>
     <string name="csv_bad_fill">fill: Use none, any, or materials.</string>
     <string name="csv_left_out">left out</string>
+    <string name="csv_line_added_before">Already added</string>
+    <!-- 1=made 2=count -->
+    <string name="csv_line_added_part">%1$s of %2$d already added</string>
+    <string name="csv_import_no_answer">The inventory did not answer</string>
+    <!-- 1=made 2=total 3=row 4=reason -->
+    <string name="csv_import_stopped">The import stopped. Spools added: %1$s of %2$s. The first missing one is from row %3$s. Cause: %4$s. Import the same file again to add the rest. No spool is added twice.</string>
+    <!-- 1=made 2=total 3=row 4=reason -->
+    <string name="csv_import_partly">The import stopped. Spools added: %1$s of %2$s. The first missing one is from row %3$s. The inventory refused it: %4$s. Take the added spools out of the file, then import the rest.</string>
+    <!-- 1=made 2=total -->
+    <string name="csv_import_gone">This import cannot go on: spools from the earlier try are no longer in the inventory, or that try was ended. Spools known to be added: %1$s of %2$s. Check the spool list, then import a file with only the missing spools.</string>
+    <string name="csv_import_lost">The Hub did not answer, so some or all spools may be added. Choose the same file again to see what is there.</string>
+    <!-- 1=count -->
+    <string name="csv_import_some_there">Spools of this file that an earlier try added: %1$d. Only the rest is added now.</string>
+    <string name="csv_line_not_added">Not added</string>
+    <!-- 1=made 2=total 3=reason -->
+    <string name="csv_import_at_least">The import stopped. Spools added: at least %1$s of %2$s; the Hub could not count them in the inventory just now. Cause: %3$s. Import the same file again to add the rest. No spool is added twice.</string>
+    <!-- 1=date 2=count 3=times -->
+    <string name="csv_import_whole">This file was last imported on %1$s. Spools in that import: %2$d. Times this file was imported: %3$s. Nothing was added.</string>
+    <!-- 1=date 2=there 3=total 4=times -->
+    <string name="csv_import_ended">An import of this file on %1$s stopped and cannot be finished. Spools of it added: %2$s of %3$s. Times this file was imported: %4$s. Nothing more was added. Check the spool list, then import a file with only the missing spools.</string>
+    <!-- 1=date 2=there 3=total 4=times -->
+    <string name="csv_import_changed">This file was last imported on %1$s. The inventory has since been replaced or put back to an earlier state. Spools of that import found in the spool list now: %2$s of %3$s. Times this file was imported: %4$s. Nothing was added. If spools are missing, import a file with only those.</string>
+    <!-- 1=there 2=total 3=times -->
+    <string name="csv_import_old">This file was imported before, and the Hub no longer keeps the details. Spools of it that the Hub can still recognise in the spool list: %1$s of %2$s. Times this file was imported: %3$s. Nothing was added. Check the spool list before you add any of them.</string>
+    <!-- 1=count -->
+    <string name="csv_again_page">To add all spools of this file once more (%1$d), press “Add all %1$d again”.</string>
+    <!-- 1=count -->
+    <string name="csv_again_cli">To add all spools of this file once more (%1$d), run the command again with --again.</string>
+    <!-- 1=count -->
+    <string name="csv_again_api">To add all spools of this file once more (%1$d), send again=true.</string>
+    <!-- 1=count -->
+    <string name="csv_import_again_button">Add all %1$d again</string>
+    <string name="csv_import_no_again_cli">Leave out --again.</string>
+    <string name="csv_import_no_again_api">Send it without again=true: with it, all spools of the file can be added once more.</string>
+    <string name="csv_import_missing_fix">Check the spool list, then import a file with only the missing spools.</string>
+    <!-- 1=count 2=most -->
+    <string name="csv_too_many_spools">The file asks for %1$d spools. One file can add %2$s at most. Split it into smaller files.</string>
     <!-- 1=count 2=vendor 3=name 4=material 5=net -->
     <string name="csv_line_add_spools">Add %1$d × %2$s %3$s (%4$s, %5$s)</string>
     <!-- 1=count 2=vendor 3=name 4=material 5=net 6=location -->
@@ -6229,12 +6301,12 @@
     <!-- 1=n -->
     <string name="cli_import_ask_locations">Apply %1$s location changes?</string>
     <!-- 1=n -->
-    <string name="cli_import_ask_spools">Add %1$s spools?</string>
+    <string name="cli_import_ask_spools">Spools to add: %1$s. Add them?</string>
     <string name="cli_import_bad_csv">this is not a CSV file that Spoolwarden can read.</string>
     <!-- 1=add 2=change -->
     <string name="cli_import_done_locations">Added %1$s, changed %2$s locations.</string>
     <!-- 1=n 2=ids -->
-    <string name="cli_import_done_spools">Added %1$s spools: %2$s.</string>
+    <string name="cli_import_done_spools">Spools added: %1$s (%2$s).</string>
     <string name="cli_import_nothing">Nothing to add.</string>
     <!-- 1=total 2=ok 3=bad -->
     <string name="cli_import_summary">Checked %1$s rows: %2$s can be added, %3$s has problems.</string>
@@ -6253,6 +6325,10 @@
     <!-- 1=n -->
     <string name="cli_import_unknown">The result of row %1$s is not known: a spool of it may have been added.</string>
     <string name="cli_import_unsure">look at the newest spools first, because the last request may have added one.</string>
+    <!-- 1=total 2=bad -->
+    <string name="cli_import_seen">Rows checked: %1$s, with problems: %2$s.</string>
+    <string name="cli_import_answer_lost">the Hub did not answer, so some or all spools may be added.</string>
+    <string name="cli_import_answer_lost_fix">run the same command again to see what is there.</string>
     <!-- 1=value -->
     <string name="cli_number_bad">%1$s is not a number.</string>
     <!-- 1=days -->
@@ -7901,7 +7977,8 @@
     <string name="ent_siem_format">Event format</string>
     <string name="ent_siem_format_json">JSON</string>
     <string name="ent_siem_format_cef">CEF (Common Event Format)</string>
-    <string name="ent_siem_retention_days">Local audit retention in days (0: as long as the event history)</string>
+    <string name="ent_siem_retention_days">Local audit retention in days (365 to 3650; 0: as long as the event history)</string>
+    <string name="ent_siem_retention_hint">A longer time counts from the next maintenance run, at most 15 minutes after saving. Records already removed do not come back.</string>
     <string name="ent_siem_saved">SIEM settings saved.</string>
     <string name="ent_siem_test_btn">Test SIEM</string>
     <string name="ent_siem_test_ok">Test SIEM event delivered.</string>
@@ -7922,6 +7999,17 @@
     <!-- 1=check -->
     <string name="ent_db_check_role_failed">Enterprise database role check failed (%1$s)</string>
     <string name="ent_db_check_role_failed_fix">Re-apply database roles and permissions: sudo spoolwarden modules apply</string>
+    <!-- 1=why 2=fix -->
+    <string name="cli_ent_db_rights_refused">The Enterprise database answers, but a rights check refused: %1$s. %2$s</string>
+    <string name="cli_ent_db_fix_privileges">Ask the database administrator to take that right away (ALTER ROLE &lt;role> NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS), then try again.</string>
+    <string name="cli_ent_db_fix_membership">Ask the database administrator to take that membership away (REVOKE &lt;other role> FROM &lt;role>), then try again.</string>
+    <string name="cli_ent_db_fix_owns">Ask the database administrator to give those objects to the owner role (REASSIGN OWNED BY &lt;role> TO &lt;owner role>), then try again.</string>
+    <string name="cli_ent_db_fix_login">Check that each role in etc/enterprise/database.xml has its own certificate or password file, then try again.</string>
+    <string name="cli_ent_db_fix_role_names">Check the role names in etc/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate</string>
+    <string name="cli_ent_db_fix_other">Correct what it names, in etc/enterprise/database.xml or on the database server, then try again.</string>
+    <!-- 1=why -->
+    <string name="cli_ent_db_schema_refused">The Enterprise database answers, but its schema does not fit this release: %1$s. See: sudo spoolwarden enterprise db status</string>
+    <string name="cli_ent_db_busy">Every database connection is taken. Try again in a moment.</string>
     <string name="ent_db_check_roles_missing">Remote database roles missing: ask your database administrator to rerun the role script</string>
     <string name="ent_db_check_roles_missing_fix">Print the role script: sudo spoolwarden enterprise db dba-script</string>
     <!-- 1=value 2=need -->
@@ -7934,6 +8022,9 @@
     <string name="ent_db_check_locks_low">A restore of the Enterprise database would be refused: max_locks_per_transaction is %1$s</string>
     <string name="ent_db_check_server_ca">The copy of the database server\'s CA certificate is missing or damaged, so the server is not trusted</string>
     <string name="ent_db_check_server_ca_fix">Make the copy again: sudo spoolwarden features apply</string>
+    <!-- 1=count -->
+    <string name="ent_secrets_set_aside">Stored secrets from before the Hub got a new master key cannot be opened: %1$d. Enter them again.</string>
+    <string name="ent_secrets_set_aside_fix">Enter sign-in and integration secrets, printer codes and tokens again. If the old key is found: sudo spoolwarden enterprise key-import FILE</string>
     <string name="ent_db_check_server_ca_differs">The database server\'s CA file differs from the copy the Hub connects with</string>
     <string name="ent_db_check_server_ca_differs_fix">Take the file over: sudo spoolwarden features apply</string>
     <!-- 1=gap -->
@@ -8082,6 +8173,20 @@
     <!-- 1=username -->
     <string name="event_auth_step_up">Step-up verification for %1$s</string>
     <string name="event_auth_step_up_anon">Step-up verification</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_kept">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them; ids %4$s are there without a chain hash</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole_old">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_old_kept">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here; ids %4$s are there without a chain hash</string>
+    <!-- 1=ids -->
+    <string name="event_audit_lost">Events %1$s are named by the event files and are not in the trail</string>
+    <!-- 1=ids -->
+    <string name="event_audit_passed">Events %1$s are in the event files and were not taken into the trail</string>
+    <!-- 1=first 2=last 3=by -->
+    <string name="event_audit_unexplained">Events %1$s to %2$s are not explained; accepted by %3$s</string>
     <!-- 1=partition -->
     <string name="event_audit_pruned">Audit partition pruned: %1$s</string>
     <string name="event_audit_pruned_anon">Audit partition pruned</string>
@@ -8122,6 +8227,33 @@
     <string name="prod_nav_tasks">Tasks</string>
     <string name="prod_nav_analytics">Analytics</string>
     <string name="prod_nav_maintenance">Maintenance</string>
+    <string name="prod_nav_files">Print files</string>
+    <string name="prod_files_title">Print files</string>
+    <string name="prod_files_what">The print files of jobs take space. A daily clean-up can remove a file that has not been used for a number of days. The job, its history, name, sizes, weights and approvals stay. Uploading the same file again brings it back. A file that a waiting, running, held or unsettled job, a reservation or a recovery needs is never removed.</string>
+    <string name="prod_files_disk">PostgreSQL uses the freed space again for new data. The database does not get smaller on the disk; the next backup does.</string>
+    <string name="prod_files_now_forever">Print files are kept for ever.</string>
+    <!-- 1=days -->
+    <string name="prod_files_now_days">Print files are removed %1$s days after their last use.</string>
+    <string name="prod_files_last">Last clean-up</string>
+    <!-- 1=files 2=size -->
+    <string name="prod_files_amount">%1$s files, %2$s</string>
+    <string name="prod_files_next">Next clean-up</string>
+    <string name="prod_files_never">Not run yet</string>
+    <string name="prod_files_field">Days since a file was last used</string>
+    <!-- 1=min 2=max -->
+    <string name="prod_files_hint">0 keeps files for ever. Otherwise %1$s to %2$s days. The days count from the upload or from the latest job that used the file, whichever is later.</string>
+    <!-- 1=min 2=max -->
+    <string name="prod_files_bad">Enter 0 or a number from %1$s to %2$s.</string>
+    <string name="prod_files_save">Save</string>
+    <string name="prod_files_saved">Saved.</string>
+    <!-- 1=days -->
+    <string name="prod_files_confirm_title">Remove files after %1$s days?</string>
+    <!-- 1=files 2=size -->
+    <string name="prod_files_confirm_text">The next clean-up would remove %1$s files and free %2$s. This cannot be undone.</string>
+    <string name="prod_files_confirm">Remove old files</string>
+    <string name="prod_files_cleaned_label">Print file</string>
+    <!-- 1=when -->
+    <string name="prod_files_cleaned">Cleaned up on %1$s. The job and its history are kept. Upload the same file again to print it.</string>
     <string name="prod_qa_uninspected">Uninspected units</string>
     <string name="prod_qa_material_lot">Material lot</string>
     <string name="prod_qa_qualification_id">Qualification ID</string>
@@ -8679,7 +8811,7 @@
     <string name="datastore_status_action_stale_dataset">run `sudo spoolwarden datastore verify` and follow what it says</string>
     <string name="datastore_status_action_sealed_source">use the verified target: this store has moved to PostgreSQL</string>
     <string name="datastore_status_action_cutover_row">this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore verify` shows the facts; revalidate refuses while the row exists</string>
-    <string name="datastore_status_action_migrating">when no conversion is running: `sudo spoolwarden datastore migrate --resume` or `--abandon`, or `sudo systemctl restart spoolwarden-datastore-check` (which starts no unit)</string>
+    <string name="datastore_status_action_migrating">wait for the move to end</string>
     <string name="datastore_status_action_recovery_required">`sudo spoolwarden datastore verify` shows the facts; when they are right, `sudo spoolwarden datastore revalidate`</string>
     <string name="datastore_status_action_cutover_unreadable">check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`</string>
     <string name="datastore_status_action_migration_interrupted">end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record</string>
@@ -8714,4 +8846,72 @@
     <string name="datastore_status_phase_abandoning">Abandoning the move</string>
     <string name="datastore_status_phase_abandoned">The move was abandoned</string>
     <string name="datastore_status_unavailable">Status unavailable</string>
+    <string name="datastore_status_action_legacy_split">move all of this Hub\'s data into PostgreSQL with `sudo spoolwarden datastore migrate`</string>
+    <string name="datastore_title">Database</string>
+    <string name="datastore_mode_label">Mode</string>
+    <string name="datastore_mode_home">Files on this Hub</string>
+    <string name="datastore_mode_legacy_split">Enterprise: part in PostgreSQL, part in files</string>
+    <string name="datastore_mode_migrating">Moving to PostgreSQL</string>
+    <string name="datastore_mode_enterprise_pg">PostgreSQL</string>
+    <string name="datastore_mode_recovery_required">Needs a check</string>
+    <!-- 1=mode -->
+    <string name="datastore_ok">Database: all well (%1$s)</string>
+    <string name="datastore_move">Move to PostgreSQL</string>
+    <!-- 1=done 2=total -->
+    <string name="datastore_count">%1$s of %2$s</string>
+    <string name="datastore_part_inventory">Inventory</string>
+    <string name="datastore_part_listener">Printer listener</string>
+    <string name="datastore_part_schema">Database schema</string>
+    <string name="datastore_part_privileges">Database rights</string>
+    <string name="datastore_unchecked">Not checked</string>
+    <string name="datastore_unreached">The Hub could not be reached, so how its database is doing is not known.</string>
+    <string name="datastore_unreached_now">The Hub cannot be reached now.</string>
+    <string name="datastore_expected">While the Hub moves its database it stops answering for a while. That is expected.</string>
+    <!-- 1=age -->
+    <string name="datastore_said">This is what it said %1$s.</string>
+    <string name="datastore_no_word">The Hub did not say how its database is doing.</string>
+    <string name="datastore_web_parts">Parts</string>
+    <string name="datastore_web_todo">What to do</string>
+    <!-- 1=age -->
+    <string name="datastore_web_read">Read %1$s.</string>
+    <string name="datastore_web_waiting">Waiting</string>
+    <string name="datastore_web_failed">Failed</string>
+    <string name="datastore_web_wait">The move is running. Wait for it to end.</string>
+    <string name="datastore_web_unknown">The Hub gave an answer this page does not understand. Reload the page. If it stays, update the Hub.</string>
+    <!-- 1=age -->
+    <string name="datastore_web_backup">Last backup: %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_web_days">%1$d days ago</string>
+    <!-- 1=mode -->
+    <string name="datastore_public_ok">Database mode: %1$s. The Hub shows this phone no more than that.</string>
+    <string name="datastore_public">The Hub shows this phone only what it tells anyone.</string>
+    <!-- 1=action -->
+    <string name="datastore_todo">What to do: %1$s</string>
+    <!-- 1=code -->
+    <string name="datastore_unknown_reason">The Hub gave a reason this app does not know (%1$s).</string>
+    <string name="datastore_unknown_action">Update this app, or look on the Hub page.</string>
+    <string name="datastore_step">Step</string>
+    <!-- 1=code -->
+    <string name="datastore_unknown_step">A step this app does not know (%1$s)</string>
+    <string name="datastore_imported">Imported</string>
+    <string name="datastore_reported">Reported</string>
+    <string name="datastore_old_hub">This Hub does not report how its database is. Update the Hub to see it here.</string>
+    <!-- 1=age -->
+    <string name="datastore_old_read">Read %1$s. Pull down to read again.</string>
+    <string name="datastore_refused">This phone may not ask how the Hub’s database is doing.</string>
+    <string name="datastore_not_read">The Hub answered in a form this app does not read. Update the app.</string>
+    <!-- 1=hub 2=address -->
+    <string name="hub_state_refusing">%1$s at %2$s answers, but refuses requests now.</string>
+    <string name="hub_refusing_title">The Hub is not serving</string>
+    <string name="hub_refusing_text">The Hub answers, but refuses requests now. “The Hub at a glance” says how its database is.</string>
+    <!-- 1=time -->
+    <string name="hub_refusing_notice">The Hub refuses requests now. Showing what was loaded %1$s. Spoolwarden keeps trying.</string>
+    <string name="hub_refusing_needs">Waits until the Hub takes requests again</string>
+    <string name="hub_refusing_now">The Hub answers, but refuses requests now.</string>
+    <!-- 1=age -->
+    <string name="datastore_read">Read %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_age_days">%1$d days ago</string>
+    <string name="datastore_certificate">The Hub’s certificate is not the one this phone paired with, so what it says about its database is not taken.</string>
+    <string name="datastore_permission">Android has not allowed this app to reach the local network, so the Hub was not asked.</string>
 </resources>

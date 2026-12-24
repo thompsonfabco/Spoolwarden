@@ -30,6 +30,11 @@ sealed interface Connection {
     data object NeedsLocalNetwork : Connection
     data object Checking : Connection
     data class Online(val host: String) : Connection
+    /** The paired Hub answers, but not with 200: it is there and refuses requests (a database it may not use). */
+    data class Refusing(
+        val host: String, // the host that answered
+        val moving: Boolean = false, // it refuses because it is moving its database
+    ) : Connection
     data object Offline : Connection
     data class CertChanged(val expected: String, val actual: String) : Connection
 }
@@ -52,6 +57,7 @@ class ServerSession(
     /** API 37 `ACCESS_LOCAL_NETWORK`; while false the server is not resolved ([Connection.NeedsLocalNetwork]). */
     private val localNetworkGranted: () -> Boolean = { true },
     private val trustWaitMs: Long = TRUST_WAIT_MS,
+    private val now: () -> Long = System::currentTimeMillis, // the clock, epoch millis
 ) {
     private val _config = MutableStateFlow<ServerConfig?>(null)
     val config: StateFlow<ServerConfig?> = _config.asStateFlow()
@@ -69,6 +75,10 @@ class ServerSession(
 
     private val _connection = MutableStateFlow<Connection>(Connection.Unpaired)
     val connection: StateFlow<Connection> = _connection.asStateFlow()
+
+    private val _unreachedAt = MutableStateFlow(0L) // when a look for the Hub last failed, epoch millis
+    /** When the Hub was last looked for and not found (0: never): anything it answered after that is newer. */
+    val unreachedAt: StateFlow<Long> = _unreachedAt.asStateFlow()
 
     private val _sessionExpired = MutableStateFlow(false)
     val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
@@ -260,7 +270,7 @@ class ServerSession(
                 return
             }
             host = found
-            _connection.value = Connection.Online(found)
+            _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving)
             val cfg = _config.value
             if (cfg != null && endpoints === eps && cfg.endpoints != eps.hosts) {
                 save(cfg.copy(endpoints = eps.hosts, token = if (cfg.token == revokedToken && !_sessionExpired.value) "" else cfg.token))
@@ -269,6 +279,7 @@ class ServerSession(
             throw e
         } catch (e: FingerprintMismatch) {
             router.noteMismatch(e)
+            _unreachedAt.value = now()
             _connection.value = Connection.CertChanged(e.expected, e.actual)
         } catch (_: Exception) {
             _connection.value = unreachable()
@@ -276,7 +287,10 @@ class ServerSession(
     }
 
     /** No host answered: blame the missing local network permission when that is the cause. */
-    private fun unreachable(): Connection = if (localNetworkGranted()) Connection.Offline else Connection.NeedsLocalNetwork
+    private fun unreachable(): Connection {
+        _unreachedAt.value = now()
+        return if (localNetworkGranted()) Connection.Offline else Connection.NeedsLocalNetwork
+    }
 }
 
 /** A server is stored and its token has not been revoked (a revoked token is stored blank). */

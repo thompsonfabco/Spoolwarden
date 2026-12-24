@@ -256,7 +256,8 @@ def test_rg037_an_imported_start_record_is_stored_no_earlier_than_the_event_befo
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
-            event_import._append_files_pruned(cur, 0, "00" * 32, set(), None)
+            event_import.append_pruned(cur, {"anchor_hash": "00" * 32, "below_id": "0", "keep_days": "0",
+                                             "partition": "events-files", "removed": "0"}, set(), None)
             nid = int(cur.execute("SELECT last_id FROM audit.chain_head").fetchone()[0])
     at, head = _stored(pg_role_conn, nid)
     assert at == ahead and head == ahead

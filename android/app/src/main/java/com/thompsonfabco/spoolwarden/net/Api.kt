@@ -208,6 +208,7 @@ class Api(
     suspend fun buildPresets(): BuildRequested = buildPresets(this)
     suspend fun addLocalProfile(entry: JsonObject): LocalEntryResult = addLocalProfile(this, entry)
     suspend fun hub(): HubAnswer? = hub(this)
+    suspend fun datastoreStatus(): DatastoreStatus? = datastoreStatus(this)
     suspend fun leaveDemo(): Boolean = leaveDemo(this)
     suspend fun localLibrary(): LocalLibrary = localLibrary(this)
     suspend fun addLocalEntryForm(values: JsonObject): LocalEntry = addLocalEntryForm(this, values)

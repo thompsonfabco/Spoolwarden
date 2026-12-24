@@ -19,6 +19,7 @@ from spoolwarden.enterprise.store import conversion_recovery as recovery
 from spoolwarden.enterprise.store import conversion_validate as cv
 from spoolwarden.enterprise.store import event_import, import_registry
 from spoolwarden.enterprise.store.health import pg_checks
+from spoolwarden.enterprise.store.repos import events as repo
 from spoolwarden.events.sqlite_backend import EventStore
 from spoolwarden.import_adapters import core, events
 from spoolwarden.inventory import import_look
@@ -34,6 +35,16 @@ def connection(pg_db, pg_cluster):
 
     with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="sw_owner"), autocommit=True) as found:
         yield found
+
+
+@pytest.fixture(autouse=True)
+def no_late_note(monkeypatch):
+    """A history runs in one process, so a `db-high.xml` the throttle held back would be written while a later step
+    reads the files. On a Hub the conversion is a process of its own and holds none."""
+    repo.reset_high_note_throttle()
+    monkeypatch.setattr(repo, "flush_db_high_note", lambda: None)
+    yield
+    repo.reset_high_note_throttle()
 
 
 @pytest.fixture
@@ -132,7 +143,7 @@ def _edit(history, ident: int, change) -> None:
         text = path.read_text(encoding="utf-8")
         found = re.search(rf'[ \t]*<(\w+) [^>]*\bid="{ident}"[^>]*?(/>|>.*?</\1>)\s*', text, re.DOTALL)
         if found:
-            path.write_text(text[:found.start()] + change(found[0]) + text[found.end():], encoding="utf-8")
+            path.write_text(text[:found.start()] + change(found[0]) + text[found.end():], encoding="utf-8", newline="\n")
             return
     raise AssertionError(f"event {ident} is in no month file")
 
@@ -238,11 +249,13 @@ def test_the_command_prints_the_events_retention_removed(monkeypatch, capsys):
 
     monkeypatch.setattr(context, "_require_root", lambda: True)
     monkeypatch.setattr(cmd_datastore.demo, "stop", lambda: None)
-    monkeypatch.setattr(recovery, "start", lambda **kw: ci.Imported(pruned=[7, 3, 5]))
+    monkeypatch.setattr(recovery, "start", lambda **kw: ci.Imported(pruned=[7, 3, 5], holes=["events 8 to 9"]))
     monkeypatch.setattr(activation_archive, "finish", lambda: [])
     args = argparse.Namespace(abandon=False, resume=False, resolve=None, keep=None, row=None, yes=True)
     assert cmd_datastore._handle_migrate(args) == 0
-    assert "Removed by retention, so not imported: 3 events, ids 3 to 7." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Removed by retention, so not imported: 3 events, ids 3 to 7." in out
+    assert "Recorded in the event trail: events 8 to 9." in out
 
 
 # ---- what an adapter leaves out

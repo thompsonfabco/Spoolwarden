@@ -29,23 +29,24 @@ def station_url_error(value: str) -> str | None:
 
 def _spoolman_url(req: dict) -> dict:
     url = _text(req, "url", 300, word=True).rstrip("/")
-    cfg = config.load()
-    on = modules.enabled(cfg)
-    if "server" not in on or "spoolman" in on:
-        raise Refused(409, "this machine runs its own Spoolman: turn the Spoolman Feature off first")
-    err = modules.check_setting("spoolman_url", url)
-    if err:
-        raise Refused(400, err, field="url")
-    _jobs._not_applying()
-    cfg["spoolman_url"] = url
-    try:
-        modules.validate(cfg)
-    except modules.ModuleError as e:
-        raise Refused(400, str(e)) from None
-    err = _plan_error(cfg)
-    if err:
-        raise Refused(400, err)
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        on = modules.enabled(cfg)
+        if "server" not in on or "spoolman" in on:
+            raise Refused(409, "this machine runs its own Spoolman: turn the Spoolman Feature off first")
+        err = modules.check_setting("spoolman_url", url)
+        if err:
+            raise Refused(400, err, field="url")
+        _jobs._not_applying()
+        cfg["spoolman_url"] = url
+        try:
+            modules.validate(cfg)
+        except modules.ModuleError as e:
+            raise Refused(400, str(e)) from None
+        err = _plan_error(cfg)
+        if err:
+            raise Refused(400, err)
+        config.save(cfg)
     _emit_settings_changed(group="spoolman", names="spoolman_url")
     _jobs._start_apply(checked=True)
     return {}

@@ -71,11 +71,18 @@ internal fun HubSheet(
                 },
                 style = SpoolwardenTheme.type.dataSmall,
             )
+            val link = ButtonDefaults.textButtonColors(contentColor = SpoolwardenTheme.colors.accentText)
             when (state) {
-                HubState.Offline -> SheetButton(
-                    stringResource(if (checking) R.string.common_checking else R.string.common_try_again),
-                    actions.tryAgain, enabled = !checking, spinning = checking,
-                )
+                HubState.Offline, HubState.Refusing, HubState.Moving -> {
+                    SheetButton(
+                        stringResource(if (checking) R.string.common_checking else R.string.common_try_again),
+                        actions.tryAgain, enabled = !checking, spinning = checking,
+                    )
+                    // the screen says what the Hub last said about its database, or asks a Hub that refuses
+                    actions.openHubGlance?.let { open ->
+                        TextButton(onClick = open, colors = link) { Text(stringResource(R.string.hub_glance_open), style = MaterialTheme.typography.labelLarge) }
+                    }
+                }
                 HubState.CertificateChanged -> SheetButton(stringResource(R.string.common_review_certificate), actions.reviewCertificate)
                 HubState.NoLongerPaired -> SheetButton(stringResource(R.string.common_pair_again), actions.pairAgain)
                 HubState.NeedsLocalNetwork -> if (showAppSettings) {
@@ -84,7 +91,6 @@ internal fun HubSheet(
                     SheetButton(stringResource(R.string.common_allow), actions.allow)
                 }
                 HubState.Connected -> {
-                    val link = ButtonDefaults.textButtonColors(contentColor = SpoolwardenTheme.colors.accentText)
                     actions.openHubGlance?.let { open ->
                         TextButton(onClick = open, colors = link) { Text(stringResource(R.string.hub_glance_open), style = MaterialTheme.typography.labelLarge) }
                     }

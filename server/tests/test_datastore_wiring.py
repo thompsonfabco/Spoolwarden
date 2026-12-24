@@ -225,7 +225,7 @@ def _make_release_tarball(path: Path, version: str = "9.9.9") -> Path:
     import io
     import tarfile
     payload = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
-               b'<schema version="79" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>')
+               b'<schema version="80" compatible_from="4" datastore_capability="1" datastore_modes="ENTERPRISE_PG"/>')
     with tarfile.open(path, "w:gz") as tf:
         info = tarfile.TarInfo(name=f"spoolwarden-{version}/schema.xml")
         info.size = len(payload)
@@ -299,7 +299,7 @@ def test_install_sh_writes_the_record_before_any_guarded_write():
     assert at('install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden') < record   # `clear` exists
     assert lock < at("install_program", exact=True) < record < at("library adopt") < at("spoolwarden.firstrun new")
     restores = [n for n, ln in enumerate(lines) if not ln.lstrip().startswith("#")
-                and ln.strip() == 'request_phase restore "$RESTORE"']
+                and ln.strip() == 'request_phase restore "$RESTORE" ${WITH_HOST_FILES:+--with-host-files}']
     assert len(restores) == 2 and all(record < n for n in restores)
     assert "|| die" in lines[record]
 

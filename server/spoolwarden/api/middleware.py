@@ -1140,6 +1140,9 @@ def _rbac_denied(user: dict, method: str, path: str) -> str | None:
     if req is None:
         return "unmapped"
     fn_key, need_level = req
+    if user.get("type") == "device" and user.get("kind") == "cli" and path == "/api/import/spools":
+        # `import spools` hands its file to the Hub. It adds spools and nothing else, which the command line may do
+        fn_key = "spools.inventory"
     if enterprise.rbac.allows(user.get("role", ""), fn_key, need_level):
         return None
     return fn_key
