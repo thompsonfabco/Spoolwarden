@@ -1397,8 +1397,11 @@ class TransitionLock:
         return f"{self.fd}>&-"
 
     def release(self) -> None:
+        """An inherited descriptor stays open until this process ends: the parent holds the lock either way, and a
+        later step of this run (`modules apply` applies twice when the database must be migrated) takes it again."""
         if self.fd >= 0:
-            os.close(self.fd)
+            if not self.inherited:
+                os.close(self.fd)
             self.fd = -1
 
 
@@ -1451,7 +1454,7 @@ def take_transition_lock() -> TransitionLock:
 
 @contextlib.contextmanager
 def transition_lock() -> Iterator[TransitionLock]:
-    """take_transition_lock as a context; released on exit (an inherited one is closed in this process only)."""
+    """take_transition_lock as a context; released on exit (an inherited one stays open for this process)."""
     lock = take_transition_lock()
     try:
         yield lock

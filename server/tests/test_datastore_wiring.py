@@ -220,6 +220,40 @@ except dm.TransitionBusy:
 """    # a root child that takes the transition lock the way `modules apply` does
 
 
+TWICE_CHILD = r"""
+import json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from spoolwarden import datastore_mode as dm
+d = Path(sys.argv[2])
+dm.record_path = lambda: d / dm.RECORD_NAME
+got = []
+for _ in range(2):    # `modules apply` after a migration applies twice, each time taking the lock and letting it go
+    with dm.apply_transition_lock(dm.record_path()):
+        pass
+    lock = dm.take_transition_lock()
+    got.append(lock.inherited)
+    lock.release()
+other = subprocess.run([sys.executable, "-c", sys.argv[3], sys.argv[1], sys.argv[2]], capture_output=True, text=True,
+                       env={k: v for k, v in os.environ.items() if k != dm.TRANSITION_FD_ENV})
+print(json.dumps({"got": got, "other": json.loads(other.stdout)}))
+"""    # a root child that lets the lock go and takes it again, then starts a process that was handed nothing
+
+
+@posix_only
+def test_a_handed_down_lock_can_be_taken_again_after_it_was_let_go(rec_dir):
+    import json
+    held = dm.take_transition_lock()    # the updater's
+    try:
+        args = held.child_args()
+        out = subprocess.run([sys.executable, "-c", TWICE_CHILD, str(SERVER), str(rec_dir), CHECK_CHILD],
+                             capture_output=True, text=True, **args)
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout) == {"got": [True, True], "other": {"got": False}}
+    finally:
+        held.release()
+
+
 def _make_release_tarball(path: Path, version: str = "9.9.9") -> Path:
     """Write a minimal readable release tarball declaring ENTERPRISE_PG support for updates._mode_unfit_text."""
     import io

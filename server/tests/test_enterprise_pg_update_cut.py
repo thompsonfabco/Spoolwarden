@@ -1,0 +1,125 @@
+"""`update` after an update that was cut on a Hub on PostgreSQL: one command finishes it, whichever migration was
+being applied when it was cut."""
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+import sw_pg
+from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
+from spoolwarden import apply, cli, config, database_ask, readiness, updates
+from spoolwarden.apply import Action
+from spoolwarden.cli import cmd_core, context
+from spoolwarden.enterprise.store import migrate
+from test_enterprise_pg_migrations import _fresh_owner_db
+
+_LATEST = migrate.schema_requirement()[0]    # the schema this program needs
+_OLD = 77                                    # the schema of the release before it
+_COMMAND = "sudo spoolwarden update"         # the one command every place names
+
+
+@pytest.fixture
+def pg_db(pg_cluster, pg_template_db, tmp_path, monkeypatch):
+    """A database as the earlier release left it, in place of the harness's clone at the latest schema."""
+    from spoolwarden.enterprise.auth import helper_client
+    from spoolwarden.enterprise.store import reset_for_tests
+
+    with _fresh_owner_db(pg_cluster) as (name, owner):
+        assert migrate.run_migrations(owner, to_version=_OLD, render=False, pre_dump=False) == _OLD
+        etc = tmp_path / "etc"
+        etc.mkdir(exist_ok=True)
+        monkeypatch.setenv("FK_ETC", str(etc))
+        sw_pg.write_database_xml(etc, pg_cluster, name)
+        monkeypatch.setattr(helper_client, "root_process", lambda: True)
+        try:
+            yield name
+        finally:
+            reset_for_tests()
+
+
+@pytest.fixture
+def hub(moved_pg, pg_cluster, pg_db, monkeypatch):
+    """The Hub of that database: `update` as root, the units and the checks after them stubbed, the migrations real."""
+    import psycopg
+
+    def execute(actions, **_kw):
+        if Action("enterprise_db", "on") in actions:    # what the executor's step does to the schema
+            with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="sw_owner")) as conn:
+                migrate.run_migrations(conn, pre_dump=False)
+        applied.append(list(actions))
+
+    applied: list[list] = []    # the action lists handed to apply.execute, in order
+    monkeypatch.setattr(apply, "execute", execute)
+    monkeypatch.setattr(apply, "finish", lambda cfg, **_kw: None)
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(updates, "_require_root", lambda: True)
+    monkeypatch.setattr(cmd_core, "_confirm_update", lambda *a, **k: pytest.fail("asked a release server"))
+
+    def schema() -> int:
+        with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres")) as conn:
+            return conn.execute("SELECT version FROM ops.schema_state").fetchone()[0]
+
+    return schema, applied
+
+
+def _cut_during(version: int, pg_cluster, pg_db, monkeypatch) -> None:
+    """Run the update's migration and stop the process's work while migration `version` is being applied."""
+    import psycopg
+
+    every = migrate.discover_migrations()    # the real files, before one of them is replaced
+    cut = [m if m.version != version else type(m)(**{**vars(m), "sql": "SELECT pg_terminate_backend(pg_backend_pid())"})
+           for m in every]
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "discover_migrations", lambda *a: cut)
+        conn = psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"))
+        try:
+            conn.execute("SET ROLE sw_owner")
+            conn.commit()
+            with pytest.raises(psycopg.Error):
+                migrate.run_migrations(conn, pre_dump=False)
+        finally:
+            conn.close()
+
+
+@pytest.mark.parametrize("version", range(_OLD + 1, _LATEST + 1))
+def test_a_cut_in_a_migration_is_finished_by_the_one_command(version, hub, pg_cluster, pg_db, monkeypatch, capsys):
+    schema, applied = hub
+    updates._write_state(failed=updates.current_version(), previous="0.7.0")    # written before anything is changed
+    _cut_during(version, pg_cluster, pg_db, monkeypatch)
+    assert schema() == _OLD
+
+    assert cli.main(["update"]) == 0, capsys.readouterr()
+    assert schema() == _LATEST and len(applied) == 2    # the database first, then the whole setup
+    state = updates._read_state()
+    assert not state.get("failed") and state.get("previous") == "0.7.0"
+    assert "The Hub is back" in capsys.readouterr().out
+    assert config.load() is not None
+
+
+def test_a_cut_after_the_migrations_is_finished_by_the_one_command(hub, pg_cluster, pg_db, capsys):
+    import psycopg
+
+    schema, applied = hub
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="sw_owner")) as conn:
+        migrate.run_migrations(conn, pre_dump=False)
+    updates._write_state(failed=updates.current_version())
+    assert cli.main(["update"]) == 0, capsys.readouterr()
+    assert len(applied) == 1 and not updates._read_state().get("failed")
+
+
+def test_a_schema_behind_is_finished_even_with_no_record_of_the_update(hub, capsys):
+    schema, _applied = hub
+    assert cli.main(["update"]) == 0, capsys.readouterr()
+    assert schema() == _LATEST
+
+
+def test_every_place_names_the_one_command(hub, capsys):
+    """The ready page, `status` and a command that only reads."""
+    body = readiness.probe()
+    assert _COMMAND in str(body), body
+    cli.main(["status"])
+    said = capsys.readouterr()
+    text = said.out + said.err
+    assert _COMMAND in text and "db migrate" not in text, text
+    assert _COMMAND in database_ask._UNREAD["schema_incompatible"][1]

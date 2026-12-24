@@ -411,6 +411,11 @@ class _ConfigMenu(_ConfigSaveMixin):
             "network": ["Firewall rules: spoolwarden remote firewall"],
             "voice": ["Test the voice: sudo spoolwarden weigh-station voice-test"],
         }.get(gid, [])
+        if gid == "backups":
+            from ..enterprise.store.restore import command
+            if command.closed_here():
+                from ..station.page import say
+                after[-1] = say("settings_restore_closed")
         sc = menu_ui.Screen(f"group-{gid}", f"Settings > {title}", rows, actions=tuple(actions),
                             save="" if self.embedded else "save", leave="back", changes=len(self.staged), after=tuple(after))
         return sc, targets

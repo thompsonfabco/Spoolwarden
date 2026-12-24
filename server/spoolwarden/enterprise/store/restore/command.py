@@ -72,6 +72,11 @@ def _require_open() -> None:
         raise Refused("unfinished", _NOT_FINISHED)
 
 
+def closed_here() -> bool:
+    """A Hub on PostgreSQL while the command is closed: no backup can be restored here, so nothing offers it."""
+    return not RESTORE_COMMAND_OPEN and os.name != "nt" and dm.read_mode().mode == dm.ENTERPRISE_PG
+
+
 def _present(path: Path) -> bool:
     """Whether anything is at `path`. Only "no such file" is an answer of no: every other error is the caller's."""
     try:

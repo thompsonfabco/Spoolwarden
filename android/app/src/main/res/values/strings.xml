@@ -2446,6 +2446,7 @@
     <string name="settings_restart_title">Restart the Hub to save?</string>
     <string name="settings_restore_body">This replaces the spools, settings, printers and pairings on this Hub. What is here now is saved as a backup first. The Hub restarts, and afterwards the setup code is the one from the backup.</string>
     <string name="settings_restore_button">Restore…</string>
+    <string name="settings_restore_closed">Restoring a backup of a Hub on PostgreSQL is not finished in this release, so no restore is offered here.</string>
     <string name="settings_restore_confirm">Restore</string>
     <string name="settings_restore_discard">Discard the upload</string>
     <string name="settings_restore_error_file">Choose the backup zip first.</string>
@@ -7994,7 +7995,7 @@
     <string name="ent_db_check_unreachable_remote_fix">Check the database service: sudo spoolwarden enterprise db status. If the server\'s CA certificate was changed: sudo spoolwarden features apply</string>
     <!-- 1=actual 2=required -->
     <string name="ent_db_check_schema_old">Enterprise database schema (%1$s) is older than this Hub requires (%2$s)</string>
-    <string name="ent_db_check_schema_old_fix">Run migrations: sudo spoolwarden enterprise db migrate</string>
+    <string name="ent_db_check_schema_old_fix">Finish the database update: sudo spoolwarden update</string>
     <!-- 1=actual 2=compatible_from -->
     <string name="ent_db_check_schema_new">Enterprise database schema (%1$s) is newer than this Hub supports (compatible from %2$s)</string>
     <string name="ent_db_check_schema_new_fix">Update the Hub to match the database schema</string>

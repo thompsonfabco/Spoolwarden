@@ -75,6 +75,15 @@ def test_a_group_screen_is_headed_by_its_place_and_ends_with_the_actions_that_ar
     assert "Catalog token: sudo spoolwarden catalog token" in out        # the token is a command, not a menu item
 
 
+def test_a_hub_on_postgresql_is_offered_no_restore_while_that_command_is_closed(capsys, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    monkeypatch.setattr(command, "closed_here", lambda: True)
+    assert run(monkeypatch, "6\nq\nq\n") == 0
+    out = say(capsys.readouterr().out)
+    assert "Back up now: sudo spoolwarden backup create" in out and "Restore: sudo" not in out
+    assert "not finished in this release" in out
+
+
 def test_a_staged_change_is_saved_with_s_and_the_group_shows_what_is_stored(capsys, monkeypatch):
     # 2 General, 1 display name; q back; 5 Backups and restore, 1 keep nightly backups for; q back; s saves both; q leaves
     assert run(monkeypatch, "2\n1\nShelf Z\nq\n6\n1\n30\nq\ns\nq\n") == 0

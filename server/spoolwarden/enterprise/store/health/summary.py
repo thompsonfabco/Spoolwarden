@@ -127,7 +127,7 @@ def _build_schema_old(snap: dict[str, Any]) -> dict[str, Any]:
         ),
         catalogue_text(
             "ent_db_check_schema_old_fix",
-            "Run migrations: sudo {command} enterprise db migrate",
+            "Finish the database update: sudo {command} update",
         ),
     )
 

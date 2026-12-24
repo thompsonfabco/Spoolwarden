@@ -152,6 +152,28 @@ def test_a_newer_kits_upload_is_refused(app, monkeypatch):
     assert r.status_code == 409 and "install" in r.json()["error"]
 
 
+def test_a_hub_on_postgresql_refuses_the_upload_and_tells_the_page_so(app, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    z = backup.create().read_bytes()
+    assert post(client(app), "state", {}).json()["restore_closed"] is False
+    monkeypatch.setattr(command, "closed_here", lambda: True)
+    r = _upload(app, z)
+    assert r.status_code == 409 and "not finished in this release" in r.text and not backup.uploaded().exists()
+    assert post(client(app), "state", {}).json()["restore_closed"] is True
+
+
+def test_restore_closed_follows_the_command_and_the_mode(monkeypatch):
+    from spoolwarden import datastore_mode as dm
+    from spoolwarden.enterprise.store.restore import command
+    monkeypatch.setattr(command.os, "name", "posix")
+    for mode, closed in ((dm.ENTERPRISE_PG, True), (dm.HOME, False), (dm.LEGACY_SPLIT, False)):
+        monkeypatch.setattr(dm, "read_mode", lambda path=None, mode=mode: dm.ModeState(mode))
+        monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", False)
+        assert command.closed_here() is closed
+        monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", True)
+        assert command.closed_here() is False
+
+
 def test_the_restore_job_takes_the_typed_word(app, monkeypatch):
     started = []
     from spoolwarden import helper as setup_helper

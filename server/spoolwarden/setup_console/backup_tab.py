@@ -97,6 +97,9 @@ def routes(page) -> list[tuple]:
 
     async def upload_zip(request, body):
         not_in_demo()
+        from ..enterprise.store.restore import command
+        if command.closed_here():       # said before a byte is taken
+            raise Refused(409, say("settings_restore_closed"))
         dest = backup.uploaded()
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
