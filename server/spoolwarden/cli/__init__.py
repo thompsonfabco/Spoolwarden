@@ -22,6 +22,7 @@ from .. import (
     __version__,
     address_cli,
     alerts_cli,
+    cli_credentials,
     config,
     database_ask,
     datastore_mode,
@@ -484,6 +485,8 @@ def _database_unreachable(exc: BaseException) -> int:
     message = catalogue_text("cli_database_unreachable", "database unreachable: what the Hub keeps in it was not read")
     fix = catalogue_text("cli_database_unreachable_fix", "start PostgreSQL, then run the command again")
     reason = str(getattr(exc, "reason", "") or "")
+    if os.environ.get(cli_credentials.FILE_MISSING_ENV):     # the server may well be running
+        reason = "credential_unreadable"
     if reason not in ("", "connect_failed", "no_answer"):
         why, fix = database_ask.say_unread(reason)
         message = f"{why}: what the Hub keeps in the database was not read"

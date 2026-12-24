@@ -195,8 +195,8 @@ _UNREAD = {
     "login_refused": ("the database refuses the Hub's login",
                       "Check the database: sudo spoolwarden enterprise db status"),
     "credential_unreadable": ("this command was not given the database certificate or password file",
-                              "Run sudo spoolwarden modules apply, which writes the list of files the Hub is given, "
-                              "then run the command again"),
+                              "Put a good copy of the file back at its path, readable by root only, then run the "
+                              "command again. If the Hub no longer uses that file: sudo spoolwarden modules apply"),
     "one_connection": ("one connection to the database failed",
                        "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
 }

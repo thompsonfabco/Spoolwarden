@@ -146,7 +146,8 @@ def _restart_web_for_its_key() -> bool:
         output.error(hostlayout.still_starting(hostlayout.WEB_UNIT))
         return True
     except (OSError, subprocess.SubprocessError):
-        _err_line("Restart filament-kit-web.service so that it gets its new key.")
+        if os.path.exists(f"{hostlayout.SYSTEMD_DIR}/{hostlayout.WEB_UNIT}"):     # else: no web feature, no unit
+            _err_line("Restart filament-kit-web.service so that it gets its new key.")
     return False
 
 
@@ -159,12 +160,21 @@ def _rotate_master_key(args, users) -> int:
         return stop
     committed = False
     try:
-        with get_store("helper").write.helper() as tx:
-            count = users.rotate_secrets_master_key(tx=tx)
-            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
-        committed = True
-    finally:
-        secrets_store.finish_key_rotation(committed=committed)
+        if secrets_store.key_unusable():
+            secrets_store.check_may_make_key()      # names the way on
+        # a rotation that was cut off is ended first, on its own: inside the next transaction it would wait for it
+        secrets_store.finish_key_rotation(committed=False)
+        secrets_store.check_may_make_key()
+        try:
+            with get_store("helper").write.helper() as tx:
+                count = users.rotate_secrets_master_key(tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+            committed = True
+        finally:
+            secrets_store.finish_key_rotation(committed=committed)
+    except secrets_store.SecretsError as e:
+        _err_line(f"{e}; the key was not rotated. See: sudo spoolwarden status")
+        return output.FAILED
     late = _restart_web_for_its_key()
     output.emit({"rotated": True, "secrets_count": count})
     output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")

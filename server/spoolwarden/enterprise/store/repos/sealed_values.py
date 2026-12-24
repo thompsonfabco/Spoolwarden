@@ -35,6 +35,12 @@ def count_config_like(cur: Any, like: str) -> int:
     return cur.fetchone()[0]
 
 
+def stored_values(cur: Any) -> list[tuple[str, str]]:
+    """(name bound into the value, value as stored) of each value of `ops.sealed_secret`."""
+    cur.execute("SELECT store, key, value_enc FROM ops.sealed_secret ORDER BY store, key")
+    return [(f"sealed:{s}:{k}", str(v)) for s, k, v in cur.fetchall()]
+
+
 def config_value(cur: Any, name: str) -> str:
     """One stored configuration secret as the service role gets it (task "directory"); "" when there is none."""
     cur.execute("SELECT api.config_secret_get(%s)", (name,))

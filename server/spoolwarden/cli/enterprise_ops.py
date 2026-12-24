@@ -152,7 +152,16 @@ def _enterprise_key_mode(args, secrets_store) -> int:
     held = "credential" if secrets_store.credential_configured() else "file"
     output.emit({"key_mode": setting, "key_held_in": held})
     output.out(f"Key mode: {setting}")
-    output.result("The enterprise master key is " + ("an encrypted systemd credential." if held == "credential" else f"the key file {secrets_store._master_key_path()}."))
+    state = secrets_store.key_state()
+    if state:
+        output.result("The enterprise master key is missing or cannot be used"
+                      + (", and the Hub will not start again without it" if state == "stops" else "")
+                      + ". Put it back: sudo spoolwarden enterprise key-import FILE. If it is lost for good: "
+                        "sudo spoolwarden enterprise key-start-anew")
+    elif not secrets_store.key_here() and held == "file":
+        output.result("There is no enterprise master key yet.")
+    else:
+        output.result("The enterprise master key is " + ("an encrypted systemd credential." if held == "credential" else f"the key file {secrets_store._master_key_path()}."))
     return 0
 
 
@@ -212,7 +221,7 @@ def _enterprise_key_import(args, secrets_store) -> int:
             why = str(e)
             _err_line(why)
             return 1
-        stop = context._confirm("Replace this Hub's enterprise master key with the one in the file? Secrets encrypted with the current key cannot be read afterwards.", "replacing the master key", yes=getattr(args, "yes", False))
+        stop = context._confirm("Replace this Hub's enterprise master key with the one in the file? What either key opens stays readable.", "replacing the master key", yes=getattr(args, "yes", False))
         if stop is not None:
             state = "import_cancelled"
             return stop

@@ -30,6 +30,7 @@ _MS_NOSUID, _MS_NODEV, _MS_NOEXEC = 2, 4, 8     # mount(2) flags of the credenti
 _MS_REC, _MS_PRIVATE = 0x4000, 0x40000      # mount(2) flags that keep this namespace's mounts to itself
 _MASTER_KEY = "enterprise_master_key"       # secrets_store.CREDENTIAL_NAME, not imported: it loads the cryptography
 _MODE_ENV = "SPOOLWARDEN_KEY_MODE"          # secrets_store.MODE_ENV, not imported for the same reason
+FILE_MISSING_ENV = "SPOOLWARDEN_DB_FILE_MISSING"   # set when a database file the unit is given is not there
 _APPLY = "sudo spoolwarden modules apply"   # the fix when the unit is behind the Hub's settings
 _LOADS = {"LoadCredential": False, "LoadCredentialEncrypted": True}     # directive -> the source is encrypted
 
@@ -193,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
         if _MASTER_KEY not in files and parse_unit(text)[0].get(_MASTER_KEY, ("", False))[1] \
                 and not _key_file().is_file():
             env[_MODE_ENV] = "credential"
+        env.pop(FILE_MISSING_ENV, None)
+        wanted = {"cert": (".crt", ".key"), "password": (".pass",)}.get(_sign_in(), "")
+        if any(name.startswith("db_") and name.endswith(wanted) and name not in files
+               for name in parse_unit(text)[0]):
+            env[FILE_MISSING_ENV] = "1"
         if files:
             import pwd    # Linux only; here so that the module can be imported on Windows (the tests of it)
             account = pwd.getpwnam(user)

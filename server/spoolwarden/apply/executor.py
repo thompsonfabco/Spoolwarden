@@ -869,7 +869,9 @@ def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checke
     changed = _enterprise_key_mode(ex)
     try:
         ex.cmd(["systemctl", "daemon-reload"])
-        ex.cmd(["systemctl", "try-restart", "filament-kit.service", "filament-kit-web.service"])
+        # a server without the web feature has no web unit, and systemctl fails on a unit it does not know
+        web = [WEB_UNIT] if _under(ex.root, f"/etc/systemd/system/{WEB_UNIT}").exists() else []
+        ex.cmd(["systemctl", "try-restart", "filament-kit.service", *web])
     except (subprocess.CalledProcessError, OSError) as e:
         raise ApplyError(f"enterprise master key: {e}") from e
     return changed

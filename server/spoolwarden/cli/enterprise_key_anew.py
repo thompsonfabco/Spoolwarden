@@ -18,41 +18,52 @@ _NEEDS_ADMIN = (        # said when no local administrator with a password could
 
 def start_anew(args) -> int:
     """The command. Every refusal changes nothing; a run that was cut off is run again."""
-    if secrets_store.key_here():
-        _err_line("This Hub has a master key, so nothing is started anew; nothing was changed. If an earlier run was "
-                  f"cut off, finish it with: sudo spoolwarden features apply. (A credential that no longer decrypts "
-                  f"counts as a key: move {secrets_store.credential_path()} away first.)")
-        return output.FAILED
+    broken = secrets_store.key_unusable()      # a key that cannot be used is started anew like a lost one
+    present = secrets_store.key_here() and not broken      # it stays; what it does not open is set aside
     from ..enterprise.store import conninfo
     database = os.path.lexists(conninfo.database_xml_path())
     if not database and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
         _err_line("database.xml is missing on a Hub whose data is in PostgreSQL; nothing was changed")
         return output.FAILED
-    kept = secrets_store.unfinished_key_opens()     # None: no rotation was cut off
+    cut = secrets_store.unfinished_key_opens()     # None: no rotation was cut off
+    kept = secrets_store.key_opens_here() if present else cut
     found, admin = [], True             # the values that cannot be opened; whether an administrator can sign in
     if database:
         try:
-            found, total, admin = _survey(kept)
+            found, total, admin = _survey(kept, present)
         except Exception as e:  # noqa: BLE001 - whatever keeps the database from answering
             _err_line(f"The database does not answer ({type(e).__name__}), so nothing was changed. See to it "
                       "(sudo spoolwarden enterprise db status, or db start), then run this again.")
             return output.FAILED
-        if kept is not None and total and not found:
+        if cut is not None and total and not found:
             _err_line("A key rotation is unfinished and can still be ended; nothing was changed. Run: sudo "
                       "spoolwarden enterprise rotate-master-key")
             return output.FAILED
-    _say(found, admin)
+    if present and (kept is None or not found):
+        _err_line("This Hub has a master key that opens all that is stored, so nothing is started anew; nothing was "
+                  "changed. If an earlier run was cut off, finish it with: sudo spoolwarden features apply")
+        return output.FAILED
+    _say(found, admin, present)
     stop = output.confirm(f"Type {WORD} to go on:", word=WORD, doing="starting anew without the old master key",
-                          rerun=context._sudo_command("sudo spoolwarden enterprise key-start-anew"))
+                          rerun=context._sudo_command("sudo spoolwarden enterprise key-start-anew"), yes_flag=False)
     if stop is not None:
         return stop
     try:
+        if broken:
+            secrets_store.keep_unusable_key()
         if database:
             _set_aside(kept)
-        _new_key(kept)
+        if not present:
+            _new_key(kept)
     except Exception as e:  # noqa: BLE001 - said, and the run can be repeated
         _err_line(f"{e if isinstance(e, secrets_store.SecretsError) else type(e).__name__}; run this command again")
         return output.FAILED
+    if present:
+        output.emit({"started_anew": False, "set_aside": len(found)})
+        output.result(f"Set aside: {len(found)}. The master key stays. Enter them again."
+                      + (" A key rotation is unfinished; end it: sudo spoolwarden enterprise rotate-master-key"
+                         if cut is not None else ""))
+        return 0
     if not database:
         from .enterprise_ops import _enterprise_audit
         _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "started_anew"})
@@ -67,7 +78,7 @@ def start_anew(args) -> int:
     return 0
 
 
-def _survey(kept: key_anew.Opener | None) -> tuple[list[str], int, bool]:
+def _survey(kept: key_anew.Opener | None, present: bool) -> tuple[list[str], int, bool]:
     """(kind of each value that cannot be opened, how many values there are, whether a local administrator with a
     password can sign in)."""
     from ..enterprise import policy
@@ -76,7 +87,9 @@ def _survey(kept: key_anew.Opener | None) -> tuple[list[str], int, bool]:
 
     with get_store("helper").write.helper() as tx:
         values = key_anew.rows(tx.cur)
-        found = [r.kind for r in values if kept is None or not kept(r.name, r.value)]
+        # with the key staying, what an earlier run set aside is done with
+        found = [r.kind for r in values if (kept is None or not kept(r.name, r.value))
+                 and not (present and secrets_store.set_aside(r.value))]
         toggles = policy.load_policy(tx=tx, apply_break_glass=False).get("toggles") or {}
         admin = True
         if toggles.get("multiuser_login"):
@@ -84,10 +97,12 @@ def _survey(kept: key_anew.Opener | None) -> tuple[list[str], int, bool]:
         return found, len(values), admin
 
 
-def _say(found: list[str], admin: bool) -> None:
+def _say(found: list[str], admin: bool, present: bool) -> None:
     """What the owner loses and has to do, before the word is asked: kinds and counts, never a value."""
-    output.out("This gives the Hub a new master key without the old one. Use it only when the old key is lost for good: "
-               "if you have a key-export file, run `sudo spoolwarden enterprise key-import FILE` instead.")
+    output.out(("This sets aside what the Hub's master key does not open; the key itself stays. Use it only when the "
+                "key that sealed those is lost for good: " if present else
+                "This gives the Hub a new master key without the old one. Use it only when the old key is lost for good: ")
+               + "if you have a key-export file, run `sudo spoolwarden enterprise key-import FILE` instead.")
     if not found:
         output.out("No stored secret is affected.")
     else:

@@ -69,6 +69,34 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
     return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
 
 
+def count_sealed(database_xml: Path) -> int:
+    """How many values sealed with a master key a database holds that the Hub does not use yet (the owner's own
+    server, before Enterprise is on): read as helper_r, outside the mode guard. Raises when it does not answer."""
+    import psycopg
+
+    from . import conninfo
+
+    params = conninfo.build_conninfo_params(conninfo.load_config(database_xml), "helper_r")
+    args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
+    if args.get("target_session_attrs") == "read-write":     # as in probe_cutover
+        args["target_session_attrs"] = "primary"
+    total = 0       # sealed values in the tables that are there
+    with contextlib.closing(psycopg.connect(**args, autocommit=False)) as conn:
+        with conn.cursor() as cur:
+            for schema, table, query in (
+                    ("policy", "config_secret", "SELECT count(*) FROM policy.config_secret"),
+                    ("ops", "acme_account", "SELECT count(*) FROM ops.acme_account"),
+                    ("ops", "sealed_secret", "SELECT count(*) FROM ops.sealed_secret")):
+                # the catalogue, which every role sees: a database never migrated holds nothing
+                cur.execute("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+                            "ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s)", (schema, table))
+                if cur.fetchone()[0]:
+                    cur.execute(query)
+                    total += cur.fetchone()[0]
+        conn.rollback()
+    return total
+
+
 def check_service_binding() -> str:
     """Check the Hub's configured read role against the binding without opening a guarded pool. Then, without
     writing, the first of: "restore_pending" (an unfinished restore: the Hub's pool refuses every connection),

@@ -343,6 +343,16 @@ def _migrate(args, **_kw) -> int:
     if sum(map(bool, (args.resume, args.abandon, args.resolve))) > 1 or bool(args.resolve) != bool(args.keep):
         _err_line("use one of --resume, --abandon or --resolve <report> --keep existing|source")
         return 2
+    if not args.abandon and not args.resolve:
+        from ..enterprise import secrets_store
+        try:
+            secrets_store.check_may_make_key()      # before anything stops or changes (D778)
+        except (secrets_store.SecretsError, OSError) as e:
+            _err_line(f"{e}. Nothing was changed.")
+            if args.resume:
+                _err_line("While the move is unfinished those commands refuse: first run sudo spoolwarden datastore "
+                          "migrate --abandon, then one of them, then sudo spoolwarden datastore migrate again.")
+            return 1
     unsettled = enterprise_removal.settle()    # first: nothing is converted over an unfinished Enterprise removal
     if unsettled:
         _err_line(unsettled)

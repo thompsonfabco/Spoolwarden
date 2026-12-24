@@ -67,48 +67,84 @@ def mark(cur: Any, kept: Opener | None) -> int:
 
 
 def reseal(cur: Any, kek: bytes, current: bytes | None) -> None:
-    """key-import: when the imported key `kek` opens something here, every value ends up under it. A set-aside value
-    it opens is taken back; one that only the `current` key opens (entered again since) is sealed anew; nothing else
-    is touched. Running it again changes nothing."""
-    found = rows(cur)
-    if not any(secrets_store.opens_value(kek, row.name, row.value) for row in found):
-        return
-    for row in found:
+    """key-import: every value the imported key `kek` or the `current` one opens ends up under `kek`. A set-aside
+    value either opens is taken back; one that neither opens stays as it is. Running it again changes nothing."""
+    for row in rows(cur):
         new = secrets_store.resealed(kek, row.name, row.value, current)
         if new is not None:
             cur.execute(row.sql, (new, *row.where))
 
 
 def status_rows() -> list[dict[str, str]]:
-    """The Checks row that says values wait to be entered again; none when there are none, or it cannot be told."""
+    """The Checks rows of the master key: it is missing or cannot be used; stored values it does not open; values
+    that wait to be entered again. None when there is nothing to say, or it cannot be told."""
     from ..station.page import catalogue_text
+    out: list[dict[str, str]] = []      # the rows, in the order they are shown
+
+    def row(state: str, key: str, text: str, fix: str) -> None:
+        out.append({"state": state, "key": key, "text": text, "fix": fix})
     try:
-        count = _count_set_aside()
+        lost = secrets_store.key_state()
+        if lost == "stops":
+            row("fail", "hub.master-key", catalogue_text(
+                "ent_master_key_stops", "The Hub's master key is missing or cannot be used: the Hub will not start "
+                "again without it."), fix=catalogue_text(
+                "ent_master_key_stops_fix", "sudo {command} enterprise key-import FILE puts it back. If it is lost "
+                "for good: sudo {command} enterprise key-start-anew"))
+        elif lost:
+            row("fail", "hub.master-key", catalogue_text(
+                "ent_master_key_missing", "The Hub's master key is missing: what is sealed with it cannot be opened."),
+                fix=catalogue_text(
+                "ent_master_key_missing_fix", "sudo {command} enterprise key-import FILE puts it back. If it is lost "
+                "for good: sudo {command} enterprise key-start-anew"))
+        waiting, openable, unopened = _count()
     except Exception as exc:  # noqa: BLE001 - a status view never fails because one row could not be built
-        log.debug("set-aside secrets were not counted (%s)", type(exc).__name__)
-        return []
-    if not count:
-        return []
-    return [{"state": "info", "key": "hub.secrets-set-aside",
-             "text": catalogue_text("ent_secrets_set_aside", "Stored secrets from before the Hub got a new master key "
-                                    "cannot be opened: {count}. Enter them again.", count=str(count)),
-             "fix": catalogue_text("ent_secrets_set_aside_fix", "Enter sign-in and integration secrets, printer codes "
-                                   "and tokens again. If the old key is found: sudo {command} enterprise key-import "
-                                   "FILE")}]
+        log.debug("the stored secrets were not counted (%s)", type(exc).__name__)
+        return out
+    if unopened:
+        row("fail", "hub.secrets-unopened", catalogue_text(
+            "ent_secrets_unopened", "Stored secrets that the Hub's master key does not open: {count}.",
+            count=str(unopened)), fix=catalogue_text(
+            "ent_secrets_unopened_fix", "Import the key they were sealed with: sudo {command} enterprise key-import "
+            "FILE. If it is lost for good: sudo {command} enterprise key-start-anew, then enter them again."))
+    if openable:
+        row("info", "hub.secrets-openable", catalogue_text(
+            "ent_secrets_openable", "Stored secrets are set aside although the Hub's master key opens them: {count}.",
+            count=str(openable)), fix=catalogue_text(
+            "ent_secrets_openable_fix", "Bring them back: sudo {command} enterprise key-export --out FILE, then sudo "
+            "{command} enterprise key-import FILE"))
+    if waiting:
+        row("info", "hub.secrets-set-aside", catalogue_text(
+            "ent_secrets_set_aside", "Stored secrets from before the Hub got a new master key cannot be opened: "
+            "{count}. Enter them again.", count=str(waiting)), fix=catalogue_text(
+            "ent_secrets_set_aside_fix", "Enter sign-in and integration secrets, printer codes and tokens again. If "
+            "the old key is found: sudo {command} enterprise key-import FILE"))
+    return out
 
 
-def _count_set_aside() -> int:
-    """Values set aside that only the owner can put back. The certificate account and the push signing key are made
-    again by the Hub, so they are not counted."""
+def _count() -> tuple[int, int, int]:
+    """(set aside and not opened by the key in use, set aside though it opens, not set aside and not opened). The
+    certificate account does not count as waiting: the Hub makes it again."""
     from . import store
     if datastore_mode.windows() or not store.conninfo.database_xml_path().is_file():
-        return 0
+        return 0, 0, 0
     from .store.repos import sealed_values
-    like = secrets_store.ASIDE + "%"
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         with store.get("helper").read.helper() as tx:
-            return sealed_values.count_config_like(tx.cur, like) + sealed_values.count_stored_like(tx.cur, like)
-    with store.get("service").write.task("directory") as tx:
-        config_count = sum(secrets_store.set_aside(sealed_values.config_value(tx.cur, name))
-                           for name in sorted(secrets_store.CONFIG_SECRET_NAMES))
-        return config_count + sealed_values.count_stored_like(tx.cur, like)
+            found = [(r.name, r.value) for r in rows(tx.cur)]
+    else:
+        with store.get("service").write.task("directory") as tx:
+            found = [(name, sealed_values.config_value(tx.cur, name))
+                     for name in sorted(secrets_store.CONFIG_SECRET_NAMES)]
+            found += sealed_values.stored_values(tx.cur)
+    found = [(name, value) for name, value in found if value.startswith(secrets_store.ENC_PREFIX)]
+    opens = secrets_store.key_opens_here() if found else None     # None: nothing to try them with
+    waiting = openable = unopened = 0
+    for name, value in found:
+        opened = opens is not None and opens(name, value)
+        if secrets_store.set_aside(value):
+            openable += opened
+            waiting += not opened and name != "acme_account_key"
+        else:
+            unopened += opens is not None and not opened
+    return waiting, openable, unopened

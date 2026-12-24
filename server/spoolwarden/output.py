@@ -541,16 +541,20 @@ def terminal() -> bool:
     return not json_mode() and _is_tty(sys.stdin)
 
 
-def no_terminal(doing: str, rerun: str | None = None) -> int:
+def no_terminal(doing: str, rerun: str | None = None, yes_flag: bool = True) -> int:
     """Nothing was asked and nothing is done: `doing` (`forgetting Workshop X1`) needs a yes and there is no terminal.
-    The Fix line names the command again with --yes. Returns the exit code (2)."""
+    The Fix line names the command again with --yes; without `yes_flag` (a command that has none) the command as it
+    is, for a terminal. Returns the exit code (2)."""
+    if not yes_flag:
+        error(f"{doing} needs a word typed, and there is no terminal to ask.", "run it at a terminal:", cmd=rerun)
+        return USAGE
     error(f"{doing} needs a yes, and there is no terminal to ask.", "run it again with --yes:" if rerun else
           "run it again with --yes.", cmd=rerun)
     return USAGE
 
 
 def confirm(question: str, *, yes: bool = False, doing: str = "", rerun: str | None = None, word: str | None = None,
-            ask=None) -> int | None:
+            ask=None, yes_flag: bool = True) -> int | None:
     """Ask `question` and a ` [y/N] `: `y` or `yes` (any case) goes on, anything else, an empty answer or the end of
     input is no. With `word`, `question` ends with the prompt (`Type purge to go on: `) and only that word, compared
     without case and surrounding spaces, goes on. Returns None to go on, or the exit code to stop with: 5 after no
@@ -560,10 +564,10 @@ def confirm(question: str, *, yes: bool = False, doing: str = "", rerun: str | N
     if yes:
         return None
     if json_mode():                     # --json never asks
-        return no_terminal(doing, rerun)
+        return no_terminal(doing, rerun, yes_flag)
     if ask is None:
         if not terminal():
-            return no_terminal(doing, rerun)
+            return no_terminal(doing, rerun, yes_flag)
         ask = input
     lines = wrap(question if word else question + " [y/N]")
     with shown():
