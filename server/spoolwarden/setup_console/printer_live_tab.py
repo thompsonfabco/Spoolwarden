@@ -125,8 +125,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if isinstance(e, family.NotSupported):
             return r(409, "not_supported", str(e) or "this printer does not support that")
         if isinstance(e, family.RecordedByMoonraker):
-            return r(409, "recorded_by_moonraker", "Moonraker recorded this usage in Spoolman; correct it in Spoolman "
-                     "(Spoolwarden cannot undo it)")
+            return r(409, "recorded_by_moonraker", family.recorded_by_moonraker_text(config.load()))
         if isinstance(e, NoReply):
             return r(504, "no_reply", "the printer did not answer in time")
         if isinstance(e, SpoolmanError):
@@ -447,8 +446,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
     async def usage_undo(request, body):
         entry_id = request.path_params["entry_id"]
         if family.is_klipper_entry(entry_id):
-            raise Refused(409, "Moonraker recorded this usage in Spoolman; correct it in Spoolman (Spoolwarden cannot undo it)",
-                          code="recorded_by_moonraker")
+            raise Refused(409, family.recorded_by_moonraker_text(config.load()), code="recorded_by_moonraker")
         done = await change_entry(usage.undo, entry_id)
         page.audit(request, f"usage {entry_id} undone")
         return done

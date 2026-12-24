@@ -230,11 +230,7 @@ def _bridge_error(e: Exception) -> JSONResponse | None:
     if isinstance(e, family.NotSupported):
         return _err(409, "not_supported", str(e) or "this printer does not support that")
     if isinstance(e, family.RecordedByMoonraker):
-        return _err(
-            409,
-            "recorded_by_moonraker",
-            "Moonraker recorded this usage in Spoolman; correct it in Spoolman (the kit cannot undo it)",
-        )
+        return _err(409, "recorded_by_moonraker", family.recorded_by_moonraker_text(config.load()))
     return None
 
 

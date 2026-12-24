@@ -227,5 +227,13 @@ class NotSupported(Exception):
 
 
 class RecordedByMoonraker(Exception):
-    """A Klipper usage entry: Moonraker deducted it in Spoolman; the kit cannot undo it."""
+    """A Klipper usage entry: Moonraker recorded and deducted it; the kit cannot undo it."""
+
+
+def recorded_by_moonraker_text(cfg: dict) -> str:
+    """Why such an entry has no Undo, and where its spool is corrected: on the Hub when the stock is the Hub's own."""
+    if cfg.get("inventory_backend") == "native":
+        return ("Moonraker recorded this usage and Spoolwarden cannot undo it; correct the spool on the Hub: weigh it, "
+                "then open it under Spools and choose Update weight, or run spoolwarden spool weigh <number> <grams>")
+    return "Moonraker recorded this usage in Spoolman; correct it in Spoolman (Spoolwarden cannot undo it)"
 
