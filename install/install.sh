@@ -1521,6 +1521,7 @@ if [ -n "$MODE" ]; then
     FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
 from spoolwarden import config, modules
+config.editing().acquire()     # held until this script ends: no other save between the read and the write
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
 mode = os.environ["FK_MODE"]
 if mode == "custom":

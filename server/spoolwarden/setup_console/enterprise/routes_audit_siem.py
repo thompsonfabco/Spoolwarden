@@ -97,6 +97,8 @@ async def siem_get(ctx: EnterpriseRouteCtx, request: Request, body: dict):
             },
         }
     try:
+        # Read before the policy: a save in between then makes this card's save the old one, never the newer one.
+        version = (await anyio.to_thread.run_sync(lambda: policy.public_policy(apply_break_glass=False))).version
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
         siem_cfg = dict(pol.get("siem") or {})
@@ -110,6 +112,7 @@ async def siem_get(ctx: EnterpriseRouteCtx, request: Request, body: dict):
             "siem": siem_cfg,
             "webhook_secret_set": webhook_secret_set,
             "status": await anyio.to_thread.run_sync(siem.status),
+            "policy_version": version,
         }
     except Exception as exc:
         from ...enterprise.store import break_glass
@@ -167,6 +170,11 @@ async def siem_save(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         req["siem"] = siem_patch
     if enabled is not None:
         req["toggles"] = {"siem_forwarding": enabled}
+    if body.get("policy_version") is not None:
+        pv = body["policy_version"]
+        if not isinstance(pv, int) or isinstance(pv, bool) or pv < 0:
+            raise Refused(400, "policy_version must be a whole number of 0 or more", field="policy_version")
+        req["policy_version"] = pv
     from ...enterprise import siem
     before = await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))
     saved_pol = before

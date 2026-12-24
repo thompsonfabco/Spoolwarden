@@ -184,7 +184,7 @@ def _handle_as(req, event_sink) -> dict:
 def _translate_store_error(exc: Exception) -> Refused | None:
     from .. import datastore_mode, safe_fs
     if isinstance(exc, safe_fs.LockWaitExpired):    # a second saver gave up waiting: say who holds what
-        return Refused(503, str(exc))
+        return Refused(503, str(exc), code="settings_busy")      # the page has its own words for it
     refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
     if refused is not None:
         log.warning("setup helper: datastore refusal: %s (%s)", refused.reason, refused.detail)
