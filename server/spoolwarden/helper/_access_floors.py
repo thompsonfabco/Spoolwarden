@@ -160,6 +160,8 @@ def _drops_enterprise(op: str, req: dict) -> bool:
 
 
 def _needs_fresh_proof(op: str, req: dict) -> bool:
+    if op == "apply" and req.get("trail_word"):     # letting a break in the trail pass is never done on an old sign-in
+        return True
     if op in ("module", "mode", "apply"):
         return _drops_enterprise(op, req)
     if op == "job" and req.get("name") in _FRESH_PROOF_JOBS:

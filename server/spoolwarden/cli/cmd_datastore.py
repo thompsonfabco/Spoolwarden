@@ -316,6 +316,12 @@ def _left_out(lines) -> list[str]:
 
 
 def _handle_migrate(args, **_kw) -> int:
+    from ..enterprise.store import trail_word
+
+    return trail_word.during(getattr(args, "trail_word", None), lambda: _migrate(args))
+
+
+def _migrate(args, **_kw) -> int:
     demo.stop()  # first: the store's imports load psycopg, which starts processes to find libpq
     from .. import enterprise_removal
     from ..enterprise.store import activation_archive, conversion_recovery
@@ -384,6 +390,8 @@ def _handle_migrate(args, **_kw) -> int:
         if done.pruned:
             print(f"Removed by retention, so not imported: {len(done.pruned)} events, ids {min(done.pruned)} to "
                   f"{max(done.pruned)}.")
+        for line in done.holes:
+            print(f"Recorded in the event trail: {line}.")
         print(f"Activated: the Hub is on PostgreSQL; {len(done.refused)} entries were left out. Starting it.")
         for line in activation_archive.finish():
             print(line)
@@ -556,7 +564,8 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `datastore` commands this module re
     CommandSpec(path=("datastore", "prepare-backup"), help="an encrypted backup with the database, for a conversion",
                 requires_root=True, handler=_handle_prepare_backup),
     CommandSpec(path=("datastore", "migrate"), help="convert to PostgreSQL, or resume or abandon a conversion",
-                args=(ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
+                args=(ArgSpec(("--trail-word",), {"metavar": "CODE", "help": "go on past the unexplained breaks in the event trail listed with this code"}),
+                      ArgSpec(("--resume",), {"action": "store_true", "help": "go on with the unfinished run"}),
                       ArgSpec(("--abandon",), {"action": "store_true", "help": "give it up and go back (asks)"}),
                       ArgSpec(("--resolve",), {"metavar": "REPORT", "help": "choose for the collisions of a report"}),
                       ArgSpec(("--keep",), {"choices": ("existing", "source"), "help": "what --resolve keeps"}),

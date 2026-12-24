@@ -414,7 +414,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `features menu [--numbered] [--raw]` | The Features checklist | Features |
 | `features on <feature> [--hub ADDRESS]` / `features off <feature>` | Switch one feature (`--hub` when switching on the Weigh Station without the Hub service) | Turn on / Turn off |
 | `features setup <setup> [--hub ADDRESS]` | Choose the setup | Setup |
-| `features apply [--no-pair]` | Apply the features again | Apply the features again |
+| `features apply [--no-pair] [--trail-word CODE]` | Apply the features again | Apply the features again |
 | `features units` | The service files the features need, one per line | (none) |
 | `config [--numbered]` | The settings menu | Settings |
 | `config show` | All settings, in menu order | Settings |

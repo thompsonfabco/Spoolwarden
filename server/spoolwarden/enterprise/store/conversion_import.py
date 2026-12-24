@@ -20,6 +20,7 @@ from typing import Any
 
 from ... import datastore_mode as dm, datastore_status
 from ...import_adapters import core
+from ...import_adapters.events import names_database_head
 from ...inventory import import_rows
 from . import import_registry
 from .inventory_repo import selection
@@ -36,6 +37,9 @@ ACTOR = "conversion"                        # updated_by of an imported secret
 SNAPSHOT_MANIFEST = "snapshot.xml"          # conversion_freeze's list of the copies, beside the source folders
 
 
+REMOVAL = "event_removal"       # the run's journal key of what the activation records as removed by the file store
+
+
 class ImportStopped(Exception):
     """The import cannot go on; what is committed stays for `drop`. The text names no stored value. `done` is what the
     call had done and refused when it stopped."""
@@ -48,6 +52,7 @@ class Imported:
     rows: dict[str, int] = field(default_factory=dict)      # domain -> rows imported or staged
     refused: list[core.Refused] = field(default_factory=list)   # records left out, for the report
     pruned: list[int] = field(default_factory=list)         # event ids below the retention anchor, not imported
+    holes: list[str] = field(default_factory=list)          # recorded gaps of the event trail, to tell the owner
 
 
 @dataclass(frozen=True)
@@ -182,9 +187,9 @@ class _Sink:
         if self.connection.execute("SELECT 1 FROM audit.event WHERE id = %s", (ident,)).fetchone():
             return False
         anchor = self.connection.execute("SELECT coalesce(max(below_id), 0) FROM audit.prune_log").fetchone()[0]
-        if ident > anchor:      # below_id is the last id that retention removed
-            raise ImportStopped(f"event {ident} is missing from the database and was not removed by retention")
-        self.done.pruned.append(ident)
+        if ident <= anchor:     # below_id is the last id that retention removed
+            self.done.pruned.append(ident)
+        # above it: the validation's records name it as in the event files and not taken
         return False
 
     def _stage(self, row: core.Row) -> None:
@@ -343,6 +348,7 @@ def import_all(connection: Any, helper: Any, run_id: str, source: core.Source, a
                 if progress:
                     progress(count, len(adapters))
             _advance(connection, run_id, source, _direct_tables(adapters))
+            done.refused = [r for r in done.refused if not names_database_head(connection, source, r)]
     except ImportStopped as e:
         e.done = done
         raise
@@ -402,7 +408,7 @@ def drop(connection: Any, helper: Any, run_id: str) -> None:
             for store, name, _domain_name in secrets:
                 helper.execute("DELETE FROM ops.sealed_secret WHERE store = %s AND key = %s", (store, name))
     with connection.transaction():
-        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, DROPPING)]
+        entries = [(name, entry) for name, entry in run.domains.items() if name not in (SEQUENCES, SECRETS, REPORT, REMOVAL, DROPPING)]
         for _name, entry in reversed(entries):
             for table, key in entry["shared"]:
                 where = sql.SQL(" AND ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in key)

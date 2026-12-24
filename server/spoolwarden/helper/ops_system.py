@@ -218,6 +218,12 @@ def _mode(req: dict) -> dict:
 
 def _apply(req: dict) -> dict:
     _jobs._not_applying()
+    word = str(req.get("trail_word") or "").strip()
+    if word:        # read by the import of the job started here, which drops it
+        from spoolwarden import event_sink
+        from spoolwarden.enterprise.store import trail_word
+
+        trail_word.give(word, event_sink.current_actor_or("page").get("name") or "page")
     _jobs._start_apply(checked=True)
     return {}
 
@@ -719,7 +725,7 @@ OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("module", {"name": _n_text(64), "on": _n_flag, "settings": _n_obj}, _FEAT_RULE, _module, "settings.changed"),
     OpSpec("print_drain_end", {}, _FEAT_RULE, _print_drain_end, "settings.changed"),
     OpSpec("mode", {"mode": _n_text(64), "settings": _n_obj}, _FEAT_RULE, _mode, "settings.changed"),
-    OpSpec("apply", {}, _FEAT_RULE, _apply),
+    OpSpec("apply", {"trail_word": _n_text(16)}, _FEAT_RULE, _apply),
     OpSpec("job", {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag,
                    "url": _n_text(2048), "trust_cert": _n_text(64), "import_anyway": _n_flag, "action": _n_text(16),
                    "printers": _n_list(_n_text(64), 128), "write_printer_config": _n_flag,

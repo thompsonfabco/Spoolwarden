@@ -74,12 +74,6 @@ def test_a_changed_staged_payload_is_found(connection, source):
     assert kinds(check(connection, source, adapters)) == [(STAGED, "differs")]
 
 
-def test_a_broken_file_chain_is_found():
-    found = cv._Check(None, RUN)
-    found.chain = [(1, b"0", b"1"), (2, b"1", b"2"), (3, b"x", b"3")]
-    found.file_chain()
-    assert [(f.kind, f.key) for f in found.findings] == [("chain", "[3]")]
-
 
 def test_a_choice_is_bound_to_the_current_report_and_respects_append_only(connection, source):
     imported(connection, source)

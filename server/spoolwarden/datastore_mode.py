@@ -1536,6 +1536,11 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                     return 0, note
             removal = f"{note}; "
         cur = _current(p)
+        if cur.mode == RECOVERY_REQUIRED and cur.reason == "migration_interrupted" and cur.record is not None:
+            with _record_lock_at(p):        # the noted advice is worked out again: a source may have been put back
+                again = _current(p)
+                if again.record == cur.record:
+                    _note_way_out(p, again.record.generation, probe)
         if cur.mode == MIGRATING and cur.record is not None:
             try:
                 lock = take_transition_lock() if path is None else _take_lock_at(p)

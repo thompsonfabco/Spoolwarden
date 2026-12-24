@@ -169,8 +169,8 @@ def test_rg010_an_import_that_fails_still_ends_every_session(pg_cluster, pg_db, 
 
 
 def test_rg057_a_missing_start_the_file_store_never_pruned_is_no_prune(pg_store, pg_role_conn, tmp_path):
-    """The oldest month file deleted by hand (no prune, so no high-water mark): the import records no prune and the
-    verify command reports the start as unaccounted for. The same trail pruned by the store verifies, with a note."""
+    """The oldest month file deleted by hand (no prune, so no high-water mark): no prune is recorded and the switch on
+    stops, naming the start as unaccounted for. The same trail pruned by the store verifies, with a note."""
     t_new = datetime.now(timezone.utc).replace(microsecond=0)        # a month the database has a partition for
     t_old = t_new - timedelta(days=120)
     ev_dir = tmp_path / "events-cut"
@@ -180,10 +180,11 @@ def test_rg057_a_missing_start_the_file_store_never_pruned_is_no_prune(pg_store,
     (ev_dir / f"{t_old:%Y-%m}.xml").unlink()
 
     with pg_role_conn("sw_owner") as owner_conn:
-        assert event_import.import_from_files(owner_conn, events_dir=ev_dir) == 1
+        with pytest.raises(event_import.SwitchOnStopped, match="; start: the start of the trail is missing"):
+            event_import.import_from_files(owner_conn, events_dir=ev_dir)
     with pg_role_conn("postgres", autocommit=True) as dba:
         assert dba.execute("SELECT count(*) FROM audit.prune_log").fetchone()[0] == 0
-    assert not admin_ops.audit_verify(helper_store=pg_store["helper"]).ok
+        assert dba.execute("SELECT count(*) FROM audit.event").fetchone()[0] == 0
 
 
 def test_rg057_a_start_the_file_store_pruned_verifies_with_a_note(pg_store, pg_role_conn, tmp_path):
@@ -217,7 +218,7 @@ def test_rg058_the_import_refuses_a_kind_only_the_database_writes(pg_role_conn, 
     _fstore_write(fstore, "auth.login", "u1", now)
     fstore.write(kind, {"type": "hub", "id": "audit"}, {"type": "hub"}, data, now=now)
     with pg_role_conn("sw_owner") as owner_conn:
-        with pytest.raises(ValueError, match="only the database writes"):
+        with pytest.raises(event_import.SwitchOnStopped, match="only the database writes"):
             event_import.import_from_files(owner_conn, events_dir=ev_dir)
     with pg_role_conn("postgres", autocommit=True) as dba:
         assert dba.execute("SELECT count(*) FROM audit.event").fetchone()[0] == 0

@@ -1,6 +1,7 @@
 """PostgreSQL event store repository (`audit.event`, `audit.chain_head`, `audit.condition`, `audit.kind`)."""
 from __future__ import annotations
 
+import atexit
 import logging
 import re
 import threading
@@ -8,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -27,6 +29,8 @@ _BAD_CHARS = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U0001000
 
 _HIGH_LOCK = threading.Lock()
 _HIGH_LAST_WRITE_MONO: float = 0.0
+_HIGH_PENDING: tuple | None = None              # the newest note the throttle held back, as `_write_high_note` takes it
+_HIGH_TIMER: threading.Timer | None = None      # writes the held back note when the interval ends
 
 
 def _require_utc(dt: datetime, name: str = "at") -> datetime:
@@ -60,9 +64,29 @@ def _to_utc_dt(value: Any) -> datetime:
 
 def reset_high_note_throttle() -> None:
     """Reset the in-process db-high.xml throttle state (used by tests)."""
-    global _HIGH_LAST_WRITE_MONO
+    global _HIGH_LAST_WRITE_MONO, _HIGH_PENDING, _HIGH_TIMER
     with _HIGH_LOCK:
         _HIGH_LAST_WRITE_MONO = 0.0
+        if _HIGH_TIMER is not None:
+            _HIGH_TIMER.cancel()
+        _HIGH_PENDING = _HIGH_TIMER = None
+
+
+def flush_db_high_note() -> None:
+    """Write the note the throttle held back, if any: when the interval ends and when the process does."""
+    global _HIGH_PENDING, _HIGH_TIMER
+    with _HIGH_LOCK:
+        pending, _HIGH_PENDING = _HIGH_PENDING, None
+        if _HIGH_TIMER is not None:
+            _HIGH_TIMER.cancel()
+            _HIGH_TIMER = None
+    if pending is not None and pending[0].is_dir():
+        folder, last_id, chain_id, chain_hash_hex, read_chain = pending
+        write_db_high_note(last_id, chain_id=chain_id, chain_hash_hex=chain_hash_hex, force=True,
+                           read_chain=read_chain, folder=folder)
+
+
+atexit.register(flush_db_high_note)
 
 
 def write_db_high_note(
@@ -72,13 +96,15 @@ def write_db_high_note(
     chain_hash_hex: str | None = None,
     force: bool = False,
     read_chain: Callable[[], tuple[int, str] | None] | None = None,
+    folder: Path | None = None,
 ) -> bool:
-    """Write `events/db-high.xml` atomically at most once every 10 s (unless `force=True`).
+    """Write `events/db-high.xml` atomically at most once every 10 s (unless `force=True`). A note held back is written
+    when the interval ends (`flush_db_high_note`), so that an unreachable switch off finds it as far as it is known.
 
     Never raises: a confined process (such as the root setup helper under ProtectSystem=strict)
     may not write to `/var/lib/filament-kit/events/`.
     """
-    global _HIGH_LAST_WRITE_MONO
+    global _HIGH_LAST_WRITE_MONO, _HIGH_PENDING, _HIGH_TIMER
     now = time.monotonic()
     with _HIGH_LOCK:
         if (
@@ -86,8 +112,20 @@ def write_db_high_note(
             and _HIGH_LAST_WRITE_MONO > 0.0
             and (now - _HIGH_LAST_WRITE_MONO) < _HIGH_NOTE_INTERVAL_S
         ):
+            try:
+                from .... import events as events_mod
+
+                _HIGH_PENDING = (events_mod.EventStore().root, last_id, chain_id, chain_hash_hex, read_chain)
+                if _HIGH_TIMER is None:
+                    _HIGH_TIMER = threading.Timer(_HIGH_LAST_WRITE_MONO + _HIGH_NOTE_INTERVAL_S - now,
+                                                  flush_db_high_note)
+                    _HIGH_TIMER.daemon = True
+                    _HIGH_TIMER.start()
+            except Exception:  # noqa: BLE001 - best-effort, like the note itself
+                log.debug("events/%s not held back", DB_HIGH_NOTE, exc_info=True)
             return False
         _HIGH_LAST_WRITE_MONO = now
+        _HIGH_PENDING = None
 
     # Resolve the optional anchor only for a publication, outside the throttle lock.
     if read_chain is not None:
@@ -101,7 +139,7 @@ def write_db_high_note(
     try:
         from .... import events as events_mod
 
-        file_store = events_mod.EventStore()
+        file_store = events_mod.EventStore(folder)
         # Only the store can compare with the latest on-disk note under its writer lock.
         new_id = int(last_id)
         new_chain_id, new_hash = 0, _ZERO_HASH_HEX
