@@ -14,6 +14,7 @@ from . import (
     assignment_api,
     automation_api,
     dispatch_api,
+    file_cleanup_api,
     jobs_api,
     readiness_api,
     rules_api,
@@ -107,6 +108,8 @@ def _dispatch(request, proof, body):
             raise ValueError
     if path == "status":
         return _status_read(request, proof)
+    if path == "file-retention":
+        return file_cleanup_api._run(request, proof, body)
     if path == "jobs" and request.method in ("GET", "HEAD"):
         return _jobs_list(request, proof)
     if path.startswith("attempts/") and path.endswith("/control-proof") and request.method in ("GET", "HEAD"):
@@ -172,6 +175,8 @@ def hub_routes(page):
 
     routes = [
         ("/production/status", handle_browser, "GET"),
+        ("/production/file-retention", handle_browser, "GET"),
+        ("/production/file-retention", handle_browser, "POST"),
         ("/production/jobs", handle_browser, "GET"),
         ("/production/jobs/{id}", handle_browser, "GET"),
         ("/production/attempts/{id}/control-proof", handle_browser, "GET"),

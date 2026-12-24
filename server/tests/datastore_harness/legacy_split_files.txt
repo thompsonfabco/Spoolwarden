@@ -397,3 +397,4 @@ test_w01_catalog_token.py
 test_w01_retention_policy.py
 test_w01_savers_pg.py
 test_w01_savers_split.py
+test_w01_print_file_cleanup.py

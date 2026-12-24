@@ -1552,5 +1552,13 @@ def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> l
     from .core.maintenance import health_rows
 
     out += _marked(health_rows(cfg), settings=True)
+    if "print_management" in on and not demo.is_on():
+        from .enterprise import store
+        from .plugins.print_management import file_cleanup
+
+        try:
+            out += _marked(file_cleanup.status_rows(), settings=True)
+        except (store.StoreError, OSError):
+            out.append(_unread_row("The print file clean-up setting", "extension.print_management.file_cleanup", "Hub"))
     out += waiting_rows()
     return out

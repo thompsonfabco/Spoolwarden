@@ -8181,6 +8181,33 @@
     <string name="prod_nav_tasks">Tasks</string>
     <string name="prod_nav_analytics">Analytics</string>
     <string name="prod_nav_maintenance">Maintenance</string>
+    <string name="prod_nav_files">Print files</string>
+    <string name="prod_files_title">Print files</string>
+    <string name="prod_files_what">The print files of jobs take space. A daily clean-up can remove a file that has not been used for a number of days. The job, its history, name, sizes, weights and approvals stay. Uploading the same file again brings it back. A file that a waiting, running, held or unsettled job, a reservation or a recovery needs is never removed.</string>
+    <string name="prod_files_disk">PostgreSQL uses the freed space again for new data. The database does not get smaller on the disk; the next backup does.</string>
+    <string name="prod_files_now_forever">Print files are kept for ever.</string>
+    <!-- 1=days -->
+    <string name="prod_files_now_days">Print files are removed %1$s days after their last use.</string>
+    <string name="prod_files_last">Last clean-up</string>
+    <!-- 1=files 2=size -->
+    <string name="prod_files_amount">%1$s files, %2$s</string>
+    <string name="prod_files_next">Next clean-up</string>
+    <string name="prod_files_never">Not run yet</string>
+    <string name="prod_files_field">Days since a file was last used</string>
+    <!-- 1=min 2=max -->
+    <string name="prod_files_hint">0 keeps files for ever. Otherwise %1$s to %2$s days. The days count from the upload or from the latest job that used the file, whichever is later.</string>
+    <!-- 1=min 2=max -->
+    <string name="prod_files_bad">Enter 0 or a number from %1$s to %2$s.</string>
+    <string name="prod_files_save">Save</string>
+    <string name="prod_files_saved">Saved.</string>
+    <!-- 1=days -->
+    <string name="prod_files_confirm_title">Remove files after %1$s days?</string>
+    <!-- 1=files 2=size -->
+    <string name="prod_files_confirm_text">The next clean-up would remove %1$s files and free %2$s. This cannot be undone.</string>
+    <string name="prod_files_confirm">Remove old files</string>
+    <string name="prod_files_cleaned_label">Print file</string>
+    <!-- 1=when -->
+    <string name="prod_files_cleaned">Cleaned up on %1$s. The job and its history are kept. Upload the same file again to print it.</string>
     <string name="prod_qa_uninspected">Uninspected units</string>
     <string name="prod_qa_material_lot">Material lot</string>
     <string name="prod_qa_qualification_id">Qualification ID</string>

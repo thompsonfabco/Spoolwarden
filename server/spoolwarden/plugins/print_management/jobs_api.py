@@ -332,5 +332,9 @@ async def handle(request):
         return _reply({"error": "invalid_request"}, 422)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.ConstraintViolation as exc:
+        if exc.constraint == "production_file_cleaned":    # submitted for a file whose bytes were cleaned up
+            return _reply({"error": "file_cleaned"}, 409)
+        return _reply({"error": "unavailable"}, 503)
     except (OSError, modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)
