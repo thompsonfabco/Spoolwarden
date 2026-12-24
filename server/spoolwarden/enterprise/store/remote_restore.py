@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -20,7 +19,7 @@ from typing import Any
 from ... import backup_crypt, backup_io as bio, datastore_mode as dm
 from ...backup import policy, restore_flow, verifier
 from ..auth import helper_client
-from . import conninfo, datastore_rebind, migrate, render
+from . import conninfo, datastore_rebind, migrate, remote, render
 from .restore import (bound_live, bound_run, command, key_check, leftovers, live_state, load as restore_load, steps,
                       target)
 from .restore import verifier as restore_verifier
@@ -30,10 +29,12 @@ from .restore.pg_dump_restore import _prepare_restore_load, dump_sha256
 
 DUMP_NAME = "spoolwarden.dump"      # in the output folder: the database dump of the archive
 LIST_NAME = "restore.list"          # in the output folder: the entries of the dump that are loaded
-_DATABASE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}")      # a name an unquoted statement can hold
 _CHECKED = "spoolwarden remote-restore"      # database comment: this archive's data passed the check and was migrated
 # the built-in roles this release ships, kept aside in the prepared database until the loaded rows were checked
 _STASH = (("role", "restore_shipped_role"), ("role_grant", "restore_shipped_grant"))
+# the comment of the database a connection is on
+_COMMENT = ("SELECT pg_catalog.shobj_description(oid, 'pg_database') FROM pg_catalog.pg_database "
+            "WHERE datname = pg_catalog.current_database()")
 # the tables whose row security holds their owner too
 _FORCED = ("SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
            "ON n.oid = c.relnamespace WHERE c.relforcerowsecurity ORDER BY 1, 2")
@@ -76,8 +77,10 @@ def _whole(conn: Any) -> Iterator[Any]:
 
 def _record(database: str) -> dm.Record:
     """The record of a bound installation, for work on the database `database`."""
-    if not _DATABASE_NAME.fullmatch(database):
-        raise Refused("name", "not a database name (letters, digits, _ and $); nothing was changed")
+    try:      # the rule of database.xml for a remote server: what the settings refuse the Hub could not open
+        remote._check_pg_ident(database, "dbname")
+    except remote.RoleCheckError as e:
+        raise Refused("name", f"not a database name: {e}; nothing was changed") from None
     state = dm.read_mode()
     record = state.record
     if record is None or state.mode not in (dm.ENTERPRISE_PG, dm.RECOVERY_REQUIRED):
@@ -156,6 +159,10 @@ def prepare(database: str, archive: Path, out_dir: Path, *, to_version: int | No
         listing, tables = _listing(manifest, dump_file, work)
         try:
             os.mkdir(out_dir, 0o700)
+        except FileExistsError:
+            raise Refused("output", f"{out_dir} must be a folder that does not exist yet. If a stopped run of this "
+                          "command made it, it may hold the database unencrypted: remove it, then run this again. "
+                          "Nothing was changed") from None
         except OSError as e:
             raise Refused("output", f"{out_dir} must be a folder that does not exist yet ({e.strerror}); nothing was "
                           "changed") from None
@@ -176,7 +183,8 @@ def _bring_to_schema(database: str, record: dm.Record, manifest: DumpManifest, t
             _refuse_bound(_system(cur), database, record)
             cur.execute(_HAS_RELATIONS)
             if cur.fetchone()[0]:
-                raise Refused("data", f"the database {database} is not empty: make a new one. Nothing was changed")
+                raise Refused("data", f"the database {database} is not empty: drop it and make a new one. Nothing was "
+                              "changed")
         migrate.run_migrations(conn, to_version=manifest.schema_version, render=False, pre_dump=False)
         with _whole(conn) as cur:
             steps._ensure_restore_partitions(cur, tables, manifest)
@@ -205,8 +213,7 @@ def _is_migrated(conn: Any, database: str, record: dm.Record, manifest: DumpMani
     one, and its counts and digests must be the archive's: nothing is changed."""
     with _whole(conn) as cur:
         _refuse_bound(_system(cur), database, record)
-        cur.execute("SELECT pg_catalog.shobj_description(oid, 'pg_database') FROM pg_catalog.pg_database "
-                    "WHERE datname = pg_catalog.current_database()")
+        cur.execute(_COMMENT)
         if cur.fetchone()[0] == f"{_CHECKED} {manifest.sha256}":
             return True
         cur.execute("SELECT to_regclass('sw_meta.restore_shipped_role') IS NOT NULL")
@@ -222,6 +229,27 @@ def _is_migrated(conn: Any, database: str, record: dm.Record, manifest: DumpMani
         if not cur.fetchone()[0]:      # the load brings the installation's own row
             raise Refused("contents", f"the database {database} holds no data: load it first. Nothing was changed")
     return False
+
+
+def _bound_unfinished(conn: Any, database: str, record: dm.Record, manifest: DumpManifest) -> bool:
+    """True when an earlier run of this archive bound the Hub to `database` and stopped before its end: the record
+    names it, and it still carries that run's comment, which `_finish` takes off last."""
+    if record.mode != dm.ENTERPRISE_PG:
+        return False
+    with conn.transaction(), conn.cursor() as cur:
+        if (_system(cur), database) != (record.system_identifier, record.database_name):
+            return False
+        cur.execute(_COMMENT)
+        return cur.fetchone()[0] == f"{_CHECKED} {manifest.sha256}"
+
+
+def _finish(database: str) -> None:
+    """What is left once the Hub is bound to `database`: the new admission epoch for prints, and then off with the
+    comment that marks the run unfinished."""
+    bound_live.fence(lambda _name, _autocommit: _owner(database), database)
+    sql = _psycopg()[1]
+    with contextlib.closing(_owner(database)) as conn, conn.transaction():
+        conn.execute(sql.SQL("COMMENT ON DATABASE {} IS NULL").format(sql.Identifier(database)))
 
 
 def _check_cutover(conn: Any, record: dm.Record) -> None:
@@ -287,7 +315,7 @@ def _live(record: dm.Record, work: Path, *, disaster: bool) -> tuple[dict[str, A
             **conninfo.build_conninfo_params(cfg, "owner")), path)
         live = live_state._read_live_state(path)
         live["devices"] = bound_live.read_devices(_Seen, record.database_name)
-    except psycopg.OperationalError as e:
+    except psycopg.Error as e:      # no answer, or a damaged one: a table gone, a right taken
         raise Refused("live", f"the bound database {record.database_name} cannot be read ({str(e).strip()}). "
                       "`--disaster` binds the loaded database with the backup's accounts; nothing was changed") from None
     return live, epoch
@@ -298,7 +326,8 @@ def rebind(database: str, archive: Path, confirm: Callable[[Checked], int | None
            password_file: Path | None = None) -> tuple[int, list[str], dm.Record | None]:
     """Check the loaded database `database` against `archive`, ask with `confirm` (None to go on), then apply the
     restore's rules to it and bind the installation to it: (0, lines for the owner, the new record), or `confirm`'s exit
-    code. database.xml and the record change last; a stop before leaves the old binding."""
+    code. database.xml and the record change near the end; a stop before leaves the old binding, and after a stop past
+    them the same call finishes the run."""
     helper_client.require_root("re-binding the database")
     with dm.transition_lock(), bound_run._drains_excluded():
         bound_run._services_stopped()
@@ -306,6 +335,10 @@ def rebind(database: str, archive: Path, confirm: Callable[[Checked], int | None
         with leftovers.work_folder() as work:
             manifest, dump_file = _open_archive(archive, work, record, yes=yes, ask=ask, password_file=password_file)
             with contextlib.closing(_owner(database)) as conn:
+                if _bound_unfinished(conn, database, record, manifest):
+                    _finish(database)
+                    return 0, [f"An earlier run of this archive bound the Hub to {database} and stopped before its "
+                               "end: it is now finished."], record
                 migrated = _is_migrated(conn, database, record, manifest)
                 _check_cutover(conn, record)
                 if not disaster:
@@ -332,11 +365,7 @@ def rebind(database: str, archive: Path, confirm: Callable[[Checked], int | None
                 with conn.transaction():
                     render.check_rls_gate(conn)      # privileges and row security as this release has them
             new = datastore_rebind.bind_above(database, record, above=live_epoch, replaced=True)
-            with contextlib.closing(_owner(database)) as conn:
-                sql = _psycopg()[1]
-                with conn.transaction():
-                    conn.execute(sql.SQL("COMMENT ON DATABASE {} IS NULL").format(sql.Identifier(database)))
-                bound_live.fence(lambda _name, _autocommit: _owner(database), database)
+            _finish(database)
     return 0, lines, new
 
 

@@ -4,6 +4,7 @@ real one that speaks TLS; the stopped services and the root account are stand-in
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import os
 import re
 import shlex
@@ -12,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 from sw_epg import TEST_KEY, fill
 
@@ -19,7 +21,7 @@ from spoolwarden import datastore_mode as dm, perms
 from spoolwarden.cli import cmd_datastore
 from spoolwarden.enterprise import db_cli
 from spoolwarden.enterprise.secrets_store import encrypt_secret
-from spoolwarden.enterprise.store import conninfo, datastore_rebind
+from spoolwarden.enterprise.store import conninfo, conversion_freeze, datastore_rebind
 from spoolwarden.enterprise.store.restore import bound_live, bound_run, pg_dump_restore
 from spoolwarden.enterprise.store.restore.journal import Refused
 from spoolwarden.plugins.print_management import admission_anchor
@@ -33,6 +35,7 @@ pytestmark = [pytest.mark.datastore_record,          # each test binds a record 
               pytest.mark.skipif(os.name == "nt", reason="a remote database is a Linux Hub's")]
 
 CUTOVER = "c-t084"      # the installation's cutover id
+_GUIDE = Path(__file__).resolve().parents[2] / "docs" / "enterprise.md"      # holds the steps of the restore
 _FORCED = ("SELECT oid::regclass::text FROM pg_catalog.pg_class WHERE relforcerowsecurity ORDER BY 1")      # held tables
 _LEFT = ("SELECT to_regclass('sw_meta.restore_shipped_role'), to_regclass('sw_meta.restore_shipped_grant'), "
          "shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = current_database()")      # of a restore
@@ -41,8 +44,6 @@ _LEFT = ("SELECT to_regclass('sw_meta.restore_shipped_role'), to_regclass('sw_me
 @pytest.fixture
 def site(hub, tls, tmp_path, monkeypatch, pg_cluster, capsys):      # noqa: F811 - hub is the imported fixture
     """A bound Hub with a row in every table, its backup, then changed as `_SINCE` says; and the guide's steps."""
-    import psycopg
-
     monkeypatch.setenv("SPOOLWARDEN_SECRETS_KEY", TEST_KEY)
     monkeypatch.setattr(admission_anchor, "_trusted_owner", os.geteuid)
     monkeypatch.setattr(perms, "apply", lambda name, fd, *a, **k: os.fchmod(fd, 0o640))
@@ -207,6 +208,7 @@ def test_migrate_schema_checks_the_version_and_the_folder(site):
     site.out.mkdir()
     code, said = site.prepare()
     assert code == 1 and "does not exist yet" in said, said
+    assert "may hold the database unencrypted: remove it" in said, said      # what a stopped run left
     assert site.out.is_dir() and list(site.out.iterdir()) == []
     assert site.read("SELECT to_regclass('ops.schema_state')", site.new) == [(None,)]
     code, said = site.prepare("no such name; --")
@@ -326,3 +328,114 @@ def test_the_options_of_a_loaded_backup_need_the_archive(capsys, monkeypatch):
     assert cmd_datastore._handle_rebind(argparse.Namespace(
         database=None, yes=True, archive="x.zip", disaster=False, password_file=None)) == 2
     assert "--database" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["Spool_New", "spool$new", "user", "pg_new"])
+def test_a_name_the_settings_would_refuse_is_refused_before_anything_is_made(site, name):
+    before = site.binding()
+    for step in (site.prepare, site.rebind):
+        code, said = step(name)
+        assert code == 1 and "not a database name" in said, said
+    assert not site.out.exists() and site.binding() == before
+
+
+def _held(site) -> tuple:
+    """(admission epoch, admission open, recovery hold) of the loaded database."""
+    return site.read("SELECT admission_epoch::text, admission_open, recovery_hold FROM production.control", site.new)[0]
+
+
+@pytest.mark.parametrize("cut", ["before_the_epoch", "after_the_epoch"])
+def test_the_same_command_finishes_a_run_stopped_after_the_bind(site, monkeypatch, cut):
+    site.loaded()
+    if admission_anchor.read() is None:
+        admission_anchor.rotate()      # this Hub admits prints
+    at_backup = admission_anchor.read()
+    fence = bound_live.fence
+
+    def stop(*args):
+        if cut == "after_the_epoch":
+            fence(*args)
+        raise psycopg.OperationalError("the server went away")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bound_live, "fence", stop)
+        code, said = site.rebind()
+    assert code == 1 and f"the Hub uses {site.new} now, but the command did not finish" in said, said
+    assert "not re-bound" not in said
+    bound = site.binding()
+    assert bound[1] == bound[3] == site.new
+    stopped_with = admission_anchor.read()
+
+    # another database, or the mark of another archive, is still refused
+    code, said = site.rebind(site.old)
+    assert code == 1 and "was not prepared" in said, said
+    mark = site.read("SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = "
+                     f"'{site.new}'")[0][0]
+    site.run(f"COMMENT ON DATABASE {site.new} IS 'spoolwarden remote-restore other'")
+    code, said = site.rebind()
+    assert code == 1 and "is the database this Hub is bound to" in said, said
+    site.run(f"COMMENT ON DATABASE {site.new} IS '{mark}'")
+    assert admission_anchor.read() == stopped_with
+
+    code, said = site.rebind()
+    assert code == 0 and "it is now finished" in said, said
+    assert site.binding() == bound
+    now = admission_anchor.read()
+    assert now not in (at_backup, stopped_with) and _held(site) == (str(now), False, True)
+    code, said = site.rebind()      # nothing is left of that run
+    assert code == 1 and "is the database this Hub is bound to" in said, said
+
+
+def test_a_failure_says_which_database_is_in_use(site, monkeypatch):
+    site.loaded()
+
+    def gone(*_args, **_kwargs):
+        raise psycopg.OperationalError("the server went away")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bound_live, "apply", gone)
+        code, said = site.rebind()
+    assert code == 1 and f"not re-bound, the Hub still uses {site.old}" in said, said
+
+    def unwritten(*_args, **_kwargs):
+        raise dm.RecordWriteError("no space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dm, "write_record", unwritten)
+        code, said = site.rebind()
+    assert code == 1 and f"database.xml names {site.new} now but the record still names {site.old}" in said, said
+    code, said = site.rebind()
+    assert code == 0, said
+    assert site.binding()[1] == site.new
+
+
+def test_a_damaged_old_database_needs_disaster(site):
+    before = site.binding()
+    site.loaded()
+    site.run("ALTER TABLE devices.paired_device RENAME TO lost")
+    code, said = site.rebind()
+    assert code == 1 and "cannot be read" in said and "--disaster" in said, said
+    assert site.binding() == before
+    site.run("ALTER TABLE devices.lost RENAME TO paired_device")
+
+
+def _remote_section() -> str:
+    text = _GUIDE.read_text(encoding="utf-8")
+    return text.split("### Restore into a database on a remote PostgreSQL server", 1)[1].split("\n### ", 1)[0]
+
+
+def test_step_1_of_the_guide_stops_every_unit_step_6_asks_about():
+    line = next(x.strip() for x in _remote_section().splitlines() if x.strip().startswith("sudo systemctl stop "))
+    patterns = shlex.split(line)[3:]
+    left = [unit for unit in (*dm.freeze_units(), *conversion_freeze._JOBS)
+            if not any(fnmatch.fnmatch(unit, pattern) for pattern in patterns)]
+    assert left == []
+
+
+def test_the_guide_says_what_is_so():
+    section = " ".join(_remote_section().split())
+    assert "sudo rm -r /root/db-load" in section and "may hold the database unencrypted" in section
+    assert "without the list" not in section      # such a load is accepted when its rows are the backup's
+    assert "every service account is switched off and the SCIM token is removed" in section
+    assert "inventory end-save <number>" in section and "inventory changes are still waiting" in section
+    assert "run the same command again" in section and "goes on or finishes" in section

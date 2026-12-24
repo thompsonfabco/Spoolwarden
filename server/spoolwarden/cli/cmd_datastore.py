@@ -8,6 +8,7 @@ confirmation; `migrate --resume` does so too for a `migration_interrupted` recor
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 
@@ -158,8 +159,9 @@ def _handle_rebind(args, **_kw) -> int:
     return 0
 
 
-def _remote_step(step, failed: str) -> int:
-    """`step` (of enterprise.store.remote_restore), its refusals told to the owner; `failed` says what was not done."""
+def _remote_step(step, failed) -> int:
+    """`step` (of enterprise.store.remote_restore), its refusals told to the owner; `failed()` says, after any other
+    error, what was not done."""
     from ..enterprise.store.restore.journal import Refused
 
     try:
@@ -169,8 +171,22 @@ def _remote_step(step, failed: str) -> int:
     except datastore_mode.DatastoreRefused as e:
         _refusal_error(e)
     except Exception as e:  # noqa: BLE001 - a refusal of the restore's steps, or a database that does not answer
-        _err_line(f"{failed}: {type(e).__name__}: {e}")
+        _err_line(f"{failed()}: {type(e).__name__}: {e}")
     return 1
+
+
+def _rebind_failed(database: str) -> str:
+    """What a failed `rebind --archive` says first: which database the Hub uses now."""
+    from ..enterprise.store import conninfo
+
+    record = datastore_mode.read_mode().record
+    bound = record.database_name if record else ""
+    if bound == database:
+        return f"the Hub uses {database} now, but the command did not finish: run it again"
+    with contextlib.suppress(Exception):      # settings that cannot be read leave what the record says
+        if conninfo.load_config().dbname == database:
+            return f"database.xml names {database} now but the record still names {bound}: run the same command again"
+    return f"the database was not re-bound, the Hub still uses {bound}"
 
 
 def _rebind_archive(args) -> int:
@@ -199,7 +215,7 @@ def _rebind_archive(args) -> int:
             print(f"Database mode: {record.mode} written (epoch {record.epoch}). Run `sudo spoolwarden modules apply`.")
         return code
 
-    return _remote_step(step, "the database was not re-bound")
+    return _remote_step(step, lambda: _rebind_failed(args.database))
 
 
 def _handle_migrate_schema(args, **_kw) -> int:
@@ -221,7 +237,7 @@ def _handle_migrate_schema(args, **_kw) -> int:
               "folder holds the database unencrypted: remove every copy after the load.")
         return 0
 
-    return _remote_step(step, "the database was not prepared")
+    return _remote_step(step, lambda: "the database was not prepared")
 
 
 def _handle_clear(args, **_kw) -> int:
