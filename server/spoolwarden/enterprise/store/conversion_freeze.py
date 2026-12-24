@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ... import datastore_mode as dm
-from ... import hostlayout, safe_fs, work_admission
+from ... import datastore_status, hostlayout, safe_fs, work_admission
 from ...import_adapters import core
 from ...inventory import import_rows
 from . import conversion_preflight
@@ -505,7 +505,7 @@ class Conversion:
         self.set_phase(self.phase)
 
     def set_phase(self, phase: str) -> None:
-        """Write the run file. It goes before the database commit of the phase."""
+        """Write the run file, then publish the status. It goes before the database commit of the phase."""
         self.phase = phase
         root = ET.Element("migration-run", version="1", run_id=self.run_id, cutover_id=self.cutover_id,
                           earlier_mode=self.earlier, phase=phase, hashes_complete=str(int(self.hashes_complete)),
@@ -524,6 +524,7 @@ class Conversion:
                 os.fsync(folder)
             finally:
                 os.close(folder)
+        datastore_status.publish(phase, run=self.run_id, record=self.record)
 
 
 def load_run(record: Path | None = None) -> Conversion | None:
@@ -557,13 +558,13 @@ def _siem_targets() -> tuple[str, ...]:
 @contextmanager
 def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str, ...] | None = None,
                record: Path | None = None, dump: Callable | None = None, lock: dm.TransitionLock | None = None,
-               **freezing) -> Iterator[Conversion]:
+               backup_at: float | None = None, **freezing) -> Iterator[Conversion]:
     """Freeze, snapshot and yield the run for the import. A failure before the yield leaves the Hub as it was. After
     it the record stays MIGRATING and the units stay stopped, whatever happens in the block: the run is resumed or
     abandoned (T06-6). `lock`: the transition lock the caller holds already (a second take fails); it stays the
     caller's. `freezing` goes to `freeze`."""
     targets = _siem_targets() if siem_targets is None else siem_targets
-    with (dm.transition_lock() if lock is None else nullcontext(lock)) as lock:
+    with (dm.transition_lock() if lock is None else nullcontext(lock)) as lock, datastore_status.running(record):
         if os.path.lexists(run_file(record)):
             raise FreezeRefused("run", f"an earlier conversion is not finished ({run_file(record)}): "
                                 "`sudo spoolwarden datastore migrate --resume` or `--abandon`")
@@ -577,9 +578,12 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
         frozen = None
         with _handled(_interrupt):
             try:
+                if backup_at is not None:       # under the lock: a run that is refused writes nothing
+                    datastore_status.publish("", backup_at=backup_at, record=record)
                 run.set_phase("freeze")         # before the record says MIGRATING
                 frozen = freeze(lock, live, record=record, note=run.note_units, **freezing)
                 work.mkdir(mode=0o700, parents=True, exist_ok=True)
+                run.set_phase("snapshot")       # the copying starts
                 snapshot(frozen, live, folder, dump=dump)
                 run.hashes_complete, run.lock = True, lock
                 run.set_phase("snapshot")
@@ -592,6 +596,7 @@ def conversion(live: core.Source, *, work: Path = WORK, siem_targets: tuple[str,
                         shutil.rmtree(folder, ignore_errors=True)
                         if dm.read_mode().mode != dm.MIGRATING:     # else it is what a recovery goes by
                             run_file(record).unlink(missing_ok=True)
+                            datastore_status.publish("", record=record)     # no run is left to report
                 raise
         try:
             yield run

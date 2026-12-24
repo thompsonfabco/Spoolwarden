@@ -686,8 +686,9 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
     if clean_path == "/setup/api/plugins/manifest" and upper_method in ("GET", "HEAD", "OPTIONS"):
         return ("spools.inventory", RO)
     if clean_path in (
-        "/api/info", "/api/ready", "/api/health", "/api/hub", "/api/status",
-        "/intake/api/hub", "/intake/api/health", "/setup/api/overview",
+        "/api/info", "/api/ready", "/api/health", "/api/hub", "/api/status", "/api/datastore-status",
+        "/intake/api/hub", "/intake/api/health", "/intake/api/datastore-status", "/setup/api/overview",
+        "/setup/api/datastore-status",
     ):
         return ("spools.inventory", RO)
     if clean_path == "/setup/api/inventory/restore-preview":

@@ -181,6 +181,17 @@ is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
 associated with each code.
 
+**See the state.** `spoolwarden datastore show` and `spoolwarden status` need no `sudo`. Beside the mode and
+the reason they report the conversion's last checkpoint (phase, progress and when it was seen).
+`datastore show` also gives the age of the last backup the conversion verified and, in `ENTERPRISE_PG`, what
+the local Hub's readiness check says. `status unavailable` means the status file is damaged, belongs to
+another release or is older than the mode record: it says nothing about whether the conversion finished.
+`conversion_stopped` means a conversion ended without finishing or abandoning: the row and `datastore show` name
+the word that goes on (`--resume` or `--abandon`). `hub_unanswered` means the Hub was asked and did not say.
+`datastore show` exits 1 while it has a reason to report. When nobody can sign in, the interfaces still show the
+mode, the reason and the action.
+The interfaces read the same [status](architecture/datastore-mode.md#status-for-the-interfaces).
+
 **Check the installation first.** On the Hub, `sudo spoolwarden datastore verify` reads the record without
 changing it. Except in `MIGRATING` and `ENTERPRISE_PG`, it also checks the current installation and reports
 the mode those checks indicate. During a demo, `datastore check-start` exits successfully without checking

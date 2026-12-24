@@ -17,10 +17,10 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import audit_read, config, datastore_mode, demo, event_kinds, event_sink, http_body, modules, pairing
+from .. import audit_read, config, datastore_mode, datastore_status, demo, event_kinds, event_sink, http_body, modules, pairing
 from ..bridge import auto_slot, camera, family, loading, mapping, usage
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
@@ -474,6 +474,7 @@ WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("GET", "/api/spools/low"),
     ("GET", "/api/storage-use"),
     ("GET", "/api/health"),
+    ("GET", "/api/datastore-status"),
     ("GET", "/api/analytics"),
     ("GET", "/api/export/{set}.csv"),
     ("GET", "/api/hub"),
@@ -533,6 +534,7 @@ VIEWER_ROUTES = (
     ("GET", "/api/storage"),
     ("GET", "/api/storage-use"),
     ("GET", "/api/health"),
+    ("GET", "/api/datastore-status"),
     ("GET", "/api/analytics"),
 )
 
@@ -1531,13 +1533,51 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str, *
         return await fn(request)
 
 
+STATUS_PATH = "/api/datastore-status"  # the one route that answers when no sign-in can be read
+_status_lookups = datastore_status.Lookups()  # the sign-in lookups of the status requests, one at a time
+
+
+async def _status_answer(request: Request, sign_in):
+    """The status with the caller's rights, or what /api/ready tells anyone when they cannot be read (D741). No worker
+    waits for the database longer than the readiness check does."""
+    from .. import readiness
+    from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+
+    def told(body):
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    async def public(ready=readiness.probe):
+        return told(await run_in_threadpool(datastore_status.withheld, ready))
+
+    async def answer():
+        body = await run_in_threadpool(datastore_status.blocked, readiness.probe)
+        if body:
+            return told(body)
+        try:
+            said, response = await _status_lookups.look(request, sign_in)
+            if said == "silent":
+                return await public(datastore_status.silent)
+            if said == "answer" and response.status_code != 503:
+                return response
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError, datastore_mode.DatastoreRefused):
+            said = "answer"
+        if said == "answer":
+            _status_lookups.failed = time.monotonic()
+        return await public()
+
+    return await datastore_status.limited(request, answer(), lambda: told(
+        datastore_status.withheld(functools.partial(datastore_status.silent, wait=False))))
+
+
 def _authed(handler):
     async def fn(request: Request):
+        rights_read = getattr(request.state, "rights_read", None)    # only a status request has one
+        if rights_read is not None and not rights_read():
+            return Response(status_code=503)                         # this caller has been answered
         await run_in_threadpool(datastore_mode.refuse_damaged_modules)
         return await handler(request)
 
-    @functools.wraps(handler)
-    async def wrapper(request: Request):
+    async def sign_in(request: Request):
         providers = get_providers()
         path = request.scope["path"]
         sync_route = path in _PC_SYNC_PATHS
@@ -1584,6 +1624,13 @@ def _authed(handler):
         if sync_route:      # RTA-X0215: a PC Sync route, words for the PC (the same 401 and body keys)
             return _err(401, "unauthorized", _PC_UNPAIRED)
         return _err(401, "unauthorized", "pair this phone with the server first (missing or revoked token)")
+
+    @functools.wraps(handler)
+    async def wrapper(request: Request):
+        if (request.scope["path"] == STATUS_PATH and request.method in ("GET", "HEAD")
+                and request.headers.get("authorization", "").lower().startswith("bearer ")):
+            return await _status_answer(request, sign_in)
+        return await sign_in(request)
 
     return _handle(wrapper)
 

@@ -247,7 +247,8 @@ async def client_login(ctx: EnterpriseRouteCtx, request: Request):
         "role": sess["role"],
         "source": sess.get("source") or "local",
     }
-    denied = ctx.admin_login_denied(request, pol, user_view, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, user_view, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     # the validated view leaves out the IdP logout binding: take it from the stored session, so the client's
@@ -285,7 +286,8 @@ async def change_password_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     try:
@@ -319,7 +321,8 @@ async def mfa_enroll_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     if getattr(principal, "source", "local") != "local":
@@ -360,7 +363,8 @@ async def mfa_confirm_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     if getattr(principal, "source", "local") != "local":
@@ -446,7 +450,8 @@ async def mfa_disable_post(ctx: EnterpriseRouteCtx, request: Request):
     demo.stop()
     token, sess, principal = await anyio.to_thread.run_sync(ctx.session_principal, request)
     pol = await anyio.to_thread.run_sync(policy.load_policy)
-    denied = ctx.admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
+    denied = await anyio.to_thread.run_sync(
+        ctx.admin_login_denied, request, pol, sess, sess.get("auth_method") or "session")
     if denied is not None:
         return denied
     try:

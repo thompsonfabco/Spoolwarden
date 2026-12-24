@@ -1238,10 +1238,19 @@ def datastore_rows() -> Iterator[Row]:
         if f["state"] == "maintenance":
             text += " (maintenance)"
         text += f": {f['reason']}: {f['message']}"
+    from . import datastore_status
+    shown = datastore_status.view()     # the files only: the Hub collects these rows too
+    stopped = shown["reason"] == datastore_status.STOPPED     # no run goes on, and somebody has to end it
+    if shown["progress"] == "unavailable" or shown.get("phase") not in (None, "finished", "abandoned"):
+        text += f", {datastore_status.detail_lines(shown)[0]}"
+    if stopped:
+        text += f", {shown['message']}"
     if warning:
         text += f", {warning}"
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
-    yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+    if stopped:
+        fix = shown["action"]
+    yield Row(FAIL if warning or stopped or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
 
 
 def settings_file_rows() -> Iterator[Row]:

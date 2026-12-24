@@ -243,9 +243,9 @@ def plugin_static_routes(
         async def _serve_plugin_asset(request: Request, _base: Path = base_dir) -> Response:
             try:
                 await anyio.to_thread.run_sync(trusted_proxy_nets)
-                lan_ok = page._lan(request)
+                lan_ok = await anyio.to_thread.run_sync(page._lan, request)
                 if lan_ok:
-                    auth_settings()     # a file needs no session, so damaged settings refuse here
+                    await anyio.to_thread.run_sync(auth_settings)   # a file needs no session: damaged settings refuse
             except Exception as exc:  # noqa: BLE001
                 if _is_store_unavailable(exc):
                     return asset_unavailable(exc)

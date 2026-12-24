@@ -111,6 +111,7 @@ class Report:
     writers: tuple[str, ...] = field(default_factory=dm.freeze_units)   # the units the conversion will stop
     listed: tuple[str, ...] = ()            # records the conversion will leave out
     notes: tuple[str, ...] = (UNMEASURED,)  # what the check did not look at
+    backup_at: float | None = None          # when the verified backup was made, for the published status
 
     @property
     def ok(self) -> bool:
@@ -206,7 +207,7 @@ def evaluate(facts: Facts, *, now: float, schema: int, majors: tuple[int, ...]) 
                                               "update the Hub to a release that imports them"),)
     return Report(refusals=(*_record_refusals(facts), *pending, *_inventory_refusals(facts), *facts.unfinished,
                             *_database_refusals(facts, schema, majors), *_data_refusals(facts, now)),
-                  listed=facts.listed)
+                  listed=facts.listed, backup_at=facts.backup.at if facts.backup else None)
 
 
 # ---------------------------------------------------------------- reading the Hub
