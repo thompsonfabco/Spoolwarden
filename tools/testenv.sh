@@ -17,7 +17,7 @@
 #
 # CI splits the server suite into parallel jobs, because on a 4-core runner the whole of it outlasts any sensible time limit:
 # --shard I/N runs the not-browser_audit tests of shard I of N (1-based), a fixed split of the test files (tools/testenv_plugin/
-# sw_shard.py), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in sw_lanes.py carries the
+# sw_shard.py; a file too long for one shard is divided by test id, listed as name#J/K), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in sw_lanes.py carries the
 # mark, so the non-browser runs never start a browser). Both run the server suite only. Every file is in exactly one
 # shard and the audit group takes the marked tests of all of them, so the shards and the audit group together are the whole
 # suite (server/tests/test_testenv_shards.py proves that, and that the workflow runs every shard). --list prints a shard's files
@@ -423,7 +423,15 @@ if wanted server; then
         echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or SPOOLWARDEN_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
     fi
     if [[ "$SHARD" != audit* ]]; then
-        parallel server "$ROOT/server" -p sw_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
+        files=()                                # what pytest is given: a sliced file once, its slices as options
+        slices=()                               # --sw-slice options, for the files this shard holds only a part of
+        for entry in "${SHARD_FILES[@]}"; do
+            file=${entry%%#*}
+            [ "$file" = "$entry" ] || slices+=("--sw-slice=${entry#tests/}")
+            [[ " ${files[*]} " = *" $file "* ]] || files+=("$file")
+        done
+        [ "${#slices[@]}" -eq 0 ] || slices=(-p sw_shard "${slices[@]}")
+        parallel server "$ROOT/server" -p sw_pg -m "not browser_audit" "${files[@]}" "${slices[@]}" "${EXTRA[@]}"
     fi
     if { [ -z "$SHARD" ] || [[ "$SHARD" = audit* ]]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
         saved=$WORKERS
