@@ -2,8 +2,10 @@
 import hashlib
 import os
 import random
+import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +24,7 @@ from spoolwarden.plugins.print_management import artifact_store, dispatch, dispa
 from fakes.hub_settings import NATIVE
 from test_print_management_ownership import _login
 from test_print_management_uploads import declaration, uploads  # noqa: F401
+from sw_pg import _chown_postgres
 
 pytestmark = [pytest.mark.datastore_legacy_split,  # config.json and the database both hold settings here
               pytest.mark.skipif(sys.platform != "linux", reason="upload intake runs only on Linux")]
@@ -59,9 +62,49 @@ def _gcode_block():
     return bytes(out + b";" + b"x" * (MIB - len(out) - 2) + b"\n")
 
 
+@pytest.fixture
+def disk_tablespace(pg_cluster):
+    """A folder on the disk and a tablespace in it, as (folder, tablespace name). The large files and their copies
+    take about 8 GiB, more than a run on a ram disk has."""
+    import psycopg
+
+    # testenv.sh names the run's folder on the disk; without it, the system's temp folder that is on the disk
+    folder = Path(tempfile.mkdtemp(prefix="sw-poolbusy-", dir=os.environ.get("SPOOLWARDEN_TEST_DISK", "/var/tmp")))
+    name = "sw_disk"  # the tablespace; each worker has a cluster of its own
+    try:
+        (folder / name).mkdir()
+        if pg_cluster.run_as:
+            folder.chmod(0o711)
+            _chown_postgres(folder / name)
+        with psycopg.connect(pg_cluster.conninfo(), autocommit=True) as conn:
+            conn.execute(f"CREATE TABLESPACE {name} LOCATION '{folder / name}'")
+        try:
+            yield folder, name
+        finally:
+            with psycopg.connect(pg_cluster.conninfo(), autocommit=True) as conn:
+                conn.execute(f"DROP TABLESPACE {name}")
+    finally:
+        shutil.rmtree(folder)
+
+
+@pytest.fixture
+def database_on_disk(disk_tablespace, pg_cluster, pg_db):
+    """This test's database moved to the disk, before anything connects to it. Gives the folder on the disk."""
+    import psycopg
+
+    folder, name = disk_tablespace
+    with psycopg.connect(pg_cluster.conninfo(), autocommit=True) as conn:
+        conn.execute(f'ALTER DATABASE "{pg_db}" SET TABLESPACE {name}')
+    return folder
+
+
 @pytest.mark.parametrize("files", [4, 8])
-def test_large_finalizes_leave_room_for_other_requests(uploads, request, files):
+def test_large_finalizes_leave_room_for_other_requests(database_on_disk, uploads, request, monkeypatch, files):
     call, db, alice, bob, _viewer = uploads
+    # the scratch copies, and the free space an upload is admitted by, are the state folder's
+    state = database_on_disk / "state"  # this test's state folder, moved to the disk
+    shutil.copytree(config.paths().state, state)
+    monkeypatch.setenv("FK_STATE", str(state))
     _move_to_database(request)
     with db.transaction(), db.cursor() as cur:
         carol = _login(cur, "upload-carol", "operator")[1]

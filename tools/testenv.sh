@@ -307,6 +307,8 @@ if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
         echo "note: SPOOLWARDEN_TEST_RAMDIR=$SPOOLWARDEN_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
     fi
 fi
+# A folder on the disk also in a ramdisk run, emptied by the trap above: for a test whose data is too large for memory.
+export SPOOLWARDEN_TEST_DISK=$KEEP
 # Every run has a TMPDIR of its own, which the trap above removes: what the tests and the browsers they start leave in the
 # temp folder (Chrome's org.chromium.Chromium.* folders, the profile of a killed browser) goes with it. Outside a ramdisk
 # run it is a folder in the temp folder the run would use anyway, so storage stays where it was and the path stays short:

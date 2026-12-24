@@ -213,7 +213,8 @@ def test_a_unit_of_the_service_account_connects_with_the_credentials_systemd_han
     loads = [f"-pLoadCredential=db_{way}.{suffix}:{creds / f'service_{way}.{suffix}'}"
              for way in ("r", "w") for suffix in SUFFIXES[switched_on.auth]]
     env = [f"--setenv={name}={value}" for name, value in os.environ.items()
-           if name.startswith(("FK_", "SPOOLWARDEN_")) or name == "PYTHONPATH"]
+           # LD_LIBRARY_PATH: where an interpreter like setup-python's finds its own libpython
+           if name.startswith(("FK_", "SPOOLWARDEN_")) or name in ("PYTHONPATH", "LD_LIBRARY_PATH")]
     done = subprocess.run([*sudo, "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
                            f"--unit=swt-rpg-{uuid.uuid4().hex}", f"-pUser={pwd.getpwuid(os.getuid()).pw_name}",
                            f"-pWorkingDirectory={os.getcwd()}", *loads, *env, sys.executable, "-c", UNIT_CONNECT],
