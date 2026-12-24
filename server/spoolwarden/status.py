@@ -724,6 +724,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
             yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
+    yield from _marked(settings_file_rows(), settings=True)
     yield from _marked(backup_rows())
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
@@ -1071,6 +1072,9 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     if st["failing"]:
         yield Row(FAIL, say("check_siem_failing", count=st["failures"], waiting=st["waiting"]),
                   say("check_siem_fix"), group="Hub", key="hub.siem-forwarding")
+    elif st["failures"]:    # not often enough yet to alert, but not working either
+        yield Row(INFO, say("check_siem_last_failed", waiting=st["waiting"], error=st["last_error"]), group="Hub",
+                  key="hub.siem-forwarding")
     else:
         yield Row(OK, say("check_siem_ok", waiting=st["waiting"]), group="Hub", key="hub.siem-forwarding")
     if st.get("cursor_error"):               # F-078: the position is only in memory
@@ -1139,6 +1143,20 @@ def datastore_rows() -> Iterator[Row]:
         text += f", {warning}"
     fix = f.get("action") or ("run sudo spoolwarden datastore verify and check the Hub log" if warning else "")
     yield Row(FAIL if warning or f["state"] != "ok" else OK, text, fix, group="Hub", key="hub.datastore-mode")
+
+
+def settings_file_rows() -> Iterator[Row]:
+    """A row only when a settings file holds database keys with other values than the database's (ENTERPRISE_PG): an
+    edit of the file that does nothing (`config.unused_file_keys`)."""
+    try:
+        keys = config.unused_file_keys()
+    except (datastore_mode.DatastoreRefused, OSError, ValueError):
+        return                      # the database and unreadable-settings rows say this
+    if keys:
+        shown = address_texts.clean_line(", ".join(keys))
+        yield Row(FAIL, catalogue_text("check_file_settings_unused", "The settings file holds values that are not used: {keys}", keys=shown),
+                  catalogue_text("check_file_settings_unused_fix", "The Hub uses the database's values. Change a setting on its page or with: sudo {command} config set KEY VALUE. The next save takes these out of the file."),
+                  group="Hub", key="hub.settings-file")
 
 
 def _converted() -> bool:
@@ -1358,6 +1376,11 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
               "sudo systemctl restart filament-kit-web; "
               + "journalctl -u filament-kit-web", key="web.unit")
     if "remote" in on:
+        window = str((cfg.get("remote") or {}).get("acme_window") or "")
+        if window and not remote.window_ok(window):
+            yield Row(FAIL, catalogue_text("check_acme_window", "remote.acme_window is {value}, which the renewal timer does not accept, so the renewal is not pinned to a time.", value=address_texts.clean_line(window)),
+                      catalogue_text("check_acme_window_fix", "Set it again: sudo {command} config set remote.acme_window 03:30"),
+                      key="web.acme-window")
         warn = remote.certificate_warning(remote.served_certificate())
         if warn:
             expired, text, fix = warn

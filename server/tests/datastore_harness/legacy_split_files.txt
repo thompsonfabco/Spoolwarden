@@ -215,6 +215,7 @@ test_print_management_control_gate.py
 test_print_management_dispatch.py
 test_print_management_drain_at090.py
 test_print_management_drain_outage.py
+test_print_management_end_drain.py
 test_print_management_endpoints.py
 test_print_management_enterprise_off_ru.py
 test_print_management_feature.py
@@ -383,3 +384,5 @@ test_w01_remote_ca_r2.py
 test_w01_t06_8_credit.py
 test_w01_scoped_import.py
 test_w01_restore_ends.py
+test_w01_db_settings_pg.py
+test_w01_t07_faults.py

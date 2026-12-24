@@ -77,6 +77,22 @@ possible. If two records collide, the message names a report: choose with
 `sudo spoolwarden datastore migrate --resolve REPORT --keep existing` (or `--keep source`; `--row N` picks single
 rows), then run `--resume`.
 
+### Changing settings on PostgreSQL
+
+On a Hub on PostgreSQL most settings are in the database: a value written into `config.json` or `config.xml` for one of
+them is not read, and Checks names it (`The settings file holds values that are not used`). Change a setting on its
+page, with its command, or with `sudo spoolwarden config set <key> <value>`:
+
+- A list or an object is given as JSON, or read from a file with `sudo spoolwarden config set <key> --file PATH`.
+- `null` takes an optional setting back to its default.
+- A value that is not accepted is refused, saying what is expected, and nothing is saved.
+- `spoolwarden config get <key>` prints the value in effect.
+- After a change the command says when it takes effect, or which command to run.
+
+Each change is recorded as a `settings.changed` event with who made it and the key, never the value. The keys are in
+[datastore-mode.md](architecture/datastore-mode.md#hub-settings-bootstrap-files-and-database). The same commands work
+without PostgreSQL and write the settings files.
+
 ### Exporting a PostgreSQL Hub as local files
 
 `sudo spoolwarden datastore export-legacy DIR` writes the data of a Hub on PostgreSQL into DIR, a new or empty folder
@@ -180,7 +196,8 @@ or writing the host record.
   and lists what it restored. Unless every source is identical to the snapshot (content, owner, mode), it keeps the snapshot.
   Folders it names at the end (under `/var/lib/spoolwarden-conversion`) may hold
   secrets; the message gives the command that removes them, and `uninstall.sh --purge` removes them too.
-- If the installation reports `sealed_source`, use `verify` to list the seals. Revalidation refuses while
+- If the installation reports `sealed_source`, use `verify` to list the seals. When an older mode record was put
+  back on a Hub that had moved to PostgreSQL, `datastore migrate --resume` mends it. Revalidation refuses while
   any seal remains. If an individual store reports `sealed_source`, use its verified PostgreSQL destination.
 - When the database is an older copy than the one last used (`stale_dataset`, for example a promoted standby),
   run `sudo spoolwarden datastore rebind`. It shows what it found and asks; what was written after that copy is not
@@ -970,6 +987,8 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `restore ZIP` or `restore --uploaded` `[--password-file FILE] [--with-host-files] [--import] [--check] [-y] [--without-sealed-secrets] [--disaster]` | Restores the Hub from a backup zip. The backup of a Hub on PostgreSQL is refused in this release, and so are `--without-sealed-secrets` and `--disaster`, which are only for such a backup |
 | `restore --drop-kept [-y]` | Removes the database a finished restore kept from before, after showing it and asking |
 | `restore --resume` or `restore --abandon` | Ends an unfinished database restore. Refused in this release |
+
+**Ending a Print Management drain.** On the Hub, run `sudo spoolwarden print-management end-drain`, or press **End drain** under Production on the Hub page. It is refused while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`.
 
 ## Uninstall behaviour
 

@@ -192,7 +192,8 @@ class SetupPage:
             ("/local_intake_token/remove", hw(self.local_intake_token_remove), "POST"),
             ("/readers", w(self.reader_add), "POST"), ("/readers/{id}/revoke", w(self.reader_revoke), "POST"),
             ("/pair", w(self.pair), "POST"), ("/devices/{id}/revoke", w(self.device_revoke), "POST"),
-            ("/modules", hw(self.module), "POST"), ("/settings", hw(self.setting), "POST"),
+            ("/modules", hw(self.module), "POST"), ("/print-management/end-drain", hw(self.print_drain_end), "POST"),
+            ("/settings", hw(self.setting), "POST"),
             ("/apply", hw(self.apply_start), "POST"),
         ] + setup_console.routes(self)
         try:
@@ -1537,6 +1538,12 @@ class SetupPage:
         if r.get("changed"):
             self.audit(request, f"module {name} switched {'on' if on else 'off'}")
         return {"ok": True, "changed": bool(r.get("changed")), "notes": r.get("notes") or []}
+
+    async def print_drain_end(self, request: Request, body: dict):
+        r = await self._helper({"op": "print_drain_end", "code": body.get("code", "")})
+        if r.get("changed"):
+            self.audit(request, "print management drain ended")
+        return {"ok": True, "changed": bool(r.get("changed"))}
 
     async def setting(self, request: Request, body: dict):
         key = body.get("key")

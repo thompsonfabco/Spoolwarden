@@ -101,8 +101,9 @@ WAY_OUT_ACTIONS = {                        # conversion_recovery.way_out -> the 
                 "--resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record",
 }
 RECORD_ACTIONS = {                         # a RECOVERY_REQUIRED record's reason -> the action for the whole installation
-    "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; `datastore revalidate` refuses while one "
-                     "exists",
+    "sealed_source": "`sudo spoolwarden datastore verify` lists the seals; when an older record was put back on a "
+                     "Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it; "
+                     "`datastore revalidate` refuses while a seal exists",
     "cutover_row": ACTIONS["cutover_row"],
     "cutover_unreadable": ACTIONS["cutover_unreadable"],
     "migration_interrupted": ACTIONS["migration_interrupted"],
@@ -714,6 +715,13 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
                 raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
                                        mode=state.mode)
     return state
+
+
+def pause_note(exc: Exception) -> tuple[str, str]:
+    """(reason, what to do) for a periodic job's log line when the mode or the database stops it."""
+    if isinstance(exc, DatastoreRefused):
+        return exc.reason, exc.action
+    return "database_unavailable", f"the database did not give it ({type(exc).__name__}); it is tried again"
 
 
 def refusal_fields(e: DatastoreRefused) -> dict[str, str]:
