@@ -1731,6 +1731,10 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
     if cur.mode in (MIGRATING, ENTERPRISE_PG):
         if cur.reason:
             lines.append(f"fix: {cur.action}")
+        held = restore_held_text() if p == record_path() else ""    # the record stays while a restore is unfinished
+        if held:
+            lines.append(f"restore: {held}")
+            ok = False
         return ok, lines
     facts = gather_facts(probe=probe, roots=roots)
     want, why = decide_root(facts)

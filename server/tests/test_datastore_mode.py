@@ -599,6 +599,16 @@ def test_a_damaged_record_is_never_overwritten_by_root(rec_dir):
     assert not out.written and dm.record_path().read_text(encoding="utf-8") == "garbage"
 
 
+@posix_only
+def test_verify_names_an_unfinished_restore_of_a_postgresql_hub(rec_dir, monkeypatch):
+    _write(dm.Record(mode=dm.ENTERPRISE_PG, generation=4, system_identifier="7311", database_name="spoolwarden"))
+    assert dm.verify()[0]
+    held = f"{dm.REASONS[dm.RESTORE_INTERRUPTED]} The only way on is `sudo spoolwarden restore --resume`."
+    monkeypatch.setattr(dm, "restore_held_text", lambda: held)
+    ok, lines = dm.verify()
+    assert not ok and f"restore: {held}" in lines, lines
+
+
 # ---------------------------------------------------------------- lifecycle lines
 
 @posix_only

@@ -187,6 +187,53 @@ async function openReconcileModal(attempt, commandId, opener, onDone) {
   });
 }
 
+// D860: material a restore holds as uncertain is released, or kept for its print, after the attempt is settled.
+async function openReservationModal(reservation, choice, opener, onDone) {
+  const evidence = SW.field({
+    type: "textarea",
+    name: "evidence",
+    label: SW.t("prod_reconcile_evidence"),
+    check: v => (v.trim() ? null : SW.t("prod_reason_required")),
+  });
+  await SW.ask({
+    kind: "entry",
+    title: SW.t(choice === "keep" ? "prod_reservation_keep" : "prod_reservation_release"),
+    text: SW.t(choice === "keep" ? "prod_reservation_keep_text" : "prod_reservation_release_text",
+      { grams: reservation.reserved_g }),
+    fields: [evidence],
+    confirm: SW.t(choice === "keep" ? "prod_reservation_keep" : "prod_reservation_release"),
+    opener,
+    run: async ([ev]) => {
+      await api(`production/reservations/${encodeURIComponent(reservation.reservation_id)}/reconcile`,
+        { choice, evidence: ev.trim() });
+      SW.toast(SW.t("prod_reservation_done"), "ok");
+      if (onDone) await onDone();
+    },
+  });
+}
+
+function renderHeldMaterial(attempt, reload) {
+  const held = attempt.uncertain_reservations || [];
+  // Keep needs a print that started; release needs one that no longer holds the printer.
+  const choices = [
+    ...(["completed", "failed", "cancelled", "not_started"].includes(attempt.state) ? ["release"] : []),
+    ...(attempt.state === "not_started" ? [] : ["keep"]),
+  ];
+  return held.map(reservation => {
+    const box = h("div", { class: "banner banner--warn", role: "status" },
+      SW.icon("warning", "icon--s"),
+      h("p", { class: "banner__text" }, SW.t("prod_reservation_held",
+        { grams: reservation.reserved_g, channel: reservation.channel })));
+    if (attempt.state === "uncertain") return [box, h("p", { class: "muted" }, SW.t("prod_reservation_after_attempt"))];
+    if (permLevel("production.execution.reconcile") < 2) return [box, permNote("production.execution.reconcile")];
+    return [box, h("div", { class: "actions" }, choices.map(choice => SW.btn(
+      SW.t(choice === "keep" ? "prod_reservation_keep" : "prod_reservation_release"), {
+        action: "reservation-" + choice,
+        run: e => openReservationModal(reservation, choice, e.currentTarget, reload),
+      })))];
+  }).flat();
+}
+
 async function openReadinessModal(printerId, plate, opener, onDone) {
   const checks = [
     ["bed_cleared", SW.t("prod_check_bed_cleared")],
@@ -563,6 +610,8 @@ function renderAttempt(job, plate, attempt, query, reload, pollers, isStopped) {
     }
     item.append(actions);
   }
+
+  item.append(...renderHeldMaterial(attempt, reload));
 
   if (permLevel("production.quality.record") >= 2) {
     item.append(SW.btn(SW.t("prod_action_record_qa"), {

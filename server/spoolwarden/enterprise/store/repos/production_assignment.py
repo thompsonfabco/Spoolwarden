@@ -193,7 +193,7 @@ def reconcile_terminal_usage(tx, attempt_id, authority_id, generation, spool_id,
 
 
 def reconcile_reservation_resolve(tx, reservation_id, action, evidence):
-    """Resolve an uncertain reservation to consumed or released with reviewer evidence."""
+    """Settle an uncertain reservation as consumed, released or held again, with reviewer evidence."""
     tx.cur.execute(
         "SELECT api.production_reconcile_reservation_resolve(%s,%s,%s)",
         (reservation_id, action, evidence),

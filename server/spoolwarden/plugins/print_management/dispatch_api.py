@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ... import http_body, modules
 from ...enterprise import store
-from ...enterprise.store.repos import production_dispatch
+from ...enterprise.store.repos import production_assignment, production_dispatch
 from . import admission_anchor, service
 from .jobs_api import _control_fields, _fields, _int, _text, _uuid
 from .private_api import _proof, _reply, _scoped
@@ -53,6 +53,18 @@ def _run(request, proof, body):
         return _reply(result, 200)
 
     action = resource.rsplit("/", 1)[-1]
+    if "/reservations/" in request.url.path:    # material a restore holds, settled after its attempt
+        service.require_capability("manual_execution", during_drain=True)
+        _fields(body, {"choice", "evidence"}, set())
+        state = {"release": "released", "keep": "held"}.get(_text(body["choice"], 16))
+        evidence = _text(body["evidence"], 512).strip()
+        if state is None or not evidence:
+            raise ValueError
+        reservation_id = _uuid(request.path_params["id"])
+        token, actor = proof
+        with store.get("service").write.user(token, expected_user_id=actor) as (tx, _):
+            result = production_assignment.reconcile_reservation_resolve(tx, reservation_id, state, evidence)
+        return _dispatch_result(result)
     attempt_id = _uuid(request.path_params["id"])
     token, actor = proof
 

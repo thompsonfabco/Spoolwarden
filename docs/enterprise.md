@@ -976,6 +976,15 @@ exists, every process refuses to open the Enterprise store (`503 ent_db_unavaila
 - **`--abandon` (same-host restore):** if interrupted before step 2, removes the marker file; if interrupted at or after step 2, replays the restore sequence using the pre-restore dump and `live.xml` to put the previous state back.
 - **`--abandon` (disaster mode, no pre-restore dump):** removes **only** `/etc/filament-kit/enterprise/restore-pending.xml` and deliberately leaves `restore_state.restore_pending` in the database so the store remains closed until a clean restore completes.
 
+### Held print work after a restore
+
+With Print Management, a restore holds every open attempt, claim and material reservation as `uncertain`, and job intake stays closed. `sudo spoolwarden datastore verify` names a restore that is not finished, with the command that ends it, and fails.
+
+1. Run `sudo spoolwarden print-management admission-anchor --recover`.
+2. On the Production page, open each held job and look at the printer. Press **Reconcile** on the attempt and record what you saw.
+3. Then, under the same attempt, choose for its filament: **Release** gives the grams back (a print that has ended or never started); **Keep** holds them for the print until its usage is confirmed (a print that started). A running or paused print can only be kept, a print that never started only released. Neither changes the spool's recorded weight. Both need `production.execution.reconcile`, ask for evidence and are recorded.
+4. Run `sudo spoolwarden print-management admission-anchor --clear-recovery-hold --evidence "..."`, then `sudo spoolwarden print-management admission-anchor --open-intake`.
+
 ### Never-wider rules and `--allow-wider`
 
 On a same-host restore (`live.xml` present), restored data never widens access beyond what was live immediately before

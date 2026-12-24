@@ -114,7 +114,7 @@ def _dispatch(request, proof, body):
         return _jobs_list(request, proof)
     if path.startswith("attempts/") and path.endswith("/control-proof") and request.method in ("GET", "HEAD"):
         return _attempt_control_read(request, proof)
-    if path.startswith("commands/") or (
+    if path.startswith(("commands/", "reservations/")) or (
         path.startswith("attempts/") and not path.endswith("/quality")
     ):
         return dispatch_api._run(request, proof, body)
@@ -185,6 +185,7 @@ def hub_routes(page):
         ("/production/commands/{id}", handle_browser, "GET"),
         ("/production/submission-reconciliation", handle_browser, "GET"),
         ("/production/reservations", handle_browser, "GET"),
+        ("/production/reservations/{id}/reconcile", handle_browser, "POST"),
         ("/production/reconciliation", handle_browser, "GET"),
         ("/production/reconciliation/{id}/resolve", handle_browser, "POST"),
         ("/production/admission-contexts", handle_browser, "POST"),

@@ -135,6 +135,15 @@ def detail(tx,job_id):
     history_rows = tx.cur.fetchall()
     history = [{"attempt_id":str(a),"plate_id":str(p),"state":"not_started" if no_start else "allocated" if state=="not_started" else state,
                 "revision":revision,"printer_id":printer_id} for a,p,state,no_start,revision,printer_id in history_rows[:100]]
+    tx.cur.execute("SELECT attempt_id,reservation_id,channel,reserved_g FROM v_self.production_material_reservation "
+                   "WHERE state='uncertain' AND attempt_id=ANY(%s) ORDER BY channel,reservation_id",
+                   ([a for a, *_ in history_rows[:100]],))
+    uncertain = {}  # attempt id -> the material a restore holds for it
+    for a, reservation_id, channel, grams in tx.cur.fetchall():
+        uncertain.setdefault(str(a), []).append({"reservation_id": str(reservation_id), "channel": channel,
+                                                 "reserved_g": float(grams)})
+    for entry in history:
+        entry["uncertain_reservations"] = uncertain.get(entry["attempt_id"], [])
     tx.cur.execute("SELECT i.plate_id,sum(i.accepted),sum(i.rejected) FROM v_self.production_inspection i "
                    "JOIN v_self.production_plate p ON p.plate_id=i.plate_id WHERE p.job_id=%s AND NOT EXISTS "
                    "(SELECT 1 FROM v_self.production_inspection newer WHERE newer.correction_of=i.inspection_id) "
