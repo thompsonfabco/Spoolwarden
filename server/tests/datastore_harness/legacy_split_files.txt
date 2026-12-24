@@ -354,6 +354,7 @@ test_w01_t06_8_usage.py
 test_w01_t07_2.py
 test_w01_t08_1_pg.py
 test_w01_t07_8.py
+test_w01_unit_rights.py
 test_w01_work_order_audit.py
 test_w4l_srv_a_x0009_egress_lock.py
 test_w4l_srv_a_x0009_policy_version.py
@@ -384,3 +385,5 @@ test_w01_remote_ca_r2.py
 test_w01_t06_8_credit.py
 test_w01_t09_1.py
 test_w01_scoped_import.py
+test_w01_db_settings_pg.py
+test_w01_t07_faults.py

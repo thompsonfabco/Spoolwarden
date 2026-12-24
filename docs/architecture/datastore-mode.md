@@ -182,6 +182,19 @@ Keys kept in the database:
 
 A key not named here is kept in the database.
 
+How each database key is changed (`setting_keys.KEYS` and `setting_keys.OTHER_WAYS`; a test fails on a key with no
+way):
+
+| Keys | Changed with |
+|---|---|
+| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `locations`, `placement` | `spoolwarden locations` |
+| `printers` | `spoolwarden printer` |
+| `intake.model` | not used; the label model is `model` |
+| `web.lan` | the Hub page, Settings > Security |
+| `print_management.draining` | `spoolwarden print-management drain` and `print-management end-drain` (`config get` shows it) |
+| `web.push`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
+
 Rules:
 
 - `config.load()` and `load_raw()` give both halves together. A file's value of a database key is not read, so an old
@@ -242,7 +255,7 @@ Show a Checks row in every mode with generation, reason and one recovery action,
 | `cutover_unreadable` | The Hub could not check whether PostgreSQL contains a cutover row. | check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate` |
 | `migration_interrupted` | A conversion to PostgreSQL stopped and has to be resumed or abandoned. | end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record. The advice names the command that works: `--resume` once the database is activated, `--abandon` when the sources no longer match the conversion's copy, and both only when the boot check could not tell. |
 
-For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source` and `stale_dataset`. For `sealed_source`, `sudo spoolwarden datastore verify` lists the seals. `datastore revalidate` refuses while one exists. For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, run `sudo spoolwarden datastore rebind`.
+For an installation-wide recovery record, `RECORD_ACTIONS` uses the corresponding action above except for `sealed_source` and `stale_dataset`. For `sealed_source`, `sudo spoolwarden datastore verify` lists the seals. When an older record was put back on a Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it. `datastore revalidate` refuses while a seal exists. With a seal in a store folder under a `HOME` or `LEGACY_SPLIT` record, `/api/ready` answers 503 with `RECOVERY_REQUIRED`, `sealed_source` and this action before any restart of the check unit. For `stale_dataset`, `sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, run `sudo spoolwarden datastore rebind`.
 
 Keep diagnostic wording consistent on the Hub page, phone web app, Android and CLI. Only the local administrative tools may change the binding. Client interfaces display the recovery action without gaining root capabilities.
 
