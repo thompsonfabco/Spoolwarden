@@ -409,7 +409,7 @@ export function overviewTab() {
   const histNote = h("div", { class: "overview__history", role: "status" });      // "Could not read the history", with Try again
   Object.assign(ovHist, { days: 7, data: null, state: "loading", token: ovHist.token + 1 });
   let checkedAt = Date.now();
-  if (!databasePanel?.isConnected) databasePanel = databaseStatus({ load: () => api("datastore-status"), title: "card__title" });
+  if (!databasePanel?.isConnected) databasePanel = databaseStatus({ load: () => api("datastore-status"), heading: "card__title" });
   const database = databasePanel;
   const show = (r) => {
     checkedAt = Date.now();

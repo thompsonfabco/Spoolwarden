@@ -494,6 +494,7 @@ _NOT_SHOWN = {
     "setup_static/setup_storage.js": ("j.error",),    # the job's own record, never the answer
     "web/static/app-core.js": ("(e.data.error || e.data.message)",),    # whether the Hub said anything
     "web/static/app-offline.js": ("(d.error || d.message)",),            # the same
+    "shared_static/datastore-status.js": ("(e.data.error || e.data.message)",),    # the same
     "shared_static/alerts.js": ("d.text || d.error",),                   # a printer's alert, not an answer
     "web/static/printers-live.js": ("d.error",),      # the camera's stream, which changes nothing
     "shared_static/components-core.js": ("data.error) {", "error: data && data.error"),

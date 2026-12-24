@@ -104,6 +104,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'run: sudo spoolwarden certificate',
     'run: sudo spoolwarden config  (option 4)',
     'run: sudo spoolwarden config  (option 4) or check internet access',
+    'run: sudo spoolwarden datastore migrate',
     'run: sudo spoolwarden inventory import --from-url URL --yes',
     'run: sudo spoolwarden klipper-compat --pending',
     'see the IDs:',

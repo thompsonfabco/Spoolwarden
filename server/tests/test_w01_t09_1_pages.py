@@ -22,7 +22,7 @@ from spoolwarden.web import pages
 
 ROOT = Path(__file__).resolve().parents[2]                  # the repository
 TEXTS = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))    # the English catalogue
-SHOTS = os.environ.get("FK_SHOTS_DIR")                      # set: also save a picture of each look (made-up data only)
+SHOTS = os.environ.get("SW_SHOTS_DIR")                      # set: also save a picture of each look (made-up data only)
 LOOKS = [(390, "light"), (390, "dark"), (1280, "light"), (1280, "dark")]    # the widths and schemes asked for
 RUNNING = ("running_migrating", "running_import")           # the cases in which a move is running
 QUIET = ("home", "legacy_split", "enterprise_ok")           # the cases that are one line (plus the split Hub's offer)

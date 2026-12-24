@@ -23,7 +23,7 @@ export const gettingStartedText = (g) => (g && !g.hidden && !g.finished && g.tot
 export function hubSheet(opener, reuse) {
   const body = h("div", { class: "hubglance" }), rest = h("div");
   // the database's state stands by itself: it is told while the rest of the sheet cannot be read
-  const database = databaseStatus({ load: () => SW.api("datastore-status"), box: "settings__group", title: "settings__title" });
+  const database = databaseStatus({ load: () => SW.api("datastore-status"), box: "settings__group", heading: "settings__title" });
   body.append(database, rest);
   const dlg = SW.sheet({ title: tt("hub_screen_title"), body,
     foot: SW.btn(SW.t("status_done"), { cls: "btn--primary", action: "done", run: () => dlg.close() }) });

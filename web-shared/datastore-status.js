@@ -114,7 +114,7 @@ function body(ages, a, at) {
   return out;
 }
 
-export function databaseStatus({ load, box = "card", title = "" }) {
+export function databaseStatus({ load, box = "card", heading = "" }) {
   const root = h("section", { class: "datastore", "aria-label": t("datastore_title"), "data-state": "loading" });
   let last = null, trouble = "", answer = null, readNo = 0, ages = [], said = "", timer = 0;
 
@@ -140,7 +140,7 @@ export function databaseStatus({ load, box = "card", title = "" }) {
       }
     }
     if (state !== "ok") {
-      nodes.unshift(h("h2", { class: title, text: t("datastore_title") }), status("needs_look", { small: true }));
+      nodes.unshift(h("h2", { class: heading, text: t("datastore_title") }), status("needs_look", { small: true }));
       nodes.push(h("div", { class: "actions" }, btn(t("common_try_again"), { action: "datastore-again", run: read })));
     }
     root.className = "datastore" + (state === "ok" ? "" : " " + box);
