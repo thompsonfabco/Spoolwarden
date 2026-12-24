@@ -477,3 +477,89 @@ def test_the_installer_keeps_this_release_s_removal_script_beside_the_program(tm
     version, digest = (tmp_path / "uninstall.sh.sha256").read_text().split()
     assert version == "1.2.3" and len(digest) == 64
     assert text.index('rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"') < text.index("\ninstall_program\n")
+
+
+# stand-in for sync: per call, whether the mark is there and the kept script is whole, then the files asked for
+SYNC = r"""#!/bin/bash
+keep="@ROOT@/etc/spoolwarden-export-trust"
+[ -e "$keep/database-removed" ] && mark=marked || mark=unmarked
+cmp -s "$keep/finish-purge.sh" "@ROOT@/rel/uninstall.sh" && script=whole || script=partial
+echo "$mark $script $*" >> "$STUBS/sync"
+"""
+# stand-in for cp that is cut half way through writing the kept script
+HALF_CP = r"""#!/bin/bash
+case "$3" in
+    */finish-purge.sh*) head -c 200 "$2" > "$3"; kill -9 "$PPID"; exit 1 ;;
+esac
+exec /bin/cp "$@"
+"""
+
+
+def test_the_kept_script_is_on_disk_before_the_mark_is(make):
+    hub = make("local")
+    hub._program(hub.root / "bin/sync", SYNC)
+    hub.purge(cut="private-stop")
+    syncs = (hub.stubs / "sync").read_text().splitlines()
+    first = next(i for i, line in enumerate(syncs) if "finish-purge.sh" in line)
+    assert syncs[first].startswith("unmarked "), syncs
+    named = next(i for i, line in enumerate(syncs) if line.startswith("unmarked whole ")
+                 and line.endswith("/etc/spoolwarden-export-trust"))         # the folder, with the script's final name
+    assert named < next(i for i, line in enumerate(syncs) if line.startswith("marked ")), syncs
+
+
+def test_a_cut_while_the_script_is_kept_again_leaves_the_one_the_mark_names(make):
+    hub = make("local")
+    hub.purge(cut="private-stop")
+    kept = hub.root / "etc/spoolwarden-export-trust/finish-purge.sh"
+    before = kept.read_bytes()
+    hub._program(hub.root / "bin/cp", HALF_CP)
+    hub.purge()
+    assert kept.read_bytes() == before
+
+
+def _start_link(hub) -> Path:
+    link = hub.root / f"etc/systemd/system/multi-user.target.wants/postgresql@{MAJOR}-spoolwarden.service"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(hub.root / "etc/systemd/system/postgresql@.service")
+    return link
+
+
+def test_no_start_link_of_the_removed_cluster_stays(make):
+    hub = make("local")
+    link = _start_link(hub)
+    hub.purge(status=0)
+    assert not link.is_symlink()
+
+
+def test_the_cluster_s_unit_is_not_masked_when_the_drop_disables_it(make):
+    """systemctl cannot disable a masked unit: it leaves the link and prints a page of advice."""
+    hub = make("local")
+    link = _start_link(hub)
+    drop = hub.root / "bin/pg_dropcluster"
+    unit = f"{hub.root}/run/systemd/system.control/postgresql@{MAJOR}-spoolwarden.service"
+    disable = (f'if [ -L "{unit}" ]; then echo "The unit files have no installation config" >&2\n'
+               f'else rm -f "{link}"; echo disabled >> "$STUBS/disabled"; fi\n')
+    drop.write_text(drop.read_text().replace("#!/bin/bash\n", "#!/bin/bash\n" + disable))
+    done = hub.purge(status=0)
+    assert "no installation config" not in done.stderr, done.stderr
+    assert (hub.stubs / "disabled").exists()
+    hub.assert_purged()
+
+
+# the packages of this machine, as dpkg-query -W answers for 'postgresql*'
+PACKAGES = r"""#!/bin/sh
+case "$*" in
+    *'postgresql*'*) printf 'install ok installed|postgresql-16\ninstall ok installed|postgresql-client-16\n'
+                     printf 'install ok installed|postgresql-common\ndeinstall ok config-files|postgresql-14\n' ;;
+    *) echo not-installed ;;
+esac
+"""
+
+
+def test_a_remote_hub_s_removal_names_the_postgresql_packages_that_stay(make):
+    hub = make("remote")
+    hub._program(hub.root / "bin/dpkg-query", PACKAGES)
+    hub.env.update(SPOOLWARDEN_ETC=str(hub.database.parent.parent))      # not the test run's own settings folder
+    done = hub.purge(status=0)
+    assert "stay on this machine: postgresql-16 postgresql-client-16 postgresql-common\n" in done.stdout, done.stdout
+    assert "postgresql-14" not in done.stdout

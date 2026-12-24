@@ -360,7 +360,12 @@ mark_write() {
     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     install -d -m 0755 "${EXPORT_TRUST_DIR:?}"
     if [ -f "$0" ]; then
-        [ "$0" -ef "$FINISH" ] || cp -- "$0" "$FINISH"
+        if ! [ "$0" -ef "$FINISH" ]; then               # never half a script under the name the mark gives
+            cp -- "$0" "$FINISH.new"
+            sync -- "$FINISH.new"
+            mv -fT -- "$FINISH.new" "$FINISH"
+        fi
+        sync -- "$FINISH" "$EXPORT_TRUST_DIR"           # whole, and its name on disk, before the mark names it
         finish="sudo bash $(printf '%q' "$FINISH")"
     fi
     local last=""                                       # a file named from here has to be found from anywhere
@@ -718,6 +723,12 @@ if [ "$PURGE" -eq 1 ]; then
     }
     pg_run_drop() {         # pg_run_drop MAJOR
         if command -v pg_dropcluster >/dev/null 2>&1; then
+            # systemctl cannot disable a masked unit (the link would stay, with nine lines of advice): our mask goes first
+            local mask="${CONTROL_DIR:-/run/systemd/system.control}/postgresql@$1-spoolwarden.service"
+            if grep -qsxF -- "$mask" "${PURGE_RUN_DIR:-/nonexistent}/held" && [ -L "$mask" ]; then
+                rm -f -- "$mask"
+                systemctl daemon-reload 2>/dev/null || true
+            fi
             pg_dropcluster --stop "$1" spoolwarden || true      # what is left says whether it worked, not its status
         fi
     }
@@ -957,6 +968,8 @@ if [ "$PURGE" -eq 1 ]; then
             done
             if pg_drop "$v"; then
                 GONE_PG="$GONE_PG $v"
+                # its start link, where the drop did not take it (it was not reached, or an earlier run was cut)
+                rm -f -- "${SYSTEMD_DIR:-/etc/systemd/system}/multi-user.target.wants/postgresql@$v-spoolwarden.service"
                 # STEP drop-marked
                 [ "${NEEDS_PROOF:-0}${GOING_ON:-0}" = 00 ] || pg_mark_removed "$v"
             fi
@@ -1206,7 +1219,7 @@ if [ "$PURGE" -eq 1 ]; then
     fi
     # STEP mark-removed
     if [ -z "$LEFT_PG" ]; then                          # nothing is left that a later purge would have to check
-        rm -f "${REMOVED_MARK:-}" "${FINISH:-}"
+        rm -f "${REMOVED_MARK:-}" "${FINISH:-}" ${FINISH:+"$FINISH.new"}
         if [ -n "${PURGE_RUN_DIR:-}" ]; then rm -f -- "$PURGE_RUN_DIR/running"; rmdir "$PURGE_RUN_DIR" 2>/dev/null || true; fi
         rmdir "${EXPORT_TRUST_DIR:-/nonexistent}" 2>/dev/null || true
     fi
@@ -1244,5 +1257,11 @@ else
 fi
 if [ -n "$REMOTE_DBA_DROP" ]; then
     printf '\nRemote Enterprise PostgreSQL database was not modified. Ask your DBA to run:\n\n%s\n' "$REMOTE_DBA_DROP"
+    STAY_PKGS=$(dpkg-query -W -f '${Status}|${Package}\n' 'postgresql*' 2>/dev/null \
+        | sed -n 's/^install ok installed|//p' | paste -sd ' ') || STAY_PKGS=""   # this machine's PostgreSQL packages
+    if [ -n "$STAY_PKGS" ]; then
+        printf '\nThese PostgreSQL packages stay on this machine: %s\nIf nothing else here uses them: sudo apt-get remove %s\n' \
+            "$STAY_PKGS" "$STAY_PKGS"
+    fi
 fi
 [ -z "$LEFT_PG$LEFT_PKGS" ] || exit 1
