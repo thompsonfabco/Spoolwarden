@@ -49,7 +49,8 @@ export function h(tag, props, ...kids) {
   return el;
 }
 
-// `sent` is the grant the request was sent under: a trust loss closes only that one. Without it the loss counts for the current one.
+// `sent` is the grant the request was sent under: a trust loss or a call for the code closes only that one. Without it they count
+// for the current one.
 function _hubErrorImpl(status, data, sent) {
   const trustLost = !!data.trust_gone && SW.isHeldGrant(sent);
   if (trustLost) hooks.trustGone(); else if (data.trust_gone) SW.doubtTrust();
@@ -63,7 +64,7 @@ function _hubErrorImpl(status, data, sent) {
   Object.assign(e, {
     data,
     status,
-    locked: trustLost || ((status === 401 || status === 403 || status === 429) && data.field === "code"),
+    locked: trustLost || (SW.isHeldGrant(sent) && (status === 401 || status === 403 || status === 429) && data.field === "code"),
   });
   return e;
 }
