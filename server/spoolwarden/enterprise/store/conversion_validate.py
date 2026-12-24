@@ -201,7 +201,9 @@ class _Check:
         if row.table in ACTIVATION_OWNS or self.tables.has(row.table, row.values, row.values):
             return
         there = self._existing(row)
-        if there is not None:
+        # a condition's row under an earlier event is no collision: the activation puts the later state over it
+        later = there is not None and row.table == "audit.condition" and there["event_id"] < row.values["event_id"]
+        if there is not None and not later:
             self.find(row.table, key, "collision", wanted, _digest(there))
 
     def _not_staged(self, row: core.Row, key: str, wanted: str) -> None:

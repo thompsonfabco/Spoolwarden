@@ -30,6 +30,7 @@ HEAD_MERGE = ("ON CONFLICT (singleton) DO UPDATE SET last_id = greatest(chain_he
               " excluded.pruned_below > chain_head.pruned_below THEN excluded.pruned_anchor_hash ELSE"
               " chain_head.pruned_anchor_hash END")
 HEAD = "audit.chain_head"                           # seeded: its one row is replaced, not added
+CONDITION = "audit.condition"                       # one row per key: a later event of the key replaces it
 
 
 def _decode(value: Any) -> Any:
@@ -87,10 +88,17 @@ def _release_waiting(cur: Any, run_id: str, only: str = "") -> None:
         conflict = sql.SQL("ON CONFLICT DO NOTHING")
         if table == HEAD:       # never move the head back
             conflict = sql.SQL(HEAD_MERGE)
+        elif table == CONDITION:    # the later event's state wins; under the same number the database's row stays
+            moved = [sql.SQL("{0} = excluded.{0}").format(sql.Identifier(c)) for c in columns if c != "key"]
+            conflict = sql.SQL("ON CONFLICT (key) DO UPDATE SET {}, raised_by = DEFAULT WHERE condition.event_id <"
+                               " excluded.event_id").format(sql.SQL(", ").join(moved))
         statement = sql.SQL("INSERT INTO {} ({}) OVERRIDING SYSTEM VALUE VALUES ({}) {}").format(
             sql.Identifier(schema, name), sql.SQL(", ").join(map(sql.Identifier, columns)),
             sql.SQL(", ").join(sql.Placeholder() * len(columns)), conflict)
         cur.execute(statement, values)
+    # cleared by a later event, as the running Hub clears: the files hold no row for it, only the event
+    cur.execute("DELETE FROM audit.condition c WHERE EXISTS (SELECT 1 FROM audit.event e WHERE e.condition_key = c.key"
+                " AND e.condition_state = 'cleared' AND e.id > c.event_id)")
     cur.execute("SELECT domains->%s FROM sw_meta.migration_run WHERE run_id = %s", (REMOVAL, run_id))
     removed = (cur.fetchone() or [None])[0]
     for record in removed or []:    # what is not in the trail, on the head both trails now share
