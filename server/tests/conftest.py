@@ -18,6 +18,9 @@ from enterprise_no_skip import (  # noqa: F401
     pytest_runtest_setup,
 )
 
+# a test that leaves datastore_mode patched is put right and fails (datastore_harness/leak_guard.py)
+from datastore_harness.leak_guard import pytest_runtest_teardown  # noqa: F401
+
 # a test that runs over 5 minutes is named with its threads' stacks (late_report.py)
 from late_report import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401
 
