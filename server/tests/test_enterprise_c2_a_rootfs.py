@@ -1192,6 +1192,7 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("cli.py", "cmd_local_intake_corrections_package", ".write_bytes"): (1, OPERATOR),
     ("cli.py", "cmd_reader_setup", "os.chown"): (1, OPERATOR + " (rs.out_ok checked it is a new file or theirs)"),
     ("cli.py", "cmd_restore", ".unlink"): (1, ROOTONLY + " (backup.take_upload)"),
+    ("cli.py", "cmd_uninstall", ".write_bytes"): (1, "the installed removal script, into its own mkdtemp folder"),
     ("cli.py", "cmd_uninstall", ".write_text"): (1, "inside its own mkdtemp folder (0700, root's)"),
     ("cli.py", "cmd_uninstall", "shutil.rmtree"): (1, "its own mkdtemp folder (0700, root's)"),
     ("cli.py", "cmd_uninstall", "tempfile.mkdtemp"): (1, "a new 0700 folder of root's"),
@@ -1949,7 +1950,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/activation.py": ETC,
     "enterprise/store/trail_word.py": ("the word file beside the mode record (/etc/spoolwarden-authority: root's, 0755, "
                                        "no service user plants a name); created with O_EXCL, read only when its owner "
-                                       "and mode are root's own"),
+                                       "and mode are root's own; and the empty mark of a stopped switch on beside it"),
     "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
                                             "it opened",
     "enterprise/store/conversion_freeze.py": "writes the root-only snapshot and the run file; reads the frozen sources "
@@ -1984,6 +1985,9 @@ PG_MODULE_REASONS: dict[str, str] = {
                               "then renamed) and its copy in the backup folder (read bounded, unlinked)"),
     "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
                                                "by path only the root-only archive and its journal"),
+    "enterprise/store/purge_proof.py": "resolves the paths a purge removes and the proof's; reads the proof and the "
+                                       "mount table; writes a new audit copy beside the proof, outside them; copies a backup into a "
+                                       "private scratch folder and writes the facts file the script made",
     "enterprise/store/reverse_export.py": "writes a new or empty folder that no other user can change (target), "
                                           "each file created exclusively; reads the settings folder and the export",
     "enterprise/store/reverse_export_files.py": "the files of that new export folder, each created exclusively",

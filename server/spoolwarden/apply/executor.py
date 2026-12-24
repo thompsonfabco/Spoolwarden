@@ -655,7 +655,7 @@ def _regrant_web_access() -> None:
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
-    from ..enterprise.store import cluster
+    from ..enterprise.store import cluster, event_import, trail_word
 
     on = state == "on" or state is True
     if ex.dry:
@@ -738,6 +738,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None,
                                               **migration)
             dropins = dict(major=info.major, local=True)
+        trail_word.unmark_stopped()
 
         deferred = after_recompute is not None
 
@@ -758,8 +759,33 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             after_recompute.append(finish_enable)
     except ApplyError:
         raise
-    except RuntimeError as e:
+    except event_import.SwitchOnStopped as e:
+        if was_off:
+            # no unit has the database's group yet: saved as on, every page would ask a database it cannot reach
+            trail_word.mark_stopped()
+            modules.save_enterprise(False)
+            print("Enterprise is off again in the settings until the word is given. The Hub goes on as before.")
         raise ApplyError(str(e)) from e
+    except RuntimeError as e:
+        from ..enterprise.store.errors import role_refusal
+        raise (database_failed(e) if role_refusal(e) else ApplyError(str(e))) from e
+    except Exception as e:     # the driver's own errors: no answer, no password, a CA that is not trusted
+        from ..enterprise.store.errors import translate_db_error
+        if translate_db_error(e) is None:
+            raise
+        raise database_failed(e) from e
+
+
+def database_failed(e: Exception) -> ApplyError:
+    """What the database refused or did not do, with the one remedy for it; the installer says the same."""
+    from ..enterprise.store import errors as store_errors, refused
+    from ..locations_cli import text as say
+
+    rights = store_errors.role_refusal(e)
+    if rights:
+        return ApplyError(f"{refused.what_of(str(rights))}.", fix=refused.fix_of(rights.check))
+    return ApplyError(say("cli_ent_db_apply_failed", why=" ".join(str(e).split()).rstrip(".")),
+                      fix=say("cli_ent_db_apply_failed_fix", command="spoolwarden"))
 
 
 def _server_ca(db_cfg: dict | None) -> None:
@@ -1174,7 +1200,8 @@ def _label(a: Action) -> str:
 def _fail(a: Action, e: Exception) -> None:
     print(f"FAIL {_label(a)}")
     arg = a.arg if isinstance(a.arg, str) else ""
-    print(f"     fix: {_HINTS.get(a.kind, f'see the messages above, then {_AGAIN}').replace('<arg>', arg)}")
+    hint = _HINTS.get(a.kind, f"see the messages above, then {_AGAIN}").replace("<arg>", arg)  # the step's own
+    print(f"     fix: {getattr(e, 'fix', '') or hint}")
     raise ApplyError(f"{_label(a)}: {e}") from e
 
 

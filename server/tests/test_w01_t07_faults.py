@@ -263,7 +263,10 @@ def _as_superuser(cluster, database, statement):
 BY_HAND = [
     *(pytest.param(f"ALTER ROLE {role} BYPASSRLS", f"ALTER ROLE {role} NOBYPASSRLS",
                    f"role {role} is superuser or bypasses RLS", id=f"bypassrls-{role}")
-      for role in ("sw_views", "sw_api", "sw_service_w")),
+      for role in ("sw_views", "sw_api")),
+    # a login role's flag is told alone, before the gate's list
+    pytest.param("ALTER ROLE sw_service_w BYPASSRLS", "ALTER ROLE sw_service_w NOBYPASSRLS",
+                 "role sw_service_w has forbidden privilege(s): BYPASSRLS", id="bypassrls-sw_service_w"),
     pytest.param("ALTER ROLE sw_ctx SUPERUSER", "ALTER ROLE sw_ctx NOSUPERUSER",
                  "role sw_ctx is superuser or bypasses RLS", id="superuser-sw_ctx"),
     *(pytest.param(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) TO {who}",
@@ -284,7 +287,7 @@ def test_a_repeated_apply_still_refuses_what_the_gate_refuses(migrate_command, p
         _as_superuser(pg_cluster, pg_db, change)
         repeated = migrate_command()                        # the note still fits: nothing the digest reads has changed
         code, _, why = repeated
-        assert code != 0 and "RLS gate failed" in why and words in why, repeated
+        assert code != 0 and ("RLS gate failed" in why or "forbidden privilege" in words) and words in why, repeated
         _as_superuser(pg_cluster, pg_db, "COMMENT ON SCHEMA ops IS NULL")
         assert migrate_command() == repeated                # the same words as a full render's gate
     finally:

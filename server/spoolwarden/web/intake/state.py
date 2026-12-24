@@ -298,8 +298,12 @@ class IntakeStateMixin:
         refused = datastore_mode.refusal_from(exc) if exc is not None else None
         fields = datastore_mode.refusal_fields(refused) if refused is not None else None
         busy = refused is None and _busy_reason(exc) is not None
+        rights = False    # a rights check refused: the database answers
+        if refused is None and exc is not None:
+            from ...enterprise.store.errors import rights_refused
+            rights = rights_refused(exc)
         return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields, damaged_policy=_policy_unreadable(exc),
-                                                 busy=busy),
+                                                 busy=busy, rights=rights),
                             503, headers={**HEADERS, "Retry-After": "2", "Cache-Control": "no-store"} if busy else HEADERS)
 
     @staticmethod
@@ -331,6 +335,13 @@ class IntakeStateMixin:
             )
 
         damaged = _policy_unreadable(exc)
+        if not damaged and exc is not None:
+            from ...enterprise.store import errors as store_errors, refused as store_refused
+            if store_errors.rights_refused(exc):
+                return JSONResponse(
+                    {"error": "ent_db_unavailable", "code": "ent_db_unavailable",
+                     "message": store_refused.sign_in_words(), **datastore_mode.db_unavailable_fields()},
+                    status_code=503, headers={"Cache-Control": "no-store"})
         msg = (catalogue_text(
             "ent_policy_unreadable_banner",
             "The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: "

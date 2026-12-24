@@ -800,6 +800,9 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)
             )
+            cur.execute("SELECT last_stored_at FROM audit.chain_head WHERE singleton")   # of any kind of event
+            row = cur.fetchone()
+            last_stored_at = "" if row is None or row[0] is None else row[0].isoformat()
             _refuse_filtered_tables(cur, spec)
             if source is not None and source.mode == datastore_mode.ENTERPRISE_PG:
                 _refuse_active_staging(cur, spec)
@@ -883,6 +886,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             database_name=database_name,
             system_identifier_sha256=identifier_hash,
             table_digests=table_digests,
+            last_stored_at=last_stored_at,
             key_fingerprint=_master_key_fingerprint(),
         )
         if safe_fs.supported():

@@ -196,7 +196,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 ## Uninstall
 
 `sudo spoolwarden uninstall` removes the programs and keeps your spools, settings and backups;
-`--purge` deletes those too (it asks you to type `purge`). What stays behind, and what to do if there is no kept copy of the release: [Install the Hub, Uninstall](docs/install-server.md#uninstall).
+`--purge` deletes those too (it asks you to type `purge`). A Hub on PostgreSQL is purged only when shown a [proven backup or export](docs/enterprise.md#proof-before-a-purge). What stays behind, and what to do if there is no kept copy of the release: [Install the Hub, Uninstall](docs/install-server.md#uninstall).
 
 <a id="more"></a>
 ## Documentation

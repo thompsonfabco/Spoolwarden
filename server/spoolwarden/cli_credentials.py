@@ -1,4 +1,4 @@
-"""Give a command line run as the service user the keys the Hub's own unit gets (ENTERPRISE_PG).
+"""Give a command line run as the service user the keys the Hub's own unit gets (ENTERPRISE_PG, or LEGACY_SPLIT before the move).
 
 The Hub's master key and its database certificates or password files are root's; systemd hands them to the unit
 (`LoadCredential=`, `LoadCredentialEncrypted=`). `sudo spoolwarden` runs most commands as the same account outside
@@ -26,6 +26,9 @@ from defusedxml import ElementTree as DET
 from . import config, hostlayout
 
 RUN_DIR = Path("/run/spoolwarden-cli")      # the mount point; empty in every namespace but a command's own
+UNIT_RUN_DIR = Path("/run/credentials")     # where systemd keeps what each running unit was given
+STALE_ENV = "SPOOLWARDEN_STALE_UNITS"       # the units `stale_units` named, for a command that is not root's
+_DB_SUFFIXES = (".pass", ".crt", ".key")    # a unit's database credentials, by the end of their names
 _MS_NOSUID, _MS_NODEV, _MS_NOEXEC = 2, 4, 8     # mount(2) flags of the credential file system
 _MS_REC, _MS_PRIVATE = 0x4000, 0x40000      # mount(2) flags that keep this namespace's mounts to itself
 _MASTER_KEY = "enterprise_master_key"       # secrets_store.CREDENTIAL_NAME, not imported: it loads the cryptography
@@ -106,9 +109,8 @@ def parse_unit(text: str) -> tuple[dict[str, tuple[str, bool]], dict[str, str], 
     return loads, defaults, unknown
 
 
-def unit_text() -> str:
-    """The Hub's unit with its drop-ins, as systemd has it on disk."""
-    unit = hostlayout.HUB_UNIT
+def unit_text(unit: str = hostlayout.HUB_UNIT) -> str:
+    """The Hub's unit (or `unit`) with its drop-ins, as systemd has it on disk."""
     try:
         done = subprocess.run(["systemctl", "cat", "--no-pager", unit], capture_output=True, text=True, timeout=30,
                               check=True, env={**os.environ, "SYSTEMD_COLORS": "0"})
@@ -148,6 +150,24 @@ def read_credentials(text: str) -> tuple[dict[str, bytes], list[Refused]]:
     return out, problems
 
 
+def stale_units() -> list[str]:
+    """The units still running with a database password, certificate or key that is no longer the one in its file: a
+    unit reads them when it starts. Root's to ask; a unit that is not running, or cannot be read, is passed over."""
+    found = []
+    for unit in (hostlayout.HUB_UNIT, hostlayout.WEB_UNIT,
+                 hostlayout.INVENTORY_UNIT, hostlayout.MOONRAKER_INVENTORY_UNIT):
+        try:
+            files, _problems = read_credentials(unit_text(unit))
+            for name, content in files.items():
+                held = UNIT_RUN_DIR / unit / name
+                if name.endswith(_DB_SUFFIXES) and held.is_file() and held.read_bytes() != content:
+                    found.append(unit)
+                    break
+        except (OSError, Refused):
+            continue
+    return found
+
+
 def warn(problems: list[Refused]) -> None:
     """On stderr, once: what the command is not given, each group of them with the one thing that helps."""
     for fix in dict.fromkeys(p.fix for p in problems):
@@ -185,6 +205,10 @@ def main(argv: list[str] | None = None) -> int:
     user, command = argv[0], argv[argv.index("--") + 1:]
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)      # the caller's own, if any, is not the Hub's
+    env.pop(STALE_ENV, None)                    # only this command's own finding is passed on
+    stale = stale_units() if "status" in command else []      # root's to see; the command runs as the service account
+    if stale:
+        env[STALE_ENV] = " ".join(stale)
     try:
         text = unit_text()
         files, problems = read_credentials(text)

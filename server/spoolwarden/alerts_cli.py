@@ -224,11 +224,15 @@ def run_events(args) -> int:
         except ValueError:
             output.error(say("cli_events_bad_since", value=args.since), say("cli_events_bad_since_fix"))
             return output.USAGE
+    from .enterprise.store.errors import StoreUnavailable, role_refusal
     try:
         if args.follow:
             return follow(since, since_at, kinds)
         return show(since, since_at, kinds)
-    except (OSError, events.EventError) as e:
+    except (OSError, events.EventError, StoreUnavailable) as e:
+        if isinstance(e, StoreUnavailable) and (not isinstance(e, OSError) or role_refusal(e)):
+            from . import cli    # a database that refused or gave no answer is said in the CLI's words
+            return cli._database_unreachable(e)
         return _unreadable(e)
 
 

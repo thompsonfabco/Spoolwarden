@@ -98,6 +98,15 @@ def test_find_spools(tools, sm):
     assert tools.find_spools("nothing like this")["matches"] == 0
 
 
+def test_find_spools_by_number_an_emptied_one_too(tools, sm):
+    a, b = add(sm, item(count=2))
+    sm.patch(f"spool/{a}", {"remaining_weight": 0, "archived": True})
+    ids = lambda q: [s["spool_id"] for f in tools.find_spools(q)["filaments"] for s in f["spools"]]  # noqa: E731
+    assert ids(str(a)) == [a] == ids(f"#{a}")
+    assert ids(str(b)) == [b] == ids(f"#{b}")
+    assert ids("") == [b] == ids("sunlu") and ids(f"sunlu {a}") == []
+
+
 def test_add_spools_dry_then_real(tools, sm, spoolman_fake_store):
     dry = tools.add_spools([item(count=2)], dry_run=True)
     assert dry["dry"] is True and dry["spool_ids"] == [] and "Would add 2 spools" in dry["output"]

@@ -487,6 +487,20 @@ def fsync_dir(path) -> None:
         os.close(fd)
 
 
+def write_durable(path, data: bytes, mode: int) -> None:
+    """`data` as `path` so that a power cut leaves the old file or the whole new one: written beside it and fsynced,
+    renamed over it, then the folder's entry fsynced."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.chmod(tmp, mode)
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    fsync_dir(path.parent)
+
+
 def chmod(path, mode: int) -> None:
     """The mode of `path`; as root through descriptors (change). Elsewhere the plain chmod (Windows, dev)."""
     if _as_root():

@@ -394,6 +394,8 @@ test_w01_remote_ca_r2.py
 test_w01_t06_8_credit.py
 test_w01_t09_1.py
 test_w01_scoped_import.py
+test_w01_purge_guard.py
+test_w01_purge_cut.py
 test_w01_restore_ends.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
@@ -407,4 +409,5 @@ test_w01_print_file_cleanup.py
 test_w01_t08_4_pg.py
 test_orca_only_builds.py
 test_w01_f120_moved_conditions.py
+test_w01_remote_told.py
 test_w01_retention_prune_pg.py

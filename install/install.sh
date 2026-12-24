@@ -639,6 +639,16 @@ done
 
 # ---------- 0. checks ----------
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
+# BEGIN unfinished purge
+# A full removal that was cut off is finished first: installing over it could leave a machine that does neither.
+PURGE_MARK="${EXPORT_TRUST_DIR:-/etc/spoolwarden-export-trust}/database-removed"
+if [ -e "$PURGE_MARK" ] || [ -L "$PURGE_MARK" ]; then
+    finish=$(sed -n 's/^finish with: //p' "$PURGE_MARK" 2>/dev/null | tail -n 1) || finish=""
+    die "a full removal of Spoolwarden did not finish on this machine; nothing was changed. Finish it with: ${finish:-sudo $HERE/uninstall.sh --purge}"
+fi
+# one cut before it marked anything may still hold units down
+if [ -f "${PURGE_RUN_DIR:-/run/spoolwarden-purge}/release.sh" ]; then bash "${PURGE_RUN_DIR:-/run/spoolwarden-purge}/release.sh"; fi
+# END unfinished purge
 [ -n "$WHEEL" ] || die "no spoolwarden-*.whl or filament_kit-*.whl found next to install.sh"
 case "${WHEEL##*/}" in
     spoolwarden-*) [ -n "$STUB_WHEEL" ] || die "spoolwarden-*.whl needs the stub filament_kit-*.whl next to install.sh" ;;
@@ -1271,14 +1281,41 @@ begin_program_files
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then
     rm -rf "$VENV"
 fi
-rm -f "$FK_MARKER"
+rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 install_program
 release_name=${WHEEL##*/}; release_name=${release_name#*-}
 printf '%s\n' "${release_name%%-*}" > "$OPT/installed-release"
+# BEGIN removal script
+# This release's own removal script, kept beside its program: `spoolwarden uninstall --purge` runs no other.
+if [ -f "$HERE/uninstall.sh" ]; then
+    install -m 0755 "$HERE/uninstall.sh" "$OPT/uninstall.sh"
+    removal_sum=$(sha256sum < "$OPT/uninstall.sh")
+    printf '%s %s\n' "${release_name%%-*}" "${removal_sum%% *}" > "$OPT/uninstall.sh.sha256"
+fi
+# END removal script
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 end_program_files
+# BEGIN database driver
+# A Hub on PostgreSQL keeps its settings in the database. Its driver is installed and its cluster runs before anything
+# reads them: a plain uninstall leaves neither, and a rebuilt venv has no driver.
+DB_MODE=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as dm; print(dm.read_mode().mode)') || DB_MODE=""
+if [ "$DB_MODE" = ENTERPRISE_PG ]; then
+    "$VENV/bin/python" -I -c 'import subprocess, sys
+from spoolwarden.apply import egress
+down = egress.enterprise_downgrades()           # pins older than what the base install has: pip would downgrade
+if down:
+    sys.exit("pinned older than installed: " + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in down))
+sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)' \
+        || die "the PostgreSQL driver could not be installed, and this Hub's settings are in the database; the data is as it was. Run the install command again: $AGAIN"
+    for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do          # a remote database has no cluster here
+        [ -f "$d/.fk-installed" ] || continue
+        unit="postgresql@$(basename "$(dirname "$d")")-spoolwarden.service"
+        systemctl enable --now "$unit" || die "the database did not start ($unit; see journalctl -u $unit); the data is as it was. Run the install command again: $AGAIN"
+    done
+fi
+# END database driver
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
 install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden     # first: a refusal below names its commands
@@ -1531,7 +1568,12 @@ if [ -n "$MODE" ]; then
 import os, sys
 from spoolwarden import config, modules
 config.editing().acquire()     # held until this script ends: no other save between the read and the write
-cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
+try:
+    cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
+except OSError as e:     # the settings are in PostgreSQL and the database did not give them
+    from spoolwarden.apply import executor
+    failed = executor.database_failed(e)
+    sys.exit(f"error: {failed}\nfix: {failed.fix}")
 mode = os.environ["FK_MODE"]
 if mode == "custom":
     try:

@@ -49,12 +49,16 @@ def _as_superuser_account() -> Iterator[None]:
         os.setegid(gid)
 
 
-def connect(database_name: str, autocommit: bool) -> Any:
-    """bound_run.Connect: root's superuser connection to one database of the local cluster."""
-    cfg = conninfo.load_config()
+def _require_local(cfg: Any) -> None:
     if cfg.mode != "local":
         raise Refused("remote", "this restores into the PostgreSQL server on this Hub; a remote server is restored by "
                       "its operator. Nothing was changed.")
+
+
+def connect(database_name: str, autocommit: bool) -> Any:
+    """bound_run.Connect: root's superuser connection to one database of the local cluster."""
+    cfg = conninfo.load_config()
+    _require_local(cfg)
     psycopg = _psycopg()[0]
     with _as_superuser_account():
         return psycopg.connect(host=conninfo._local_host(cfg), port=cfg.port, dbname=database_name, user=_SUPERUSER,
@@ -345,6 +349,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
             if manifest is None:
                 return not_ours(opened_with)
             _require_open()
+            # told before the preflight: a remote server's lock limit is nothing to ask its administrator about
+            _require_local(conninfo.load_config())
             why = verifier.refusal(found) or restore_load.newer_schema(manifest)
             if why:
                 raise Refused("release", f"{why}. Nothing was changed.")

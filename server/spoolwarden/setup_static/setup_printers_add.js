@@ -189,7 +189,7 @@ export function openAddDrawer(opener) {
         if (SW.phone()) hooks.expanded.clear();
         hooks.expanded.add(saved.serial);
         const message = SW.t("printers_added_connecting") + (saved.note ? " " + hubText(saved.note) : "")
-          + (saved.listener ? " " + SW.t("printers_listener_note", { note: hubText(saved.listener) }) : "");
+          + (saved.listener ? " " + SW.t("printers_listener_note", { note: saved.listener }) : "");
         say(boxFor("printer:" + saved.serial), message, true);
         if (SW.profile().detail === "sheet") say(boxFor("printer-sheet:" + saved.serial), message, true);
         const listEl = hooks.listEl();

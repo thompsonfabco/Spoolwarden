@@ -1351,6 +1351,12 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
             fields = datastore_mode.refusal_fields(refused)
             yield Row(FAIL, fields["message"], fields["action"] or "", group="Hub", key="hub.enterprise-db")
             return
+        from .enterprise.store import errors as store_errors, refused as store_refused
+        rights = store_errors.role_refusal(exc)
+        if rights is not None:      # the database answers: the row names the role and the right
+            yield Row(FAIL, store_refused.what_of(str(rights)), store_refused.fix_of(rights.check), group="Hub",
+                      key="hub.enterprise-db")
+            return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
                   say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")

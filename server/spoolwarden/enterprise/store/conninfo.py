@@ -500,8 +500,9 @@ def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) ->
 def _private_passfile(path: Path) -> str:
     """The password file of a unit's credential in a form libpq takes. systemd hands a service that is not root's a
     root file with an ACL for the service, so the mode shows a group read bit, and libpq refuses such a password file.
-    Its content is then handed to libpq in memory that only this process can open. A file anybody else may read, or
-    that is neither root's nor the service's, is left for libpq to refuse."""
+    Its content is then handed to libpq in a memory file (any process of the same account can open it). Only a file of
+    root's or the service's with no group write or run bit and no bit for others is taken so (a group read bit is not
+    told apart from the ACL's, whatever the group); any other is left to libpq."""
     try:
         info = os.stat(path)
         mode = stat.S_IMODE(info.st_mode)

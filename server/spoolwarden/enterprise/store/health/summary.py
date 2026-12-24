@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from .... import datastore_mode
 from ....station.page import catalogue_text
+from .. import refused
 from ..restore import locks
 from ..types import DrillResult
 from .probes import (
@@ -49,6 +51,7 @@ class HealthCheckRule:
 ROLES_MISSING_KEY = "hub.enterprise-db-roles"     # the Checks key of the "roles missing" note
 LOCKS_LOW_KEY = "hub.enterprise-db-locks"        # the Checks key of the "too few locks" note
 SERVER_CA_KEY = "hub.enterprise-db-ca"           # the Checks key of the "CA file differs" note
+STALE_CREDENTIAL_KEY = "hub.enterprise-db-credential"   # the Checks key of the "older credential in use" note
 
 
 def _row(state: str, text: str, fix: str, key: str = CHECK_KEY) -> dict[str, Any]:
@@ -108,18 +111,8 @@ def _build_server_ca_differs(_snap: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_role_failed(snap: dict[str, Any]) -> dict[str, Any]:
-    return _row(
-        "fail",
-        catalogue_text(
-            "ent_db_check_role_failed",
-            "Enterprise database role check failed ({check})",
-            check=str(snap["role_failed"]),
-        ),
-        catalogue_text(
-            "ent_db_check_role_failed_fix",
-            "Re-apply database roles and permissions: sudo {command} modules apply",
-        ),
-    )
+    check = str(snap["role_failed"])
+    return _row("fail", refused.what_of(str(snap.get("role_why") or check)), refused.fix_of(check))
 
 
 def _build_schema_old(snap: dict[str, Any]) -> dict[str, Any]:
@@ -181,6 +174,15 @@ def _build_unreachable(snap: dict[str, Any]) -> dict[str, Any]:
 
 def _build_store_refusal(snap: dict[str, Any]) -> dict[str, Any]:
     fields = snap["store_refusal"]
+    if fields.get("action") == datastore_mode.HOME_PG_ACTION:     # Enterprise on, the record still HOME
+        return _row(
+            "fail",
+            catalogue_text("ent_db_check_not_switched_on",
+                           "The Enterprise database is not in use: this Hub still keeps its data in files"),
+            catalogue_text("ent_db_check_not_switched_on_fix",
+                           "If you switched Enterprise on, the switch on did not finish: run sudo {command} features "
+                           "apply and read what it says."),
+        )
     return _row("fail", f"{fields['message']} ({fields['reason']})", fields["action"])
 
 
@@ -357,11 +359,27 @@ def _build_locks_low(snap: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _build_stale_credential(snap: dict[str, Any]) -> dict[str, Any]:
+    return _row(  # its own row beside the database row, which says what this command's own connection found
+        "warn",
+        catalogue_text(
+            "ent_db_check_stale_credential",
+            "Still running with an older database password or certificate than the file holds: {units}",
+            units=str(snap["stale_units"]),
+        ),
+        catalogue_text("ent_db_check_stale_credential_fix",
+                       "Restart with the current one: sudo {command} features apply"),
+        STALE_CREDENTIAL_KEY,
+    )
+
+
 # Notes: rows shown beside the database row. A note never takes the place of that row, so it never lowers its state.
 NOTE_CHECKS: tuple[HealthCheckRule, ...] = (
     HealthCheckRule("roles_missing", lambda s: bool(s.get("roles_missing")), _build_roles_missing),
-    HealthCheckRule("locks_low", _locks_low, _build_locks_low),
+    # a restore into a remote server is refused by design: its lock limit is nothing to ask the administrator about
+    HealthCheckRule("locks_low", lambda s: s.get("mode") != "remote" and _locks_low(s), _build_locks_low),
     HealthCheckRule("server_ca_differs", lambda s: bool(s.get("ca_differs")), _build_server_ca_differs),
+    HealthCheckRule("stale_credential", lambda s: bool(s.get("stale_units")), _build_stale_credential),
 )
 
 

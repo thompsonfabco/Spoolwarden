@@ -189,6 +189,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     "run it with sudo when the Hub's database answers.",
     'run the rename again to finish it, or discard it: the spools stay where they are',
     'run: sudo spoolwarden datastore discard-damaged. It lists them, keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves for a restore from a backup',
+    'check that the database server is running and can be reached from this Hub, then run the command again',
     'start PostgreSQL, then run the command again',
     'the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory not-sent seen',
     "the Hub's database did not answer; look again when it answers",

@@ -51,6 +51,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     (f"etc/{config.PRINT_MANAGEMENT_MARKER}", _HUB_READS),  # Committed local activation is service-readable.
     ("etc/config.xml.unreadable*", _HUB_READS),          # a set-aside copy keeps what config.xml had
     ("etc/.config-save.lock", _ROOT_ONLY),                # the settings' save lock (F-102)
+    ("etc/.listener.lock", _ROOT_ONLY),                   # held while the Klipper listener's printers are changed
     ("etc/anthropic_key", _HUB_READS),
     ("etc/web_passphrase", _HUB_READS),
     ("etc/github_token", _HUB_READS),

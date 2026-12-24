@@ -434,6 +434,8 @@ def _access(req: dict, rule: AccessRule | None = None) -> None:
         raise Refused(401, "enterprise session required")
     ent_on = _is_enterprise_request()
     _delegate_provider_access(str(op), req, ent_on)
+    if op == "klipper_listener" and req.get("change") == "remove" and not code and not ent_tok:
+        return      # following a removal only takes a gone printer's address off the listener: no proof is asked
     multiuser = False
     toggles: dict = {}
     if ent_on:
