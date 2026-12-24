@@ -127,12 +127,12 @@ def reader_next(before, after) -> str | None:
 def after_features(before, after, changed: bool) -> None:
     """A feature was switched: the Getting started mark `features` (the page reads it), and the `Next:` line of the
     Label Reader. Never raises: a first-run file that cannot be written changes nothing else."""
-    from . import datastore_mode, firstrun
+    from . import datastore_mode, datastore_status, firstrun
     if changed:
         try:
             firstrun.mark("features")
         except datastore_mode.DatastoreRefused as exc:
-            fields = datastore_mode.refusal_fields(exc)
+            fields = datastore_status.refusal_fields(exc)
             output.note(f"The features changed, but Getting started could not be updated. "
                         f"{fields['message']} {fields['action']}")
     step = reader_next(before, after)

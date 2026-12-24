@@ -1044,14 +1044,15 @@ def _datastore_record(ex: _Exec, recompute: bool) -> None:
     a dry run and on Windows. A leftover ENTERPRISE_PG, MIGRATING or RECOVERY_REQUIRED record with Enterprise not
     installed stops the apply, in the first Action only, before anything has run: the recompute
     late in the plan never refuses. A failed record write stops it with its reason."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     if ex.dry or datastore_mode.windows():
         return
     try:
         out = datastore_mode.establish(recompute=recompute, path=_under(ex.root, str(datastore_mode.record_path())),
                                        refuse_leftover=not recompute)
     except datastore_mode.DatastoreRefused as e:
-        raise ApplyError(f"{e}; {e.action}" if e.action and e.action not in str(e) else str(e)) from e
+        action = datastore_status.refusal_fields(e)["action"]
+        raise ApplyError(f"{e}; {action}" if action and action not in str(e) else str(e)) from e
     except datastore_mode.RecordWriteError as e:
         raise ApplyError(f"the database mode record: {e}") from e
     if out.written or not out.state.ok:
@@ -1489,7 +1490,7 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
     """`modules apply` holds the transition lock for the whole run: handed down by a named root parent
     (install.sh, the updater), or taken without waiting; refused while a migration has the installation. Only a
     real run with the record Action or a standalone database shutdown takes it (not a dry run, not Windows)."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     if ex.dry or datastore_mode.windows() or not any(
             a.kind == "datastore_record" or (a.kind == "enterprise_db" and a.arg in ("off", False))
             for a in actions):
@@ -1500,14 +1501,15 @@ def _apply_lock(ex: _Exec, actions: list[Action]):
         _fail(Action("apply_lock", None), ApplyError("another Spoolwarden apply, update or migration is running; "
                                                      "nothing was changed"))
     except datastore_mode.DatastoreRefused as e:
-        _fail(Action("datastore_record", None), ApplyError(f"{e}; {e.action}" if e.action else str(e)))
+        action = datastore_status.refusal_fields(e)["action"]
+        _fail(Action("datastore_record", None), ApplyError(f"{e}; {action}" if action else str(e)))
     except datastore_mode.RecordWriteError as e:
         _fail(Action("datastore_record", None), ApplyError(f"the transition lock: {e}"))
     return None
 
 
 def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | None, lock=None) -> None:
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
 
     # Plan 5.2: only an apply that began on HOME (or with no record, a first install) and turns the Enterprise
     # database on may activate a fresh one.
@@ -1567,8 +1569,8 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
                     finish_enable()
                 after_recompute.clear()
         except datastore_mode.DatastoreRefused as e:
-            fields = datastore_mode.refusal_fields(e)
-            _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {e.action}"))
+            fields = datastore_status.refusal_fields(e)
+            _fail(a, ApplyError(f"{fields['message']} ({e.reason}). {fields['action']}"))
         except (subprocess.CalledProcessError, OSError, ApplyError) as e:
             _fail(a, e)
         i += 1

@@ -13,7 +13,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .. import (backup_crypt, backup_io as bio, config, datastore_mode, demo, events, modules, output,
+from .. import (backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, events, modules, output,
                 safe_fs)
 from ..core.hooks import get_providers
 from ..inventory_database import verify_snapshot
@@ -174,7 +174,8 @@ def restore_steps() -> int:
 
 def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
     """Keep the operator's recovery action without exposing the guard's path detail."""
-    text = f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
+    fields = datastore_status.refusal_fields(exc)
+    text = f"{fields['message']} (reason {exc.reason}); {fields['action']}"
     if exc.reason in ("sealed_source", "cutover_row"):
         # D489: a restore of a file backup never removes a seal; only these two ways do
         text += ". A file backup is not restored over a sealed store."

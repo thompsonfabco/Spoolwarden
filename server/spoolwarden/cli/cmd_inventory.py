@@ -126,7 +126,7 @@ def cmd_old_data_remove(yes: bool) -> int:
 
 def cmd_end_save(number: str) -> int:
     """End a Weigh Station save that did not finish, as Give up in Checks does: the spool stays and its tag is free."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     from ..inventory import save_intent
     from ..station.page import catalogue_text
     if not context._require_root():
@@ -139,7 +139,7 @@ def cmd_end_save(number: str) -> int:
                      "check that the Hub's database answers and its state folder is writable, then run it again.", cmd=rerun)
         return output.FAILED
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         output.error(f"{fields['message']} ({exc.reason})", fields["action"])
         return output.FAILED
     except Exception as exc:    # the inventory or its database does not answer
@@ -163,7 +163,7 @@ def cmd_not_sent(seen: bool) -> int:
     """D457: how many inventory changes the Hub kept before a restore were never sent to the restored inventory and are
     not marked as seen; with `seen`, mark them as seen (they stay in the Hub's records). A database that does not answer
     is an error, never a count of 0."""
-    from .. import datastore_mode
+    from .. import datastore_mode, datastore_status
     from ..inventory import outbox
     from ..station.page import catalogue_text
     try:
@@ -171,7 +171,7 @@ def cmd_not_sent(seen: bool) -> int:
         if seen and count:
             outbox.mark_seen()
     except datastore_mode.DatastoreRefused as exc:
-        fields = datastore_mode.refusal_fields(exc)
+        fields = datastore_status.refusal_fields(exc)
         output.error(f"{fields['message']} ({exc.reason})", fields["action"])
         return output.FAILED
     except Exception as exc:    # Unreachable, or a database this user may not open: the count is unknown

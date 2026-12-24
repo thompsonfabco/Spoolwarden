@@ -26,6 +26,7 @@ from .. import (
     config,
     database_ask,
     datastore_mode,
+    datastore_status,
     demo,
     event_sink,
     history_cli,
@@ -471,11 +472,11 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
 
 def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
     """Keep the recovery action in both CLI formats without exposing local paths."""
-    fields = datastore_mode.refusal_fields(exc)
+    fields = datastore_status.refusal_fields(exc)
     message = f"{fields['message']} ({exc.reason})"
     mode = f"; database mode: {exc.mode}" if context._invoked[:1] == ["status"] else ""
-    output.error(message + mode, exc.action)
-    output.emit({"ok": False, "error": message, "fix": exc.action, **fields})
+    output.error(message + mode, fields["action"])
+    output.emit({"ok": False, "error": message, "fix": fields["action"], **fields})
     return output.FAILED
 
 

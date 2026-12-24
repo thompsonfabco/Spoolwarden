@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts, alerts_api, config, datastore_mode, library, locations_cli, menu_ui, modules, moved_store, output, spools_cli, storage, storage_api, voice_cli
+from .. import alerts, alerts_api, config, datastore_mode, datastore_status, library, locations_cli, menu_ui, modules, moved_store, output, spools_cli, storage, storage_api, voice_cli
 from ..bridge import registry
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
@@ -92,8 +92,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             try:
                 text = "set" if self.is_set(it) else "not set"
             except datastore_mode.DatastoreRefused as exc:
-                fields = datastore_mode.refusal_fields(exc)
-                return f"{fields['message']} ({exc.reason}). {exc.action}"
+                fields = datastore_status.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {fields['action']}"
             except moved_store.Unreachable:
                 return "not read: the database does not answer"
             return text + ("  (will be removed)" if gone else "  (not saved)" if it.id in self.staged else "")
@@ -311,8 +311,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             try:
                 return self._reader_summary(cfg, sep)
             except datastore_mode.DatastoreRefused as exc:
-                fields = datastore_mode.refusal_fields(exc)
-                return f"{fields['message']} ({exc.reason}). {exc.action}", True
+                fields = datastore_status.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {fields['action']}", True
         if gid == "backups":
             return f"Nightly backups kept {self.value(it['days'])} days", False
         if gid == "network":
@@ -326,8 +326,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             try:
                 st = library.status()
             except datastore_mode.DatastoreRefused as exc:
-                fields = datastore_mode.refusal_fields(exc)
-                return f"{fields['message']} ({exc.reason}). {exc.action}", True
+                fields = datastore_status.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {fields['action']}", True
             return (f"Version {st['version']}" if st["source"] != "none" else "Not downloaded yet"), False
         if "station" not in on:
             return f"off: switch it on in Features ({FEATURES_ROW})", True
@@ -440,8 +440,8 @@ class _ConfigMenu(_ConfigSaveMixin):
                     try:
                         self.group(_GROUPS[i][0])
                     except datastore_mode.DatastoreRefused as exc:
-                        fields = datastore_mode.refusal_fields(exc)
-                        ui.error(f"{fields['message']} ({exc.reason}). {exc.action}")
+                        fields = datastore_status.refusal_fields(exc)
+                        ui.error(f"{fields['message']} ({exc.reason}). {fields['action']}")
                         self.rc = self.rc or output.FAILED
                 elif i == len(_GROUPS):
                     _printers_screen(ui)

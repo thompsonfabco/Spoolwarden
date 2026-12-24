@@ -31,7 +31,7 @@ def _handle_show(args, **_kw) -> int:
     if status["reason"] == datastore_status.STOPPED:    # the mode's own "wait" is untrue of a run that has stopped
         lines = [line for line in lines if not line.startswith("fix: ")]
     print("\n".join(lines + datastore_status.detail_lines(status)))
-    return 0 if state.ok and not status["reason"] else 1
+    return 0 if state.ok and not status["reason"] and not status.get("busy") else 1
 
 
 def _handle_verify(args, **_kw) -> int:
@@ -59,7 +59,7 @@ def _handle_check_start(args, **_kw) -> int:
 
 def _refusal_error(exc: datastore_mode.DatastoreRefused, prefix: str = "") -> None:
     """Keep local paths in the diagnostic detail out of the terminal and JSON error."""
-    fields = datastore_mode.refusal_fields(exc)
+    fields = datastore_status.refusal_fields(exc)
     output.error(f"{prefix}{fields['message']} ({fields['reason']})", fields["action"])
 
 

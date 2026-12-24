@@ -37,7 +37,9 @@ function understood(a) {
 const running = (a) => a.reason === "migrating" || (!a.reason && a.progress === "available" && !ENDED.includes(a.phase));
 // a sentence of the catalogue begins in lower case (the command line writes it after "fix:"); a page starts it large
 const capital = (s) => (s.startsWith("`") ? s : s.slice(0, 1).toLocaleUpperCase() + s.slice(1));
-const quiet = (a) => !a.reason && !running(a) && (!a.available || (a.progress !== "unavailable" && !PARTS.some((p) => a.components[p] === "failed")));
+// the Hub answered that its database is busy: a reason of its own (a stopped move, a restore) is told instead
+const busy = (a) => a.busy === true && (!a.reason || a.reason === UNANSWERED);
+const quiet = (a) => !busy(a) && !a.reason && !running(a) && (!a.available || (a.progress !== "unavailable" && !PARTS.some((p) => a.components[p] === "failed")));
 
 // a command with Copy, as the pages show every command
 function command(text) {
@@ -107,6 +109,8 @@ function details(ages, a, at) {
 // the body of an answer: one quiet line when all is well
 function body(ages, a, at) {
   if (!understood(a)) return [line(t("datastore_web_unknown"), "datastore__reason")];
+  if (busy(a)) return [line(t("ent_db_busy"), "datastore__reason"), line(t("datastore_mode_label") + ": " + modeName(a), "datastore__mode"),
+    h("h3", { text: t("datastore_web_todo") }), ...advice(t("datastore_app_action_busy"), "")];
   if (!quiet(a)) return details(ages, a, at);
   const out = [line(t("datastore_ok", { mode: modeName(a) }), "muted datastore__ok")];
   if (a.mode === "LEGACY_SPLIT") {
