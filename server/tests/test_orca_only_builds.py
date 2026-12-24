@@ -182,7 +182,7 @@ def test_orca_only_pc_is_told_that_orca_presets_are_off(hub, tmp_path, capsys):
     assert presets_tab._view()["last_attempt"]["wait"] == "presets_wait_orca_off"
     cmd_catalog_presets.cmd_profiles_status()
     assert off.split(".")[0] in " ".join(capsys.readouterr().out.split())
-    body = {"last_attempt": {"at": 1.0, "ok": False, "error": off}, "handled": {"started": 1.0}}
+    body = {"last_attempt": builds._state()["last_attempt"], "handled": {"started": 1.0}}
     assert import_registry._waiting_build(body)
     config.save({"slicer_printers": [], "presets_orca": True})     # turned on, nothing of Orca's sent yet
     assert builds.state_view("a")["last_attempt"]["error"] == on
@@ -261,7 +261,7 @@ def test_the_command_the_wait_names_gets_the_presets(hub, tmp_path, monkeypatch,
     else:
         assert "sudo spoolwarden config set slicer_printers --file printers.json" in said
         printers = tmp_path / "printers.json"
-        printers.write_text(json.dumps([{"name": TGO.SV08, "slicer": "orca", "nozzles": ["0.4"]}]), encoding="utf-8")
+        printers.write_text(json.dumps([TGO.SV08]), encoding="utf-8")
         assert cmd_config.cmd_config_set("slicer_printers", None, str(printers)) == 0
     run(T_PC + 600)
     built = builds.run_build(hub, now=TG.NOW)
