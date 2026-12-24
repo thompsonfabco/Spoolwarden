@@ -758,7 +758,8 @@ data to PostgreSQL"); what follows is what the command does. `enterprise db rest
 - The enterprise master key the backup was made with. A new or rebuilt machine needs the `enterprise key-export` file
   and its passphrase. It is in no backup. If it is lost for good, `restore ZIP --without-sealed-secrets` removes the
   sealed secrets and names what to set up again, including who can sign in.
-- A local database. With a remote PostgreSQL server the command is refused: its operator restores it.
+- A local database. With a remote PostgreSQL server the command is refused: its operator restores it (see "Restore into a database on a remote PostgreSQL
+server").
 
 The Hub is stopped while it runs: the Hub service, web app and setup page, the inventory and Weigh Station services
 and the scheduled jobs. It refuses, changing no data, while a Hub job runs, a Weigh Station save or an inventory
@@ -810,6 +811,82 @@ The result lists what was switched off or left out, such as webhooks. Read it be
 `--drop-kept` shows the database's name and size and the date of the restore that kept it, and asks you to type
 `remove` (`-y` skips that). It removes nothing while a restore is unfinished, or unless the Hub's database and the kept
 one are what the record says they are and carry the marks of the same finished restore. Remove it only once you are sure the restore is good.
+
+### Restore into a database on a remote PostgreSQL server
+
+The Hub creates, renames and drops no database on a remote server. A backup is brought back into a new, empty database
+that the database administrator makes; the Hub then checks it and binds itself to it. The Hub's own files (settings,
+master key, certificates) are not touched: the Hub must still have the master key of the backup.
+
+In the examples `spoolwarden` is the old database name (`dbname` in `database.xml`), `spoolwarden_new` the new one and
+`hub-backup.zip` the backup.
+
+1. **Freeze the writers.** On the Hub, stop its services and leave them stopped until step 6. If the old database still
+   works, make the backup now, after the stop, so nothing is written after it:
+
+   ```bash
+   sudo systemctl stop 'filament-kit*'
+   sudo spoolwarden backup create
+   ```
+
+2. **Another server only.** Put its address (`host`, `hostaddr`, `sslrootcert`) in
+   `/etc/filament-kit/enterprise/database.xml` and its credentials beside the others. Leave `dbname` as it is.
+
+3. **Make the empty database.** On the Hub:
+
+   ```bash
+   sudo spoolwarden enterprise db dba-script | sed 's/\bspoolwarden\b/spoolwarden_new/g' > new-database.sql
+   ```
+
+   The database administrator runs it as a superuser (`psql -d postgres -f new-database.sql`), adds `spoolwarden_new`
+   to the database names of the `hostssl` line in `pg_hba.conf` and reloads PostgreSQL. On another server the
+   administrator also sets the role passwords.
+
+4. **Bring it to the backup's schema.** On the Hub:
+
+   ```bash
+   sudo spoolwarden datastore migrate-schema --database spoolwarden_new --archive hub-backup.zip --out /root/db-load
+   ```
+
+   It asks for the backup password when it needs one (or `--password-file FILE`). `--to VERSION` checks that the backup
+   has the schema version you expect. The folder `/root/db-load` gets the database dump and the list of what is loaded.
+
+5. **Load the data.** Copy the folder to the database server. A PostgreSQL superuser runs, inside it:
+
+   ```bash
+   pg_restore --data-only --disable-triggers --single-transaction --exit-on-error --use-list=restore.list --dbname=spoolwarden_new spoolwarden.dump
+   ```
+
+   Run it exactly so: without the list, or with the triggers on, the data is not the backup's and step 6 refuses it.
+   The folder holds the database unencrypted: remove every copy afterwards.
+
+6. **Check and bind.** On the Hub:
+
+   ```bash
+   sudo spoolwarden datastore rebind --database spoolwarden_new --archive hub-backup.zip
+   sudo spoolwarden modules apply
+   ```
+
+   `rebind` compares every table's row count and digest with the backup's, asks you to type `bind`, migrates the
+   database forward, takes away again every account, role, session and device that the old database no longer has,
+   switches off webhook rules and project subscriptions, checks the audit chain and the privileges, and only then names
+   the new database in `database.xml` and writes the record. A stop on the way leaves the old binding; run the same
+   command again.
+
+   When the old database cannot be read (another server, or it is gone), add `--disaster`: accounts, devices and tokens
+   are then as the backup had them, sessions are ended, and you check them yourself.
+
+Drop the old database when you are satisfied; the Hub does not use it any more.
+
+| Refused because | What to do |
+|---|---|
+| the archive is of another installation | Use a backup of this Hub. |
+| the database is not empty | Make a new database (step 3). |
+| it is the database this Hub is bound to | Name the new one. |
+| not prepared by `migrate-schema`, or holds no data | Do steps 4 and 5. |
+| the loaded tables differ from the archive | Drop the database and repeat steps 3 to 5 with the command as written. |
+| the bound database cannot be read, or the server is another one | Repeat step 6 with `--disaster`. |
+| the services are running | Stop the named units, then repeat. |
 
 ### An interrupted restore
 
@@ -1002,6 +1079,8 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `datastore establish` | Writes the database mode record when it is missing (used by `install.sh` and root entry points) |
 | `datastore revalidate` | Re-reads current facts and leaves `RECOVERY_REQUIRED` only when they yield `HOME` or `LEGACY_SPLIT` |
 | `datastore rebind [--database NAME] [-y]` | Shows the server, port, database and epoch found, asks, then binds the record to that database again (`ENTERPRISE_PG`) |
+| `datastore migrate-schema --database NAME --archive FILE --out DIR [--to VERSION]` | Brings an empty database to the backup's schema and writes what is loaded into it (remote server) |
+| `datastore rebind --database NAME --archive FILE [--disaster] [-y]` | Checks a loaded backup and binds the Hub to it (remote server) |
 | `datastore clear [-y]` | Removes an `ENTERPRISE_PG`, `MIGRATING` or `RECOVERY_REQUIRED` record left by an earlier installation, when `database.xml` is absent (never a `sealed_source` record) |
 | `datastore discard-rename [-y]` | Discards an unfinished location or printer rename |
 | `datastore discard-damaged [-y]` | Removes damaged records that block a conversion, after saving a copy of each file |
