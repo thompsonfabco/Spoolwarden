@@ -65,6 +65,10 @@ def _release_waiting(cur: Any, run_id: str, only: str = "") -> None:
 
     kinds: dict[str, set[str]] = {}     # table -> its json columns
     months: set[tuple[int, int]] = set()    # event months whose partition is ensured
+    # A switch off leaves the event trail shut. It opens with this transaction only: the rolled-back trial of the check
+    # and a commit that fails leave it shut. The head's row lock first, as a writer takes it
+    cur.execute("SELECT last_id FROM audit.chain_head FOR UPDATE")
+    event_import.open_trail(cur.connection)
     cur.execute("SELECT target_table, payload FROM sw_meta.import_pending WHERE run_id = %s"
                 " AND starts_with(target_table, %s) ORDER BY seq", (run_id, only))
     for table, payload in cur.fetchall():

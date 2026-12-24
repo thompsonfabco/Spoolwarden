@@ -81,6 +81,9 @@ _service_drain_lock = threading.Lock()
 _service_drain_thread: threading.Thread | None = None
 _drain_context = threading.local()  # A connection failure can spool a diagnostic on the draining thread.
 
+_RESTORE_HOLD_ENV = "SPOOLWARDEN_RESTORE_HOLD_FD"    # names the locked descriptor a restore hands to its own apply
+_restore_hold_fd: int | None = None    # the descriptor this process's restore holds the spools with
+
 
 def spool_dir(source: Literal["root", "service"]) -> Path:
     """Return the spool directory path for `source` (`'root'` or `'service'`)."""
@@ -825,6 +828,7 @@ def _restore_gate(*, restoring: bool) -> Iterator[bool]:
     On Linux the service can open the stable parent read-only without creating a root-owned
     file there. Drainers share that lock. Never wait for the parent restore from modules apply.
     """
+    global _restore_hold_fd
     state = config.paths().state
     if fcntl is not None:
         fd = os.open(state.parent, os.O_RDONLY | os.O_DIRECTORY | _OPEN_FLAGS)
@@ -861,14 +865,54 @@ def _restore_gate(*, restoring: bool) -> Iterator[bool]:
                 time.sleep(min(0.05, remaining))
                 if time.monotonic() >= deadline:
                     raise
+        if restoring:
+            _restore_hold_fd = fd
         yield True
     finally:
+        if restoring:
+            _restore_hold_fd = None
         os.close(fd)
 
 
 def restore_guard():
     """Exclusive, fail-before-swap side of the cross-process drain gate."""
     return _restore_gate(restoring=True)
+
+
+@contextlib.contextmanager
+def lend_restore_hold() -> Iterator[None]:
+    """For the apply a restore runs itself: hand it the locked descriptor of `restore_guard` (through `lent_fds`), so
+    its `drain_to_files` is let through. Nothing to hand over without a hold, or where the lock is not `fcntl`'s."""
+    if _restore_hold_fd is None or fcntl is None:
+        yield
+        return
+    os.environ[_RESTORE_HOLD_ENV] = str(_restore_hold_fd)
+    try:
+        yield
+    finally:
+        os.environ.pop(_RESTORE_HOLD_ENV, None)
+
+
+def lent_fds() -> tuple[int, ...]:
+    """The descriptors a command started now must inherit (`lend_restore_hold`)."""
+    value = os.environ.get(_RESTORE_HOLD_ENV, "")
+    return (int(value),) if value.isdigit() else ()
+
+
+def _lent_by_restore() -> bool:
+    """Whether this process was handed the restore's own hold. The name alone proves nothing: the descriptor must be
+    the gated folder's and able to hold it alone, which no other opening of the folder is while the restore does."""
+    fds = lent_fds()
+    if not fds or fcntl is None:
+        return False
+    try:
+        mine, there = os.fstat(fds[0]), os.stat(config.paths().state.parent)
+        if (mine.st_dev, mine.st_ino) != (there.st_dev, there.st_ino):
+            return False
+        fcntl.flock(fds[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
@@ -1121,7 +1165,7 @@ def drain_to_files() -> int:
     store = events.EventStore()
     taken = 0    # events written from the spools
     with _restore_gate(restoring=False) as available:
-        if not available:
+        if not available and not _lent_by_restore():
             raise OSError("a restore holds the audit spools; run the apply again")
         waiting = sum(len(_list_spool_files(d)) for d in map(spool_dir, _VALID_SOURCES) if d.exists())    # at the start
         handled = 0    # files the batches so far took, at least
@@ -1181,10 +1225,7 @@ def _batch_to_files(store: Any, limit: int | None) -> tuple[int, bool]:
                     found.append(_broken_for_files(store, source, name,
                                                    "chain_gap" if hash_ok else "hash_mismatch", at))
                 try:
-                    out = store._prepare(ev["kind"], ev["subject"], ev["actor"], ev["data"], ev["severity"],
-                                         "spooled", at, ev["undo_of"])    # the key is replaced on the next line
-                    out["condition"] = dict(zip(("key", "state"), ev["condition"])) if ev["condition"] else None
-                    found.append(out)
+                    found.append(_as_filed(store, ev, at))
                     taken += 1
                 except events.EventError as exc:
                     log.error("audit spool (%s): %s cannot be written to the event files: %s", source, name, exc)
@@ -1211,6 +1252,45 @@ def _batch_to_files(store: Any, limit: int | None) -> tuple[int, bool]:
             _write_chain_head(directory, last_drained_hash=tail, last_spooled_hash=tail, target=None)
             _give_back(directory)
     return taken, True
+
+
+def _as_filed(store: Any, ev: dict[str, Any], at: datetime) -> dict:
+    """A parsed spool file as the event the event files take."""
+    out = store._prepare(ev["kind"], ev["subject"], ev["actor"], ev["data"], ev["severity"],
+                         "spooled", at, ev["undo_of"])    # the key is replaced on the next line
+    out["condition"] = dict(zip(("key", "state"), ev["condition"])) if ev["condition"] else None
+    return out
+
+
+def taken_to_files(carried: dict[str, bytes], directory: Path) -> set[str]:
+    """Of the files a restore carried back into `directory`, those its own apply has since taken with `drain_to_files`:
+    gone with their event in the event files, or set aside under the refused name with the same bytes; and then the
+    chain head it moved. A file that is missing any other way is not named."""
+    from ... import events
+    from ...events.schema import _same
+    from . import event_import
+
+    left = set(os.listdir(directory)) if carried and directory.exists() else set()    # names in the live spool
+    gone = [name for name in carried if _SPOOL_FILE_RE.match(name) and name not in left]
+    if not gone:
+        return set()
+    store = events.EventStore()
+    held = {_same(e) for e in event_import._read_all_file_events(store)}    # what the event files have
+    taken: set[str] = set()    # the carried names accounted for
+    for name in gone:
+        aside = directory / (name + REFUSED_SUFFIX)
+        try:
+            if aside.name in left and _read_file_bytes(aside) == carried[name]:
+                taken.add(name)
+                continue
+            ev = _parse_spool_xml(carried[name])
+            if _same(_as_filed(store, ev, ev["at"])) in held:
+                taken.add(name)
+        except (ValueError, DefusedXmlException, ET.ParseError, events.EventError):
+            pass    # not shown to be carried
+    if taken:
+        taken.add(HEAD_FILENAME)
+    return taken
 
 
 def backlog_count(*, source: Literal["root", "service", "all"] = "all") -> int:

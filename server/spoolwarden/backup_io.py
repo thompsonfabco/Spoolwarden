@@ -92,7 +92,15 @@ def is_root() -> bool:
 
 
 def run(cmd: list[str]) -> int:
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False).returncode
+    from .enterprise.store.audit_spool import lent_fds
+    fds = lent_fds()    # a restore's hold on the audit spools, for its own apply
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False, **({"pass_fds": fds} if fds else {})).returncode
+
+
+def lend_restore_hold():
+    """For the restore's own apply: `run` hands the restore's hold on the audit spools to the command it starts."""
+    from .enterprise.store.audit_spool import lend_restore_hold as lend
+    return lend()
 
 
 def unit_enabled(unit: str) -> str:
@@ -713,13 +721,18 @@ class _RestoreSlot:
                 raise OSError("incomplete audit spool")
         return files
 
+    def _taken(self, expected):
+        """Names of `expected` the restore's own apply moved on to the event files."""
+        from .enterprise.store.audit_spool import taken_to_files
+        return taken_to_files(expected, self.path / self.spool) if self.spool else set()
+
     def accounted(self, expected):
         self.verify()
         if self.previous and self.spool:
             if self._evidence(self.old) != expected:
                 raise OSError("retained audit spool changed")
-            live = self._evidence(self.path)
-            if any(live.get(name) != data for name, data in expected.items()):
+            live, taken = self._evidence(self.path), self._taken(expected)
+            if any(live.get(name) != data for name, data in expected.items() if name not in taken):
                 raise OSError("incomplete audit carry")
 
     def _retire(self, path, identity, contents):
@@ -735,8 +748,8 @@ class _RestoreSlot:
                     if self._at(self.path) != self.staged:
                         raise OSError("restored folder changed")
                     if contents:
-                        live = self._evidence(self.path)
-                        if any(live.get(name) != data for name, data in contents.items()):
+                        live, taken = self._evidence(self.path), self._taken(contents)
+                        if any(live.get(name) != data for name, data in contents.items() if name not in taken):
                             raise OSError("carried spool changed")
 
             _remove_restore_tree(self.parent, self.retiring.name, verify)

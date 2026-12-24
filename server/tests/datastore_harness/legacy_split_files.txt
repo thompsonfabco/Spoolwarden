@@ -310,6 +310,7 @@ test_w01_at06_7.py
 test_w01_dump_speed.py
 test_w01_e11_handover.py
 test_w01_e11_switch_on.py
+test_w01_e11_moves.py
 test_w01_f122_pg_release.py
 test_w01_key_anew.py
 test_w01_keys.py
