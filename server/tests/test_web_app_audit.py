@@ -1054,6 +1054,7 @@ READY = {
   await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
   const waits = () => !!localStorage.getItem(SENT);
   await press(1); await press(2);
+  await until('the refusal is shown', () => text('.add').includes('Nothing was added.'));     // a result's words come a moment after the button is free
   need('nothing was saved: the id is free and the card can be changed', !waits() && !$('.add__card').inert && text('.add').includes('Nothing was added.') && $('.add__bar-btn').textContent.trim() === 'Preview');
   state = 'over'; await press(3); await press(4);
   need('a save that is over is not sent again', !waits() && !text('.add').includes('Nothing was added.') && $('.add__bar-btn').textContent.trim() === 'Preview');
