@@ -25,7 +25,7 @@ def _placeholders(text: str) -> set[str]:
     return set(PLACEHOLDER_RE.findall(text))
 
 
-BUILD_NAMES = {"product", "command"}  # the marks the Hub fills before a pack reaches a page
+BUILD_NAMES = {"product", "command", "check_unit"}  # the marks the Hub fills before a pack reaches a page
 PACK_CODES = [e["code"] for e in languages.catalog() if e["code"] != "en"]  # every language served as a pack
 
 

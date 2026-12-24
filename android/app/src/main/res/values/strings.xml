@@ -578,6 +578,7 @@
     <string name="env_advice_inspect_spool">Inspect this spool and consult its material drying guidance.</string>
     <string name="env_advice_no_current_reminder">No current inspection reminder.</string>
     <string name="app_name">Spoolwarden</string>
+    <string name="check_unit_name">spoolwarden-datastore-check</string>
     <string name="command_name">spoolwarden</string>
     <string name="common_back">Back</string>
     <string name="common_cancel">Cancel</string>
@@ -8369,8 +8370,10 @@
     <string name="check_build_unit_failed">the build service stopped with an error</string>
     <!-- 1=time -->
     <string name="check_failed_at">Failed %1$s.</string>
-    <string name="check_build_next_waiting">The Hub tries it again when the database is back or when the Hub restarts; now: sudo spoolwarden presets build</string>
-    <string name="check_build_next_asked">The next change from Slicer Sync or the Filament Catalog tries it again; now: sudo spoolwarden presets build</string>
+    <!-- 1=build_command -->
+    <string name="check_build_next_waiting">The Hub tries it again when the database is back or when the Hub restarts; now: %1$s</string>
+    <!-- 1=build_command -->
+    <string name="check_build_next_asked">The next change from Slicer Sync or the Filament Catalog tries it again; now: %1$s</string>
     <string name="check_catalog_unit_failed">the update service stopped with an error</string>
     <!-- 1=time -->
     <string name="check_catalog_next">Next try by the daily timer: %1$s; now: sudo spoolwarden catalog update</string>

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote
+from . import address_texts, config, database_ask, datastore_mode, demo, hostlayout, iso_time, modules, moved_store, output, pairing, remote, setting_keys
 from .station.page import catalogue_text
 
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
@@ -665,9 +665,11 @@ def _next_build_try() -> str:
         waiting = False
     if waiting:
         return catalogue_text("check_build_next_waiting", "The Hub tries it again when the database is back or when the "
-                                                          "Hub restarts; now: sudo {command} presets build")
+                                                          "Hub restarts; now: {build_command}",
+                              build_command=setting_keys.BUILD_COMMAND)
     return catalogue_text("check_build_next_asked", "The next change from Slicer Sync or the Filament Catalog tries it "
-                                                    "again; now: sudo {command} presets build")
+                                                    "again; now: {build_command}",
+                          build_command=setting_keys.BUILD_COMMAND)
 
 
 def _station_pairing_rows(state: str | None = None) -> Iterator[Row]:
