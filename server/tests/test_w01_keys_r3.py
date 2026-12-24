@@ -55,7 +55,7 @@ from spoolwarden import cli_credentials as c
 from spoolwarden.enterprise import secrets_store
 
 line = f"LoadCredentialEncrypted=enterprise_master_key:{secrets_store.credential_path()}\\n"
-c.unit_text = lambda: "[Service]\\n" + (line if os.environ["R3_KIND"] == "credential" else "")
+c.unit_text = lambda *_unit: "[Service]\\n" + (line if os.environ["R3_KIND"] == "credential" else "")
 c._decrypt = lambda name, path: Path(path).read_bytes()[len(b"FAKECRED:"):]
 
 
