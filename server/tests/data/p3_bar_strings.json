@@ -115,7 +115,7 @@
    "\\d{4}-(?:0[1-9]|1[0-2])\\.xml"
   ]
  },
- "cli/cmd_datastore.py::_handle_migrate": {
+ "cli/cmd_datastore.py::_migrate": {
   "reason": "command-line usage text",
   "values": [
    "use one of --resume, --abandon or --resolve <report> --keep existing|source"
@@ -506,6 +506,18 @@
   "reason": "type annotation in a string",
   "values": [
    "_Plan | int"
+  ]
+ },
+ "pg_release.py::apt_major": {
+  "reason": "regular expression",
+  "values": [
+   "^\\s*\\|?Depends:\\s*postgresql-(\\d+)\\s*$"
+  ]
+ },
+ "pg_release.py::distro_major": {
+  "reason": "regular expression",
+  "values": [
+   "^(ID|VERSION_ID)=\"?([^\"\\n]*)\"?\\s*$"
   ]
  },
  "profiles/builds.py::<module>": {

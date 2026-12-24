@@ -391,6 +391,9 @@ def settlement_rows() -> Iterator[Row]:
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "printers.settlement", "Printers")
         return
+    except moved_store.Unreachable:
+        yield _unread_row("Print records", "printers.settlement", "Printers")
+        return
     except OSError as e:
         yield Row(FAIL, f"print records could not be read ({type(e).__name__}: {e})", group="Printers", key="printers.settlement")
         return
@@ -441,6 +444,9 @@ def save_rows() -> Iterator[Row]:
         rows = save_records.in_database()
     except datastore_mode.DatastoreRefused as exc:
         yield _refusal_row(exc, "hub.saves", "Hub")
+        return
+    except moved_store.Unreachable:
+        yield _unread_row("Records of saved spools", "hub.saves", "Hub")
         return
     except OSError as e:
         yield Row(FAIL, f"records of saved spools could not be read ({type(e).__name__}: {e})", group="Hub", key="hub.saves")
@@ -521,6 +527,8 @@ def _library_safe() -> Iterator[Row]:
         fields = datastore_mode.refusal_fields(exc)
         yield Row(FAIL, f"Filament Catalog: {fields['message']} ({exc.reason})", fields["action"],
                   group="Filament Catalog", key="filament-catalog.unreadable")
+    except moved_store.Unreachable:
+        yield _unread_row("The Filament Catalog", "filament-catalog.unreadable", "Filament Catalog")
     except Exception as e:  # noqa: BLE001 - status reports, it does not crash
         yield Row(INFO, f"Filament Catalog: could not be read ({e.__class__.__name__}: {e})", group="Filament Catalog",
                   key="filament-catalog.unreadable")
@@ -614,6 +622,9 @@ def _profile_rows() -> Iterator[Row]:
         fields = datastore_mode.refusal_fields(exc)
         yield Row(FAIL, f"Slicer presets: {fields['message']} ({exc.reason})", fields["action"],
                   key="slicer-presets.build")
+        return
+    except moved_store.Unreachable:
+        yield _unread_row("The slicer presets' status", "slicer-presets.build", "")
         return
     except Exception as e:  # noqa: BLE001
         yield Row(FAIL, f"Slicer presets: status could not be read ({e.__class__.__name__}: {e})",
@@ -1163,6 +1174,9 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         from .enterprise import siem
         st = siem.status()
+    except moved_store.Unreachable:
+        yield _unread_row("SIEM forwarding", "hub.siem-forwarding", "Hub")
+        return
     except Exception as e:  # noqa: BLE001 - a status view never fails because one row could not be built
         yield Row(INFO, alerts_api.say("check_siem_unknown", reason=f"{e.__class__.__name__}: {e}"), group="Hub",
                   key="hub.siem-forwarding")
@@ -1526,6 +1540,8 @@ def web_rows(cfg: dict | None = None) -> Iterator[Row]:
         yield Row(DETAIL, "connectors: none signed in yet", key="web.connectors")
     except PermissionError:
         yield Row(DETAIL, _oauth_unreadable(), key="web.connectors")
+    except moved_store.Unreachable:
+        yield _unread_row("The connector sign-ins", "web.connectors", "")
     except (OSError, ValueError, AttributeError) as e:
         yield Row(DETAIL, f"connectors: cannot read the OAuth state ({type(e).__name__})", key="web.connectors")
     slots = "the Hub's printer bridge" if "printers" in on else "none"

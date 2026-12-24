@@ -628,7 +628,7 @@ def _enterprise_db_prep(ex: _Exec) -> None:
         print("would prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf")
         return
     try:
-        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run)
+        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run, root=ex.root)
         cluster.ensure_createcluster_conf(root=ex.root, run=ex._run)
     except cluster.ClusterError as e:
         raise ApplyError(str(e)) from e

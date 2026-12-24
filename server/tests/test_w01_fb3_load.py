@@ -26,7 +26,7 @@ def test_a_sync_that_the_demo_overtakes_makes_no_connection(monkeypatch):
     monkeypatch.setattr(connection.demo, "is_on", lambda: on[0])
     monkeypatch.setattr(registry, "load", load)
     made: list = []     # every client the manager asked for
-    manager = connection.Manager(spoolman=object(), client_factory=lambda name: made.append(name), port=1)
+    manager = connection.Manager(lambda name: made.append(name), object(), port=1)
     manager.sync()
     assert manager._conns == {} and made == []
 

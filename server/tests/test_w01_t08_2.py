@@ -2,6 +2,7 @@
 same record, and nothing is replayed into a live database."""
 from __future__ import annotations
 
+import contextlib
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -18,11 +19,11 @@ DONE = {LIVE, KEPT}              # both done
 
 
 def _journal(**over) -> restore_journal.Journal:
-    return restore_journal.Journal("a" * 64, "c" * 32, dm.ENTERPRISE_PG, "c" * 32, 4, LIVE, SCRATCH, KEPT, **over)
+    return restore_journal.Journal("a" * 64, "c" * 32, dm.ENTERPRISE_PG, "c" * 32, 4, LIVE, SCRATCH, KEPT, **{"restore_id": "r1", **over})
 
 
 def _state(mode=dm.ENTERPRISE_PG, cutover="c" * 32, generation=4):
-    return SimpleNamespace(mode=mode, record=SimpleNamespace(cutover_id=cutover, generation=generation))
+    return SimpleNamespace(mode=mode, record=SimpleNamespace(cutover_id=cutover, generation=generation, reason=""))
 
 
 def _refused(code, call, *args, **kwargs) -> None:
@@ -93,6 +94,11 @@ class Cluster:
         self.names = set(names)         # the databases there are
         self.fail_at = ""               # a statement holding this text raises, as a stop would
         self.closed: set[str] = set()   # those that take no connection
+        mark = "spoolwarden-restore 1 r1 kept loaded"    # the restore's own: every rename and drop asks for it
+        self.comments = {name: mark for name in names}    # the comment on each database
+
+    def transaction(self):
+        return contextlib.nullcontext()
 
     def execute(self, statement, params=None):
         text = statement if isinstance(statement, str) else statement.as_string(None)
@@ -106,9 +112,14 @@ class Cluster:
         if "RENAME TO" in text:
             self.names.remove(words[1])
             self.names.add(words[3])
+            self.comments[words[3]] = self.comments.pop(words[1], None)
         elif text.startswith("DROP DATABASE"):
             self.names.remove(words[1])
-        return SimpleNamespace(fetchall=lambda: [(name,) for name in self.names])
+        elif text.startswith("COMMENT ON DATABASE"):
+            self.comments[words[1]] = None if text.endswith("NULL") else text.split("'")[1]
+        with_comment = "shobj_description" in text
+        return SimpleNamespace(fetchall=lambda: [(name, self.comments.get(name)) if with_comment else (name,)
+                                                 for name in self.names])
 
 
 @pytest.mark.parametrize("stop", ['"spool" RENAME', '"spool_restore" RENAME'])

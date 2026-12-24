@@ -17,7 +17,6 @@ from __future__ import annotations
 import ctypes
 import json
 import os
-import pwd
 import subprocess
 import sys
 from pathlib import Path
@@ -218,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 and not _key_file().is_file():
             env[_MODE_ENV] = "credential"
         if files:
+            import pwd    # Linux only; here so that the module can be imported on Windows (the tests of it)
             account = pwd.getpwnam(user)
             env["CREDENTIALS_DIRECTORY"] = str(mount_credentials(files, account.pw_uid, account.pw_gid))
     except Refused as exc:

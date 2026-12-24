@@ -14,6 +14,9 @@ from fnmatch import fnmatch
 BROWSER_LANE = (      # file name patterns of the tests that run on the browser workers
     "test_hub_*.py",
     "test_w01_t09_1_pages.py",
+    "test_import_once_page.py",
+    "test_w01_print_file_cleanup_ui.py",
+    "test_w01_siem_card.py",
     "test_datastore_residual_readers.py",
     "test_rows_preview_errors.py",
     "test_w00_setup_state.py",

@@ -20,7 +20,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, database_ask, datastore_mode
+from .... import config, database_ask, datastore_mode, pg_release
 from .. import audit_spool, break_glass
 from ..types import DrillResult
 
@@ -29,14 +29,6 @@ log = logging.getLogger("spoolwarden.enterprise.health")
 CHECK_KEY = "hub.enterprise-db"
 DISK_WARN_PERCENT = 80.0
 BLOAT_WARN_PERCENT = 30.0
-
-_UBUNTU_DEFAULT_PG = {
-    "24.04": 16,
-    "24.10": 16,
-    "25.04": 17,
-    "25.10": 17,
-    "26.04": 18,
-}
 
 _STATE_LOCK = threading.Lock()
 _UNREACHABLE_SINCE: datetime | None = None
@@ -134,38 +126,8 @@ def _restore_pending_file_step() -> str | None:
 
 
 def _distro_default_pg_major() -> int | None:
-    """Best-effort Ubuntu/Debian default PostgreSQL major version, or None when unknown."""
-    supported = Path("/usr/share/postgresql-common/supported-versions")
-    if supported.is_file():
-        try:
-            res = subprocess.run(
-                [str(supported)],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            versions = [int(v) for v in res.stdout.split() if v.isdigit()]
-            if versions:
-                return max(versions)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
-
-    os_release = Path("/etc/os-release")
-    if os_release.is_file():
-        try:
-            kv: dict[str, str] = {}
-            for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
-                if "=" in line and not line.startswith("#"):
-                    k, v = line.split("=", 1)
-                    kv[k.strip()] = v.strip().strip('"')
-            if kv.get("ID", "").lower() == "ubuntu":
-                ver = kv.get("VERSION_ID", "")
-                if ver in _UBUNTU_DEFAULT_PG:
-                    return _UBUNTU_DEFAULT_PG[ver]
-        except OSError:
-            pass
-    return None
+    """This system's default PostgreSQL major (pg_release), or None when unknown."""
+    return pg_release.distro_major(timeout=5)
 
 
 def _last_drill_safe() -> DrillResult | None:

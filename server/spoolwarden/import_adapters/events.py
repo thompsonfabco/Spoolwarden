@@ -504,8 +504,8 @@ def names_database_head(connection, source: core.Source, refused: core.Refused) 
         named = (_digits(el.get("id")), el.get("hash", ""))
     except (core.Unreadable, _Bad, TypeError):
         return False
-    row = connection.execute("SELECT chain_id, chain_hash FROM audit.chain_head").fetchone()
-    return row is not None and named == (int(row[0]), bytes(row[1]).hex())
+    from ..enterprise.store.repos import events as events_repo
+    return named == events_repo.chain_named_by_head(connection)
 
 
 def _read_head(source: core.Source) -> Iterator[core.Row | core.Refused]:

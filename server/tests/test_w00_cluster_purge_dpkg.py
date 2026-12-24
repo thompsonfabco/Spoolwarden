@@ -5,10 +5,17 @@ import subprocess
 
 import pytest
 
+from spoolwarden import pg_release
 from spoolwarden.enterprise.store import cluster
 
 TARGET_PKG = "postgresql-common"  # Package whose leftover conffiles triggered D388.2.
 ABSENT = "dpkg-query: package '{}' is not installed and no information is available\n"  # dpkg's words for "no such"
+
+
+@pytest.fixture(autouse=True)
+def _known_postgresql(monkeypatch):
+    """The snapshot needs to know which packages to ask about, also on a host without apt."""
+    monkeypatch.setattr(pg_release, "distro_major", lambda **kw: 16)
 
 
 def _make_runner(answer: tuple[int, str, str] | OSError):

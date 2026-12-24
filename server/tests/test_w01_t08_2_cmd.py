@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden.enterprise import secrets_store
-from spoolwarden.enterprise.store.restore import command, key_check
+from spoolwarden.enterprise.store.restore import command, key_check, situation
 from spoolwarden.enterprise.store.restore.journal import Refused
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="a database restore runs on a Linux Hub only")  # the command
@@ -153,7 +153,7 @@ def test_a_database_backup_is_refused_while_closed(closed, monkeypatch, tmp_path
     monkeypatch.setattr(command, "database_hub", lambda: True)
     monkeypatch.setattr(command.policy, "_scratch_parent", lambda: tmp_path)
     monkeypatch.setattr(command.restore_flow, "_take_job_password", lambda _path: None)
-    monkeypatch.setattr(command.verifier, "verify", lambda _path: SimpleNamespace())
+    monkeypatch.setattr(command.verifier, "verify", lambda _path, **_kw: SimpleNamespace())
     monkeypatch.setattr(command, "_manifest", lambda _found: _manifest())
     rc = command.restore(archive, yes=True, ask=lambda _p: "", out=closed.append)
     assert rc == (1, None) and "not finished" in closed[0]
@@ -170,7 +170,7 @@ def test_another_hub_leaves_the_backup_to_the_file_restore(closed, monkeypatch, 
 
 
 @posix_only
-@pytest.mark.parametrize("journal", [None, object()])
+@pytest.mark.parametrize("journal", [None, SimpleNamespace(abandoning=False)])
 @pytest.mark.parametrize("kind", ["database", "file", "account", "run file", "timeout"])
 def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
     if kind == "database":
@@ -187,6 +187,7 @@ def test_a_failure_is_told_plainly_with_the_way_on(monkeypatch, kind, journal):
 
     said: list[str] = []
     monkeypatch.setattr(command.restore_journal, "load", lambda: journal)
+    monkeypatch.setattr(situation, "decide_now", lambda *_a: situation.Decision(("resume", "abandon")))
     assert command._reported(fail, said.append) == 1
     told = {"database": "connection refused", "file": "No space left", "account": "postgres",
             "run file": "run file cannot be read", "timeout": "did not finish in time"}[kind]

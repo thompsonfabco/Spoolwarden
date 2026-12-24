@@ -1882,6 +1882,9 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/conninfo.py": ETC + " (database.xml read only)",
     "enterprise/store/server_ca.py": ETC + " (the server CA copy, written through safe_fs; the named file read only)",
     "enterprise/store/datastore_rebind.py": ETC + " (database.xml rewritten by root when the database name changed)",
+    "enterprise/store/remote_restore.py": "the dump and its list, written by root into the new folder of its own "
+                                          "that `--out` names; refused when it exists. Root's notes of its bind, "
+                                          "beside the mode record, removed when the run ends",
     "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
     "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",
     "plugins/environment_monitoring/source_fixture.py": READ + " (operator-selected bounded offline capture)",
@@ -1930,6 +1933,8 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/restore/files.py": "its copies in its root-only folder below the authority folder; the Hub's "
                                          "folders through safe_fs and folder descriptors",
     "enterprise/store/restore/journal.py": "the restore journal in the authority folder (root's)",
+    "enterprise/store/restore/situation.py": "the restore's notes in the authority folder (root's), and the earlier "
+                                             "files kept beside them when their list is lost",
     "enterprise/store/restore/command.py": ROOTONLY + " (the restore command and its superuser connection)",
     "enterprise/store/restore/leftovers.py": ROOTONLY + " (the work folder a restore holds, and those killed runs left)",
     "enterprise/store/restore/key_check.py": ROOTONLY + " (master key check of a restore)",
@@ -1942,6 +1947,9 @@ PG_MODULE_REASONS: dict[str, str] = {
                                           "of the database's server process"),
     "cli/cmd_enterprise.py": NOFILE + " (shutil.which looks for systemctl)",
     "enterprise/store/activation.py": ETC,
+    "enterprise/store/trail_word.py": ("the word file beside the mode record (/etc/spoolwarden-authority: root's, 0755, "
+                                       "no service user plants a name); created with O_EXCL, read only when its owner "
+                                       "and mode are root's own"),
     "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
                                             "it opened",
     "enterprise/store/conversion_freeze.py": "writes the root-only snapshot and the run file; reads the frozen sources "

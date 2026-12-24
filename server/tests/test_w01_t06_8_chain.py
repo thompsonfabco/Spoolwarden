@@ -143,7 +143,7 @@ def _edit(history, ident: int, change) -> None:
         text = path.read_text(encoding="utf-8")
         found = re.search(rf'[ \t]*<(\w+) [^>]*\bid="{ident}"[^>]*?(/>|>.*?</\1>)\s*', text, re.DOTALL)
         if found:
-            path.write_text(text[:found.start()] + change(found[0]) + text[found.end():], encoding="utf-8")
+            path.write_text(text[:found.start()] + change(found[0]) + text[found.end():], encoding="utf-8", newline="\n")
             return
     raise AssertionError(f"event {ident} is in no month file")
 

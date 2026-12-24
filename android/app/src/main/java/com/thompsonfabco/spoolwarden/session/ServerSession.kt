@@ -31,7 +31,10 @@ sealed interface Connection {
     data object Checking : Connection
     data class Online(val host: String) : Connection
     /** The paired Hub answers, but not with 200: it is there and refuses requests (a database it may not use). */
-    data class Refusing(val host: String) : Connection
+    data class Refusing(
+        val host: String, // the host that answered
+        val moving: Boolean = false, // it refuses because it is moving its database
+    ) : Connection
     data object Offline : Connection
     data class CertChanged(val expected: String, val actual: String) : Connection
 }
@@ -267,7 +270,7 @@ class ServerSession(
                 return
             }
             host = found
-            _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found)
+            _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving)
             val cfg = _config.value
             if (cfg != null && endpoints === eps && cfg.endpoints != eps.hosts) {
                 save(cfg.copy(endpoints = eps.hosts, token = if (cfg.token == revokedToken && !_sessionExpired.value) "" else cfg.token))

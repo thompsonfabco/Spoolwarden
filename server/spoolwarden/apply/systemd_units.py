@@ -150,7 +150,8 @@ APT = ["apt-get", "-o", "DPkg::Lock::Timeout=300"]
 
 # What to try when a step fails; printed after `FAIL <step>`. <arg> is the action's argument.
 _HINTS = {
-    "apt": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
+    "apt": "check the network and run `sudo apt-get update`; `apt-get -s install <arg>` says which package apt cannot "
+           f"find; then {_AGAIN}",
     "apt_lean": f"check the network and run `sudo apt-get update`, then {_AGAIN}",
     "user": f"see the useradd message above, then {_AGAIN}",
     "apply_lock": "another Spoolwarden apply, update or migration is running and nothing was changed; wait until it "

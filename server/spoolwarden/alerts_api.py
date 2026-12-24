@@ -739,8 +739,11 @@ def words(ev: dict) -> tuple[str, str]:
         part = _d(ev, "partition")
         if part in ("events-hole", "events-head", "events-old"):
             kept = _d(ev, "unchained")
-            name = "event_audit_hole_old" if part == "events-old" else "event_audit_hole"
-            title = say(name + "_kept" if kept else name, first=_d(ev, "first_id"),
+            if part == "events-old":
+                name = "event_audit_hole_old_kept" if kept else "event_audit_hole_old"
+            else:
+                name = "event_audit_hole_kept" if kept else "event_audit_hole"
+            title = say(name, first=_d(ev, "first_id"),
                         last=_d(ev, "below_id"), count=_d(ev, "removed"), ids=kept)
             return title, ""       # the title names the ids and the count
         if part == "events-unexplained":

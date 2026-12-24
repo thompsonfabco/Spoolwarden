@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import subprocess
 from collections.abc import Callable, Iterator
@@ -16,7 +17,7 @@ from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
-from . import bound_run, files, key_check, leftovers, lost_key
+from . import bound_run, files, key_check, leftovers, lost_key, situation
 from . import journal as restore_journal
 from .journal import Refused
 from .models import _psycopg, parse_dump_manifest
@@ -27,6 +28,7 @@ _NOT_FINISHED = "restoring a Hub on PostgreSQL is not finished in this release. 
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
 _WORD = "restore"                                # typed before a database is restored
 _LOST_WORD = "without secrets"                   # typed before one is restored without its sealed secrets
+CONNECT_LIMIT_S = 10      # a server that accepts and says nothing is given up on after this long
 _SUPERUSER = "postgres"     # the local cluster's superuser, reached only by peer authentication of its own account
 
 
@@ -58,7 +60,7 @@ def connect(database_name: str, autocommit: bool) -> Any:
     psycopg = _psycopg()[0]
     with _as_superuser_account():
         return psycopg.connect(host=conninfo._local_host(cfg), port=cfg.port, dbname=database_name, user=_SUPERUSER,
-                               autocommit=autocommit)
+                               autocommit=autocommit, connect_timeout=CONNECT_LIMIT_S)
 
 
 # ---------------------------------------------------------------- the command
@@ -131,9 +133,8 @@ def _manifest(found: verifier.Manifest) -> DumpManifest | None:
 
 def _start_services(run: Callable[[list[str]], int], out) -> bool:
     """Start the Hub's services again, unless a restore is left unfinished. False when they did not start."""
-    if restore_journal.load() is not None:
-        out("The Hub's services stay stopped until the restore is finished or taken back: sudo spoolwarden restore "
-            "--resume (or --abandon).")
+    if os.path.lexists(restore_journal.path()):
+        out(f"The Hub's services stay stopped until the restore is finished or taken back. {situation.advice()}.")
         return True
     was = os.environ.get(executor.NO_FRESH_ACTIVATION)
     os.environ[executor.NO_FRESH_ACTIVATION] = "1"      # a new Hub whose restore failed stays ready for the next one
@@ -178,9 +179,9 @@ def _unfinished_note() -> str:
     try:
         if restore_journal.load() is None:
             return ""
-    except Refused as e:        # a damaged journal
-        return f" {e.message}"
-    return " The restore is unfinished: sudo spoolwarden restore --resume (or --abandon)."
+    except Refused:
+        pass    # a damaged journal: the facts say the way on
+    return f" The restore is unfinished. {situation.advice()}."
 
 
 def _reported(action: Callable[[], int], out) -> int:
@@ -190,6 +191,8 @@ def _reported(action: Callable[[], int], out) -> int:
             return action()
     except Refused as e:
         out(f"error: {e.message}")
+    except dm.TransitionBusy:
+        out("error: another restore or database command is running: wait for it to end. Nothing was changed.")
     except StoreError as e:
         out(f"error: {e}")
     except conversion_freeze.Interrupted as e:
@@ -223,12 +226,29 @@ def _certificate_lines() -> list[str]:
             "before you trust the certificate:", *shown]
 
 
+_DISASTER_LINES = (                                 # said before a --disaster restore is confirmed
+    "DISASTER MODE. It skips the never-wider rules: accounts, credentials, service accounts, roles and policy come "
+    "back as the backup has them.",
+    "Every service-account key and the SCIM token are invalidated and must be issued again.",
+    "Accounts, paired devices, readers, connector tokens, the inventory client list and phone notification "
+    "subscriptions come back as the backup had them: remove again any you removed since that backup.",
+    "Inventory changes still waiting to be sent are not sent.",
+    "All active sessions will end.")
+_HOST_FILES_LINE = (                               # shown before confirming --with-host-files (F48)
+    "This replaces this Hub's host-bound files with those the backup holds: the certificate and its key (cert.pem, "
+    "key.pem), the setup code, the setup lockout, the trusted computers, the certificate request keys and the mTLS "
+    "files. The database settings (database.xml) stay as they are.")
+
+
 def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, lost: bool,
                ask: Callable[[str], str], out, sign_in: list[str] | None = None,
-               certificate: list[str] | tuple[str, ...] = ()) -> bool:
+               certificate: list[str] | tuple[str, ...] = (), disaster: bool = False,
+               with_host_files: bool = False) -> bool:
     out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
+    if with_host_files:
+        out(_HOST_FILES_LINE)
     if lost:
         kinds = key_check.lost_kinds(manifest)
         out("Restored without its sealed secrets, set these up again afterwards:" if kinds
@@ -239,7 +259,9 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
             out(line)
     for line in certificate:
         out(line)
-    if not lost and yes:
+    for line in _DISASTER_LINES if disaster else ():
+        out(line)
+    if not lost and not disaster and yes:       # --yes never answers for a disaster restore
         return True
     word = _LOST_WORD if lost else _WORD       # the lost key is confirmed by hand, whatever --yes says
     try:
@@ -250,15 +272,20 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
 
 def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, password_file: Path | None = None,
             with_host_files: bool = False, without_sealed_secrets: bool = False,
-            run: Callable[[list[str]], int] | None = None) -> tuple[int | None, str | None]:
+            disaster: bool = False, run: Callable[[list[str]], int] | None = None) -> tuple[int | None, str | None]:
     """(exit code, None) for the backup of a Hub on PostgreSQL. (None, the password that opened it, or None) for any
     other backup, which `backup.restore` takes."""
     other: list[str | None] = []
 
     def not_ours(opened_with: str | None) -> int:
+        held = dm.restore_held_text() if disaster or without_sealed_secrets else ""
+        if held:
+            raise Refused("journal", f"{held}. Nothing was changed.")
         if without_sealed_secrets:
             raise Refused("option", "--without-sealed-secrets is for the backup of a Hub on PostgreSQL only; nothing "
                           "was changed.")
+        if disaster:
+            raise Refused("option", "--disaster is for the backup of a Hub on PostgreSQL only; nothing was changed.")
         other.append(opened_with)
         return 0
 
@@ -274,7 +301,7 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 if bio.is_encrypted(archive):
                     archive, opened_with = restore_flow._open_encrypted_for_restore(
                         archive, work, password_file=password_file, yes=yes, ask=ask, job_password=job_password)
-                found = verifier.verify(archive)
+                found = verifier.verify(archive, with_host_files=with_host_files)
             except OSError as e:
                 raise Refused("archive", f"the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was "
                               "changed.") from None
@@ -289,8 +316,12 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
             why = verifier.refusal(found)
             if why:
                 raise Refused("release", f"{why}. Nothing was changed.")
+            bound = dm.read_mode()      # said before a key is asked for or anything is confirmed
+            if (bound.mode == dm.ENTERPRISE_PG and bound.record is not None and str(manifest.cutover_id).replace("-", "")
+                    != bound.record.cutover_id.replace("-", "")):
+                raise Refused("binding", bound_run.OTHER_INSTALLATION)
             if with_host_files:
-                raise Refused("option", "--with-host-files is not offered for a database restore. Nothing was changed.")
+                files.require_host_files(archive, found)      # before anything is stopped
             os.replace(archive, work / files.ARCHIVE)
             dump_file = work / "database.dump"
             with bio.open_zip(work / files.ARCHIVE) as zf:
@@ -301,12 +332,21 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 sign_in = (lost_key.report(lost_key.dump_rows(dump_file, manifest)) if without_sealed_secrets
                            else [])
                 new_machine = dm.read_mode().mode != dm.ENTERPRISE_PG
-                certificate = _certificate_lines() if new_machine else []
+                if disaster and new_machine:
+                    raise Refused("option", "--disaster is for a Hub on PostgreSQL restoring its own backup; a new "
+                                  "machine has no live accounts to keep to. Nothing was changed.")
+                certificate = _certificate_lines() if new_machine and not with_host_files else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
-                                  sign_in=sign_in, certificate=certificate):
+                                  sign_in=sign_in, disaster=disaster,
+                                  certificate=[files.NEW_MACHINE_LINE, *certificate] if new_machine else certificate,
+                                  with_host_files=with_host_files):
                     out("Nothing changed.")
                     return output.CANCELLED
                 call = files.restore_new if new_machine else bound_run.start
+                if disaster:
+                    call = functools.partial(call, disaster=True)
+                if with_host_files:
+                    call = functools.partial(call, with_host_files=True)
                 return _with_services_stopped(
                     lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate], run, out)
 
@@ -315,21 +355,44 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
 
 
 def _unfinished_restore() -> None:
+    """Before the services are stopped: with nothing unfinished they are left running."""
     _require_open()
-    if restore_journal.load() is None:
+    if not os.path.lexists(restore_journal.path()) and situation.decide_now(connect).none:
         raise Refused("journal", "no restore is unfinished. Nothing was changed.")
+
+
+def _step(word: str, run_word: Callable[[], list[str]]) -> Callable[[], list[str]]:
+    """The word, after the facts allow it and a lost note is written again."""
+    def step() -> list[str]:
+        with dm.transition_lock():
+            said, ended = situation.make_ready(connect, word)
+        return said if ended else [*said, *run_word()]
+
+    return step
 
 
 def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
         _unfinished_restore()
-        certificate = _certificate_lines() if files.is_new_machine(restore_journal.load()) else []
-        rc = _with_services_stopped(lambda: [*bound_run.resume(connect), *certificate], run, out)
+
+        def forward() -> list[str]:
+            journal = restore_journal.load()
+            certificate = (_certificate_lines() if files.is_new_machine(journal) and not journal.host_files else [])
+            return [*bound_run.resume(connect), *certificate]
+
+        rc = _with_services_stopped(_step(situation.RESUME, forward), run, out)
         leftovers.remove()          # the folder of the run that was stopped, now that nothing resumes it
         return rc
 
     return _reported(action, out)
+
+
+def drop_kept(*, yes: bool, out) -> int:
+    """`restore --drop-kept`: works while the restore itself is still closed."""
+    from . import kept
+
+    return _reported(lambda: kept.drop(connect, yes=yes, out=out), out)
 
 
 def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
@@ -338,10 +401,12 @@ def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
         _unfinished_restore()
 
         def back() -> list[str]:
-            bound_run.abandon(connect)
+            newer = bound_run.abandon(connect)
+            if newer:
+                return ["The restore was abandoned: the Hub is as it was before, except for the following.", *newer]
             return ["The restore was abandoned: the Hub is as it was before."]
 
-        rc = _with_services_stopped(back, run, out)
+        rc = _with_services_stopped(_step(situation.ABANDON, back), run, out)
         leftovers.remove()
         return rc
 

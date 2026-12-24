@@ -23,6 +23,7 @@ from spoolwarden import datastore_mode as dm, datastore_status
 from spoolwarden.apply import executor
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import activation_archive, conversion_freeze
+from spoolwarden.enterprise.store.health import probes
 from spoolwarden.import_adapters import core
 from test_w01_t06_3 import Units, hub  # noqa: F401 - hub is a fixture
 
@@ -249,6 +250,8 @@ def test_a_fresh_activation_asks_for_no_look(home_hub, monkeypatch, tmp_path):
     """F76: a healthy Hub right after the enable has no row that needs a look; on a later day the missing backup is
     the one that does."""
     home_hub.enable()
+    # 16 as on Ubuntu 24.04: a test server below this computer's default would be a row of its own
+    monkeypatch.setattr(probes, "_distro_default_pg_major", lambda: 16)
     provider = None                                     # the inventory's store, open once the Hub is bound
     server = None                                       # the inventory service, on a free port
     try:
