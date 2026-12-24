@@ -23,7 +23,8 @@ NEXT_CHECK = "It is used at the next check."   # read by the next update check
 RESTART_HUB = f"To have it take effect, run: sudo systemctl restart {HUB_UNIT.removesuffix('.service')}"   # read when the Hub starts
 RESTART_WEB = f"To have it take effect, run: sudo systemctl restart {WEB_UNIT.removesuffix('.service')}"   # read when the web unit starts
 APPLY = "To have it take effect, run: sudo spoolwarden features apply"   # written into the system by the apply
-BUILD = "To have it take effect, run: sudo spoolwarden presets build"   # read by the preset build
+BUILD_COMMAND = "sudo spoolwarden presets build"   # builds the Slicer presets now
+BUILD = f"To have it take effect, run: {BUILD_COMMAND}"   # read by the preset build
 RESTART_PUSH = ("To have it take effect, install the push package (pip install 'spoolwarden[push]'), let the web service "   # web.push on
                 f"reach the push services (sudo systemctl edit {WEB_UNIT.removesuffix('.service')}, then under [Service] add "
                 f"IPAddressAllow=any), and run: sudo systemctl restart {WEB_UNIT.removesuffix('.service')}")

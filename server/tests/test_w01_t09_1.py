@@ -94,7 +94,8 @@ def test_the_english_texts_are_the_code_s_own():
 
     def text(key):
         return (cat[key].replace("{command}", cat["command_name"])
-                .replace("{unit}", hostlayout.INVENTORY_UNIT))     # sent as the answer's `unit`
+                .replace("{unit}", hostlayout.INVENTORY_UNIT)      # sent as the answer's `unit`
+                .replace("{check_unit}", hostlayout.DATASTORE_CHECK_UNIT.removesuffix(".service")))   # as `check_unit`
 
     for code, sentence in REASONS.items():
         assert text(f"datastore_status_reason_{code}") == sentence
