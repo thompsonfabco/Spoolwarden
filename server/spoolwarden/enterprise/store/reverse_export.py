@@ -26,8 +26,10 @@ from typing import Any
 
 from ... import config
 from ... import datastore_mode as dm
+from ... import pairing
 from ...import_adapters import core
 from ...import_adapters import state as adapter_state
+from ...web import slots
 from . import conversion_import as ci
 from . import conversion_validate as cv
 from . import import_registry
@@ -505,6 +507,33 @@ def _identity_note(data: Data, settings: dict) -> list[str]:
             "refuses to undo deductions made before."]
 
 
+# the Hub's own pairings: (root, token file, the device name it signs in as). The database holds only the tokens' hashes
+OWN_TOKENS = (("web", "kit_token", slots.DEVICE_NAME), ("state", "intake_kit_token", slots.INTAKE_DEVICE),
+              ("state", "cli_kit_token", slots.CLI_DEVICE))
+
+
+def _own_tokens(live: core.Source, out: Out) -> None:
+    """The token files of the Hub's own pairings, so the copied device list stays usable and the new Hub does not pair a
+    second time. A file goes only when its token is that very device's (an unpaired one stays behind), and no link is
+    followed: the web folder is the web user's."""
+    listed = out.top / "state" / "devices.json"
+    if not listed.is_file():
+        return
+    paired = {(d.get("name"), d.get("hash")) for d in json.loads(listed.read_bytes())}
+    for root, name, device in OWN_TOKENS:
+        try:
+            fd = os.open(Path(getattr(live, root)) / name,
+                         os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        except OSError:
+            continue        # never made, removed at an unpair, or a link
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                continue
+            data = handle.read(1024)
+        if (device, pairing._hash(data.decode("utf-8", "replace").strip())) in paired:
+            out.file(f"{root}/{name}", data)
+
+
 def write_files(data: Data, out: Out, live: core.Source, adapters=import_registry.ADAPTERS) -> dict:
     """The legacy files, checked against the database, and the JSON tables. Returns the report's `stores` and
     `tables`."""
@@ -525,6 +554,7 @@ def write_files(data: Data, out: Out, live: core.Source, adapters=import_registr
         except Exception as e:  # noqa: BLE001 - whatever a record does to its writer, the refusal names the store
             raise ExportRefused(f"a record of store {' '.join(adapter.codes)} ({', '.join(adapter.tables)}) cannot "
                                 f"be written as a file ({type(e).__name__}). " + AFTER_A_REFUSAL) from e
+    _own_tokens(live, out)
     _step("check")
     stores = compare(data, out.top, adapters, out, settings)
     _step("native")
