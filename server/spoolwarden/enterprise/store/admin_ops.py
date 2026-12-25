@@ -545,14 +545,35 @@ def _start_job_triggers(units: list[str], run_fn: Callable[..., Any], say: Calla
             say(f"could not start {unit}: {exc}")
 
 
-def _verify_upgraded_cluster(database_xml: Path | None, *, owner_conn: Any | None = None) -> None:
-    """Step 4 of §7.6: re-check config drift, render/grants/policies/RLS gate, and self-check."""
+def _bound_record() -> Any:
+    """The mode record of a Hub converted to PostgreSQL, which names its cluster; None for any other Hub. Refused while
+    the record is not in force: nothing could bind it to the upgraded cluster."""
+    from ... import datastore_mode as dm
+
+    state = dm.read_mode()
+    if not state.ok:
+        raise state.refusal()
+    record = state.record
+    return record if record is not None and record.system_identifier else None
+
+
+def _verify_upgraded_cluster(database_xml: Path | None, *, owner_conn: Any | None = None,
+                             record: Any | None = None) -> None:
+    """Step 4 of §7.6: re-check config drift, render/grants/policies/RLS gate, and self-check. `record` is the one
+    bound to the cluster before the upgrade: pg_upgradecluster gives the new cluster another system identifier."""
     from . import cluster, get as get_store, render, reset_for_tests
 
     cluster.reapply_config()
     drift = cluster.check_config_drift()
     if drift:
         raise AdminOpError("configuration drift remained after reapply: " + ", ".join(drift))
+
+    if record is not None:
+        from ... import datastore_mode as dm
+        from . import datastore_rebind
+
+        with dm.transition_lock():
+            datastore_rebind.bind_above(record.database_name, record)
 
     owned = owner_conn is None
     conn = open_owner_connection(database_xml) if owned else owner_conn
@@ -690,6 +711,8 @@ def db_upgrade(
             f"Cluster {cluster_name} is already on PostgreSQL {old_major}; no newer supported PostgreSQL major is installed."
         )
 
+    record = _bound_record()    # read before anything stops
+
     # Step 1: Stop the Hub units.
     stopped_units: list[str] = []
     try:
@@ -725,7 +748,7 @@ def db_upgrade(
         # Step 4: Re-check configuration files, grants, policies, RLS gate and self-check.
         log_say("Re-checking configuration, grants, policies and start-up self-check...")
         _update_database_xml_major(new_major, database_xml)
-        _verify_upgraded_cluster(database_xml, owner_conn=owner_conn)
+        _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record)
 
         # Step 5: Start the units, keeping the old cluster stopped until --drop-old.
         _start_hub_units(stopped_units, run_fn, log_say)
