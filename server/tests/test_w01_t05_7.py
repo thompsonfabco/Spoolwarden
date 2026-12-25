@@ -276,7 +276,7 @@ def test_a_fresh_activation_asks_for_no_look(home_hub, monkeypatch, tmp_path):
             return {r.key: r for r in rows}, [r.key for r in rows if r.state == status.FAIL]
 
         found, failed = asked()
-        assert failed == []
+        assert failed == [], [(r.text, r.fix) for r in found.values() if r.state == status.FAIL]
         assert found["hub.backup"].state == status.INFO
         assert "sudo spoolwarden backup create" in found["hub.backup"].text
         monkeypatch.setattr(status, "BACKUP_FIRST_DAY", timedelta(0))
