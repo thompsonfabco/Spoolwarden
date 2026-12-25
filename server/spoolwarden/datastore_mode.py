@@ -822,7 +822,7 @@ def switch_on_refusal() -> DatastoreRefused | None:
 
 def settle_switch_on(root: Path = Path("/")) -> bool:
     """Root, when the database has just answered: a switch-on that a reset cut after its work was done (the record has
-    followed and the units have their database drop-ins) removes its mark. True when it did. Never raises."""
+    followed and every unit has its database drop-in) removes its mark. True when it did. Never raises."""
     refused = switch_on_refusal()
     if refused is None or refused.reason != "enterprise_unfinished" or refused.mode not in (LEGACY_SPLIT, ENTERPRISE_PG):
         return False
@@ -831,12 +831,13 @@ def settle_switch_on(root: Path = Path("/")) -> bool:
     from .apply.systemd_units import (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN, ENTERPRISE_DB_UNITS,
                                       _under)
     try:
-        sizes = [f.stat().st_size for f in (_under(root, tmpl.format(unit=unit)) for unit in ENTERPRISE_DB_UNITS
-                                            for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN))
-                 if f.exists()]
-    except OSError:
+        # every unit has its drop-in with the database on this Hub or elsewhere; the remote one comes beside it
+        sizes = [_under(root, ENTERPRISE_DB_DROPIN.format(unit=unit)).stat().st_size for unit in ENTERPRISE_DB_UNITS]
+        sizes += [f.stat().st_size for f in (_under(root, ENTERPRISE_DB_REMOTE_DROPIN.format(unit=unit))
+                                             for unit in ENTERPRISE_DB_UNITS) if f.exists()]
+    except OSError:    # one is missing: the cut came while they were written, and apply has work to do
         return False
-    if not sizes or not all(sizes):    # none, or one left empty by the cut: apply has work to do
+    if not all(sizes):    # one left empty by the cut
         return False
     clear_switch_on()
     return True

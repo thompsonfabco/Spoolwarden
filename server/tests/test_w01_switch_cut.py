@@ -89,9 +89,10 @@ def test_a_program_that_holds_the_lock_is_named_and_left(tmp_path, monkeypatch):
 def _dropin(tmp_path, monkeypatch, content):
     for name in ("ENTERPRISE_DB_DROPIN", "ENTERPRISE_DB_REMOTE_DROPIN"):
         monkeypatch.setattr(systemd_units, name, str(tmp_path / name) + "-{unit}")
-    unit = systemd_units.ENTERPRISE_DB_UNITS[0]    # one unit's drop-in stands for all
-    path = systemd_units._under(executor.Path("/"), systemd_units.ENTERPRISE_DB_DROPIN.format(unit=unit))
-    path.write_text(content, encoding="ascii")
+    for unit in systemd_units.ENTERPRISE_DB_UNITS:
+        path = systemd_units._under(executor.Path("/"), systemd_units.ENTERPRISE_DB_DROPIN.format(unit=unit))
+        path.write_text(content, encoding="ascii")
+    return path
 
 
 def _cut_mark():
@@ -111,6 +112,13 @@ def test_a_finished_switch_loses_its_mark(env, tmp_path, monkeypatch, content, g
     _cut_mark()
     assert dm.settle_switch_on() is gone
     assert _mark_there() is not gone
+
+
+@pytest.mark.datastore_legacy_split
+def test_a_switch_cut_while_the_dropins_were_written_keeps_its_mark(env, tmp_path, monkeypatch):  # noqa: F811
+    _dropin(tmp_path, monkeypatch, "[Service]\n").unlink()    # the last unit's was not written yet
+    _cut_mark()
+    assert not dm.settle_switch_on() and _mark_there()
 
 
 def test_a_switch_whose_record_has_not_followed_keeps_its_mark(env, tmp_path, monkeypatch):  # noqa: F811
