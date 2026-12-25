@@ -203,6 +203,14 @@ function secSchedule(v) {
     options: Object.entries(names).map(([value, label]) => ({ value, label })) }), "update_schedule");
 }
 
+const IDLE_KEY = "security.device_idle_days";   // days without use after which a paired device is removed; 0 is off
+const idleOk = (days) => days === 0 || (days >= 7 && days <= 730);
+
+function secIdle(v) {
+  return secRow(requiredField({ name: IDLE_KEY, type: "number", mono: true, label: SW.t("settings_security_device_idle_days_label"), hint: SW.t("settings_security_device_idle_days_explain"), value: String(v[IDLE_KEY] || 0),
+    check: (s) => (/^\d+$/.test(s.trim()) && idleOk(+s) ? null : SW.t("settings_security_device_idle_days_error")) }), "device_idle_days");
+}
+
 export function groupSecurity({ g, trust }) {
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
@@ -211,7 +219,7 @@ export function groupSecurity({ g, trust }) {
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
-    heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"),
+    heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"), secIdle(v),
   ];
   let pass = null;
   if (g.web_on || g.remote_on) {
@@ -229,9 +237,15 @@ export function groupSecurity({ g, trust }) {
   const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
-  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs });
-  o.before = async (keys) => !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
+  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, [IDLE_KEY]: Number });
+  const askPush = async (keys) => !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
     || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
+  const askIdle = async (keys) => {          // turning it on or making it shorter removes pairings
+    const was = v[IDLE_KEY] || 0, days = keys.includes(IDLE_KEY) ? +el.elements[IDLE_KEY].value : 0;
+    return !(days && idleOk(days) && (!was || days < was))
+      || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_device_idle_days_confirm_title"), text: SW.t("settings_security_device_idle_days_warn"), confirm: SW.t(was ? "common_save" : "features_turn_on") }));
+  };
+  o.before = async (keys) => (await askIdle(keys)) && askPush(keys);
   wireGroup(el, "security", o);
   return el;
 }

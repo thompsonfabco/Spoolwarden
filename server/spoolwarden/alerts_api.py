@@ -141,6 +141,7 @@ MESSAGES = {
     "event_text_device_paired": "{name} was paired.",
     "event_title_device_removed": "Device removed: {name}",
     "event_text_device_removed": "{name} was removed.",
+    "event_text_device_removed_idle": "{name} was removed: not used for {days} days.",
     "event_title_settings_changed": "Settings changed ({group})",
     "event_text_settings_changed_names": "Updated {names}.",
     "event_text_settings_changed": "{group} settings changed.",
@@ -596,7 +597,9 @@ def words(ev: dict) -> tuple[str, str]:
     if kind in ("device.paired", "device.removed"):
         name = sub.get("name") or sub.get("id") or say("alert_device_unknown")
         what = kind.split(".", 1)[1]
-        return say(f"event_title_device_{what}", name=name), say(f"event_text_device_{what}", name=name)
+        text = (say("event_text_device_removed_idle", name=name, days=_d(ev, "days")) if _d(ev, "reason") == "idle"
+                else say(f"event_text_device_{what}", name=name))
+        return say(f"event_title_device_{what}", name=name), text
     if kind == "settings.changed":
         grp = _d(ev, "group") or _d(ev, "feature") or say("event_settings_group_hub")
         names = _d(ev, "names")

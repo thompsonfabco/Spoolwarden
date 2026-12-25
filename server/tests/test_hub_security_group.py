@@ -31,7 +31,7 @@ const jsonResp = (status, data) => new Response(JSON.stringify(data), { status, 
 const coded = (path, body) => { const ok = !!body && body.code === "__CODE__"; codes.push([path, ok]);
   if (!ok) return { err: jsonResp(403, { error: "wrong code", field: "code" }) }; const { code, ...rest } = body; return { rest }; };
 const trust = { enabled: true };
-const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false };
+const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false, idle: null };
 const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
 const withModules = (list) => [...list.filter((m) => !(m.name in modules)), ...Object.entries(modules).map(([name, on]) =>
   ({ name, title: name, description: "", needs: [], optional_ai: false, on }))];
@@ -43,7 +43,8 @@ globalThis.fetch = async (input, init = {}) => {
   const path = url.slice(prefix.length);
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
-  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote }); }
+  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote,
+    values: plan.idle === null ? g.values : { ...g.values, "security.device_idle_days": plan.idle } }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
     return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null });
@@ -90,7 +91,7 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
+    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "device_idle_days", "public_changes", "push", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -141,6 +142,47 @@ out.saved = calls.slice(before).filter((c) => c[0] === "general").map((c) => c[1
     assert page["rows"] == ["push", "update_schedule"]
     assert T("settings_security_push_confirm_title") in page["asked"] and page["early"] == 0
     assert page["saved"] == [{"web.push": True, "updates.schedule": "weekly"}]
+
+
+def test_idle_devices_asks_before_it_is_turned_on_or_shortened_and_sends_nothing_on_no(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const KEY = "security.device_idle_days";
+const saved = () => calls.filter((c) => c[0] === "general").map((c) => c[1]);
+const button = (name) => [...document.querySelectorAll("dialog[open] button")].find((b) => text(b) === name);
+const save = async (days) => { type(grp(), KEY, days); $("#set-security [type=submit]").click(); };
+out.shown = grp().elements[KEY].value;
+await save("90");
+await until(() => $("dialog[open]"), "the question");
+out.asked = text($("dialog[open]"));
+button("__NO__").click();
+await until(() => !$("dialog[open]"), "the question closed");
+await sleep(100);
+out.afterNo = saved();
+await save("90");
+await until(() => $("dialog[open]"), "the question again");
+button("__ON__").click();
+await until(() => saved().length === 1, "the save");
+plan.idle = 90;
+await redraw();
+await save("180");                       // longer: no question
+await until(() => saved().length === 2, "the longer number");
+await redraw();
+await save("30");                        // shorter: asks
+await until(() => $("dialog[open]"), "the question for a shorter number");
+out.shorter = text($("dialog[open]"));
+button("__NO__").click();
+await until(() => !$("dialog[open]"), "closed");
+await redraw();
+await save("3");                         // out of range: refused at the field
+await sleep(200);
+out.refused = !$("dialog[open]") && text($("#set-security"));
+out.saved = saved();
+""".replace("__ON__", T("features_turn_on")).replace("__NO__", T("common_cancel")))
+    assert page["shown"] == "0" and page["afterNo"] == []
+    assert T("settings_security_device_idle_days_warn") in page["asked"]
+    assert T("settings_security_device_idle_days_warn") in page["shorter"]
+    assert T("settings_security_device_idle_days_error") in page["refused"]
+    assert page["saved"] == [{"security.device_idle_days": 90}, {"security.device_idle_days": 180}]
 
 
 def test_a_short_or_mismatched_passphrase_sends_nothing(hub, tmp_path):

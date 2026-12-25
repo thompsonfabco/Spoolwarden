@@ -2323,6 +2323,11 @@
     <string name="settings_security_push_confirm_title">Turn on alerts through the internet?</string>
     <string name="settings_security_push_explain">Sends printer alerts through the browser makers\' push services on the internet. The Hub also needs the push package and permission for the web service to reach them; the user guide gives both steps under Claude connector and phone web app. Saving restarts the web service.</string>
     <string name="settings_security_push_label">Alerts to phones while the web app is closed</string>
+    <string name="settings_security_device_idle_days_label">Remove devices not used for (days)</string>
+    <string name="settings_security_device_idle_days_explain">A paired phone, computer or Weigh Station that is not used on this many days of the Hub running is removed and must be paired again. 0 is off; otherwise 7 to 730.</string>
+    <string name="settings_security_device_idle_days_warn">Devices not used on that many days are removed and must be paired again. The days are counted from the moment this is turned on, and days the Hub is off do not count. With a shorter number, devices already counted past it are removed within minutes.</string>
+    <string name="settings_security_device_idle_days_confirm_title">Remove devices that are not used?</string>
+    <string name="settings_security_device_idle_days_error">Type 0 (off) or a whole number from 7 to 730.</string>
     <string name="settings_security_reach">Who can reach the Hub</string>
     <string name="settings_security_save">Save security settings</string>
     <string name="settings_security_state_trusted_off">Trusted computers off</string>
@@ -6081,6 +6086,8 @@
     <string name="event_title_device_removed">Device removed: %1$s</string>
     <!-- 1=name -->
     <string name="event_text_device_removed">%1$s was removed.</string>
+    <!-- 1=name 2=days -->
+    <string name="event_text_device_removed_idle">%1$s was removed: not used for %2$s days.</string>
     <!-- 1=group -->
     <string name="event_title_settings_changed">Settings changed (%1$s)</string>
     <!-- 1=names -->

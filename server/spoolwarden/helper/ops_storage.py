@@ -34,6 +34,15 @@ def _whole(value, low: int, high: int) -> int:
     return value
 
 
+def _idle_days(value) -> int:
+    if type(value) is int and value == 0:
+        return value
+    try:
+        return _whole(value, 7, 730)
+    except ValueError:
+        raise ValueError("must be 0 (off) or a whole number from 7 to 730") from None
+
+
 def _model(value) -> str:
     text = _one_line(value, 100)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", text):
@@ -174,6 +183,7 @@ GENERAL = {
     "inventory_printer_edits": (_bool, None),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
     "web.push": (_bool, "restart_web"),          # the web unit reads it when it starts
     "updates.schedule": (_schedule, None),       # read at each timer run
+    "security.device_idle_days": (_idle_days, None),     # read at each 5-minute round of the Hub
 }
 
 

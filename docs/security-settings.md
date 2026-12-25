@@ -41,6 +41,11 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 
 - **See paired devices** opens the list on **Devices**, where you forget a phone, PC or Weigh Station so that its key
   stops working.
+- **Remove devices not used for (days).** A paired phone, PC or Weigh Station that is not used on this many days of the
+  Hub running is removed and must be paired again; the alerts list says why. 0 (the default) is off, otherwise 7 to 730.
+  The days are counted from the moment it is turned on, and days the Hub is off do not count. The Hub's own pairings are
+  never removed. Turning it on or making it shorter asks first. With a command:
+  `sudo spoolwarden config set security.device_idle_days 90`.
 
 ### Web app and remote access
 
