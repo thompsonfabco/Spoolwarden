@@ -75,3 +75,23 @@ def test_remove_leaves_a_sent_item_and_a_late_answer_reopens_nothing(tmp_path, m
     assert _queue_command(monkeypatch, sdirs, None, "remove", sent.queue_id, "--yes") == 1
     assert submit_store.get_record(sdirs, sent.queue_id).status == "submitted"
     assert _queue_command(monkeypatch, sdirs, None, "remove", "no-such-id", "--yes") == 1
+
+
+def test_the_watch_reads_an_unchanged_file_once(tmp_path, monkeypatch):
+    sdirs, folder = _folders(tmp_path)
+    held = folder / "held.gcode"
+    held.write_bytes(b"G28\n")
+    _refused(sdirs, held, "failed")
+    held.write_bytes(b"G28\nG1 X1\n")  # a new version that stays held back
+    (folder / "new.gcode").write_bytes(b"G28\nG1 Y1\n")
+    real, read = submit_store.sha256_file, []
+
+    def hashed(path):
+        read.append(Path(path).name)
+        return real(path)
+
+    monkeypatch.setattr(submit_store, "sha256_file", hashed)
+    with MockSubmitHub(tmp_path) as hub:
+        _watch(sdirs, _client_for(hub), folder, [], ticks=8)
+    assert read.count("held.gcode") == 1
+    assert read.count("new.gcode") == 2  # the look, and once more right before it is sent

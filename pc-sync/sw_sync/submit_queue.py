@@ -586,6 +586,7 @@ def watch_folder(
     told: set[str] = set()  # contents whose waiting line is said
     bad_names: set[tuple[str, str]] = set()  # (file name, content) the Hub refused for the name
     troubles: set[str] = set()  # queue-file and folder troubles already said
+    hashes: dict[Path, tuple[tuple[int, ...], str]] = {}  # path -> (size, times and file number; its sha256)
     next_tidy = quiet_until = 0.0  # when unasked uploads are next looked at; when work starts again after trouble
 
     def question() -> dict | None:
@@ -614,6 +615,12 @@ def watch_folder(
     def attempt(entry: Path, sha_hex: str, held: dict | None, asked: set[str]) -> None:
         """Queue one file."""
         def queue() -> submit_store.SubmitRecord:
+            if not confirm:  # a name that is held back is answered without reading the file again
+                existing, reason = _find_duplicate_or_conflict(
+                    submit_store.list_records(dirs), filename=entry.name, artifact_sha256=sha_hex,
+                    project_id=project_id, destination=dest)
+                if existing is None and reason is not None:
+                    raise ConfirmationRequired(reason)
             return enqueue(dirs, sc, entry, project_id=project_id, destination=destination, pool_id=pool_id,
                            printer_id=printer_id, confirm=confirm, watching=True, looked_at=sha_hex,
                            folder=os.path.realpath(watch_dir))
@@ -689,6 +696,15 @@ def watch_folder(
             return False
         return (now_mono - prev[2]) >= settle_seconds
 
+    def content(entry: Path) -> str:
+        """The file's sha256, read again only when its size, its times or the file behind the name differ."""
+        st = win_long_path(entry).stat()
+        sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        kept = hashes.get(entry)
+        if kept is None or kept[0] != sig:
+            kept = hashes[entry] = (sig, submit_store.sha256_file(entry)[0])
+        return kept[1]
+
     def look() -> None:
         """One round over the folder."""
         nonlocal next_tidy
@@ -709,7 +725,7 @@ def watch_folder(
                 if not settled(entry):
                     settling = True
                     continue
-                sha_hex = submit_store.sha256_file(entry)[0]
+                sha_hex = content(entry)
                 if (entry.name, sha_hex) not in bad_names:
                     files.append((entry, sha_hex))
             except OSError:  # held by another program, or just removed: it holds nobody back
@@ -739,6 +755,7 @@ def watch_folder(
             try:
                 attempt(entry, sha_hex, held, present)
             except FileChanged:  # written between that look and the send
+                hashes.pop(entry, None)
                 settling = True
                 continue
             except ConfirmationRequired:
