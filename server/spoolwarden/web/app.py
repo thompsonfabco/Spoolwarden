@@ -134,7 +134,7 @@ def _oauth_guard(app, store: auth.Store):
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)
             elif silences and not started:
-                response = JSONResponse({"error": silences[0].code, "message": str(silences[0])}, 503,
+                response = JSONResponse({"error": silences[0].code or "hub_unreachable", "message": str(silences[0])}, 503,
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)
         finally:
