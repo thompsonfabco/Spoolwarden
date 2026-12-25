@@ -1150,8 +1150,8 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
                 Path(args.folder),
                 project_id=args.project or "",
                 destination=args.destination or "hub",
-                poll_interval=args.interval,
-                max_ticks=1 if args.once else None,
+                poll_interval=submit_queue.ONCE_ROUND_SECONDS if args.once else args.interval,
+                max_ticks=2 if args.once else None,  # a file is queued at the second look, when it has settled
                 say=_out,
             )
         except submit_queue.WatchNotStarted as exc:
@@ -1258,7 +1258,7 @@ def _parser() -> argparse.ArgumentParser:
     sq_w.add_argument("--project", default="", help="production project identifier")
     sq_w.add_argument("--destination", default="hub", help="target pool/printer or 'hub'")
     sq_w.add_argument("--interval", type=float, default=0.5, help="poll interval in seconds")
-    sq_w.add_argument("--once", action="store_true", help="run one poll cycle and exit")
+    sq_w.add_argument("--once", action="store_true", help="queue the files that are in the folder now, then exit")
     if _linux():
         sub.add_parser("install-timer", help="run the sync every 10 minutes (a systemd user timer; no root)")
         sub.add_parser("uninstall-timer", help="stop and remove the systemd user timer")

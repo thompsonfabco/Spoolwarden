@@ -20,6 +20,7 @@ LATER_CODES = ("inspection_too_large",)  # among FILE_REFUSED's statuses, the co
 NAME_CODES = ("invalid_declaration",)  # refusals about the file's name: another name may send the same content
 WATCH_RETRY_SECONDS = 60.0  # wait after the first failed try of a file; each further one waits twice as long
 WATCH_RETRY_MAX_SECONDS = 3600.0  # longest wait between two tries of a file
+ONCE_ROUND_SECONDS = 0.6  # pause between the two rounds of `watch --once`: longer than a file takes to settle
 WATCH_GIVE_UP_TRIES = 30  # after this many failed tries in a row (about a day of trying) a content is left
 UNASKED_SECONDS = 86400.0  # an upload nobody asked for this long is cancelled and forgotten
 TOUCH_SECONDS = 600.0  # how stale an upload's "asked" time gets before it is written again
