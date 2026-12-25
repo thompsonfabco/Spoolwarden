@@ -40,11 +40,15 @@ window.fetch = async (u, o) => {
   await held;
   return r;
 };
+const reread = async () => {
+  await window.refresh();                     // ends before the device list is asked for
+  await until(row, "list while the detail is held");
+};
 $('[data-action="open"]', row()).click();
 await until(() => waiting, "held detail");
-if ("HOLD" === "request") await window.refresh();
+if ("HOLD" === "request") await reread();
 out.offer = await (await get("/_step")).json();
-if ("HOLD" === "reply") await window.refresh();
+if ("HOLD" === "reply") await reread();
 release();
 await until(() => ready() && listed(), "reader detail and list");
 await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
