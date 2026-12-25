@@ -226,7 +226,7 @@ key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-
              "$ROOT/printer-pack/tests/requirements.txt"
          python3 -c 'import os, sys; print(sys.version); print(os.path.realpath(sys.executable)); print(sys.base_prefix)'
        } | sha256sum | cut -c1-16)
-VENV_KEEP_DAYS=14                           # a cached venv no run has used for this long is removed
+VENV_KEEP_DAYS=4                            # a cached venv no run has used for this long is removed
 VENV=${SPOOLWARDEN_TEST_VENV:-$CACHE/venv-$key}   # SPOOLWARDEN_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
