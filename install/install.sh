@@ -166,6 +166,21 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
                 HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
                 PYVER FK_MARKER OLD_NAME)
 
+# The one refusal gone past (D936): an earlier build held a Hub with Enterprise off because its database, which is off,
+# was not asked. Only this release's program ends that hold, so it has to get in. Its own rules say which hold that is.
+held_for_an_unasked_database() {
+    [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -e "$AUTHORITY_DIR/restore-files" ] || return 1
+    "$VENV/bin/python" -I -c 'import sys, tempfile, zipfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as new:    # this release, not yet installed; parts of it read files beside them
+    zipfile.ZipFile(sys.argv[1]).extractall(new)
+    sys.path.insert(0, new)
+    from spoolwarden import config, datastore_mode as dm
+    dm.AUTHORITY_DIR = Path(sys.argv[2])
+    goes = dm.unasked_hold(dm.read_mode().record) and config.files_say_enterprise_off()
+sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" 2>/dev/null
+}
+
 # An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
 refuse_held_restore() {
     local traces="" words="" record="$AUTHORITY_DIR/datastore-mode.xml"
@@ -174,7 +189,7 @@ refuse_held_restore() {
     grep -qs '<reason>restore_interrupted</reason>' "$record" && traces=1
     if [ -x "$VENV/bin/python" ]; then    # the installed program knows which word goes on, and asks the databases
         if words=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(getattr(d, "restore_held_text", str)())' 2>/dev/null); then
-            [ -z "$words" ] || die "$words"
+            [ -z "$words" ] || held_for_an_unasked_database || die "$words"
             return 0
         fi
         if [ -n "$traces" ] || grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record"; then die "$unsure"; fi
@@ -1361,6 +1376,8 @@ sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)' \
     done
 fi
 # END database driver
+# A hold gone past above (D936) is ended here: the boot check that ends it runs once per boot, and it has run.
+[ "$DB_MODE" != RECOVERY_REQUIRED ] || "$VENV/bin/spoolwarden" datastore check-start
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
 "$VENV/bin/spoolwarden" datastore establish || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"

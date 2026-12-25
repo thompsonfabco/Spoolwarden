@@ -111,12 +111,13 @@ def test_the_way_out_is_named_and_runs(hub, monkeypatch):
     def down(*_a, **_k):
         raise OSError("the server is down")
 
-    with monkeypatch.context() as patch:    # server down: make it answer, then verify
+    with monkeypatch.context() as patch:    # server down: start it, then revalidate
         patch.setattr(command, "connect", down)
         patch.setattr(dm, "probe_database", lambda _xml: (dm.DB_NO_ANSWER, "the server is down"))
         words, fixes, _ident = _told()
-        assert "make it answer" in words and "datastore verify" in words, words
-        assert "datastore revalidate" not in words and "fix: sudo spoolwarden datastore revalidate" not in fixes
+        assert "make it answer (`sudo systemctl start postgresql@" in words, words
+        assert words.endswith("Then run `sudo spoolwarden datastore revalidate`"), words
+        assert "fix: sudo spoolwarden datastore revalidate" not in fixes
         with pytest.raises(dm.DatastoreRefused):
             dm.revalidate()
         assert dm.read_mode().record == held
