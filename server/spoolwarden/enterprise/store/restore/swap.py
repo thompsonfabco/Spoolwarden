@@ -92,17 +92,21 @@ def swap(admin, journal: restore_journal.Journal, target=None) -> restore_journa
     return journal
 
 
+def kept_by_restore(admin, live_db: str) -> bool:
+    """Whether the marks say that a finished restore kept the database from before."""
+    found = marks.read(admin)
+    kept, live = found.get(f"{live_db}_before_restore"), found.get(live_db)
+    return bool(kept and live and kept.restore == live.restore and kept.role == marks.KEPT
+                and (live.role, live.state) == (marks.LIVE, marks.DONE))
+
+
 def drop_kept(admin, live_db: str) -> None:
     """Drop the database kept from before a finished restore, once the owner has confirmed. Refused while one is
     unfinished, and unless its mark and the live one's say that a finished restore kept it."""
     if restore_journal.load() is not None:
         raise restore_journal.Refused("journal", "a restore is unfinished: the old database is still needed")
     name = f"{live_db}_before_restore"
-    found = marks.read(admin)
-    kept, live = found.get(name), found.get(live_db)
-    if name in database_names(admin) and not (
-            kept and live and kept.restore == live.restore and kept.role == marks.KEPT
-            and (live.role, live.state) == (marks.LIVE, marks.DONE)):
+    if name in database_names(admin) and not kept_by_restore(admin, live_db):
         raise restore_journal.Refused("databases", f"the database {name} is not marked as kept by a finished restore of "
                                       "this Hub, so it is not dropped here")
     _drop(admin, name)
