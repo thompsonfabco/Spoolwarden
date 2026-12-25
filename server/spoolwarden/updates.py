@@ -107,14 +107,18 @@ def newest_published(cfg: dict, *, fetcher: release.Fetcher | None = None) -> st
     return (fetcher or default_fetcher(cfg)).release(settings(cfg)["repo"])["version"]
 
 
-def client_offer(hub: str) -> str | None:
+# The newest published release when this build was made: a build from unstable judges by it until a check is stored.
+LAST_PUBLISHED = "0.8.2"
+
+
+def client_offer(hub: str) -> str:
     """The version a Weigh Station or a Slicer Sync PC is judged against: the Hub's own. A build from unstable publishes
-    none, so there it is the newest published release the last check saw; None before any check."""
+    none, so there it is the newest published release the last check saw; LAST_PUBLISHED before any check."""
     if not release.VERSION_RE.fullmatch(hub) or not release.unpublished(hub):
         return hub
     seen = _read_state().get("latest")
     version = seen.get("version") if isinstance(seen, dict) else None
-    return version if isinstance(version, str) and release.VERSION_RE.fullmatch(version) else None
+    return version if isinstance(version, str) and release.VERSION_RE.fullmatch(version) else LAST_PUBLISHED
 
 
 def version_text() -> str:

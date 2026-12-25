@@ -153,8 +153,8 @@ def test_a_client_on_the_newest_published_release_is_not_out_of_date(env, monkey
         found = hub_view.devices({}, hub_version="0.8.90", paired=paired, readers=[])
         return {r["name"]: r["out_of_date"] for r in found}
 
-    # before any check nothing is known to be published
-    assert rows() == {"PC": False, "old": False} and not device_tab._judge("pc", "0.8.2")["out_of_date"]
+    # before any check the last published release is the one judged by
+    assert rows() == {"PC": False, "old": True} and not device_tab._judge("pc", "0.8.2")["out_of_date"]
     updates._write_state(latest={"version": "0.8.2"})
     assert rows() == {"PC": False, "old": True}
     assert not device_tab._judge("pc", "0.8.2")["out_of_date"]
@@ -165,6 +165,24 @@ def test_a_client_on_the_newest_published_release_is_not_out_of_date(env, monkey
     monkeypatch.setattr(device_tab, "__version__", "0.9.0")
     said = device_tab._judge("station", "0.8.2")
     assert said["advice"].startswith("Out of date (0.8.2; the Hub is 0.9.0).") and "newest_release" not in said
+
+
+def test_an_unstable_hub_that_never_checked_judges_by_the_last_published_release(env, monkeypatch):
+    built_in = updates.LAST_PUBLISHED
+    assert not release.unpublished(built_in) and release.parse_version(built_in) < release.parse_version(RUNNING)
+    monkeypatch.setattr(device_tab, "__version__", "0.8.90")
+
+    def late(version):
+        row = {"id": "a", "name": "PC", "kind": "slicer-sync", "version": version}
+        rows = hub_view.devices({}, hub_version="0.8.90", paired=[row], readers=[])
+        judged = [device_tab._judge(kind, version)["out_of_date"] for kind in ("pc", "station")]
+        assert judged == [rows[0]["out_of_date"]] * 2, (version, judged, rows)
+        return rows[0]["out_of_date"]
+
+    assert late("0.6.2") and not late("0.8.2")
+    updates._write_state(latest={"version": "0.8.3"})      # a stored check wins
+    assert late("0.8.2") and updates.client_offer("0.8.90") == "0.8.3"
+    assert updates.client_offer("0.9.0") == "0.9.0"        # a published Hub judges by its own number
 
 
 @pytest.mark.skipif(not _bash() or os.name == "nt", reason="the fake installed program is a shell script")
