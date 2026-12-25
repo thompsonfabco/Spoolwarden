@@ -818,6 +818,10 @@ class KlipperFamily(LoadsMixin):
         }
         with c.lock:
             out["spoolman_warning"] = kusage.with_connection(c.spoolman_warning, c.spoolman_connected)
+        asked = self.reused_notes(pid)
+        if asked:
+            out["notes"] = notes + asked        # the web app and the setup page show the notes
+            out["reused"] = asked               # the command line and the app show these
         from .. import auto_slot
         try:
             adapter_name = self.model(pid)[2].name

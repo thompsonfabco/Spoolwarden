@@ -238,6 +238,16 @@ class _Hub:
         except (AttributeError, SlotError, KeyError, TypeError):
             return None
 
+    def reused(self, serial: str) -> list:
+        """The slots whose spool number another spool had before, as the Hub asks about them."""
+        if self.api is None:
+            return []
+        from ..web.slots import SlotError
+        try:
+            return self.api.get(f"/api/printers/{serial}")["status"].get("reused") or []
+        except (AttributeError, SlotError, KeyError, TypeError):
+            return []
+
     def rows(self) -> list[dict]:
         from ..setup_page import SetupPage
         return SetupPage._printer_rows(SimpleNamespace(families=_families(), printers=self, mapper=None))

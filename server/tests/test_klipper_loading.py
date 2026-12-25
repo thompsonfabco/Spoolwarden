@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import inventory
+from spoolwarden import intake_history, inventory
 from spoolwarden.bridge import loading, registry, status
 from spoolwarden.bridge.klipper import hardware as kh
 from spoolwarden.bridge.klipper import loads
@@ -650,3 +650,33 @@ def test_return_with_a_printer_that_refuses_the_clear_still_returns(printer, sm,
     assert fam.load(sm, pid, "T0", s["id"], False)["confirmed"] is True
     fake.gcode_errors["CLEAR_ACTIVE_SPOOL"] = "Klipper is busy"
     assert fam.return_spool(sm, pid, s["id"])["spool"]["location"] == "Shelf 1"
+
+
+def _remembered(monkeypatch, number):
+    """Recently added holds one record, older than any spool here, that saved spool `number`."""
+    record = {"at": "2020-01-01T00:00:00Z", "saved": [{"spool_ids": [number]}]}
+    monkeypatch.setattr(intake_history, "_ids_newest_first", lambda: ["r1"])
+    monkeypatch.setattr(intake_history, "_load", lambda rid: record)
+
+
+def test_a_number_that_another_spool_had_is_asked_about_and_not_moved(printer, sm, fil, monkeypatch):
+    fam, pid, fake = printer
+    s = spool(sm, fil, "Shelf 3")
+    _remembered(monkeypatch, s["id"])
+    fake.set_spool(s["id"])                  # the printer still remembers the number
+    assert wait_for(lambda: "CLEAR_ACTIVE_SPOOL" in fake.gcode_log)      # so nothing is charged to the new spool
+    assert loc_of(sm, s["id"]) == "Shelf 3"
+    asked = fam.status(pid)["reused"]
+    assert len(asked) == 1 and f"spool number {s['id']}" in asked[0] and asked[0] in fam.status(pid)["notes"]
+    out = fam.load(sm, pid, "T0", s["id"], False, sealed_location="Sealed stock")      # the owner says which it is
+    assert out["confirmed"] and loc_of(sm, s["id"]) == LOC and "reused" not in fam.status(pid)
+
+
+def test_a_reused_number_the_owner_placed_in_the_slot_stays(printer, sm, fil, monkeypatch):
+    fam, pid, fake = printer
+    s = spool(sm, fil, LOC)
+    _remembered(monkeypatch, s["id"])
+    fake.set_spool(s["id"])
+    time.sleep(0.5)
+    assert "CLEAR_ACTIVE_SPOOL" not in fake.gcode_log and loc_of(sm, s["id"]) == LOC
+    assert "reused" not in fam.status(pid)
