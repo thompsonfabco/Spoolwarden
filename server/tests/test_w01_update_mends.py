@@ -8,7 +8,7 @@ import threading
 import pytest
 
 import test_w01_install_durable as durable
-from spoolwarden import datastore_mode, updates
+from spoolwarden import datastore_mode, hostlayout, updates
 from test_updates import Runner, _cfg, env, key, srv  # noqa: F401  (fixtures)
 
 host = durable.host    # the fixture that skips where install.sh cannot run in a namespace
@@ -140,3 +140,14 @@ def test_install_tells_its_setup_whether_a_person_runs_it(host, tmp_path, monkey
     assert done.returncode == 0, done.stdout + done.stderr
     setup = [command for _marker, command in trace if command.startswith("setup ") and "modules" in command]
     assert setup and all(command.startswith(f"setup {mark} ") for command in setup), (trace, done.stdout)
+
+
+# ---------------------------------------------------------------- C9: the new units under an older program
+
+@pytest.mark.parametrize("unit", [hostlayout.DATASTORE_CHECK_UNIT, "spoolwarden-archive-expire.service"])
+def test_a_unit_an_older_program_does_not_ship_is_skipped_under_it(unit):
+    """install.sh of an older release empties resources/ and copies its own units there, and leaves this one in
+    /etc/systemd/system: the condition asks for this release's copy, so the unit is skipped instead of failing."""
+    lines = (durable.ROOT / "install" / "systemd" / unit).read_text(encoding="utf-8").splitlines()
+    section = lines[lines.index("[Unit]") + 1:lines.index("[Service]")]
+    assert f"ConditionPathExists={hostlayout.OPT_DIR}/resources/systemd/{unit}" in section

@@ -1,5 +1,8 @@
 [Unit]
 Description=Spoolwarden: remove the files of a database conversion once their retention date has passed
+# An older release put back over this one has no such module: its install empties resources/, and this unit is skipped
+# there instead of failing every day.
+ConditionPathExists=/opt/filament-kit/resources/systemd/spoolwarden-archive-expire.service
 
 [Service]
 Type=oneshot
