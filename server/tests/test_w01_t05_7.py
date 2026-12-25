@@ -252,6 +252,7 @@ def test_a_fresh_activation_asks_for_no_look(home_hub, monkeypatch, tmp_path):
     home_hub.enable()
     # 16 as on Ubuntu 24.04: a test server below this computer's default would be a row of its own
     monkeypatch.setattr(probes, "_distro_default_pg_major", lambda: 16)
+    monkeypatch.setattr(probes, "_measure_disk_percent", lambda *_a, **_k: 10.0)    # not how full this computer's disk is
     provider = None                                     # the inventory's store, open once the Hub is bound
     server = None                                       # the inventory service, on a free port
     try:
