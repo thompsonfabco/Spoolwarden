@@ -150,3 +150,83 @@ def test_remove_deletes_the_copy_only_of_what_the_hub_has(tmp_path):
         submit_queue.remove(sdirs, rec.queue_id)
     assert _copies(sdirs) == [Path(unsent.staged_path).name]
     assert (folder / "b.gcode").exists()
+
+
+def test_the_copy_of_a_replaced_item_goes_once_the_hub_has_the_content(tmp_path, monkeypatch):
+    sdirs, folder = _folders(tmp_path)
+    for name in ("a.gcode", "b.gcode", "c.gcode"):
+        (folder / name).write_bytes(name.encode())
+    stored = submit_queue.enqueue(sdirs, None, folder / "a.gcode", context={**CONTEXT, "artifact_id": "art"})
+    unsent = submit_queue.enqueue(sdirs, None, folder / "b.gcode", context=CONTEXT)
+    for rec in (stored, unsent):  # replaced, the copy left: an older version, or a kill before the unlink
+        submit_store.update_record(sdirs, rec.queue_id, lambda r: setattr(r, "status", "superseded"))
+    replaced = submit_queue.enqueue(sdirs, None, folder / "c.gcode", context=CONTEXT)  # not uploaded yet
+    with MockSubmitHub(tmp_path) as hub:
+        with monkeypatch.context() as killed:
+            killed.setattr(submit_store, "drop_copy", lambda *_: None)
+            new = submit_queue.new_order(sdirs, _client_for(hub), replaced.queue_id, confirm=True)
+    submit_store.drop_sent_copies(sdirs, submit_store.list_records(sdirs))
+    assert _copies(sdirs) == sorted(Path(r.staged_path).name for r in (unsent, new))
+
+
+def test_new_order_copies_the_file_before_it_replaces_the_item(tmp_path, monkeypatch):
+    sdirs, folder = _folders(tmp_path)
+    (folder / "a.gcode").write_bytes(b"G28\n")
+    old = submit_queue.enqueue(sdirs, None, folder / "a.gcode", context={**CONTEXT, "artifact_id": "art"})
+    real = submit_store._stage_artifact_atomic
+
+    def round_then_copy(src, dest):  # a watch's round between new-order's look and its copy
+        rows = [submit_store.SubmitRecord(**r) for r in submit_store._load_journal_raw(sdirs)]  # the lock is held here
+        submit_store.drop_sent_copies(sdirs, rows)
+        assert [r.status for r in rows] == ["pending"]
+        real(src, dest)
+
+    monkeypatch.setattr(submit_store, "_stage_artifact_atomic", round_then_copy)
+    with MockSubmitHub(tmp_path) as hub:
+        new = submit_queue.new_order(sdirs, _client_for(hub), old.queue_id, confirm=True)
+    assert [r.status for r in submit_store.list_records(sdirs)] == ["superseded", "pending"]
+    assert _copies(sdirs) == [Path(new.staged_path).name]
+
+
+def test_new_order_works_in_a_full_queue(tmp_path):
+    sdirs, folder = _folders(tmp_path)
+    for n in range(submit_store.DEFAULT_QUEUE_MAX_ITEMS):
+        (folder / f"{n}.gcode").write_bytes(str(n).encode())
+        last = submit_queue.enqueue(sdirs, None, folder / f"{n}.gcode", context=CONTEXT)
+    with MockSubmitHub(tmp_path) as hub:
+        assert submit_queue.new_order(sdirs, _client_for(hub), last.queue_id, confirm=True).status == "pending"
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_new_order_of_an_item_made_from_a_kept_copy_still_finds_the_users_file(tmp_path, older):
+    sdirs, folder = _folders(tmp_path)
+    artifact = folder / "a.gcode"
+    artifact.write_bytes(b"G28\n")
+    with MockSubmitHub(tmp_path) as hub:
+        sc = _client_for(hub)
+        first = submit_queue.enqueue(sdirs, sc, artifact)
+        if older:  # the row an older version's new-order wrote: made from the copy, and naming it
+            second = submit_store.stage_submission(
+                sdirs, Path(first.staged_path), artifact_sha256=first.artifact_sha256, size_bytes=first.size_bytes,
+                idempotency_key="k2", admission_context_id="c2", admission_epoch="e", artifact_id=first.artifact_id,
+                context_issued_at=first.context_issued_at)
+            submit_store.drop_copy(sdirs, first)
+        else:
+            second = submit_queue.new_order(sdirs, sc, first.queue_id, confirm=True)
+        submit_store.update_record(sdirs, second.queue_id, lambda r: setattr(r, "status", "submitted"))
+        submit_store.drop_sent_copies(sdirs, submit_store.list_records(sdirs))
+        assert _copies(sdirs) == []
+        third = submit_queue.new_order(sdirs, sc, second.queue_id, confirm=True)
+    assert third.artifact_path == str(artifact)
+
+
+def test_a_file_queued_by_a_relative_name_is_found_from_another_folder(tmp_path, monkeypatch):
+    sdirs, folder = _folders(tmp_path)
+    (folder / "rel.gcode").write_bytes(b"G28\n")
+    with MockSubmitHub(tmp_path) as hub:
+        sc = _client_for(hub)
+        monkeypatch.chdir(folder)
+        rec = submit_queue.enqueue(sdirs, sc, Path("rel.gcode"))
+        assert submit_queue.process_item(sdirs, sc, rec.queue_id).status == "submitted"
+        monkeypatch.chdir(tmp_path)
+        assert submit_queue.new_order(sdirs, sc, rec.queue_id, confirm=True).status == "pending"

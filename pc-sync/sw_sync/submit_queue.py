@@ -424,6 +424,17 @@ def reconcile(
     return results
 
 
+def _users_file(dirs: submit_store.SubmitDirs, rec: submit_store.SubmitRecord) -> str:
+    """The file an item was made from. An older version's new-order recorded the queue's copy of the item before."""
+    path = rec.artifact_path
+    while Path(path).parent == dirs.staged_dir:
+        before = submit_store.get_record(dirs, Path(path).name.partition("_")[0])
+        if before is None or before.artifact_path == path:
+            break
+        path = before.artifact_path
+    return path
+
+
 def new_order(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -438,11 +449,11 @@ def new_order(
     old = submit_store.get_record(dirs, queue_id)
     if old is None:
         raise KeyError(f"unknown queue_id {queue_id}")
-    staged = Path(old.staged_path)
+    staged, own = Path(old.staged_path), _users_file(dirs, old)
     if not win_long_path(staged).is_file():  # deleted once sent: the file it was made from does, if unchanged
-        staged = Path(old.artifact_path)
+        staged = Path(own)
         if not win_long_path(staged).is_file() or submit_store.sha256_file(staged)[0] != old.artifact_sha256:
-            raise FileNotFoundError(f"the queue no longer keeps {old.filename}, and {old.artifact_path} is gone or "
+            raise FileNotFoundError(f"the queue no longer keeps {old.filename}, and {own} is gone or "
                                     "changed; send the file with 'spoolwarden-sync submit FILE'")
 
     p_id, pr_id = _destination_args(old.destination, destination_kind=old.destination_kind)
@@ -454,12 +465,6 @@ def new_order(
     ctx_resp = sc.create_admission_context(artifact_id, project_id=old.project_id, pool_id=p_id, printer_id=pr_id)
     context_id, epoch, key, issued_at = _extract_context_fields(ctx_resp, now=now)
 
-    submit_store.update_record(
-        dirs,
-        queue_id,
-        lambda r: setattr(r, "status", "superseded"),
-        now=now,
-    )
     new = submit_store.stage_submission(
         dirs,
         staged,
@@ -474,6 +479,8 @@ def new_order(
         destination_kind=old.destination_kind,
         artifact_id=artifact_id,
         now=now,
+        artifact_path=own,
+        replaces=queue_id,
     )
     submit_store.drop_copy(dirs, old)
     return new
