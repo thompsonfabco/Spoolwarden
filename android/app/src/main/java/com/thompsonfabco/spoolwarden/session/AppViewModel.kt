@@ -33,6 +33,7 @@ import com.thompsonfabco.spoolwarden.update.HubOrGitHubSource
 import com.thompsonfabco.spoolwarden.update.UpdateSource
 import com.thompsonfabco.spoolwarden.update.Updater
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,17 +51,20 @@ import kotlinx.coroutines.sync.withLock
 data class Startup(val appearance: Appearance, val paired: Boolean, val look: Look? = null, val hubLook: Look? = null)
 
 /** Activity-wide state: settings, the one [ServerSession], the pairing router and the drafts on disk. */
-class AppViewModel(app: Application) : AndroidViewModel(app) {
+class AppViewModel @JvmOverloads constructor(
+    app: Application,
+    val settings: Settings = Settings.create(app), // the stored pairing and choices; tests pass their own
+) : AndroidViewModel(app) {
     init {
         LocalNetwork.install(app) // before anything below can open a socket
     }
 
-    val settings: Settings = Settings.create(app)
     val router = PairRouter()
     val discovery = Discovery(app)
     val session = ServerSession(
         viewModelScope, settings.server, settings::save, discovery::hosts, router,
         localNetworkGranted = { LocalNetwork.granted(app) },
+        change = settings::changeServer,
     )
     val drafts = DraftStore(File(app.filesDir, "drafts"))
 
@@ -252,29 +256,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** True while Forget server runs (it may wait for the Hub); a second Forget meanwhile does nothing. */
     val forgetting: StateFlow<Boolean> = forgetGate.busy
 
+    private val _forgets = MutableStateFlow(0)
+
+    /** Increases by one per Forget that ended with the Hub forgotten; the navigation host then opens pairing, once. */
+    val forgets: StateFlow<Int> = _forgets.asStateFlow() // Forgets done in this process
+
+    /** The last [forgets] value the navigation host acted on (survives rotation). */
+    var handledForgets = 0 // the last [forgets] value acted on
+
+    private val _forgetFailed = MutableStateFlow(false)
+
+    /** The last Forget could not clear the stored pairing, which stays; Settings > Hub connection says so. */
+    val forgetFailed: StateFlow<Boolean> = _forgetFailed.asStateFlow()
+
+    /** A pairing finished: the notice about a failed Forget belongs to the one before. */
+    fun clearForgetFailed() {
+        _forgetFailed.value = false
+    }
+
     /**
      * Settings → Forget server: the Hub revokes this phone's token first (best effort), then this phone forgets it. A
-     * 401 for that token from then on is ignored, so a call in flight cannot write the old Hub back after the clear.
+     * 401 for that token from then on is ignored; a write that arrives after the clear finds nothing to change.
      */
-    fun forget(then: () -> Unit) {
+    fun forget() {
         viewModelScope.launch {
             forgetGate.run {
+                _forgetFailed.value = false
                 forgetSteps(
                     api = session.api.value,
                     baseUrl = session::baseUrl,
                     ignore = { router.ignoreToken(router.currentToken?.invoke()) },
-                    clearLocal = {
-                        // nothing of the old Hub stays: the watching service stops with it
-                        alertsStore.setOn(false)
-                        AlertsLauncher.stop(getApplication())
-                        alerts.clear()
-                        settings.clear()
-                        router.clear()
-                        then()
-                    },
+                    clearLocal = { forgetOnPhone() },
                 )
             }
         }
+    }
+
+    /** The stored pairing first: when it cannot be cleared, it stays and so does everything that goes with it. */
+    private suspend fun forgetOnPhone() {
+        try {
+            settings.clear()
+        } catch (_: IOException) {
+            _forgetFailed.value = true
+            return
+        }
+        // nothing of the old Hub stays: the watching service stops with it
+        alertsStore.setOn(false)
+        AlertsLauncher.stop(getApplication())
+        alerts.clear()
+        router.clear()
+        _forgets.value += 1
     }
 }
 

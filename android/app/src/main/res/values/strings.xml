@@ -796,6 +796,7 @@
     <!-- 1=hub -->
     <string name="settings_hub_forget_title">Forget %1$s?</string>
     <string name="settings_hub_forget_body">This phone stops using it until you pair again. Drafts stay on this phone.</string>
+    <string name="settings_hub_forget_failed">This phone could not forget the Hub: its storage could not be written. Free some space, then try again.</string>
     <string name="settings_updates_this_app">This app</string>
     <string name="settings_updates_on_hub">On the Hub</string>
     <string name="settings_updates_check">Check for updates</string>

@@ -709,6 +709,7 @@ window.SW_TEXT = Object.freeze({
   "settings_hub_forget": "Forget this Hub",
   "settings_hub_forget_title": "Forget {hub}?",
   "settings_hub_forget_body": "This phone stops using it until you pair again. Drafts stay on this phone.",
+  "settings_hub_forget_failed": "This phone could not forget the Hub: its storage could not be written. Free some space, then try again.",
   "settings_updates_this_app": "This app",
   "settings_updates_on_hub": "On the Hub",
   "settings_updates_check": "Check for updates",

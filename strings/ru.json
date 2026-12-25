@@ -718,6 +718,7 @@
   "settings_hub_forget": "Забыть этот хаб",
   "settings_hub_forget_title": "Забыть {hub}?",
   "settings_hub_forget_body": "Телефон перестанет с ним работать до повторной привязки. Черновики останутся на этом телефоне.",
+  "settings_hub_forget_failed": "Телефон не смог забыть хаб: не удалось записать данные в память. Освободите место и попробуйте ещё раз.",
   "settings_updates_this_app": "Это приложение",
   "settings_updates_on_hub": "На хабе",
   "settings_updates_check": "Проверить обновления",

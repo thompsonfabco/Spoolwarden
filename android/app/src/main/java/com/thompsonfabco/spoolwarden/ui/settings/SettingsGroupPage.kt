@@ -36,6 +36,8 @@ internal fun SettingsGroupPage(group: SettingsGroup, facts: SettingsFacts, actio
             onOpenSecurity = actions.onOpenSecurity,
             onPairAgain = actions.onPairAgain,
             onForget = actions.onForget,
+            forgetting = facts.forgetting,
+            forgetFailed = facts.forgetFailed,
             setupUrl = actions.setupUrl,
             onOpenGlance = actions.onOpenHubGlance,
             modifier = modifier,

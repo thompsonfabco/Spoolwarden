@@ -714,6 +714,7 @@
   "settings_hub_forget": "Diesen Hub vergessen",
   "settings_hub_forget_title": "{hub} vergessen?",
   "settings_hub_forget_body": "Dieses Telefon nutzt ihn erst wieder nach einer erneuten Kopplung. Entwürfe bleiben auf diesem Telefon.",
+  "settings_hub_forget_failed": "Dieses Telefon konnte den Hub nicht vergessen: Sein Speicher ließ sich nicht beschreiben. Geben Sie Speicherplatz frei und versuchen Sie es noch einmal.",
   "settings_updates_this_app": "Diese App",
   "settings_updates_on_hub": "Auf dem Hub",
   "settings_updates_check": "Nach Updates suchen",

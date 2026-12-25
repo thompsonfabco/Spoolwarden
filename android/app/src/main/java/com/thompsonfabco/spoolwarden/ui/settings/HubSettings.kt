@@ -32,7 +32,7 @@ import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 /**
  * Hub connection (05-android-app 12.3): the connection state, the Hub's fields, the Hub page, pairing again, the
  * way to the fingerprint check in Settings > Security and forgetting the Hub. [setupUrl] gives the Hub page's address at the moment it is opened (the
- * host the app reaches it on now). [onPairAgain] opens pairing; [onForget] clears the pairing and opens it too. Forget
+ * host the app reaches it on now). [onPairAgain] opens pairing; [onForget] clears the pairing, and opening it then is the navigation host's. Forget
  * waits for the Hub (up to `UNPAIR_TIMEOUT_S`): from the confirm on, its button is busy and does nothing.
  */
 @Composable
@@ -46,10 +46,13 @@ internal fun HubSettings(
     modifier: Modifier = Modifier,
     /** Opens the Hub at a glance screen; null hides the button. */
     onOpenGlance: (() -> Unit)? = null,
+    /** A Forget is running (the view model's state, so a screen made anew shows it too). */
+    forgetting: Boolean = false,
+    /** The last Forget could not clear the stored pairing: the Hub is still paired. */
+    forgetFailed: Boolean = false,
 ) {
     val space = SpoolwardenTheme.space
     var confirmForget by remember { mutableStateOf(false) }
-    var forgetting by remember { mutableStateOf(false) }
     var openProblem by remember { mutableStateOf<Int?>(null) }
     val links = LocalUriHandler.current
     val forgetButton = remember { FocusRequester() }
@@ -87,7 +90,8 @@ internal fun HubSettings(
                 openProblem?.let { NoticeCard(NoticeKind.Bad, stringResource(it)) }
             }
             if (onOpenGlance != null) SwButton(stringResource(R.string.hub_glance_open), onOpenGlance, Modifier.fillMaxWidth())
-            SwButton(stringResource(R.string.common_pair_again), onPairAgain, Modifier.fillMaxWidth())
+            // off during a Forget: a pairing made in that wait would be cleared
+            SwButton(stringResource(R.string.common_pair_again), onPairAgain, Modifier.fillMaxWidth(), enabled = !forgetting)
         }
         SecurityPointer(stringResource(R.string.settings_app_security_moved_check), onOpenSecurity)
         if (hub != null) {
@@ -96,6 +100,7 @@ internal fun HubSettings(
                 stringResource(R.string.settings_hub_forget), { confirmForget = true },
                 Modifier.fillMaxWidth().focusRequester(forgetButton), kind = SwButtonKind.Destructive, busy = forgetting,
             )
+            if (forgetFailed) NoticeCard(NoticeKind.Bad, stringResource(R.string.settings_hub_forget_failed))
         }
     }
     if (confirmForget && hub != null) {
@@ -103,7 +108,7 @@ internal fun HubSettings(
             title = stringResource(R.string.settings_hub_forget_title, hub.name),
             onClose = { confirmForget = false },
             confirm = SwDialogButton(
-                stringResource(R.string.common_forget), { confirmForget = false; forgetting = true; onForget() }, kind = SwButtonKind.DestructiveFilled,
+                stringResource(R.string.common_forget), { confirmForget = false; onForget() }, kind = SwButtonKind.DestructiveFilled,
             ),
             cancel = SwAction(stringResource(R.string.common_cancel)) { confirmForget = false },
             returnFocusTo = forgetButton,

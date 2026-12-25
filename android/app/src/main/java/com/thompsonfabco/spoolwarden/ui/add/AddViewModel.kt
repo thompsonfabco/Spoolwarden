@@ -64,7 +64,7 @@ class AddViewModel(
     private val manual: Boolean = false,
     /** Where the flow's work runs; the app's [AddFlows] pass theirs, so a read or an add outlives the screen. */
     private val ownScope: CoroutineScope? = null,
-    private val onDraftSaveError: (Exception) -> Unit = { runCatching { android.util.Log.w("AddViewModel", "Failed to save draft", it) } },
+    private val onDraftSaveError: (Exception) -> Unit = { runCatching { android.util.Log.w("AddViewModel", "Failed to save draft: ${it.javaClass.simpleName}") } }, // told when the draft could not be written; logs its kind only
 ) : ViewModel() {
     private val scope: CoroutineScope get() = ownScope ?: viewModelScope
 

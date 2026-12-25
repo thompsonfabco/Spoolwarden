@@ -47,6 +47,10 @@ internal class SettingsFacts(
     val voice: VoiceUi = VoiceUi(),
     /** The stored "skip the fingerprint check", for the Security summary; false (the check is on) by default. */
     val skipFingerprintCheck: Boolean = false,
+    /** A Forget of the Hub is running: Hub connection's Forget is busy and "Pair again" is off. */
+    val forgetting: Boolean = false,
+    /** The last Forget could not clear the stored pairing. */
+    val forgetFailed: Boolean = false,
 )
 
 /** What the Alerts group shows: the phone's switch, whether the Hub has alerts at all, the local network permission, and the Hub's alert rules. */
