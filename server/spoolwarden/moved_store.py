@@ -112,6 +112,16 @@ def shared(process: str | None = None) -> Iterator[None]:
         held.end()
 
 
+def _cut(tx: Any) -> bool:
+    """Whether the server ended the idle connection of `tx` (its idle limit, a restart): libpq reads what has arrived,
+    without a round trip, and marks the connection closed at the end of the stream."""
+    conn = tx.cur.connection
+    with contextlib.suppress(Exception):    # it raises where it meets that end
+        conn.pgconn.consume_input()         # the server's last words
+        conn.pgconn.consume_input()         # and the end behind them
+    return conn.closed
+
+
 def release_shared() -> None:
     """End the shared read transaction of this context when nothing is using it. Called before a connection is taken
     from a pool, and before a lock whose holder may be waiting for one."""
@@ -129,6 +139,8 @@ def read(process: str | None = None) -> Iterator[Any]:
         with _own_read(name) as tx:
             yield tx
         return
+    if held.cm is not None and _cut(held.tx):
+        held.end()    # nothing to lose in a read: the next lines take a live connection
     if held.cm is None:
         cm = _own_read(name)
         tx = cm.__enter__()

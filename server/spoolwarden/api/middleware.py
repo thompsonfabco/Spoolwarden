@@ -1652,13 +1652,13 @@ def _authed(handler):
 
     @functools.wraps(handler)
     async def wrapper(request: Request):
-        if (request.scope["path"] == STATUS_PATH and request.method in ("GET", "HEAD")
-                and request.headers.get("authorization", "").lower().startswith("bearer ")):
-            return await _status_answer(request, sign_in)
-        if request.method in ("GET", "HEAD"):
-            with pairing.one_request():
-                return await sign_in(request)
-        return await sign_in(request)
+        if request.method not in ("GET", "HEAD"):
+            return await sign_in(request)
+        with pairing.one_request():
+            if (request.scope["path"] == STATUS_PATH
+                    and request.headers.get("authorization", "").lower().startswith("bearer ")):
+                return await _status_answer(request, sign_in)
+            return await sign_in(request)
 
     return _handle(wrapper)
 

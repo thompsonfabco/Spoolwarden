@@ -86,9 +86,9 @@ def _locked():
 
 def _lockless() -> bool:
     """ENTERPRISE_PG, in a process that reads these tables without the lock. Not the web unit: it has no right on them,
-    and `_locked()` tells it Unreachable."""
+    and `_locked()` tells it Unreachable. Not inside an open write: `_locked()` joins it and sees what it changed."""
     from . import moved_store
-    return _db() and moved_store._process(None) != "web"
+    return _db() and moved_store._process(None) != "web" and moved_store.event_tx() is None
 
 
 @contextmanager
@@ -705,10 +705,11 @@ def _db_hub_id() -> str:
     """C12 in devices.hub: made once, by the first caller; a second caller that loses the race reads the winner's."""
     from . import moved_store
     table = moved_store.forms().Records("devices.hub", ("singleton",))
-    with moved_store.read() as tx:
-        row = table.get(tx, True)
-    if row is not None:
-        return row["hub_id"]
+    if _lockless():    # the web unit and an open write go straight to the write below
+        with moved_store.read() as tx:
+            row = table.get(tx, True)
+        if row is not None:
+            return row["hub_id"]
     with moved_store.write() as tx:
         row = table.get(tx, True)
         if row is None:
@@ -805,7 +806,8 @@ _NAMES: contextvars.ContextVar = contextvars.ContextVar("pairing_names", default
 
 @contextmanager
 def one_request():
-    """Around a request that only reads: the name `authorize` saw serves `device_name` too."""
+    """Around a request that only reads (GET, HEAD): `authorize` may answer without the lock there, and the name it saw
+    serves `device_name` too."""
     token = _NAMES.set({})
     try:
         yield
@@ -1043,8 +1045,9 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
     emit_args = None
     result = None
     _guard_lists("devices.json")
-    # not for a session's or a service account's token: it is no device's, and the extra read buys nothing
-    if not token.startswith(("fks_", "fka_", "fk_")) and _lockless():
+    # only for a request that reads (`one_request`): every other caller takes the lock, which also proves a write role.
+    # Not for a session's or a service account's token: it is no device's, and the extra read buys nothing
+    if _NAMES.get() is not None and not token.startswith(("fks_", "fka_", "fk_")) and _lockless():
         known = _unchanged_answer(h, parsed_client)
         if known is not None:
             return known

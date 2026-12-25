@@ -36,7 +36,7 @@ class VerifiedTarget:
 
 
 def _server_identity(cursor: Any) -> tuple[str, str | None]:
-    """(database name, cluster identifier or None): neither can change while a connection lives."""
+    """(database name, cluster identifier or None) of the server this connection reaches now."""
     cursor.execute(
         "SELECT pg_catalog.current_database(), pg_catalog.has_function_privilege("
         "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE')"
@@ -51,7 +51,7 @@ def _server_identity(cursor: Any) -> tuple[str, str | None]:
 
 def _bound_target(cursor: Any, state: dm.ModeState, identity: tuple[str, str | None] | None = None,
                   rows: list | None = None) -> VerifiedTarget:
-    """`identity` and `rows`: what this connection already answered; None asks now."""
+    """`identity` and `rows`: what this checkout already answered; None asks now."""
     try:
         database, system = identity if identity is not None else _server_identity(cursor)
         if rows is None:
@@ -85,34 +85,21 @@ def verify_target(cursor: Any, *, holder: dm.TransitionLock | None = None) -> Ve
 
 
 def check_binding(cursor: Any) -> None:
-    """Pool checks already proved liveness. Split installations have no singleton to query. The database's name and
-    cluster are asked once per connection (kept on it); the cutover row is read on every checkout, by the pool's check
-    when it ran (`sw_binding_rows`), else here. A refusal from either is asked again, both, before it stands."""
+    """Pool checks already proved liveness. Split installations have no singleton to query. The database's name, its
+    cluster and the cutover row are asked on every checkout: by the pool's check when it ran (`sw_binding`, one
+    statement), else here. A refusal from the check's answer is asked again before it stands."""
     state = dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
     conn = getattr(cursor, "connection", None)
-    rows = getattr(conn, "sw_binding_rows", None)
-    if isinstance(rows, list):
-        conn.sw_binding_rows = None    # one checkout's answer, used once
-    else:
-        rows = None
+    answered = getattr(conn, "sw_binding", None)
+    if isinstance(answered, tuple):
+        conn.sw_binding = None    # one checkout's answer, used once
     if state.mode != dm.ENTERPRISE_PG:
         return
-    identity = getattr(conn, "sw_identity", None)
-    if not isinstance(identity, tuple):
-        identity = None
-    if identity is not None or rows is not None:
+    if isinstance(answered, tuple):
+        identity, rows = answered
         try:
-            target = _bound_target(cursor, state, identity, rows)
-        except dm.DatastoreRefused as refusal:
-            if refusal.__cause__ is not None:
-                raise    # a statement failed: it was asked now, and the transaction takes no other
-            # else the record may have moved since the row was read: ask everything now
-        else:
-            if conn is not None:
-                conn.sw_identity = (target.database_name, target.system_identifier)
+            _bound_target(cursor, state, identity, rows)
             return
-    if conn is not None:
-        conn.sw_identity = None
-    target = _bound_target(cursor, state)
-    if conn is not None:
-        conn.sw_identity = (target.database_name, target.system_identifier)
+        except dm.DatastoreRefused:
+            pass    # the record may have moved since the check read the row: ask everything now
+    _bound_target(cursor, state)
