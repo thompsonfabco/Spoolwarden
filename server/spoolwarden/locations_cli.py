@@ -219,9 +219,11 @@ class _Plan:
 
 def _save_refused(exc: datastore_mode.DatastoreRefused) -> int:
     """Report a refusal without assuming how far a pending rename progressed."""
-    fields = datastore_mode.refusal_fields(exc)
+    from . import datastore_status
+
+    fields = datastore_status.refusal_fields(exc)
     message = f"Storage update stopped. {fields['message']} ({exc.reason})"
-    fix = f"{exc.action.rstrip('.')}. Check the locations, then retry the same command."
+    fix = f"{fields['action'].rstrip('.')}. Check the locations, then retry the same command."
     output.error(message, fix)
     output.emit({"ok": False, "error": message, "fix": fix, **fields})
     return output.FAILED

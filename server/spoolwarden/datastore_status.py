@@ -430,6 +430,10 @@ def silent(*, wait: bool = True) -> dict:
     one's; where neither refuses, only that the Hub did not answer in time. No check is started for it."""
     from . import readiness
 
+    from .enterprise.store import pool
+
+    if pool.used_up():    # the lookup is late because it waits for a connection: the Hub is busy, not silent
+        _busy.set(True)
     known = readiness.probe() if wait and readiness.checking() else readiness.last()
     return known if known and not known.get("ready") else {"ready": False, "reason": UNANSWERED}
 
@@ -494,8 +498,12 @@ def ask_hub() -> dict | None:
         # the check has a connection of its own: a Hub whose others are all taken says so only elsewhere
         if answer is None or answer["ready"]:
             said = executor.https_local_refusal(base + "info", timeout=ASK_SECONDS)
-            if said.rsplit(" ", 1)[-1] in errors.BUSY_REASONS:
+            word = said.rsplit(" ", 1)[-1]
+            if word in errors.BUSY_REASONS:
                 answer = {**(answer or {"ready": False, "reason": UNANSWERED}), "busy": True}
+            elif answer and (" answered 503" in said or " does not answer (" in said):    # the check passed, the Hub did not
+                known = word in readiness.READY_ACTIONS or word in dm.ACTIONS
+                answer = {"ready": False, "reason": word if known else UNANSWERED}
     except (OSError, ValueError, TypeError):
         return None
     return answer

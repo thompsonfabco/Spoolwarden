@@ -147,16 +147,29 @@ def fail(e) -> int:
     """Print a refusal of the Hub (a web.slots.SlotError) as an error; its exit code (2 for what was asked wrongly,
     4 when nothing answered, else 1)."""
     if getattr(e, "code", None) == "unreachable":
-        output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX.format(unit=hostlayout.HUB_UNIT))
-        return output.HUB_DOWN
+        return down()
     output.error(str(e).rstrip(".") + ".")
     return output.USAGE if getattr(e, "http", None) in (400, 404) else output.FAILED
 
 
 def down() -> int:
-    """No Hub answers (`api` is None)."""
-    output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX.format(unit=hostlayout.HUB_UNIT))
-    return output.HUB_DOWN
+    """No Hub answers (`api` is None): the database mode's words where it is the cause, busy where the Hub says so."""
+    from . import datastore_status
+    from .station.page import catalogue_text
+
+    said = datastore_status.view(ready=datastore_status.ask_hub)
+    if said["reason"] not in ("", datastore_status.UNANSWERED):
+        message = f"{said['message']} ({said['reason']})"
+        fix = said["action"].replace("{unit}", said.get("unit", ""))
+    elif said.get("busy"):
+        message = catalogue_text("ent_db_busy", "Enterprise database is busy. Try again.")
+        fix = catalogue_text("datastore_app_action_busy", "try again in a moment")
+    else:
+        output.error(CLI_HUB_DOWN, CLI_HUB_DOWN_FIX.format(unit=hostlayout.HUB_UNIT))
+        return output.HUB_DOWN
+    output.error(message, fix)
+    output.emit({"ok": False, "error": message, "fix": fix})
+    return output.FAILED
 
 
 def grams(value) -> str:

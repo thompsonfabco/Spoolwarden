@@ -419,15 +419,16 @@ def _answer_lost(partial, cause: BaseException | None) -> bool:
 def _failure(kind: str, csv_text: str, e: Exception) -> tuple[str, str, dict]:
     """Why the inventory or the database mode stopped an import, what was already made, and what to do next:
     (the sentence, the fix, the JSON document without them)."""
-    from . import csv_io, datastore_mode, inventory, locations_cli, storage_api
+    from . import csv_io, datastore_mode, datastore_status, inventory, locations_cli, storage_api
     from .inventory_client import InventoryError
     denial = datastore_mode.refusal_from(e)
     cause = e.__cause__ if isinstance(e, inventory.AddFailed) else e
+    fields = datastore_status.refusal_fields(denial) if denial is not None else {}    # a stopped move's way on
     if denial is not None:
-        why = f"{datastore_mode.refusal_fields(denial)['message'].rstrip('.')} ({denial.reason})"
+        why = f"{fields['message'].rstrip('.')} ({denial.reason})"
     else:
         why = (locations_cli.reason(cause) if isinstance(cause, InventoryError) else str(e)).rstrip(".")
-    steps = [denial.action.rstrip(".") + "."] if denial is not None and denial.action else []
+    steps = [fields["action"].rstrip(".") + "."] if fields.get("action") else []
     doc: dict = {"ok": False}
     if kind == "spools":
         partial = e.partial if isinstance(e, inventory.AddFailed) else inventory.AddResult(dry=True)
