@@ -68,8 +68,7 @@ def _converted(monkeypatch, mode: str) -> datastore_mode.Record:
     """The record of a Hub converted to PostgreSQL, in `mode`."""
     record = datastore_mode.Record(mode=mode, generation=3, cutover_id="c1", database_name="spoolwarden",
                                    system_identifier="1111", epoch=2)
-    monkeypatch.setattr(datastore_mode, "read_mode",
-                        lambda path=None: datastore_mode.ModeState(mode, record=record))
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: datastore_mode._state_of(record))
     return record
 
 
