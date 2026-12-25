@@ -33,7 +33,6 @@ def hub(tmp_path, monkeypatch):
         if cmd == state.fail:
             raise subprocess.CalledProcessError(1, cmd)
 
-    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.delenv("SPOOLWARDEN_NO_SYSTEMD", raising=False)
     monkeypatch.setattr(dm, "read_mode", lambda *a, **k: SimpleNamespace(mode=state.mode, ok=True, reason=""))
     monkeypatch.setattr(dm, "claim_switch_on", lambda starts=False: False)
