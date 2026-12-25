@@ -709,9 +709,9 @@ def _leftover_advice(here) -> str:
             moves.append(f"\n  sudo mv {left} {dest}")
     if not moves:
         return ""
-    return ("folders of an earlier restore are still here, so no restore can start. Nothing was changed. They may hold "
-            "the only copy of the data from before that restore, so move them and do not delete them. Run these "
-            "commands, then restore again:" + "".join(moves))
+    return ("folders of an earlier restore are still here, so no restore can start. Nothing was changed. Keep them for "
+            "recovery: they may hold the only copy of the data from before that restore, so move them and do not delete "
+            "them. Run these commands, then restore again:" + "".join(moves))
 
 
 def _swap_in_archive(
