@@ -79,7 +79,7 @@ class _ThreadChild:
             with suppress(RuntimeError):  # The loop has closed: the child has ended.
                 self.loop.call_soon_threadsafe(self.task.cancel)
 
-    kill = terminate
+    kill = terminate  # A thread has no harder stop than the cancel.
 
     def poll(self):
         return None if self.thread.is_alive() else 0
