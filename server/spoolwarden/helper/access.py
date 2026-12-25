@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import secrets
 
-from spoolwarden import setup_code, trusted
+from spoolwarden import security_limits, setup_code, trusted
 from spoolwarden.core.hooks import DefaultAuthorizationProvider, get_providers
 from spoolwarden.core.plugins import AccessRule
 
@@ -116,7 +116,8 @@ _BUILTIN_ADMIN_OPS = frozenset({
 
 def _check_code(text, client) -> None:
     client = client if isinstance(client, str) else "?"
-    lock = setup_code.Lockout(setup_code.lockout_file())
+    tries = security_limits.code_tries()
+    lock = setup_code.Lockout(setup_code.lockout_file(), max_fails=tries)
     ticket = lock.attempt(client)
     if ticket is None:
         _, again = lock.standing(client)
@@ -127,7 +128,7 @@ def _check_code(text, client) -> None:
         raise Refused(503, NO_CODE)
     if not ok:
         left, again = lock.standing(client)
-        raise Refused(403, WRONG, tries_left=left, field="code", **({"retry_at": setup_code.local_minute(again)} if again else {}))
+        raise Refused(403, WRONG, **({"tries_left": left} if tries else {}), field="code", **({"retry_at": setup_code.local_minute(again)} if again else {}))
     lock.release(ticket, ok=True)
 
 

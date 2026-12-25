@@ -13,9 +13,14 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 
 ### Changes on the Hub page
 
+- **Wrong setup codes before a wait.** How many wrong codes one address may try in 10 minutes: 3 to 20, 5 unless you
+  change it, or 0 for no limit per address (the page asks first). After 30 wrong codes from all addresses together
+  everybody still waits, longer each time. On the Hub: `sudo spoolwarden config set security.code_tries 3`.
 - **Trusted computers.** The same switch as on **Devices**. On, a browser where the setup code worked once can be
-  trusted and then needs no code for 90 days after its last use. Off forgets every trusted computer, and every change
+  trusted and then needs no code until some days after its last use. Off forgets every trusted computer, and every change
   needs the setup code. **See trusted computers** opens the list on **Devices**.
+- **Days a computer stays trusted.** 1 to 365, 90 unless you change it. Fewer days count at once, also for computers
+  already trusted; more count from a computer's next use. On the Hub: `sudo spoolwarden config set trusted.days 30`.
 - **A new setup code.** Made at a Terminal on the Hub with `sudo spoolwarden setup-code --new`. Trusted computers stay
   trusted; add `--revoke-trusted` to forget them as well.
 

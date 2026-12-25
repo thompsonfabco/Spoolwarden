@@ -96,7 +96,7 @@ export function announce(text) {
 }
 
 // ----- the lock (1.4) and guard(); its chip and the unlock dialog (3.1, 3.2) are components-lock.js (globalThis.SW_LOCK) -----
-export const lock = { state: "locked", generation: 0, code: null, trustId: null, until: "", trustOffered: true };
+export const lock = { state: "locked", generation: 0, code: null, trustId: null, until: "", trustOffered: true, trustDays: 90 };
 
 export function setLock(state, o = {}) {
   const was = lock.state;

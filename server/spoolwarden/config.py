@@ -129,6 +129,8 @@ DEFAULTS: dict = {
             "lan": ["192.168.0.0/16", "10.0.0.0/8"]},   # not 172.16/12: Docker's bridges live there (A-M6)
     "remote": {"hostname": None, "acme_window": None, "email": None},
     "orders": {"file": None},
+    "security": {"code_tries": 5},   # wrong setup codes one address may try in 10 minutes, 0 = no limit (security_limits.py)
+    "trusted": {"days": 90},         # days after its last use that a trusted computer lasts (security_limits.py)
     "tag_sources": [],          # [{"name": str, "url": str}]: extra readers speaking the lasttag shape
     "slicer_printers": [],
     "presets_orca": False,

@@ -1054,9 +1054,15 @@
   "unlock_text_change": "Um {change}, geben Sie den 8-stelligen Einrichtungscode ein. Zum Ansehen ist nichts nötig; jede Änderung erfordert den Code.",
   "unlock_text_chip": "Zum Ansehen ist nichts nötig. Jede Änderung erfordert den 8-stelligen Einrichtungscode.",
   "unlock_title": "Einrichtungscode eingeben",
-  "unlock_toast_trusted": "Entsperrt. Dieser Computer ist für 90 Tage vertrauenswürdig.",
+  "unlock_toast_trusted": {
+    "one": "Entsperrt. Dieser Computer ist für {count} Tag vertrauenswürdig.",
+    "other": "Entsperrt. Dieser Computer ist für {count} Tage vertrauenswürdig."
+  },
   "unlock_toast_unlocked": "Entsperrt. Änderungen sind in diesem Browser erlaubt.",
-  "unlock_trust": "Diesem Computer vertrauen (hier 90 Tage lang kein Code erforderlich)",
+  "unlock_trust": {
+    "one": "Diesem Computer vertrauen (hier {count} Tag lang kein Code erforderlich)",
+    "other": "Diesem Computer vertrauen (hier {count} Tage lang kein Code erforderlich)"
+  },
   "common_bambu_lab": "Bambu Lab",
   "common_count_connected": "{count} verbunden",
   "common_count_offline": "{count} offline",
@@ -1164,7 +1170,10 @@
   "devices_trusted_col_made": "Erstellt",
   "devices_trusted_empty": "Kein Computer ist als vertrauenswürdig eingestuft.",
   "devices_trusted_error": "Vertrauenswürdige Computer konnten nicht geladen werden. {reason}",
-  "devices_trusted_explain": "Ein vertrauenswürdiger Browser benötigt 90 Tage nach der letzten Nutzung keinen Einrichtungscode. Abfragen wie „Zurücksetzen“ werden nie übersprungen. Bei einem neuen Einrichtungscode bleiben vertrauenswürdige Computer erhalten; widerrufen Sie sie hier.",
+  "devices_trusted_explain": {
+    "one": "Ein vertrauenswürdiger Browser benötigt {count} Tag lang nach der letzten Nutzung keinen Einrichtungscode. Abfragen wie „Zurücksetzen“ werden nie übersprungen. Bei einem neuen Einrichtungscode bleiben vertrauenswürdige Computer erhalten; widerrufen Sie sie hier.",
+    "other": "Ein vertrauenswürdiger Browser benötigt {count} Tage lang nach der letzten Nutzung keinen Einrichtungscode. Abfragen wie „Zurücksetzen“ werden nie übersprungen. Bei einem neuen Einrichtungscode bleiben vertrauenswürdige Computer erhalten; widerrufen Sie sie hier."
+  },
   "devices_trusted_hub_itself": "der Hub selbst",
   "common_list_locked": "Die Liste wird angezeigt, sobald die Seite entsperrt ist.",
   "devices_trusted_off": "Vertrauenswürdige Computer sind deaktiviert: Jede Änderung erfordert den Einrichtungscode.",
@@ -1932,7 +1941,17 @@
   "settings_security_update_schedule_explain": "Wie oft der Hub nach einer neuen signierten Version sucht.",
   "settings_security_update_schedule_label": "Wie oft nach Updates gesucht wird",
   "settings_security_update_schedule_weekly": "Wöchentlich",
-  "settings_security_trusted_explain": "Ein vertrauenswürdiger Browser braucht nach der letzten Nutzung 90 Tage keinen Einrichtungscode. Aus: Alle vertrauenswürdigen Computer werden vergessen, und jede Änderung verlangt den Code.",
+  "settings_security_trusted_explain": {
+    "one": "Ein vertrauenswürdiger Browser braucht nach der letzten Nutzung {count} Tag lang keinen Einrichtungscode. Aus: Alle vertrauenswürdigen Computer werden vergessen, und jede Änderung verlangt den Code.",
+    "other": "Ein vertrauenswürdiger Browser braucht nach der letzten Nutzung {count} Tage lang keinen Einrichtungscode. Aus: Alle vertrauenswürdigen Computer werden vergessen, und jede Änderung verlangt den Code."
+  },
+  "settings_security_trusted_row_explain": "Ein vertrauenswürdiger Browser braucht keinen Einrichtungscode, bis seit der letzten Nutzung die eingestellte Zahl von Tagen vergangen ist. Aus: Alle vertrauenswürdigen Computer werden vergessen, und jede Änderung verlangt den Code.",
+  "settings_security_trusted_days_label": "Tage, die ein Computer vertrauenswürdig bleibt",
+  "settings_security_trusted_days_explain": "Gezählt ab der letzten Nutzung, 1 bis 365. Weniger Tage gelten sofort, mehr ab der nächsten Nutzung des Computers.",
+  "settings_security_code_tries_label": "Falsche Einrichtungscodes bis zur Wartezeit",
+  "settings_security_code_tries_explain": "So viele falsche Codes darf eine Adresse in 10 Minuten versuchen: 3 bis 20, oder 0 für keine Grenze je Adresse. Nach 30 falschen Codes von allen Adressen zusammen müssen trotzdem alle warten.",
+  "settings_security_code_tries_warn": "Bei 0 kann eine Adresse weiterraten, bis nach 30 falschen Codes von allen Adressen zusammen alle warten müssen.",
+  "settings_security_code_tries_confirm_title": "Grenze je Adresse aufheben?",
   "settings_security_trusted_label": "Vertrauenswürdige Computer",
   "settings_security_trusted_see": "Vertrauenswürdige Computer ansehen",
   "settings_security_trusted_unknown": "Es konnte nicht gelesen werden, ob vertrauenswürdige Computer eingeschaltet sind.",

@@ -1232,9 +1232,17 @@
     <string name="unlock_text_change">To %1$s, enter the 8-digit setup code. Viewing needs nothing; every change needs the code.</string>
     <string name="unlock_text_chip">Viewing needs nothing. Every change needs the 8-digit setup code.</string>
     <string name="unlock_title">Enter the setup code</string>
-    <string name="unlock_toast_trusted">Unlocked. This computer is trusted for 90 days.</string>
+    <!-- 1=count -->
+    <plurals name="unlock_toast_trusted">
+        <item quantity="one">Unlocked. This computer is trusted for %1$d day.</item>
+        <item quantity="other">Unlocked. This computer is trusted for %1$d days.</item>
+    </plurals>
     <string name="unlock_toast_unlocked">Unlocked. Changes are allowed in this browser.</string>
-    <string name="unlock_trust">Trust this computer (no code needed here for 90 days)</string>
+    <!-- 1=count -->
+    <plurals name="unlock_trust">
+        <item quantity="one">Trust this computer (no code needed here for %1$d day)</item>
+        <item quantity="other">Trust this computer (no code needed here for %1$d days)</item>
+    </plurals>
     <string name="common_bambu_lab">Bambu Lab</string>
     <!-- 1=count -->
     <string name="common_count_connected">%1$d connected</string>
@@ -1368,7 +1376,11 @@
     <string name="devices_trusted_empty">No computer is trusted.</string>
     <!-- 1=reason -->
     <string name="devices_trusted_error">Could not read the trusted computers. %1$s</string>
-    <string name="devices_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</string>
+    <!-- 1=count -->
+    <plurals name="devices_trusted_explain">
+        <item quantity="one">A trusted browser needs no setup code for %1$d day after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</item>
+        <item quantity="other">A trusted browser needs no setup code for %1$d days after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</item>
+    </plurals>
     <string name="devices_trusted_hub_itself">the Hub itself</string>
     <string name="common_list_locked">The list is shown once the page is unlocked.</string>
     <string name="devices_trusted_off">Trusted computers are off: every change needs the setup code.</string>
@@ -2331,7 +2343,18 @@
     <string name="settings_security_update_schedule_explain">How often the Hub looks for a new signed release.</string>
     <string name="settings_security_update_schedule_label">How often to check for updates</string>
     <string name="settings_security_update_schedule_weekly">Every week</string>
-    <string name="settings_security_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
+    <!-- 1=count -->
+    <plurals name="settings_security_trusted_explain">
+        <item quantity="one">A trusted browser needs no setup code for %1$d day after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</item>
+        <item quantity="other">A trusted browser needs no setup code for %1$d days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</item>
+    </plurals>
+    <string name="settings_security_trusted_row_explain">A trusted browser needs no setup code until the set number of days has passed since its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
+    <string name="settings_security_trusted_days_label">Days a computer stays trusted</string>
+    <string name="settings_security_trusted_days_explain">Counted from its last use, 1 to 365. Fewer days count at once; more count from the computer\'s next use.</string>
+    <string name="settings_security_code_tries_label">Wrong setup codes before a wait</string>
+    <string name="settings_security_code_tries_explain">How many wrong codes one address may try in 10 minutes: 3 to 20, or 0 for no limit per address. After 30 wrong codes from all addresses together, everybody still waits.</string>
+    <string name="settings_security_code_tries_warn">With 0, one address can go on guessing until 30 wrong codes from all addresses together make everybody wait.</string>
+    <string name="settings_security_code_tries_confirm_title">Remove the limit for one address?</string>
     <string name="settings_security_trusted_label">Trusted computers</string>
     <string name="settings_security_trusted_see">See trusted computers</string>
     <string name="settings_security_trusted_unknown">Could not read whether trusted computers are on.</string>

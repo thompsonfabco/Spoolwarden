@@ -194,7 +194,7 @@ section("5 Fields and forms",
   grid(state("Toggle: confirm first", nightly), state("Toggle: the Hub does not answer", trusted), state("Toggle: disabled", offToggle), state("Toggle that guards security", security)),
   grid(state("Segmented choice in a form", kind), state("Applies at once, with the lock (Off fails)", lane, laneResult), state("Filter with counts, one disabled", filter),
     state("Checkboxes", SW.check({ label: t("common_still_sealed"), name: "sealed", desc: "A sealed spool is stored as full." }),
-      SW.check({ label: t("unlock_trust"), name: "trust", checked: true }), SW.check({ label: "Keep the photos", name: "photos", disabled: true, desc: "Available when Recently added keeps photos." }))));
+      SW.check({ label: t("unlock_trust", { count: 90 }), name: "trust", checked: true }), SW.check({ label: "Keep the photos", name: "photos", disabled: true, desc: "Available when Recently added keeps photos." }))));
 
 // form groups and the saving model (5.11), with the Settings sub-navigation (6.4)
 function group(id, title, desc, fields, send) {

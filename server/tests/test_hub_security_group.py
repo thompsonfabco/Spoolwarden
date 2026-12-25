@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from spoolwarden import config
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, T, TEXTS, hub  # noqa: F401
 from test_hub_settings import PRELUDE
@@ -46,7 +47,8 @@ globalThis.fetch = async (input, init = {}) => {
   if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
-    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null });
+    const { days } = await (await realFetch(input, init)).json();
+    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null, days });
   }
   if (path === "trust/enabled") { const r = coded(path, body); if (r.err) return r.err; calls.push(["trust/enabled", r.rest]); trust.enabled = r.rest.enabled; return jsonResp(200, {}); }
   if (path === "backups/list") {
@@ -90,7 +92,7 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
+    assert page["rows"] == ["code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -188,7 +190,7 @@ out.on = { call: trustCalls()[1], dialog: !!$("dialog[open]"), checked: sw().che
 out.codes = codes;
 """)
     assert page["codes"] == [["trust/enabled", True], ["trust/enabled", True]]
-    assert page["start"] == {"checked": True, "label": T("settings_security_trusted_label"), "hint": T("settings_security_trusted_explain")}
+    assert page["start"] == {"checked": True, "label": T("settings_security_trusted_label"), "hint": T("settings_security_trusted_explain", count=90)}
     assert page["ask"] == {"title": T("devices_off_title"), "body": T("devices_off_body"), "confirm": T("common_turn_off")}
     assert page["cancelled"] == {"checked": True, "calls": 0}
     assert page["off"] == {"call": ["trust/enabled", {"enabled": False}], "checked": False, "result": T("devices_trusted_off_done")}
@@ -392,3 +394,49 @@ out.hash = location.hash;
 """)
     assert page["link"] == {"text": T("settings_security_devices_see"), "href": "#devices", "inputs": 0}
     assert page["after"] is True and page["hash"] == "#devices"
+
+
+def test_the_two_limits_show_what_is_set_and_no_text_says_ninety_days(hub, tmp_path):
+    cfg = config.load()
+    cfg["trusted"], cfg["security"] = {"days": 30}, {"code_tries": 0}
+    config.save(cfg)
+    page = _drive_security(hub, tmp_path, r"""
+out.fields = [grp().elements["security.code_tries"].value, grp().elements["trusted.days"].value];
+out.hint = text($('#set-security [data-row="trusted"] .toggle__hint'));
+out.group = text(grp());
+SW_LOCK.unlock(null);
+const dlg = await until(() => $("dialog[open]"), "the unlock dialog");
+out.unlock = text(dlg);
+$('[data-action="cancel"]', dlg).click();
+location.hash = "#devices";
+await until(() => document.body.innerText.includes(SW.t("devices_trusted_explain", { count: 30 })), "the trusted card");
+out.card = true;
+""")
+    assert page["fields"] == ["0", "30"]
+    assert page["hint"] == T("settings_security_trusted_explain", count=30)
+    assert T("unlock_trust", count=30) in page["unlock"] and page["card"]
+    assert not re.search(r"\b90\b", page["group"] + page["unlock"])
+
+
+def test_no_limit_for_one_address_is_asked_first_and_no_saves_nothing(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+type(sec, "security.code_tries", "0");
+const before = calls.length;
+const sent = () => calls.slice(before).filter((c) => c[0] === "general");
+$("#set-security [type=submit]").click();
+let dlg = await until(() => $("dialog[open]"), "the question");
+out.ask = { title: text($(".dialog__title", dlg)), body: text($(".dialog__text", dlg)) };
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(300);
+out.no = sent().length;
+$("#set-security [type=submit]").click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('[data-action="confirm"]', dlg).click();
+await until(() => sent().length, "the save");
+out.yes = sent();
+""")
+    assert page["ask"] == {"title": T("settings_security_code_tries_confirm_title"), "body": T("settings_security_code_tries_warn")}
+    assert page["no"] == 0 and page["yes"] == [["general", {"security.code_tries": 0}]]
+

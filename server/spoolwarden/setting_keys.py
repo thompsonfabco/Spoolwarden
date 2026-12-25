@@ -132,6 +132,17 @@ def _tare_hints(value, _cfg) -> None:
         'an object of brand and empty-spool grams, such as {"Sunlu": 137}')
 
 
+def _code_tries(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.code_tries_ok(value), f"0, or a whole number from {limits.CODE_TRIES_MIN} to {limits.CODE_TRIES_MAX}")
+
+
+def _trusted_days(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.trusted_days_ok(value),
+          f"a whole number of days from {limits.TRUSTED_DAYS_MIN} to {limits.TRUSTED_DAYS_MAX}")
+
+
 def _policy_decides(cfg: dict) -> bool:
     """Whether a saved Enterprise policy sets how long records are kept: one is saved, and the settings are in the
     database, or in files beside it with the Enterprise module on."""
@@ -215,7 +226,7 @@ def _key(kind: str, check, expected: str, after: str, optional: bool = False, *,
     return SettingKey(kind, check, expected, after, optional, off_after, warn)
 
 
-KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (web.push and updates.schedule also have a Hub row)
+KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (some also have a Hub row)
     "web.push": _key("bool", _is_bool, "on or off", RESTART_PUSH, off_after=RESTART_WEB, warn=True),
     "remote.hostname": _key("text", _hostname, "a host name", APPLY, True, warn=True),
     "remote.email": _key("text", _email, "an email address", APPLY, True, warn=True),
@@ -242,6 +253,8 @@ KEYS: dict[str, SettingKey] = {       # every database key with no command of it
     "operational_rules": _key("json", _operational_rules, "a list of rules, as JSON", NOW),
     "print_management.profile": _key("text", _print_management("profile"), "a profile name", NOW),
     "print_management.extensions": _key("json", _print_management("extensions"), "a list, as JSON", NOW),
+    "security.code_tries": _key("int", _code_tries, "a whole number", NOW),
+    "trusted.days": _key("int", _trusted_days, "a whole number of days", NOW),
 }
 
 OTHER_WAYS: dict[str, str] = {        # database keys `config set` does not take: where each is changed instead

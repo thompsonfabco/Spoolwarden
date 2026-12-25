@@ -152,7 +152,7 @@ const SEC_ALWAYS = ["settings_security_always_origin", "settings_security_always
 const secEnterpriseOn = () => !!(S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));
 
 function secTrust(trust) {
-  return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain"), checked: !!trust.enabled,
+  return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain", { count: trust.days }), checked: !!trust.enabled,
     confirm: (on) => (on ? null : { ...destroy("devices_off_title", "devices_off_body", "common_turn_off") }),
     apply: async (on) => {
       try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) { throw new SW.HubError({ message: e.message, locked: e.locked }); }
@@ -203,11 +203,20 @@ function secSchedule(v) {
     options: Object.entries(names).map(([value, label]) => ({ value, label })) }), "update_schedule");
 }
 
+// a number typed as text goes as a number; anything else goes as typed, and the Hub refuses it
+const secWhole = (x) => (/^\s*\d+\s*$/.test(x) ? Number(x) : x);
+
+function secNumber(v, key, id, label, explain, min, max) {
+  return secRow(plainField({ name: key, type: "number", mono: true, label: SW.t(label), value: String(v[key] == null ? "" : v[key]), hint: SW.t(explain), attrs: { min, max, inputmode: "numeric" } }), id);
+}
+
 export function groupSecurity({ g, trust }) {
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
+    secNumber(v, "security.code_tries", "code_tries", "settings_security_code_tries_label", "settings_security_code_tries_explain", "0", "20"),
     secRow(trust ? secTrust(trust) : h("p", { class: "muted", textContent: SW.t("settings_security_trusted_unknown") }), "trusted"),
     h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })),
+    secNumber(v, "trusted.days", "trusted_days", "settings_security_trusted_days_label", "settings_security_trusted_days_explain", "1", "365"),
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
@@ -229,9 +238,19 @@ export function groupSecurity({ g, trust }) {
   const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
-  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs });
-  o.before = async (keys) => !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
-    || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
+  const send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, "security.code_tries": secWhole, "trusted.days": secWhole });
+  o.send = async (key, value) => {
+    const reply = await send(key, value);
+    if (key === "trusted.days") await loadTrust();      // the unlock dialog names the days, and fewer can end this browser's trust
+    return reply;
+  };
+  o.send.reset = send.reset;
+  o.before = async (keys) => {
+    if (keys.includes("security.code_tries") && secWhole(el.elements["security.code_tries"].value) === 0      // no limit for one address
+      && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_code_tries_confirm_title"), text: SW.t("settings_security_code_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
+    return !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
+      || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
+  };
   wireGroup(el, "security", o);
   return el;
 }

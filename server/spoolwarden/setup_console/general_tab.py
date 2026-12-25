@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, datastore_mode, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
+from .. import config, datastore_mode, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, security_limits, share_corrections
 from . import voice_tab
 from .texts import say
 
@@ -42,6 +42,8 @@ def _view() -> dict:
     cfg = config.load()
     on = modules.enabled(cfg)
     values = {k: helper.general_value(cfg, k) for k in helper.GENERAL}
+    values["security.code_tries"] = security_limits.code_tries(cfg)     # what the Hub counts with, not a bad stored value
+    values["trusted.days"] = security_limits.trusted_days(cfg)
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off

@@ -9,7 +9,8 @@ secret, a pairing or a module does.
   - `/etc/filament-kit/setup_code.plain`: the code itself, root only (600), so `sudo spoolwarden setup-code` can
     show it again; `--new` replaces both and clears the lockout.
   - `Lockout` (`/etc/filament-kit/setup_lockout.xml`, root only, under a flock on setup_lockout.lock, rewritten by
-    a temp file and a rename): at most LOCK_MAX wrong codes per LOCK_WINDOW seconds per client address, counted
+    a temp file and a rename): at most LOCK_MAX wrong codes (the owner's `security.code_tries`, 0 = no limit) per
+    LOCK_WINDOW seconds per client address, counted
     before the (slow) check like the passphrase's, so parallel guesses cannot all pass before the first one fails;
     and over all addresses
     at most GLOBAL_MAX per window, after which every check waits a backoff that doubles each time the ceiling is hit
@@ -193,7 +194,8 @@ class Lockout:
 
     def __init__(self, path: Path, max_fails: int = LOCK_MAX, window: float = LOCK_WINDOW,
                  global_max: int = GLOBAL_MAX):
-        self.path, self.max, self.window, self.global_max = Path(path), max_fails, window, global_max
+        self.path, self.window, self.global_max = Path(path), window, global_max
+        self.max = max_fails or math.inf    # 0: no limit for one address (the ceiling still holds), never "no try"
         self._lock = threading.Lock()
 
     @staticmethod
