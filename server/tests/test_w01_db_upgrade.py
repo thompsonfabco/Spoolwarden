@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from spoolwarden import config, datastore_mode, perms
+from spoolwarden.apply import executor, systemd_units
 from spoolwarden.enterprise import store as store_mod
 from spoolwarden.enterprise.store import admin_ops, cluster, datastore_rebind, render, restore
 
@@ -94,3 +95,25 @@ def test_the_rewritten_database_xml_keeps_the_services_group(upgrade, monkeypatc
     monkeypatch.setattr(perms, "apply", lambda key, fd: applied.append(key))
     upgrade.run()
     assert applied == ["etc/enterprise/database.xml"]
+
+
+def test_the_units_and_the_core_limit_follow_the_new_cluster(upgrade, monkeypatch):
+    root = upgrade.tmp / "root"                                 # where the drop-ins of this test are
+    under = lambda _root, path: root / str(path).lstrip("/")
+    monkeypatch.setattr(systemd_units, "_under", under)
+    monkeypatch.setattr(executor, "_under", under)
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    monkeypatch.delenv("SPOOLWARDEN_NO_SYSTEMD", raising=False)
+    modes: list[tuple[int, str]] = []
+    monkeypatch.setattr(cluster, "set_start_conf", lambda major, mode: modes.append((major, mode)))
+    hub = under(None, systemd_units.ENTERPRISE_DB_DROPIN.format(unit="filament-kit.service"))
+    hub.parent.mkdir(parents=True)
+    hub.write_text(systemd_units.enterprise_db_dropin_text("filament-kit.service", major=16), encoding="utf-8")
+    upgrade.run()
+    assert "postgresql@18-spoolwarden.service" in hub.read_text(encoding="utf-8")
+    core = under(None, systemd_units.POSTGRES_CORE_DROPIN.format(major=18))
+    assert core.read_text(encoding="utf-8") == systemd_units.postgres_core_dropin_text()
+    assert modes == [(16, "manual")]
+    assert upgrade.at("systemctl daemon-reload") < upgrade.at("systemctl restart postgresql@18-spoolwarden")
+    assert "systemctl disable postgresql@16-spoolwarden.service" in upgrade.steps
+    assert "systemctl enable postgresql@18-spoolwarden.service" in upgrade.steps

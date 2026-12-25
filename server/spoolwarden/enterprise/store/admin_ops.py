@@ -605,6 +605,34 @@ def _verify_upgraded_cluster(database_xml: Path | None, *, owner_conn: Any | Non
         raise AdminOpError(f"start-up self-check failed after upgrade: {why or health_info}")
 
 
+def _move_units_to_cluster(old_major: int, new_major: int, run_fn: Callable[..., Any],
+                           say: Callable[[str], None]) -> None:
+    """The units' drop-ins and the core dump limit name the upgraded cluster, and the old one no longer starts at boot.
+    With Enterprise off (no drop-ins) only the old cluster is held back."""
+    from ...apply import executor, systemd_units
+    from . import cluster
+
+    ex = systemd_units._Exec(run_fn, Path("."), Path("/"))
+    on = not executor._enterprise_db_was_off(ex)
+    if on:
+        executor._write_enterprise_db_dropins(ex, on=True, major=new_major, local=True)
+    try:
+        cluster.set_start_conf(old_major, "manual")    # postgresql.service starts every `auto` cluster
+    except OSError as exc:
+        say(f"could not set the old cluster's start.conf to manual: {exc}")
+    commands = [["systemctl", "disable", cluster.cluster_unit(old_major)]]
+    if on:    # the restart is what gives the new cluster its core dump limit
+        new_unit = cluster.cluster_unit(new_major)
+        commands = [["systemctl", "daemon-reload"], *commands,
+                    ["systemctl", "enable", new_unit], ["systemctl", "restart", new_unit]]
+    for command in commands:
+        res = run_fn(command, capture_output=True, text=True, check=False, timeout=hostlayout.UNIT_START_TIMEOUT_S)
+        if getattr(res, "returncode", 1) != 0:
+            err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
+            raise AdminOpError(f"upgraded cluster, but `{' '.join(command)}` failed: {err or f'exit {res.returncode}'}. "
+                               "Run: sudo spoolwarden modules apply")
+
+
 def _drop_old_cluster(major: int, cluster_name: str, run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
     say(f"Dropping old PostgreSQL {major} cluster {cluster_name}...")
     res = run_fn(
@@ -752,6 +780,7 @@ def db_upgrade(
         log_say("Re-checking configuration, grants, policies and start-up self-check...")
         _update_database_xml_major(new_major, database_xml)
         _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record)
+        _move_units_to_cluster(old_major, new_major, run_fn, log_say)
 
         # Step 5: Start the units, keeping the old cluster stopped until --drop-old.
         _start_hub_units(stopped_units, run_fn, log_say)
