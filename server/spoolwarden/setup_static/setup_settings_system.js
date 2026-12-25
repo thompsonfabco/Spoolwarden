@@ -1,5 +1,5 @@
 // Settings groups: Network, Security, and Filament Catalog.
-import { h, api, S, needCode, theCode, say, working, hubText } from "./setup_core.js";
+import { h, api, S, needCode, coded, theCode, say, working, hubText, boxFor, lostAnswer } from "./setup_core.js";
 import { destroy } from "./setup_form_kit.js";
 import { followApply } from "./setup_tabs.js";
 import { devWhenOpen } from "./setup_devices_ui.js";
@@ -203,6 +203,53 @@ function secSchedule(v) {
     options: Object.entries(names).map(([value, label]) => ({ value, label })) }), "update_schedule");
 }
 
+// A new setup code in two steps: the Hub offers one and changes nothing, "Use this code" takes it into use. A browser that
+// holds no typed code (a trusted one) is asked for the current code first: a trusted computer cannot make a code.
+function secNewCode() {
+  const box = boxFor("setup_code_new");
+  const run = () => coded(box, async () => {
+    SW.result(box, null);
+    let code = theCode();
+    if (!code) {
+      const typed = await SW.ask({ kind: "entry", title: SW.t("settings_security_new_code_label"), confirm: SW.t("settings_security_new_code_label"),
+        fields: [SW.field({ type: "secret", name: "current", label: SW.t("settings_security_new_code_current"), attrs: { autocomplete: "off" } })] });
+      if (!typed) return;
+      code = typed[0].trim();
+    }
+    const offer = await api("setup-code/new", { code });
+    await showNewCode(box, code, offer);
+  });
+  return secRow(h("div", { class: "settings__sec-info" },
+    h("p", { class: "muted", textContent: SW.t("settings_security_new_code_explain") }),
+    h("div", { class: "row" }, SW.btn(SW.t("settings_security_new_code_label"), { action: "new-setup-code", run })), box), "setup_code_new");
+}
+
+// The code is on the page only while this dialog is open: Cancel, Escape, the lock and leaving the group close and remove it.
+async function showNewCode(box, code, offer) {
+  let dlg = null, lost = false;
+  const leave = () => { if (dlg && dlg.open) dlg.close(); };
+  const locked = () => { if (SW.lock.state === "locked") leave(); };
+  globalThis.addEventListener("hashchange", leave);
+  document.addEventListener("sw:lock", locked);
+  const shown = h("pre", { class: "code__text", "data-new-code": "", textContent: offer.new });
+  const used = await SW.ask({ kind: "destructive", style: "btn--primary", title: SW.t("settings_security_new_code_title"),
+    text: SW.t("settings_security_new_code_warn"), body: shown, confirm: SW.t("settings_security_new_code_confirm"),
+    open: (el, opener) => { dlg = el; SW.openModal(el, opener); },
+    run: async () => {
+      try { await api("setup-code/use", { code, new: offer.new, expires: offer.expires, proof: offer.proof }); } catch (e) {
+        if (!lostAnswer(e) && !(e.status >= 500)) throw e;
+        lost = true;
+        throw new SW.HubError({ message: SW.t("settings_security_new_code_lost") });
+      }
+    } });
+  globalThis.removeEventListener("hashchange", leave);
+  document.removeEventListener("sw:lock", locked);
+  // After a lost answer the held code may be the dead one: drop it, so that the next change asks and spends no try on it.
+  if (!used) { if (lost && SW.lock.state === "unlocked") SW.setLock("locked"); return; }
+  if (SW.lock.state === "unlocked") SW.setLock("unlocked", { code: offer.new });
+  say(box, [SW.t("settings_security_new_code_done"), " ", h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })], true);
+}
+
 const IDLE_KEY = "security.device_idle_days";   // days without use after which a paired device is removed; 0 is off
 const idleOk = (days) => days === 0 || (days >= 7 && days <= 730);
 
@@ -216,6 +263,7 @@ export function groupSecurity({ g, trust }) {
     heading("settings_security_changes"),
     secRow(trust ? secTrust(trust) : h("p", { class: "muted", textContent: SW.t("settings_security_trusted_unknown") }), "trusted"),
     h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })),
+    secNewCode(),
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),

@@ -16,8 +16,11 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 - **Trusted computers.** The same switch as on **Devices**. On, a browser where the setup code worked once can be
   trusted and then needs no code for 90 days after its last use. Off forgets every trusted computer, and every change
   needs the setup code. **See trusted computers** opens the list on **Devices**.
-- **A new setup code.** Made at a Terminal on the Hub with `sudo spoolwarden setup-code --new`. Trusted computers stay
-  trusted; add `--revoke-trusted` to forget them as well.
+- **Make a new setup code.** Asks for the current code (a trusted computer cannot do this without it), then shows a
+  new one once. Write it down: the old code works until you press **Use this code**, and the offer ends after 10 minutes.
+  If the Hub's answer is lost, try the new code first, then the old one. Trusted computers stay trusted.
+  If you have forgotten the code, use a Terminal on the Hub: `sudo spoolwarden setup-code --new`; add
+  `--revoke-trusted` to forget the trusted computers as well.
 
 ### Who can reach the Hub
 

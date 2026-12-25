@@ -8,6 +8,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTabl
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | link:features | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | multiuser_login | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | op:passphrase_set | not text: a config key or policy name from security_table.xml
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | op:setup_code_new | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | op:trust_enabled | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | security.code_tries | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt | security.connector_days | not text: a config key or policy name from security_table.xml

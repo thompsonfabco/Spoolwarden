@@ -91,10 +91,44 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "device_idle_days", "public_changes", "push", "passphrase", "backup_password",
+    assert page["rows"] == ["trusted", "setup_code_new", "lan", "hosts", "devices_link", "device_idle_days", "public_changes", "push", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
+
+
+def test_a_new_setup_code_is_shown_once_and_taken_into_use_on_the_second_press(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const button = (name) => [...document.querySelectorAll("dialog[open] button")].find((b) => text(b) === name);
+const press = () => $('#set-security [data-row="setup_code_new"] [data-action="new-setup-code"]').click();
+const offered = async () => { await until(() => $("dialog[open] [data-new-code]"), "the new code"); return text($("dialog[open] [data-new-code]")); };
+press();
+const first = await offered();
+out.shape = /^\d{4}-\d{4}$/.test(first);
+button("__CANCEL__").click();
+await until(() => !$("[data-new-code]"), "the code to leave the page");
+out.afterCancel = document.body.innerHTML.includes(first);
+out.heldAfterCancel = SW.lock.code === "__CODE__";
+press();
+const second = await offered();
+button("__USE__").click();
+await until(() => !$("[data-new-code]"), "the code taken into use");
+await until(() => $('#set-security [data-row="setup_code_new"] a[href="#devices"]'), "what is said");
+out.afterUse = document.body.innerHTML.includes(second);
+out.held = SW.lock.code === second;
+out.said = text($('#set-security [data-row="setup_code_new"] .result'));
+// the next change goes through with what the page holds, nothing typed
+const r = await realFetch("/setup/api/setup-code/new", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: SW.lock.code }) });
+out.next = r.status;
+out.asked = !!$("dialog[open]");
+out.explain = text($('#set-security [data-row="setup_code_new"] p'));
+""".replace("__CANCEL__", T("common_cancel")).replace("__USE__", T("settings_security_new_code_confirm")))
+    assert page["shape"] is True
+    assert page["afterCancel"] is False and page["heldAfterCancel"] is True
+    assert page["afterUse"] is False and page["held"] is True
+    assert T("settings_security_new_code_done") in page["said"] and T("settings_security_trusted_see") in page["said"]
+    assert page["next"] == 200 and page["asked"] is False
+    assert "setup-code --new" in page["explain"] and "{" not in page["explain"]
 
 
 def test_the_moved_fields_and_the_passphrase_go_to_their_old_routes(hub, tmp_path):

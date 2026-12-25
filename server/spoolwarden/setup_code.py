@@ -52,6 +52,7 @@ MAX_BACKOFF = 24 * 3600
 DECAY = 3600            # each quiet hour after a backoff takes the next one a level down
 DIGITS = 8
 GROUP = "filament-kit"
+OFFER_SECONDS = 600     # how long a new code offered to the Hub page may still be taken into use
 
 
 def generate() -> str:
@@ -171,6 +172,28 @@ def read() -> str | None:
     except OSError:
         return None
     return code if normalize(code) == code else None
+
+
+def _proof(code: str, expires: int) -> str:
+    """HMAC-SHA256 over an offered code and its end, keyed with the hash file: any new code ends every offer."""
+    return hmac.new(hash_file().read_bytes(), f"{code}\n{expires}".encode(), hashlib.sha256).hexdigest()
+
+
+def offer() -> tuple[str, int, str]:
+    """A new code that is not stored yet, when its offer ends (epoch seconds) and the proof `offered` asks for."""
+    code, expires = generate(), int(time.time()) + OFFER_SECONDS
+    return code, expires, _proof(code, expires)
+
+
+def offered(code, expires, proof) -> bool:
+    """Whether `offer` made this code with this end, the end is not past and no other code was stored since."""
+    if not isinstance(code, str) or not isinstance(expires, int) or not isinstance(proof, str) or time.time() >= expires:
+        return False
+    try:
+        want = _proof(code, expires)
+    except OSError:
+        return False
+    return hmac.compare_digest(want.encode(), proof.encode("utf-8", "replace"))
 
 
 def ensure() -> str:

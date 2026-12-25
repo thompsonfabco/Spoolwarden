@@ -330,6 +330,7 @@ _ADMIN_WRITE_PREFIXES = (
     "/setup/api/backups",
     "/setup/api/updates",
     "/setup/api/trust",
+    "/setup/api/setup-code",
     "/setup/api/pair",
     "/setup/api/restore",
     "/setup/api/job",

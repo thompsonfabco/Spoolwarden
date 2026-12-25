@@ -276,6 +276,7 @@ test_s3_install_x0203_cluster_boot.py
 test_s3_install_x0240_owner_creds.py
 test_s3_install_x0258_pg_default.py
 test_security_events_lost_settings.py
+test_setup_code_new_pg.py
 test_setup_drain_preview.py
 test_setup_probe_recovery.py
 test_store_open_timeout.py
