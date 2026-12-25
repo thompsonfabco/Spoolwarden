@@ -345,7 +345,7 @@ def _fold(node: ast.AST, names: dict[str, str]) -> str | None:
     if isinstance(node, ast.Name):
         return names.get(node.id)
     if isinstance(node, ast.JoinedStr):
-        return "".join(_fold(getattr(part, "value", part), names) or "\0" for part in node.values)
+        return "".join(_fold(part.value if isinstance(part, ast.FormattedValue) else part, names) or "\0" for part in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
         left, right = _fold(node.left, names), _fold(node.right, names)
         if left is None and right is None:
