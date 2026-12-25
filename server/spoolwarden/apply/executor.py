@@ -711,6 +711,19 @@ def _write_out_system(ex: _Exec) -> None:
     safe_fs.flush_filesystems([_under(ex.root, folder) for folder in ("/usr", "/etc", "/var/lib")])
 
 
+def _write_out_hub_packages(ex: _Exec) -> None:
+    """What pip put into the Hub's own program is written out before the database record can change: a cut just after
+    the switch otherwise leaves the database client's files empty. A failure is told and the run goes on."""
+    from .. import safe_fs
+    if ex.dry:
+        return
+    try:
+        safe_fs.flush_filesystems([_under(ex.root, hostlayout.OPT_DIR)])
+    except OSError as e:
+        print(f"warning: the installed packages could not be written out to the disk ({e}); check df -h and "
+              "journalctl -k")
+
+
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve,
                    after_recompute: list[Callable[[], None]] | None = None) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
@@ -1342,6 +1355,7 @@ def _step(ex: _Exec, a: Action) -> None:
             raise                  # the pins cannot be met: Enterprise cannot work, so apply stops here
         except Exception as e:  # noqa: BLE001
             print(f"warning: the Enterprise dependency step failed ({type(e).__name__}: {e})")
+        _write_out_hub_packages(ex)    # the last install into the Hub's program; the record changes after it
     elif k == "enterprise_egress_dropin":
         _enterprise_egress_dropin(ex, arg)
     elif k == "enterprise_key_mode":
