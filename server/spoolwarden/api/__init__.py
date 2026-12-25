@@ -57,6 +57,7 @@ from .middleware import (
     _authed,
     _device_name,
     _gated,
+    stream_still,
 )
 from .path_check import RefuseControlPaths
 from .router import mount_routes
@@ -131,7 +132,7 @@ def create_app(
     printer_routes = [
         *mount_routes(routes_printers.ROUTES),
         *mount_routes(routes_bridge.ROUTES),
-        *camera.routes(ctx.camera_hub, _authed),
+        *camera.routes(ctx.camera_hub, _authed, stream_still),
     ]
     routes: list[Route] = [
         *mount_routes(routes_core.ROUTES),
