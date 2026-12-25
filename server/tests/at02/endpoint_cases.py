@@ -74,12 +74,10 @@ def _installation(tmp_path, monkeypatch, *, legacy=False, off=False):
     for key in ("STATE", "WEB_STATE", "OPT", "BACKUPS", "SETUP_RUN"):
         directory = tmp_path / key.lower()
         directory.mkdir(exist_ok=True)
-        for prefix in ("SPOOLWARDEN_", "FK_"):
-            monkeypatch.setenv(prefix + key, str(directory))
-    for prefix in ("SPOOLWARDEN_", "FK_"):
-        monkeypatch.setenv(prefix + "SETUP_SOCKET", str(tmp_path / "unused.sock"))
-        monkeypatch.setenv(prefix + "NO_SYSTEMD", "1")
-        monkeypatch.setenv(prefix + "NATIVE_INVENTORY_DB", str(tmp_path / "inventory" / "inventory.db"))
+        monkeypatch.setenv("SPOOLWARDEN_" + key, str(directory))
+    monkeypatch.setenv("SPOOLWARDEN_SETUP_SOCKET", str(tmp_path / "unused.sock"))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "inventory" / "inventory.db"))
     if not off:
         # Mirror Enterprise apply before the outage. The service creates the audit buffer on first use.
         from spoolwarden.apply.executor import _ensure_service_spool_parent

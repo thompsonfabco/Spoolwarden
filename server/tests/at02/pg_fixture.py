@@ -64,8 +64,7 @@ def checked_xml(root):
 
 
 def pin_etc(root, patch, directory="etc"):
-    for prefix in ("SPOOLWARDEN_", "FK_"):
-        patch.setenv(prefix + "ETC", str(root / directory))
+    patch.setenv("SPOOLWARDEN_ETC", str(root / directory))
     xml = checked_xml(root)
     assert xml == root / directory / "enterprise" / "database.xml"
     return xml

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks for the rename sweep and the native install: the old-name guard and the work-package ownership check.
 
-  (no option)                 the guard: scan the repository for old names and compare with tests/old_names.txt
+  (no option)                 the guard: scan the repository for old names and compare with tests/old_names.txt; in
+                              RUNTIME_AREAS also refuse Python that builds an old name while it runs
   --wp-files [--rev COMMIT]   read every tests/rename_wp/*.files and fail when two work packages whose state is `open`
                               list the same path. Without --rev the files come from the working tree; with --rev they
                               come from that commit (`git show`), so a gate checks the commit it is judging.
@@ -68,6 +69,7 @@ ownership file or the guard file) or git cannot supply what was asked.
 from __future__ import annotations
 
 import argparse
+import ast
 import bisect
 import fnmatch
 import io
@@ -101,6 +103,8 @@ CLASSES = {  # class id -> pattern of one old-name form
 }
 CLASS_RX = {name: re.compile(pattern) for name, pattern in CLASSES.items()}  # compiled CLASSES
 PATH_CLASSES = ("N1", "N2", "N3", "N4")  # classes checked on tracked paths when PATHS is on
+RUNTIME_AREAS = ("tools/at02/", "server/tests/at02/")  # Python here may not build an old name while it runs
+STEM_RX = re.compile("(?:FK_|fk[-_]|filament[-_])(?=\0)")  # an old prefix with a part the check cannot know after it
 FAMILY = {"N1": "K", "N2": "K", "N3": "K", "N4": "K", "N5": "K", "N6": "K", "N7": "S"}  # class -> row family that may take it
 FAMILY_CLASS = {"K": "N1", "S": "N7"}  # the class a family's placeholder COUNT lines name (a known area with no hits)
 BASELINE_AREAS = ["server/tests/", "server/spoolwarden/", "server/spoolwarden/bridge/klipper/", "server/", "android/",
@@ -334,6 +338,73 @@ class Result:
     classes: list[set[str]] = field(default_factory=list)  # classes found on the lines each entry took, index as Guard.entries
 
 
+def _fold(node: ast.AST, names: dict[str, str]) -> str | None:
+    """The string `node` builds, with NUL for a part that cannot be known; None when nothing of it is known."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_fold(getattr(part, "value", part), names) or "\0" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        left, right = _fold(node.left, names), _fold(node.right, names)
+        if left is None and right is None:
+            return None
+        return ("/" if isinstance(node.op, ast.Div) else "").join((left or "\0", right or "\0"))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        args = iter(node.right.elts if isinstance(node.right, ast.Tuple) else [node.right])
+        base = _fold(node.left, names)
+        return base and re.sub("%[sdr]", lambda m: _fold(next(args, m), names) or "\0", base)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        base = _fold(node.func.value, names)
+        if base is not None and node.func.attr == "join" and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+            return base.join(_fold(item, names) or "\0" for item in node.args[0].elts)
+        if base is not None and node.func.attr == "format":
+            args = iter(node.args)
+            return re.sub(r"\{[^{}]*\}", lambda m: _fold(next(args, m.string), names) or "\0", base)
+    return None
+
+
+def _old_names(text: str) -> set[str]:
+    """The old names (path classes) and unfinished old prefixes `text` holds, in lower case."""
+    found = {m.group(0).lower() for name in PATH_CLASSES for m in CLASS_RX[name].finditer(text)}
+    return found | {m.group(0).lower() for m in STEM_RX.finditer(text)}
+
+
+def runtime_names(text: str) -> list[int]:
+    """Line numbers of expressions that build an old name their own source lines do not show. Follows the strings the
+    file itself assigns or loops over; a value that already shows an old name is seen where it is written."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    values: dict[str, set[str]] = {}  # variable name -> the strings it can hold without showing an old name
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets, sources = node.targets, [node.value]
+        elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.iter, (ast.Tuple, ast.List)):
+            targets, sources = [node.target], node.iter.elts
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                known = (_fold(source, {}) for source in sources)
+                values.setdefault(target.id, set()).update(v for v in known if v and not _old_names(v))
+    lines = text.split("\n")
+    hits: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.BinOp, ast.JoinedStr, ast.Call)):
+            continue
+        used = {part.id for part in ast.walk(node) if isinstance(part, ast.Name) and values.get(part.id)}
+        choices = [{}]
+        for name in used:
+            choices = [{**c, name: v} for c in choices for v in values[name]]
+        shown = _old_names("\n".join(lines[node.lineno - 1:node.end_lineno]))
+        if any(_old_names(_fold(node, c) or "") - shown for c in choices):
+            hits.add(node.lineno)
+    return sorted(hits)
+
+
 def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
     """Scan the repository and apply the hit model; `wp_states` maps a WP id to `open` or `merged`."""
     result = Result(taken=[0] * len(guard.entries), alive=[False] * len(guard.entries),
@@ -349,6 +420,8 @@ def scan(root: Path, guard: Guard, wp_states: dict[str, str]) -> Result:
                 result.alive[i] = True
         if text is None:
             continue
+        if path.endswith(".py") and path.startswith(RUNTIME_AREAS):
+            result.problems += [f"{path}:{number}: old name built at run time; write it in full" for number in runtime_names(text)]
         for i in mine:
             if not result.alive[i] and guard.entries[i].regex.search(text):
                 result.alive[i] = True

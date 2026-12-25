@@ -16,19 +16,18 @@ def _isolate_paths(monkeypatch, tmp_path, _no_real_kit_paths, _state_dir):
     """Keep the parent harness's FK paths and record hook. Discard higher-priority host overrides."""
     for key in ("ETC", "STATE", "OPT", "WEB_STATE", "BACKUPS", "SETUP_RUN", "FAILED_DIR", "NATIVE_INVENTORY_DB"):
         monkeypatch.delenv("SPOOLWARDEN_" + key, raising=False)
-    for key in ("WEB_STATE", "FAILED_DIR"):
-        monkeypatch.delenv("FK_" + key, raising=False)
-    for key, relative in (("BACKUPS", "kit-backups"), ("SETUP_RUN", "kit-run"),
-                          ("NATIVE_INVENTORY_DB", "kit-native/inventory.db")):
-        monkeypatch.setenv("FK_" + key, str(tmp_path / relative))
+    for name in ("FK_WEB_STATE", "FK_FAILED_DIR"):  # older names a host may still set; readers fall back to them
+        monkeypatch.delenv(name, raising=False)
+    for name, relative in (("FK_BACKUPS", "kit-backups"), ("FK_SETUP_RUN", "kit-run"),  # older names, so that a case's
+                           ("FK_NATIVE_INVENTORY_DB", "kit-native/inventory.db")):      # own new-name setting still wins
+        monkeypatch.setenv(name, str(tmp_path / relative))
 
 
 @pytest.fixture
 def at02_paths(monkeypatch):
-    """Pin both generations of path settings for product readers and their child processes."""
+    """Pin path settings for product readers and their child processes; the current name wins over the older one."""
     def pin(key, value):
-        for prefix in ("FK_", "SPOOLWARDEN_"):
-            monkeypatch.setenv(prefix + key, str(value))
+        monkeypatch.setenv("SPOOLWARDEN_" + key, str(value))
 
     return pin
 
@@ -45,8 +44,7 @@ def at02_apply_record(tmp_path, monkeypatch):
         assert record.is_absolute() and record.resolve().is_relative_to(tmp_path.resolve())
         # The patched record already includes tmp_path. Do not prepend the harness sysroot again.
         with monkeypatch.context() as apply_env:
-            for prefix in ("FK_", "SPOOLWARDEN_"):
-                apply_env.setenv(prefix + "NO_SYSTEMD", "0")
+            apply_env.setenv("SPOOLWARDEN_NO_SYSTEMD", "0")
             executor.execute([Action("datastore_record", None)], root=Path(record.anchor), resources=tmp_path,
                              run=lambda cmd: pytest.fail(str(cmd)))
 
@@ -78,9 +76,9 @@ def at02_trace(request):
         base = Path(os.environ["AT02_TRACE_DIR"])
         paths = config.paths()
         stores = {key: getattr(paths, key) for key in ("etc", "state", "web", "backups")}
-        legacy = "FK_"  # The parent harness sets this prefix for path overrides.
-        stores["inventory"] = Path(env_for_old(legacy + "NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db")).parent
-        stores["failed"] = Path(env_for_old(legacy + "FAILED_DIR") or paths.state / "failed")
+        # env_for_old takes the older name and reads the current one first.
+        stores["inventory"] = Path(env_for_old("FK_NATIVE_INVENTORY_DB", "/var/lib/spoolwarden-inventory/inventory.db")).parent
+        stores["failed"] = Path(env_for_old("FK_FAILED_DIR") or paths.state / "failed")
         if roots:
             stores.update(roots)
         count += 1

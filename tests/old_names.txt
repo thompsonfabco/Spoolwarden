@@ -155,6 +155,9 @@ KEEP | server/spoolwarden/cli/cmd_inventory.py | (?i)spoolman|7912|/api/v1/ | 8 
 KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
 KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
 KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
+# The at02 names below were put together while the program ran (step 11a); they are written in full so the check sees them.
+KEEP | server/tests/at02/conftest.py | "FK_(?:WEB_STATE|FAILED_DIR|BACKUPS|SETUP_RUN|NATIVE_INVENTORY_DB)" | 5 | K9 | older environment names the product still reads; a case's own setting of the current name must still win
+KEEP | tools/at02/lifecycle_guest.py | (?:"|/etc/|/opt/|/run/)filament-kit | 8 | H1 | the guest script reads the installed layout; Hub host layout names stay in Part 1
 KEEP | server/tests/at02/compat_cases.py | ^[ \t]*response = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
 KEEP | server/tests/at02/mode_cases.py | ^[ \t]*r = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
 KEEP | server/tests/at02/mode_cases.py | ^[ \t]*demo\.start\(spoolman=SimpleNamespace\(get=lambda path: \[\]\), registry_load=lambda: \{\}\)\r?$ | 1 | S3 | Required keyword-only argument to the demo API
@@ -431,7 +434,7 @@ COUNT | N1 | tests/allowlists/ | 8
 COUNT | N2 | tests/allowlists/ | 1
 COUNT | N7 | tests/allowlists/ | 8
 COUNT | N7 | tests/test_update_migration.py | 0
-COUNT | N1 | tools/ | 89
+COUNT | N1 | tools/ | 88
 COUNT | N4 | tools/ | 100
 COUNT | N6 | tools/ | 46
 # +1: Moonraker's own route of the printer capture (capture_klipper.py), a name this project does not own

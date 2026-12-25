@@ -38,6 +38,26 @@ def _wp(root: Path, name: str, *lines: str) -> None:
     (folder / f"{name}.files").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def test_a_name_built_at_run_time_is_found(tmp_path, capsys):
+    planted = tmp_path / "tools" / "at02" / "planted.py"  # a file in an area where names must be written in full
+    planted.parent.mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "old_names.txt").write_text("", encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    built = ('prefix = "FK_"\nx = prefix + "ETC"',          # joined
+             'for p in ("FK_",):\n    x = p + key',         # an old prefix with an unknown part
+             'P = "filament"\nx = f"{P}-kit.service"',      # formatted
+             'x = "-".join(("filament", "kit"))',           # joined from pieces
+             'x = "{}-kit".format("filament")')                 # filled in
+    for source in built:
+        planted.write_text(source + "\n", encoding="utf-8")
+        assert con.main([], root=tmp_path) == 1, source
+        assert "tools/at02/planted.py:" in capsys.readouterr().out, source
+    planted.write_text('x = "SPOOLWARDEN_" + key\n', encoding="utf-8")
+    assert con.main([], root=tmp_path) == 0
+    assert capsys.readouterr().out == ""
+
+
 def test_no_overlap_passes(tmp_path, capsys):
     _wp(tmp_path, "X1", "STATE | open", "a/one.py", "# note", "", "a/two.py")
     _wp(tmp_path, "X2", "STATE | open", "b/one.py", "other-repo:a/one.py")
