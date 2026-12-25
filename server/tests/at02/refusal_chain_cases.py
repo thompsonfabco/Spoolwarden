@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 import test_t02_endpoint_decisions as prior
 from test_t02_endpoint_decisions import inventory  # retained synthetic inventory only
 
-CLASS = "com.thompsonfabco.spoolwarden.net.RefusalChainTest"
-PUBLIC = dict(reason="sealed_source", mode="HOME",
+CLASS = "com.thompsonfabco.spoolwarden.net.RefusalChainTest"  # the Android test that this case runs through Gradle
+PUBLIC = dict(reason="sealed_source", mode="HOME",  # what a sealed store tells a client, to the byte of the message
               message="This store's content has moved to PostgreSQL; it is sealed.",
               action="use the verified target: this store has moved to PostgreSQL")
 

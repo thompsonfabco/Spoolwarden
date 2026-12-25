@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "google_apps_script_feedback.js"
+SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "google_apps_script_feedback.js"  # the Apps Script that takes in feedback
 
 
 class FeedbackQuotaTests(unittest.TestCase):
@@ -13,6 +13,7 @@ class FeedbackQuotaTests(unittest.TestCase):
         subprocess.run(["node", "-e", HARNESS, str(SCRIPT)], check=True)
 
 
+# Node script: runs it with fake Google services and a second request in the middle of the first
 HARNESS = r"""
 const assert = require("assert").strict;
 const vm = require("vm");

@@ -605,6 +605,7 @@ def test_the_list_keeps_a_readable_width_with_the_add_or_edit_form_open(hub, tmp
             assert (w["list"] > 0) == (width >= 1776) and w["back"] == (width < 1776), (width, w, "the Settings list shows or hides wrongly")
 
 
+# page script: imports a list that adds Annex and notes the id it was given
 IMPORT_ANNEX = r"""
 $(".storage__barmore").click();
 await until(() => $('[data-action="import-csv"]'), "storage csv menu");
@@ -622,6 +623,7 @@ await until(() => names().includes("Annex") && !$("#csv-import-locations"), "sto
 """
 
 
+# page script: helpers that save the list and record the id of Annex in what is sent and stored
 CHECK_STORAGE_SAVE = r"""
 const read = globalThis.api;
 const path = "settings/storage";

@@ -27,9 +27,9 @@ from pathlib import Path
 from .. import config, event_kinds, event_sink, events
 from .slots import SlotError
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # outbox trouble is logged here, never raised to the request
 
-PATH = "/api/events/web"
+PATH = "/api/events/web"  # the Hub route that takes the web unit's events
 MAX_ITEMS = 500             # items kept; over it the oldest are dropped
 MAX_AGE = 7 * 86400         # seconds an item is kept while the Hub does not take it
 MAX_REJECTED = 100          # items kept in the rejected file
@@ -37,7 +37,7 @@ BATCH = 100                 # items per call (the Hub takes 500)
 IDLE = 60.0                 # seconds the sender sleeps with nothing to do (an add wakes it)
 BACKOFF = (5.0, 300.0)      # first and longest wait after a failed call
 ACTOR_PHONE = {"type": "device", "id": "web-app", "name": "phone web app"}   # who the Hub records for the phone's changes
-_WHICH = re.compile(r"event (\d+) of (\d+)")
+_WHICH = re.compile(r"event (\d+) of (\d+)")  # picks out of the Hub's error which event of the batch it refused
 
 
 class Outbox:

@@ -9,9 +9,10 @@ from spoolwarden import config, datastore_mode as dm, demo, enterprise
 from spoolwarden import operational_state as ops, printer_observations as obs
 from spoolwarden.bridge import registry
 
+# writes its own datastore record; Linux only
 pytestmark = [pytest.mark.datastore_record, pytest.mark.skipif(os.name == "nt", reason="Fixed HOME")]
-T = 1700000000
-A, B = "pc7-a", "pc7-b"
+T = 1700000000  # the watcher clock's start
+A, B = "pc7-a", "pc7-b"  # two printers, so that one can be refused while the other goes on
 
 
 @pytest.fixture

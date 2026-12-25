@@ -374,6 +374,7 @@ export function create(o) {
   return { strip, chip, follow, restart, down, up };
 }
 
+// the job strip's entry point; also a global for scripts that do not import it
 export const SW_JOBS = Object.freeze({ create, START_WAIT_MS: JOB_START_WAIT_MS });
 globalThis.SW_JOBS = SW_JOBS;
 export default SW_JOBS;

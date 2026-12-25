@@ -237,6 +237,7 @@ def _holds(spec: str) -> bool:
 _JOINED = r"(?:\s+\.\s+\w+(?:\s+\w+){0,2})*"  # nft: what a concatenation joins after `dport` (`. ip daddr`)
 
 
+# the comment a firewall rule carries, in either listing's spelling
 _COMMENT = re.compile(r'(?<![\w.-])(?:--comment\s+(?:"(?:[^"\\\n]|\\.)*"|\S+)|comment\s+"(?:[^"\\\n]|\\.)*")')
 
 

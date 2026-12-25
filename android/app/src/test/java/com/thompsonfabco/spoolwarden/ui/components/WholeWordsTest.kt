@@ -36,7 +36,7 @@ private const val SOFT_HYPHEN = "\u00AD" // where a word may break, shown as a h
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [Build.VERSION_CODES.S], qualifiers = "w360dp-h800dp")
 class WholeWordsTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule val rule = createComposeRule()  // hosts each component under test so its text layout can be read
 
     private val context = RuntimeEnvironment.getApplication() // resolves the catalogue's words
 

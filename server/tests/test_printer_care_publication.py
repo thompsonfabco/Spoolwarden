@@ -8,11 +8,12 @@ from spoolwarden import analytics, config, datastore_mode, demo, enterprise, ope
 from spoolwarden import printer_care as care, printer_observations
 
 
+# writes its own datastore record; needs the fixed HOME mode
 pytestmark = [pytest.mark.datastore_record, pytest.mark.skipif(os.name == "nt", reason="Fixed HOME mode")]
-PRINTER = "workshop"
-NOW = 1700000000
-HOURS = "00000000-0000-4000-8000-000000000071"
-GRAMS = "00000000-0000-4000-8000-000000000072"
+PRINTER = "workshop"  # the printer whose records are written
+NOW = 1700000000  # the pinned time, epoch seconds
+HOURS = "00000000-0000-4000-8000-000000000071"  # id of the schedule counted in print hours
+GRAMS = "00000000-0000-4000-8000-000000000072"  # id of the schedule counted in grams
 
 
 @pytest.fixture

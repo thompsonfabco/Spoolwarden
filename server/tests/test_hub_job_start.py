@@ -110,7 +110,9 @@ const report = async (extra = {}) => { await sleep(1200); look(); clearInterval(
 const later = (ms) => { const real = Date.now; Date.now = () => real() + ms; };      // the page's clock, so a wait that has a limit is over
 """
 
+# page script that finds an enabled button by its data-action
 ACTION = r"""() => $('main [data-action="%s"]:not([aria-disabled])')"""
+# the same, by the button's catalogue text
 TEXT = r"""() => btnIn($("main"), T("%s"))"""
 
 # kind of page -> (the job, its address, how its button is found, the request it sends)
@@ -222,6 +224,7 @@ await sent("settings/port"); await ends(); return report();
 # ----- a run that gives no result -----
 
 UNIT = setup_helper.job_unit("backup")      # the unit under which Service logs list the backup's log
+# what the page says when it cannot tell how the job ended
 NO_RESULT = "{title}: no result. The job did not start, or a newer job has replaced its log. Read its log before you try again: Logs, Service logs, " + UNIT + "."
 
 
@@ -286,6 +289,7 @@ return report({ said, link });
 
 # ----- after the message: the page goes on asking, slowly -----
 
+# page script: a press whose job is still running after the wait, so the page says it does not know
 NEVER = WATCH + f"""
 await press("#settings/backups", {ACTION % "backup-now"}); await sent("job");
 await until(() => strip.dataset.state === "running", "the wait");

@@ -12,27 +12,27 @@ import pytest
 from spoolwarden.bridge import usage
 from spoolwarden.profiles import statexml
 
-SERIAL = "0948ZZ0A0000003"
+SERIAL = "0948ZZ0A0000003"  # the printer whose usage log is drained
 
 
 def row(index):
     return dict(id=f"{index:032x}", at=f"2026-11-01T0{index}:00:00Z", job="part", grams=12.5)
 
 
-P, A, B, C, D = map(row, range(5))
-UNDO = {"undo": A["id"], "at": "2026-11-01T03:20:00Z"}
-FAILED = {"undo_failed": A["id"], "at": "2026-11-01T03:30:00Z"}
-GROUP = [A, B, UNDO, FAILED, C]
+P, A, B, C, D = map(row, range(5))  # usage records: P is taken in before the test, the others arrive later
+UNDO = {"undo": A["id"], "at": "2026-11-01T03:20:00Z"}  # the log line that undoes A
+FAILED = {"undo_failed": A["id"], "at": "2026-11-01T03:30:00Z"}  # the log line that says that undo failed
+GROUP = [A, B, UNDO, FAILED, C]  # the lines that are waiting to be taken in, in log order
 
 
 def encode(*records):
     return b"".join(map(usage._line, records))
 
 
-PREFIX = encode(P)
-PART = PREFIX + encode(A, B)
-FULL = PREFIX + encode(*GROUP)
-CHANGED = FULL.replace(b"12.5", b"13.5", 2)
+PREFIX = encode(P)  # the old log's bytes already taken in
+PART = PREFIX + encode(A, B)  # the log with two more records
+FULL = PREFIX + encode(*GROUP)  # the log with the whole group
+CHANGED = FULL.replace(b"12.5", b"13.5", 2)  # FULL with other weights in the same length, for a log replaced or rewritten underneath
 
 
 def marker(raw):

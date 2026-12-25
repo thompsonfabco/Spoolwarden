@@ -23,7 +23,7 @@ from starlette.routing import Match
 from .. import datastore_mode
 from .proxy import BAD_HOST, HOME_ONLY, bad_host_text
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # where the Hub log lines of refused Setup requests go
 
 WINDOW_S = 60.0  # at most one line for a route and reason in this time
 MAX_KEPT = 1024  # routes and reasons counted at once; the rest share one line

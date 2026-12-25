@@ -8,6 +8,7 @@ from test_enterprise_root_proof_and_files import enterprise_env, _sealed_admin, 
 from spoolwarden.setup_console.enterprise import routes_roles as routes
 from spoolwarden.setup_page import Refused
 
+# Node script: runs the role editor without a browser, changes a grant, prints what it saves
 EDITOR=r"""
 const fs=require("fs"), assert=require("assert");
 const data=JSON.parse(fs.readFileSync(0,"utf8"));

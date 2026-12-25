@@ -14,9 +14,9 @@ from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import event_import
 from spoolwarden.enterprise.store.repos import events as repo
 
-pytestmark = pytest.mark.datastore_legacy_split
-LIMIT = 25
-ZERO = (0, 0, events.ZERO_HASH)
+pytestmark = pytest.mark.datastore_legacy_split  # needs the PostgreSQL record, not HOME
+LIMIT = 25  # seconds to wait for the other process before the test fails
+ZERO = (0, 0, events.ZERO_HASH)  # the chain head of an empty journal: last id, chain id, hash
 
 
 def write(service, name):

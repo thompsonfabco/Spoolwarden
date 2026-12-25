@@ -398,6 +398,7 @@ def generate_window(data, night):
 
 
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
+# placeholder -> the strings.json key whose text replaces it
 RESERVED = {"product": "app_name", "command": "command_name", "check_unit": "check_unit_name"}
 STRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 

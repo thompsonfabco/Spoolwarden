@@ -14,10 +14,11 @@ from spoolwarden.backup import archive
 from spoolwarden.inventory_database import NativeInventory, import_inventory
 from test_backup import kit  # noqa: F401
 
-OLD, NEW = "Box ", "Annex  "
+OLD, NEW = "Box ", "Annex  "  # the box prefix before and after the rename (the two spaces are meant)
+# [spool id, old place, new place] of each spool the rename moves
 MOVES = [[i, OLD + s, NEW + s] for i, s in enumerate(("01", "07", "101"), 1)]
-XML = "var/lib/filament-kit/storage.xml"
-CSV = ('name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n'
+XML = "var/lib/filament-kit/storage.xml"  # the storage list's name inside an archive
+CSV = ('name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n'  # the import that renames the box's prefix
        'Box,containers,,110,"Annex  ",any,,no,no,no\n')
 
 

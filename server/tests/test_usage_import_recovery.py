@@ -12,13 +12,13 @@ from spoolwarden import csv_io, datastore_mode as dm
 from spoolwarden.bridge import registry, usage
 from spoolwarden.profiles import statexml
 
-SERIAL = "0948ZZ0A0000001"
-PEER = "0948ZZ0A0000002"
-A = {"id": "a" * 32, "at": "2026-10-10T10:00:00Z", "grams": 12.5, "job": "sample"}
-B = {**A, "id": "b" * 32}
-C = {**A, "id": "c" * 32, "at": "2026-11-10T10:00:00Z"}
-UNDO = {"undo": A["id"], "at": C["at"]}
-FAILED = {"undo_failed": A["id"], "at": C["at"]}
+SERIAL = "0948ZZ0A0000001"  # the printer whose old log is imported
+PEER = "0948ZZ0A0000002"  # a second printer, which the first one's failure must not stop
+A = {"id": "a" * 32, "at": "2026-10-10T10:00:00Z", "grams": 12.5, "job": "sample"}  # a usage record
+B = {**A, "id": "b" * 32}  # another in the same month
+C = {**A, "id": "c" * 32, "at": "2026-11-10T10:00:00Z"}  # one in the next month, so that the import writes two month files
+UNDO = {"undo": A["id"], "at": C["at"]}  # the log line that undoes A
+FAILED = {"undo_failed": A["id"], "at": C["at"]}  # the log line that says that undo failed
 
 
 @pytest.fixture

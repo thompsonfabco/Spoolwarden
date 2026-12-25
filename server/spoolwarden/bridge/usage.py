@@ -448,6 +448,7 @@ class _ImportConflict(UsageError):
     """An ambiguous old log must not advance this printer's import."""
 
 
+# (entries, undo operations in log order) read from the old log and still to be put into month files
 _Import = tuple[list[dict], list[tuple[str, str, Any]]]
 
 

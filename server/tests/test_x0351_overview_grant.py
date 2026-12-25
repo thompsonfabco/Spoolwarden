@@ -10,11 +10,11 @@ from spoolwarden.enterprise import policy, rbac, sessions, users
 from spoolwarden.setup_console import device_tab
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401
 
-BASE = "https://workshop-hub:8710"
-PATH = "/setup/api/overview"
-CODE = "24681357"
-COUNT = "2 devices are out of date."
-NAMED = "2 devices are out of date: Orchard phone, Desk reader."
+BASE = "https://workshop-hub:8710"  # the Hub's address, also sent as the Origin
+PATH = "/setup/api/overview"  # the Overview route
+CODE = "24681357"  # the setup code that grants the names
+COUNT = "2 devices are out of date."  # the device warning without a grant: the count alone
+NAMED = "2 devices are out of date: Orchard phone, Desk reader."  # the device warning with a grant: the devices named
 
 
 def _policy(*, login, fallback):

@@ -28,6 +28,7 @@ _STOPPED = '<enterprise-database><server mode="local" port="1"/></enterprise-dat
 _AS_THIS_ACCOUNT = ("import contextlib; from spoolwarden.enterprise.store.restore import command; "
                     "command._as_superuser_account = contextlib.nullcontext\n    ")
 
+# needs the safe file calls that install.sh relies on
 pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="install.sh runs on a Linux Hub only")
 
 

@@ -17,7 +17,7 @@ from ..setup_page.proxy import BAD_HOST, HOME_ONLY, file_setting, host_ok
 from . import jobs
 
 
-_DEVICE_KEY = "devices.out-of-date"
+_DEVICE_KEY = "devices.out-of-date"  # the Overview row that the device check owns
 
 
 class _Refused(dict):
