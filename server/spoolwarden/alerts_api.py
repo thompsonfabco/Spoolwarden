@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
 
-import functools
+import hashlib
 import logging
 import math
 import re
@@ -822,15 +822,22 @@ MASKED_TEXTS = 4096       # how many texts keep their masked form
 MASKED_LENGTH = 2000      # a longer text is masked every time, which bounds the memory the kept ones take
 
 
-@functools.lru_cache(maxsize=MASKED_TEXTS)
-def _masked_kept(text: str) -> str:
-    return secrets(text)
+_masked_by_digest: dict[bytes, str] = {}    # digest of a text -> its masked form; the text itself is not kept
 
 
 def _masked(text: str) -> str:
-    """`secrets(text)`, a pure function: an event's texts are the same at every poll. The keys hold the texts as they
-    were stored, secrets included: they stay in this process and are never logged or listed."""
-    return _masked_kept(text) if len(text) <= MASKED_LENGTH else secrets(text)
+    """`secrets(text)`, a pure function: an event's texts are the same at every poll. The key is a digest of the text
+    as it was stored, so what stays in this process holds no secret."""
+    if len(text) > MASKED_LENGTH:
+        return secrets(text)
+    key = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+    masked = _masked_by_digest.get(key)
+    if masked is None:
+        masked = secrets(text)
+        if len(_masked_by_digest) >= MASKED_TEXTS:
+            _masked_by_digest.clear()
+        _masked_by_digest[key] = masked
+    return masked
 
 
 def _without_secrets(fields: dict, *names: str) -> dict:

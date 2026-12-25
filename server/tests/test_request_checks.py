@@ -1,5 +1,6 @@
 """The safety checks of a request: what is kept between them is never served once the file or the folders changed, a
 writer looks for itself every time, and the count of the costly steps per request stays low."""
+import contextvars
 import os
 import time
 from dataclasses import replace
@@ -12,6 +13,7 @@ from spoolwarden import alerts_api, config, datastore_mode as dm, event_sink, ev
 from spoolwarden.api import create_app
 from spoolwarden.event_sink import StoreSink
 from spoolwarden.inventory import save_records
+from spoolwarden.secret_text import secrets
 from spoolwarden.spoolman import Spoolman
 from test_save_records import KEY, _record
 
@@ -198,6 +200,60 @@ def test_a_long_request_looks_for_the_seal_again(home, monkeypatch):
             dm.guard_store("O14", store, read=True)
 
     request()
+
+
+@posix_only
+def test_a_task_that_outlives_its_request_looks_for_the_seal_itself(home, monkeypatch):
+    store = config.paths().state / "file"
+    monkeypatch.setattr(dm, "SEAL_REUSE_S", 3600)
+
+    @dm.one_settings_reading
+    def request():
+        dm.guard_store("O14", store, read=True)
+        return contextvars.copy_context()      # what a task started by the request holds
+
+    task = request()
+    dm.seal_path(store).touch()
+    with pytest.raises(dm.DatastoreRefused):
+        task.run(dm.guard_store, "O14", store, read=True)
+
+
+@posix_only
+@pytest.mark.parametrize("variable, below", [("SPOOLWARDEN_BACKUPS", "."), ("SPOOLWARDEN_NATIVE_INVENTORY_DB", "..")])
+def test_a_seal_under_one_folder_set_later_is_found(home, tmp_path, monkeypatch, variable, below):
+    """Only that one variable changes, so every other part of what the closing folders are kept under stays."""
+    for name in ("first", "second"):
+        store = tmp_path / name / "sub" / "file"
+        store.parent.mkdir(parents=True)
+        root = tmp_path / name
+        monkeypatch.setenv(variable, str(root if below == "." else root / "inventory.db"))
+        dm.guard_store("O14", store)
+        dm.seal_path(store.parent).touch()
+        with pytest.raises(dm.DatastoreRefused):
+            dm.guard_store("O14", store)
+
+
+def test_no_secret_stays_in_the_masked_texts_kept(monkeypatch):
+    monkeypatch.setattr(alerts_api, "_masked_by_digest", {})
+    made_up = ("hunter2made", "tok3nmadeup")
+    texts = [f"login password={made_up[0]} failed", f"see http://user:{made_up[1]}@printer.local/x", "plain text",
+             "lone \udc80 sign", f"password={made_up[0]} " + "x" * alerts_api.MASKED_LENGTH]
+    expected = [secrets(t) for t in texts]
+    assert not any(word in out for word in made_up for out in expected)
+    assert [alerts_api._masked(t) for t in texts] == expected
+    assert [alerts_api._masked(t) for t in texts] == expected      # from what is kept
+    kept = alerts_api._masked_by_digest
+    assert sorted(kept.values()) == sorted(expected[:-1])          # the long one is not kept
+    assert all(isinstance(key, bytes) and len(key) == 32 for key in kept)
+    assert not any(word in repr(kept) for word in made_up)
+
+
+def test_the_masked_texts_kept_stay_bounded(monkeypatch):
+    monkeypatch.setattr(alerts_api, "_masked_by_digest", {})
+    monkeypatch.setattr(alerts_api, "MASKED_TEXTS", 3)
+    texts = [f"text {n}" for n in range(10)]
+    assert [alerts_api._masked(t) for t in texts] == texts
+    assert 0 < len(alerts_api._masked_by_digest) <= 3
 
 
 @posix_only
