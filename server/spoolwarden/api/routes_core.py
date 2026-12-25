@@ -30,10 +30,12 @@ def _number(q, name: str, kind=int):
 
 
 def info_body(ctx, request: Request | None = None) -> dict:
-    from .. import demo, languages
+    from .. import demo, languages, moved_store
     from ..setup_page.proxy import auth_settings
     from .. import enterprise
-    c = auth_settings()
+    with moved_store.shared():    # the settings, the Hub's id and its language: one read transaction
+        c = auth_settings()
+        look, hub_id, language = config.look(c), pairing.hub_id(), languages.hub_code()
     auth = enterprise.auth_enabled(on="enterprise" in ctx.on)
     client = _client_ctx(request, client_type="api", surface="api") if request is not None and auth else None
     return {
@@ -42,11 +44,11 @@ def info_body(ctx, request: Request | None = None) -> dict:
         "api": API_VERSION,
         "apk_version": _apk_version(),
         "modules": sorted(ctx.on),
-        "look": config.look(c),
-        "hub_id": pairing.hub_id(),
+        "look": look,
+        "hub_id": hub_id,
         "enterprise": _enterprise_info(c, ctx.on, client),
         "demo": demo.is_on(),
-        "language": languages.hub_code(),
+        "language": language,
     }
 
 

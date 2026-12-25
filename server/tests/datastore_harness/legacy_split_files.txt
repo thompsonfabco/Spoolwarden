@@ -426,3 +426,4 @@ test_print_management_reservation_release.py
 test_print_management_restore_settle.py
 test_w01_migrate_off.py
 test_w01_same_words_3.py
+test_w01_request_reads_pg.py

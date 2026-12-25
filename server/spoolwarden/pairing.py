@@ -84,6 +84,26 @@ def _locked():
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+def _lockless() -> bool:
+    """ENTERPRISE_PG, in a process that reads these tables without the lock. Not the web unit: it has no right on them,
+    and `_locked()` tells it Unreachable."""
+    from . import moved_store
+    return _db() and moved_store._process(None) != "web"
+
+
+@contextmanager
+def _looking():
+    """For a caller that only reads. ENTERPRISE_PG: no table lock, so it waits for no writer, and its reads share one
+    read transaction. The files and the web unit: `_locked()`, as for a writer."""
+    if _lockless():
+        from . import moved_store
+        with moved_store.shared():
+            yield
+        return
+    with _locked():
+        yield
+
+
 class PairingError(Exception):
     pass
 
@@ -685,6 +705,10 @@ def _db_hub_id() -> str:
     """C12 in devices.hub: made once, by the first caller; a second caller that loses the race reads the winner's."""
     from . import moved_store
     table = moved_store.forms().Records("devices.hub", ("singleton",))
+    with moved_store.read() as tx:
+        row = table.get(tx, True)
+    if row is not None:
+        return row["hub_id"]
     with moved_store.write() as tx:
         row = table.get(tx, True)
         if row is None:
@@ -765,6 +789,67 @@ def _load_devices() -> list:
         log.debug("pairing token expired: count=%d", len(devs) - len(kept))
         _write("devices.json", kept)
     return kept
+
+
+def _devices_seen() -> list:
+    """The devices for a caller that writes nothing, inside `_looking()`. ENTERPRISE_PG: an expired unclaimed token is
+    left out and the next writer purges it."""
+    if not _db():
+        return _load_devices()
+    now = time.time()
+    return [d for d in _read("devices.json") if d.get("claimed") is not None or d.get("expires", 0) > now]
+
+
+_NAMES: contextvars.ContextVar = contextvars.ContextVar("pairing_names", default=None)  # {device id: name} of a request
+
+
+@contextmanager
+def one_request():
+    """Around a request that only reads: the name `authorize` saw serves `device_name` too."""
+    token = _NAMES.set({})
+    try:
+        yield
+    finally:
+        _NAMES.reset(token)
+
+
+def device_name(device_id: str) -> str | None:
+    """The name of claimed device `device_id` (None: no such device)."""
+    seen = _NAMES.get()
+    if seen is not None and device_id in seen:
+        return seen[device_id]
+    return next((d.get("name") for d in devices() if d.get("id") == device_id), None)
+
+
+def _saw(d: dict) -> None:
+    seen = _NAMES.get()
+    if seen is not None:
+        seen[d["id"]] = d.get("name")
+
+
+def _client_change(d: dict, parsed_client) -> tuple | None:
+    """The (kind, version) the record of `d` must take from this caller, else None."""
+    if parsed_client is None:
+        return None
+    ckind, cver = parsed_client
+    if device_type(d) == "station":
+        ckind = "station"
+    return None if (d.get("kind"), d.get("version")) == (ckind, cver) else (ckind, cver)
+
+
+def _unchanged_answer(h: str, parsed_client) -> tuple | None:
+    """ENTERPRISE_PG, no lock: the answer of `authorize` for a known device with nothing to write; None for every other
+    token, and `authorize` takes the lock and reads again. An unknown one goes there too: what it gets while the database
+    takes no writes is a refusal, not "no such device"."""
+    now = time.time()
+    d = next((d for d in _devices_seen() if hmac.compare_digest(d["hash"], h)), None)
+    if (d is None or d.get("claimed") is None or d["last_seen"] is None or now - d["last_seen"] > LAST_SEEN_STALE
+            or _client_change(d, parsed_client) is not None):
+        return None
+    _saw(d)
+    result = (d["id"], _authorization_scope(d))
+    log.debug("pairing token verified: device_id=%s kind=%s", result[0], result[1] or "phone")
+    return result
 
 
 def issue(device_hint: str = "", role: str | None = None, scope: str | None = None) -> Pairing:
@@ -958,19 +1043,21 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
     emit_args = None
     result = None
     _guard_lists("devices.json")
+    # not for a session's or a service account's token: it is no device's, and the extra read buys nothing
+    if not token.startswith(("fks_", "fka_", "fk_")) and _lockless():
+        known = _unchanged_answer(h, parsed_client)
+        if known is not None:
+            return known
     with _locked():
         devs = _load_devices()
         for d in devs:
             if hmac.compare_digest(d["hash"], h):
                 now = time.time()
                 dirty = False
-                if parsed_client is not None:
-                    ckind, cver = parsed_client
-                    if device_type(d) == "station":
-                        ckind = "station"
-                    if (d.get("kind"), d.get("version")) != (ckind, cver):
-                        d["kind"], d["version"] = ckind, cver
-                        dirty = True
+                change = _client_change(d, parsed_client)
+                if change is not None:
+                    d["kind"], d["version"] = change
+                    dirty = True
                 if d.get("claimed") is None:
                     _guard_lists("pending.json", "spent.json", "devices.json")
                     d["claimed"] = d["paired"] = d["last_seen"] = now
@@ -991,6 +1078,7 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
                     _write("devices.json", devs)
                 elif dirty:
                     _write("devices.json", devs)
+                _saw(d)
                 result = (d["id"], _authorization_scope(d))
                 log.debug("pairing token verified: device_id=%s kind=%s", result[0], result[1] or "phone")
                 break
@@ -1050,11 +1138,11 @@ def pc_sync_binding(session_id: str, legacy_owner: str | None) -> tuple[str, str
         return None
     digest = _hash(session_id)
     _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
-    with _locked():
+    with _looking():
         binding = next((row for row in _pc_sync_bindings(time.time()) if row["session"] == digest), None)
         if not binding or not binding.get("device"):
             return None
-        for device in _load_devices():
+        for device in _devices_seen():
             if device["id"] != binding["device"] or device.get("claimed") is None:
                 continue
             scope = _authorization_scope(device)
@@ -1114,8 +1202,8 @@ HA_CONTROL_ROLE = "ha-control"  # opt-in Home Assistant integration pairing with
 def role_of(device_id: str) -> str | None:
     """The `role` of a paired device's record (None: none set, or no such device)."""
     _guard_lists("devices.json")
-    with _locked():
-        for d in _load_devices():
+    with _looking():
+        for d in _devices_seen():
             if d.get("id") == device_id:
                 r = d.get("role")
                 return r if isinstance(r, str) else None
@@ -1167,12 +1255,12 @@ def web_unit_in(tx, device_id: str) -> bool:
 
 def devices(*, include_capabilities: bool = False) -> list[dict]:
     _guard_lists("devices.json")
-    with _locked():
+    with _looking():
         rows = [
             {**{k: d[k] for k in ("id", "name", "paired", "last_seen")}, "type": device_type(d),
              **({"kind": d["kind"]} if d.get("kind") else {}),
              **({"version": d["version"]} if d.get("version") else {})}
-            for d in _load_devices()
+            for d in _devices_seen()
             if d.get("claimed") is not None
         ]
     if include_capabilities:
@@ -1242,8 +1330,8 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
 def station_plain_reason() -> str | None:
     """Why the Weigh Station that said hello last has no certificate (`plain` of its hello), else None."""
     _guard_lists("devices.json")
-    with _locked():
-        found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("plain_reason")]
+    with _looking():
+        found = [d for d in _devices_seen() if d.get("claimed") is not None and device_type(d) == "station" and d.get("plain_reason")]
     return max(found, key=lambda x: x.get("hello_at") or 0)["plain_reason"] if found else None
 
 
@@ -1252,8 +1340,8 @@ def station_info() -> dict | None:
     None (no station paired, or only an older one that sends no fingerprint: plain HTTP). Raises AmbiguousStation when
     two pairings have one: the Hub has a single station address (unpair the one that is gone)."""
     _guard_lists("devices.json")
-    with _locked():
-        found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("fp")]
+    with _looking():
+        found = [d for d in _devices_seen() if d.get("claimed") is not None and device_type(d) == "station" and d.get("fp")]
     if not found:
         return None
     if len(found) > 1:

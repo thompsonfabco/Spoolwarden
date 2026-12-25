@@ -148,11 +148,13 @@ def view_context() -> ViewContext:
     rows = []
     # The web unit never has the printer registry: the files are root and Hub only, and `sw_web_r` has no right on
     # the schema (a row holds the printer's address, its id is the serial). Its spools name no printer.
-    for pid, p in ({} if moved_store.web_unit() else registry.load()).items():
-        name = registry.display_name(p)
-        rows.append((f"{name} {status.DASH} " + ("" if p.family == "klipper" else "AMS "), pid, name, p.family))
+    with moved_store.shared():
+        low = alerts.load()["running_low_g"]    # first: it reads under its own lock, before anything is held here
+        for pid, p in ({} if moved_store.web_unit() else registry.load()).items():
+            name = registry.display_name(p)
+            rows.append((f"{name} {status.DASH} " + ("" if p.family == "klipper" else "AMS "), pid, name, p.family))
     rows.sort(key=lambda r: -len(r[0]))
-    return ViewContext(alerts.load()["running_low_g"], rows)
+    return ViewContext(low, rows)
 
 
 def spool_view(s: dict, ctx: ViewContext | None = None) -> dict:
