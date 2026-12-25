@@ -154,7 +154,9 @@ def test_large_finalizes_leave_room_for_other_requests(database_on_disk, uploads
             elif kind == 2:
                 reply = call(carol, "POST", "uploads", json={"filename": "w.gcode", "size": 4, "sha256": "0" * 64})
                 expected = 201
-                if reply.status_code == 201:
+                if reply.status_code == 201:    # two calls, each timed by itself
+                    calls.append((time.monotonic() - start, 201, expected, kind, reply.text[:150]))
+                    start = time.monotonic()
                     reply = call(carol, "POST", f"uploads/{reply.json()['upload_id']}/finalize",
                                  json={"cancel": True})
                     expected = 200
