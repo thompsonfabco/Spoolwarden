@@ -879,9 +879,9 @@ def _refuse_over_a_restore(was_off: bool) -> None:
     if was_off:    # saved as on, every page would ask a database that was not set up
         modules.save_enterprise(False)
         why += ". Enterprise is off again in the settings and the Hub goes on with its files"
-    fix = f"run `sudo spoolwarden {command}`" if command else "make PostgreSQL answer"
+    first = f"run `sudo spoolwarden {command}`" if command else "make PostgreSQL answer"
     raise ApplyError(f"Enterprise was not switched on and nothing in its database was changed: {why}.",
-                     fix=f"{fix}, then switch Enterprise on again")
+                     fix=f"{first}, then switch Enterprise on again")
 
 
 def database_failed(e: Exception) -> ApplyError:
