@@ -7,7 +7,8 @@ import threading
 
 import pytest
 
-from spoolwarden import updates
+from spoolwarden import datastore_mode, updates
+from test_updates import Runner, _cfg, env, key, srv  # noqa: F401  (fixtures)
 
 POSIX = pytest.mark.skipif(os.name == "nt", reason="flock and Unix file modes")    # the Linux-only cases
 ROOT_READS_ALL = pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0,
@@ -78,3 +79,25 @@ def test_an_account_that_cannot_open_the_mark_still_sees_an_update_at_work(relea
         (releases / ".lock").chmod(0)
         assert updates.under_way()
     assert not updates.under_way()
+
+
+# ---------------------------------------------------------------- B4: an update that meets a `features apply`
+
+@POSIX
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_an_update_during_a_features_apply_records_no_failure(env, srv, key, capsys, scheduled):    # noqa: F811
+    srv.add("1.0.0")
+    srv.add("1.1.0")
+    cfg = _cfg(env)
+    updates._write_state(previous="0.9.0")
+    run = Runner()
+    lock = datastore_mode.apply_transition_lock()    # what `features apply` holds while it works
+    try:
+        assert updates.update(cfg, scheduled=scheduled, fetcher=srv.fetcher(), run=run, now=50.0) == 1
+    finally:
+        lock.release()
+    state = updates._read_state()
+    assert state.get("failed") is None and state["previous"] == "0.9.0" and run.cmds == []
+    assert "was not installed" in capsys.readouterr().err
+    assert updates.update(cfg, scheduled=scheduled, fetcher=srv.fetcher(), run=run, now=1e6) == 0    # tried again
+    assert run.installed == ["spoolwarden-1.1.0"]

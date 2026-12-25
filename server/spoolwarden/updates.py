@@ -275,6 +275,16 @@ def _take_transition_lock():
 
 
 @contextmanager
+def _releasing(lock):
+    """Let the transition lock go (again, when _install already has) however the block ends."""
+    try:
+        yield
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+@contextmanager
 def _sigterm_exits():
     """SIGTERM (systemctl stop, shutdown) and SIGHUP (an SSH session that lost its terminal) raise SystemExit, so
     the `finally` that starts the kit again runs."""
@@ -315,10 +325,12 @@ def _start_again(run, services: list[str], timers: list[str]) -> None:
             print(f"error: could not start {', '.join(group)}: {e}", file=sys.stderr)
 
 
-def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
+def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False,
+             lock=None) -> bool:
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
-    SIGTERM), the stopped units are started again before this returns or raises."""
+    SIGTERM), the stopped units are started again before this returns or raises. `lock`: the transition lock the
+    caller already holds; this lets it go."""
     event_sink.load_writer()        # before the files are swapped: the event of this install is written after it
     tarball = release.verify_dir(store() / version, version)
     work = store() / ".work"
@@ -329,7 +341,7 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
     stopped: tuple[list[str], list[str]] = ([], [])
     from . import datastore_mode
     try:
-        lock = _take_transition_lock()
+        lock = lock or _take_transition_lock()
     except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
         print(f"error: Spoolwarden {version} was not installed: {e}", file=sys.stderr)
         shutil.rmtree(work, ignore_errors=True)
@@ -404,10 +416,11 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
         print(f"Removed {', '.join(removed)}: Spoolwarden {version} does not have them.")
 
 
-def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
+def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False,
+                   lock=None) -> bool:
     """`_install` going back to `version`, then the unit files only the version it replaced had are removed."""
     before = _shipped_units()
-    ok = _install(cfg, version, run, put_back=put_back)
+    ok = _install(cfg, version, run, put_back=put_back, lock=lock)
     if ok:
         _remove_units_left_behind(before, version, run)
     return ok
@@ -814,7 +827,15 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             return 1
         if downgrade and not _modules_fit(latest):     # after the database check: this one rewrites the settings
             return 1
-        with printers_idle(), update_preflight.admission(cfg, latest, older=downgrade) as still_held:
+        # before the idle check and before anything is written down: an update that starts while a `features apply`
+        # has the installation is refused, not a failed one
+        try:
+            lock = _take_transition_lock()
+        except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
+            print(f"error: Spoolwarden {latest} was not installed: {e}", file=sys.stderr)
+            return 1
+        with _releasing(lock), printers_idle(), \
+                update_preflight.admission(cfg, latest, older=downgrade) as still_held:
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
             old_previous = st.get("previous")
             # Before anything changes: a half-done install (killed, timed out, an exception) can still roll back,
@@ -830,7 +851,8 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             try:
                 job.next("Checking its signature")
                 with output.wait(f"Updating to {latest}…", programs=True):
-                    ok = (_install_older if downgrade else _install)(cfg, latest, _start_at(run, job, "Installing"))
+                    ok = (_install_older if downgrade else _install)(cfg, latest, _start_at(run, job, "Installing"),
+                                                                     lock=lock)
             except ReleaseError:        # re-verify or unpack refused it: nothing was stopped or changed
                 _write_state(previous=old_previous)
                 raise
