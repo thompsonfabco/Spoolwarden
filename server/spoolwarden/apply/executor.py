@@ -1056,12 +1056,25 @@ def _running(ex: _Exec, actions: list[Action]) -> list[str]:
     return [u for u in dict.fromkeys([*named, WEB_UNIT]) if ex.probe(["systemctl", "is-active", "--quiet", u])]
 
 
-def _start_again(ex: _Exec) -> None:
-    """After a refusal in the middle of an apply: what ran before it runs again."""
+def _start_again(ex: _Exec, units: list[str] | None = None) -> None:
+    """After a refusal in the middle of an apply: what ran before it (or `units` of that) runs again."""
+    units = ex.ran_before if units is None else units
     ex.ok(["systemctl", "daemon-reload"])
-    for unit in ex.ran_before:
+    for unit in units:
         if not ex.ok(["systemctl", "start", unit]):
             print(f"warning: {unit} ran before and did not start again: sudo systemctl start {unit}")
+    if WEB_UNIT in units:
+        ex.web_stopped = False
+
+
+def _web_again(ex: _Exec) -> None:
+    """After a failed apply: the web app that web_state stopped runs again, unless the record holds the Hub."""
+    from .. import datastore_mode
+    if not ex.web_stopped:
+        return
+    state = datastore_mode.read_mode(_under(ex.root, str(datastore_mode.record_path())))
+    if state.ok and state.mode in (*datastore_mode.FILE_MODES, *datastore_mode.POSTGRES_ONLY):
+        _start_again(ex, [WEB_UNIT])
 
 
 def _save_enterprise_off(ex: _Exec, refused: ApplyError) -> None:
@@ -1483,6 +1496,9 @@ def execute(actions: list[Action], *, run: Callable[[list[str]], None] = run_che
                     lock.release()
             if lock is not None:
                 _finish_activation(ex)
+    except Exception:
+        _web_again(ex)             # after the lock is freed and the switch-on mark is ended
+        raise
     finally:
         os.umask(umask)
 
@@ -1613,6 +1629,8 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
                 fresh_eligible = fresh_eligible and _enterprise_db_was_off(ex)   # before this action writes them
             elif a.kind == "enterprise_db":
                 fresh_eligible = False
+            if a.kind == "web_state" and not ex.dry:    # asked before the step stops it
+                ex.web_stopped = ex.probe(["systemctl", "is-active", "--quiet", WEB_UNIT])
             if (a.kind == "enterprise_db" and a.arg in ("on", True)
                     and any(next_action.kind == "datastore_recompute" for next_action in actions[i + 1:])):
                 _enterprise_db(ex, a.arg, after_recompute=after_recompute)

@@ -240,6 +240,7 @@ class _Exec:
         self.root = root
         self.pg_prep: dict = {}
         self.ran_before: list[str] = []    # units running when the apply began, started again after a late refusal
+        self.web_stopped = False           # the web app ran and web_state stopped it: a failed apply starts it
 
     def cmd(self, cmd: list[str]) -> None:
         if self.dry:
