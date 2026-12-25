@@ -1809,6 +1809,8 @@ window.SW_TEXT = Object.freeze({
   "settings_security_devices_see": "See paired devices",
   "settings_security_enterprise": "Sign-in, roles, MFA, certificates and audit are set in the Enterprise tab.",
   "settings_security_enterprise_open": "Open Enterprise",
+  "settings_security_at_home": "See this at home.",
+  "settings_security_governed": "Set by Enterprise policy",
   "settings_security_hosts_explain": "Other names this page answers to, separated by spaces. The Hub's own names and addresses, and a local name that points at this Hub, always work. Empty: only those.",
   "settings_security_hosts_label": "Names for this page",
   "settings_security_lan_explain": "Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.",

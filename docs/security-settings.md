@@ -81,7 +81,13 @@ These rows are kept on that phone only and need no setup code.
 
 ## In the web app and at the Terminal
 
-The web app has no **Security** group yet. At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
+At home, the web app's **Settings** has a **Security** group. It shows what each of the Hub's settings above is now: on
+or off, set or not set, a number (for a list, how many entries), **Not known** when the Hub cannot read it, or **Set by
+Enterprise policy**. It never shows an address, a name or a passphrase, and nothing can be changed there: **Open the Hub
+page** at its end leads to **Settings**, **Security**. The group is not shown at the public address. With Enterprise roles
+on, it needs a role that may see the system settings.
+
+At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
 and **Allow printer changes from the public address**; `sudo spoolwarden setup-code`, `sudo spoolwarden backup password`
 and `sudo spoolwarden features` cover the setup code, the backup password and the Features.
 

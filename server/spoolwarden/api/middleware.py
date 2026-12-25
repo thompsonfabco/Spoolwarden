@@ -444,6 +444,7 @@ STATION_WEB_ROUTES = (
 OAUTH_WEB_ROUTES = (("POST", "/api/oauth/web/state"), ("POST", "/api/oauth/web/change"))  # the web unit's connector sign-ins
 WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("POST", "/api/auth/approver"),
+    ("GET", "/api/security"),
     ("GET", "/api/printers"),
     ("POST", "/api/printers"),
     ("POST", "/api/printers/scan"),

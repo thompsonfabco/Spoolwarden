@@ -85,6 +85,7 @@ class IntakeRoutesMixin:
             ("/intake/api/updates_accept", self.updates_accept, ["POST"]),
             ("/intake/api/restore_deleted", self.restore_deleted, ["POST"]),
             ("/intake/api/hub", self.hub_get, ["GET"]),
+            ("/intake/api/security", self.security_get, ["GET"]),
             ("/intake/api/voice", self.voice_get, ["GET"]),
             ("/intake/api/voice", self.voice_patch, ["PATCH"]),
             ("/intake/api/voice/test", self.voice_test, ["POST"]),
@@ -510,6 +511,16 @@ class IntakeRoutesMixin:
 
     async def hub_get(self, request: Request):
         return await self._hub_get("/api/hub")
+
+    async def security_get(self, request: Request):
+        if self.origin is not None:
+            from ...station.page import catalogue_text
+
+            return JSONResponse(
+                {"error": "home_only", "message": catalogue_text("settings_security_at_home", "See this at home.")},
+                403,
+            )
+        return await self._hub_get_as_user(request, "/api/security")
 
     async def voice_get(self, request: Request):
         return await self._hub_get(self.VOICE_API)
