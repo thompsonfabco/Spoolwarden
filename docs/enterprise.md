@@ -824,8 +824,22 @@ sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE
 
 **A home backup** (of a Hub not on PostgreSQL). If it goes to another machine, switch the old Hub off first. On a Hub already set up, `sudo spoolwarden restore ZIP`; type
 `restore`, and the backup password if the zip is encrypted and the saved one does not open it. On a new machine,
-`sudo ./install.sh --restore ZIP --password-file FILE`: nothing is typed, and the password is read from the file. No
-master key is involved.
+`sudo ./install.sh --restore ZIP --password-file FILE`: nothing is typed, and the password is read from the file. Without
+Enterprise no master key is involved.
+
+**A home backup with Enterprise on, onto a new machine.** The accounts are in the backup's Enterprise database, which
+is restored first, by itself:
+
+1. `sudo ./install.sh --modules server,enterprise --restore ZIP --password-file FILE --key-file KEYFILE`. It asks as
+   above (`KEYFILE` is the old Hub's `enterprise key-export` file). It ends with "the live Enterprise database has no users or
+   service accounts": that is expected on a new machine.
+2. `sudo spoolwarden enterprise db restore ZIP --disaster --password-file FILE`, and answer `y`. It ends with
+   "restored (disaster)" and names the accounts whose authenticator codes no longer work.
+3. `sudo spoolwarden restore ZIP --password-file FILE`, and type `restore`. It ends with "Restored. The Hub is back."
+4. For each account it named: `sudo spoolwarden enterprise reset-mfa NAME`. Enrol again at sign-in; if sign-in asks for
+   an enrolment code, `sudo spoolwarden enterprise mfa-enrol-code NAME`.
+
+Service-account keys and the SCIM token do not work after step 2 and must be issued again.
 
 **With or without the Hub's own files.** The certificate and its key, the setup code and lockout, the trusted
 computers, the certificate request keys and the mTLS files stay as this machine has them. `--with-host-files` replaces
@@ -1024,7 +1038,8 @@ the restore:
 
 1. Verify this is the intended fresh recovery host, then install Spoolwarden and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
 2. Import the master key: `sudo spoolwarden enterprise key-import FILE`. The apply in step 1 made a new key; what was saved with it in between is kept, the import puts it under the imported key.
-3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`.
+3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`. `DUMP` is a database dump with its `.manifest.xml`
+   beside it, or the backup zip of a Hub not on PostgreSQL (then run `sudo spoolwarden restore ZIP` after it).
 
 The flag is required for disaster mode. A restore with or without `--allow-wider` refuses a principal-bearing dump
 when the target has no users or service accounts unless you chose disaster mode. Use a normal restore for a populated
@@ -1121,7 +1136,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |
 | `enterprise db migrate [--to N] [--no-render]` | Runs pending migrations transactionally and renders manifest grants/RLS/views |
 | `enterprise db maintain [--drill]` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check); `--drill` runs the restore drill too |
-| `enterprise db restore DUMP [--allow-wider \| --disaster]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` (`-y` answers the question) | Runs, resumes or abandons a crash-safe database restore. Use explicit `--disaster` on a verified fresh recovery host. |
+| `enterprise db restore DUMP\|ZIP [--allow-wider \| --disaster] [--password-file FILE]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` (`-y` answers the question) | Runs, resumes or abandons a crash-safe database restore. Use explicit `--disaster` on a verified fresh recovery host. |
 | `enterprise db drill [--dump FILE]` | Runs an end-to-end restore verification drill in a temporary cluster, of the latest backup dump or of FILE |
 | `enterprise db upgrade [--drop-old] [--target-major N] [-y]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key [-y]` | Rotates the HMAC key in `ctx.key` |

@@ -11,7 +11,10 @@ Contains zero SQL and zero `psycopg` imports; delegates all DB operations to `en
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
 import os
+import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -84,7 +87,9 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
 
     db_res = dbsub.add_parser("restore", help="restore the Enterprise database from a dump file (root)")
     db_res.add_argument("dump", nargs="?", default=None,
-                        help="path to the database dump file (omit with --resume or --abandon)")
+                        help="path to the database dump file or a Hub backup zip (omit with --resume or --abandon)")
+    db_res.add_argument("--password-file", default=None, metavar="FILE",
+                        help="read the password of an encrypted backup zip from FILE")
     db_res.add_argument("--allow-wider", action="store_true",
                         help="skip never-wider account, credential and service-account rules (policy and roles stay carried)")
     db_res.add_argument("--disaster", action="store_true",
@@ -418,9 +423,11 @@ def _cmd_db_restore(
     *,
     confirm: Callable[..., int | None],
     err_line: Callable[[str], None],
+    backup: Path | None = None,       # the backup zip the dump was taken out of
 ) -> int:
     from .store import restore
     from .store.errors import StoreError
+    from .store.restore import never_wider
 
     dump_arg = getattr(args, "dump", None)
     allow_wider = bool(getattr(args, "allow_wider", False))
@@ -428,6 +435,7 @@ def _cmd_db_restore(
     abandon = bool(getattr(args, "abandon", False))
     disaster = bool(getattr(args, "disaster", False))
     yes = bool(getattr(args, "yes", False))
+    password_file = getattr(args, "password_file", None)
 
     if allow_wider and abandon:
         output.error("--allow-wider cannot be combined with --abandon.",
@@ -446,6 +454,21 @@ def _cmd_db_restore(
     if dump_path is not None and not resume and not abandon and not dump_path.is_file():
         err_line(f"{dump_path}: no such file")
         return 1
+
+    if dump_path is not None and not resume and not abandon:
+        from .store.restore import from_backup
+
+        if from_backup.is_backup(dump_path):
+            try:
+                with from_backup.dump_of(dump_path, password_file=Path(password_file) if password_file else None,
+                                         yes=yes, ask=input) as dump:
+                    inner = argparse.Namespace(**{**vars(args), "dump": str(dump), "password_file": None})
+                    return _cmd_db_restore(inner, confirm=confirm, err_line=err_line, backup=dump_path)
+            except StoreError as exc:
+                return _handle_store_error(exc, err_line=err_line)
+    if password_file:
+        output.error("--password-file goes with a backup zip.", "see: spoolwarden enterprise db restore -h")
+        return output.USAGE
 
     wider_rows: tuple[str, ...] | None = None
     pinned_sha: str | None = None       # the dump the --allow-wider preview listed: the restore refuses any other
@@ -511,13 +534,13 @@ def _cmd_db_restore(
         output.out("  the pre-restore dump: there is no way back to the database as it is now")
         output.out("  every service-account key and the SCIM token: they are invalidated and must be issued again")
         question = (
-            f"Restore the Enterprise database from {dump_path} in DISASTER MODE? "
+            f"Restore the Enterprise database from {backup or dump_path} in DISASTER MODE? "
             "All active sessions will end and nothing of the live database is kept."
         )
         doing = "restoring the Enterprise database in disaster mode"
     else:
         question = (
-            f"Restore the Enterprise database from {dump_path}? "
+            f"Restore the Enterprise database from {backup or dump_path}? "
             "All active sessions will end and never-wider rules will apply."
         )
         doing = "restoring the Enterprise database"
@@ -536,6 +559,8 @@ def _cmd_db_restore(
             expect_sha256=pinned_sha,
         )
     except (StoreError, ValueError, OSError) as exc:
+        if backup is not None and str(exc) == never_wider._EMPTY_LIVE_REFUSAL:
+            exc = StoreError(f"{never_wider.empty_live_backup_refusal(shlex.quote(str(backup)))}. Nothing was changed.")
         return _handle_store_error(exc, err_line=err_line)
 
     output.emit(
@@ -564,7 +589,26 @@ def _cmd_db_restore(
         output.out(f"Keys kept from live state: {', '.join(res.kept_live_keys)}")
     if res.policy_carried:
         output.out("Live Enterprise policy carried forward.")
+    if res.mode == "disaster":
+        _name_lost_codes()
     return 0
+
+
+def _name_lost_codes() -> None:
+    """The accounts whose authenticator codes this Hub's key does not open, on the screen and in the system log."""
+    from .store.restore import lost_key, models
+
+    try:
+        conninfo_str = models._build_conninfo_for_role("owner")[0]
+        with contextlib.closing(models._connect(conninfo_str)) as conn, conn.cursor() as cur:
+            lines = lost_key.codes_lost(cur)
+    except Exception as exc:  # noqa: BLE001 - the restore stands; only this list is missing
+        output.note(f"Which authenticator codes still work could not be checked ({type(exc).__name__}). For an "
+                    "account whose code is refused: sudo spoolwarden enterprise reset-mfa USERNAME")
+        return
+    for line in lines:
+        output.out(line)
+    lost_key.log_codes_lost(lines)
 
 
 def _remember_restored_network_policy() -> None:

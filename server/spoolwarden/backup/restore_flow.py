@@ -511,7 +511,9 @@ def _enterprise_refusal(work_zip: Path, m: Manifest, enterprise_on: bool) -> str
         )
         if not why and m.enterprise_db is not None and not enterprise_on:
             # Provisioning during apply is too late for the pre-restore access checks.
-            return "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
+            return ("set up Enterprise on this Hub before restoring a backup that contains an Enterprise database "
+                    "(sudo spoolwarden features on enterprise; on a new machine give the installer "
+                    "--modules server,enterprise), then run the restore again")
         return why
     except BackupError as e:
         return str(e)
@@ -591,6 +593,9 @@ def _prepare_and_verify_restore(
             with bio.open_zip(work_zip) as zf:
                 bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")
             why = bio.enterprise_restore(dec_dir / "check.dump", check_only=True)
+            # An upload of the setup page is removed again, so no command can name it.
+            upload = JOB_UPLOAD.fullmatch(zip_path.name) and bio.same_folder(zip_path.parent, backups_dir())
+            why = bio.refusal_naming_backup(why, None if upload else zip_path)
         except Exception as e:  # noqa: BLE001
             log.warning("restore: the Enterprise database could not be checked first (%s)", type(e).__name__)
             why = f"this backup's Enterprise database could not be checked against this Hub first ({type(e).__name__})"

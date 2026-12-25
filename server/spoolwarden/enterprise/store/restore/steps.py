@@ -1410,6 +1410,9 @@ def run(
         _remove_work_dir(wdir)
         if isinstance(exc, StoreError):
             _record_refused_restore(str(exc), dump_sha256)
+            sidecar = manifest_sidecar_path(src_dump)
+            if not sidecar.is_file():
+                raise StoreError(f"{exc}. The dump's manifest is missing: put {sidecar.name} beside the dump") from exc
             raise
         if isinstance(exc, (OSError, ValueError, ET.ParseError)):
             refused = StoreError(f"the dump or its manifest cannot be read: {exc}")

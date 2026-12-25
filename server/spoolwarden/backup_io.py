@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -1618,6 +1619,18 @@ def enterprise_restore(dump_path: Path, *, check_only: bool = False):
     return pg_restore.run(dump_path)
 
 
+def refusal_naming_backup(why: str, zip_path: Path | None) -> str:
+    """A refusal of the database check, with the commands that name this backup (ZIP when `zip_path` is None)."""
+    from .enterprise.store.restore import never_wider
+
+    named = "ZIP" if zip_path is None else shlex.quote(str(zip_path))
+    if why == never_wider._EMPTY_LIVE_REFUSAL:
+        return never_wider.empty_live_backup_refusal(named)
+    if why == never_wider._NO_ADMIN_LEFT_ZIP:
+        return why.replace(" ZIP", f" {named}")
+    return why
+
+
 def enterprise_restore_next_step(error: Exception | None = None) -> str:
     """What to do after the zip restore's Enterprise database restore failed: finish or abandon it when it left a
     marker, else (it stopped before changing the database) restore the database again from a dump."""
@@ -1629,7 +1642,7 @@ def enterprise_restore_next_step(error: Exception | None = None) -> str:
                 "do on the Hub itself (not from this page): sudo spoolwarden enterprise db restore --resume "
                 "(or --abandon)")
     return ("The Enterprise database was not changed (the files of the backup are in place). Fix the cause above, "
-            "then restore the database from a dump: sudo spoolwarden enterprise db restore FILE "
+            "then restore the database from the backup zip or a dump: sudo spoolwarden enterprise db restore FILE "
             "(on the command line only: with --disaster when the live database cannot be read or the restore would "
             "leave no administrator who can sign in)")
 
