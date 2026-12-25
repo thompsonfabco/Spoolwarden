@@ -31,6 +31,9 @@ def running():
     if sys.platform == "darwin":
         import subprocess
         return subprocess.run(["pgrep", "-ix", "prusa-?slicer"], capture_output=True).returncode != 1
+    if sys.platform == "win32":
+        return any(image in studio._tasklist(image).lower()
+                   for image in ("prusa-slicer.exe", "prusa-slicer-console.exe"))
     return studio._running("prusa-slicer.exe", None, None, app, "PrusaSlicer")
 
 
@@ -61,4 +64,4 @@ def validate(name, data):
         raise ValueError("missing filament type")
 
 
-ADAPTER = NativeAdapter("prusa", "ini", 1, destination, running, validate)
+ADAPTER = NativeAdapter("prusa", "ini", 1, destination, running, validate, "PrusaSlicer")
