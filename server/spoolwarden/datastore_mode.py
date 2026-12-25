@@ -831,7 +831,8 @@ def switch_on_refusal() -> DatastoreRefused | None:
 
 def settle_switch_on(root: Path = Path("/")) -> bool:
     """Root, when the database has just answered: a switch-on that a reset cut after its work was done (the record has
-    followed and every unit has its database drop-in) removes its mark. True when it did. Never raises."""
+    followed and every unit has its database drop-in) gives the web user's rights back and, when that user can read
+    the database settings, removes its mark. True when it did. Never raises."""
     refused = switch_on_refusal()
     if refused is None or refused.reason != "enterprise_unfinished" or refused.mode not in (LEGACY_SPLIT, ENTERPRISE_PG):
         return False
@@ -848,8 +849,29 @@ def settle_switch_on(root: Path = Path("/")) -> bool:
         return False
     if not all(sizes):    # one left empty by the cut
         return False
+    if not _web_access_back():    # the cut can also lose the web user's read right
+        return False
     clear_switch_on()
     return True
+
+
+def _web_access_back() -> bool:
+    """Give the web user its rights again (web_access.grant), then see that it can read the database settings; True
+    also on a Hub without a web user. False when this process may not give them (a unit's read-only mounts) or the
+    right is still not there: the mark then stays, for a caller that may. Never raises."""
+    from . import config, web_access
+    from .apply.executor import _regrant_web_access
+    try:
+        import pwd
+        web = pwd.getpwnam(config.WEB_USER)
+    except (ImportError, KeyError):
+        return True
+    try:
+        _regrant_web_access()
+        return web_access.reads_database(web.pw_name, web.pw_uid, web.pw_gid)
+    except Exception as e:  # noqa: BLE001 - settle_switch_on never raises
+        log.warning("the web user's rights were not given back: %s: %s", type(e).__name__, e)
+        return False
 
 
 def switching_on() -> bool:
