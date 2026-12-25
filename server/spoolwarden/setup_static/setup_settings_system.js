@@ -206,17 +206,17 @@ function secSchedule(v) {
 // a number typed as text goes as a number; anything else goes as typed, and the Hub refuses it
 const secWhole = (x) => (/^\s*\d+\s*$/.test(x) ? Number(x) : x);
 
-function secNumber(v, key, id, label, explain, min, max) {
-  return secRow(plainField({ name: key, type: "number", mono: true, label: SW.t(label), value: String(v[key] == null ? "" : v[key]), hint: SW.t(explain), attrs: { min, max, inputmode: "numeric" } }), id);
+function secNumber(v, key, label, explain, min, max) {
+  return plainField({ name: key, type: "number", mono: true, label: SW.t(label), value: String(v[key] == null ? "" : v[key]), hint: SW.t(explain), attrs: { min, max, inputmode: "numeric" } });
 }
 
 export function groupSecurity({ g, trust }) {
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
-    secNumber(v, "security.code_tries", "code_tries", "settings_security_code_tries_label", "settings_security_code_tries_explain", "0", "20"),
+    secRow(secNumber(v, "security.code_tries", "settings_security_code_tries_label", "settings_security_code_tries_explain", "0", "20"), "code_tries"),
     secRow(trust ? secTrust(trust) : h("p", { class: "muted", textContent: SW.t("settings_security_trusted_unknown") }), "trusted"),
     h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })),
-    secNumber(v, "trusted.days", "trusted_days", "settings_security_trusted_days_label", "settings_security_trusted_days_explain", "1", "365"),
+    secRow(secNumber(v, "trusted.days", "settings_security_trusted_days_label", "settings_security_trusted_days_explain", "1", "365"), "trusted_days"),
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
