@@ -24,7 +24,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(context, "_no_systemd", lambda: True)
     pairing.make_cert("idle-test", [], config.paths().etc)
     cfg = config.load()
-    modules.native_settings(cfg)           # a Hub as installed: `config set` refuses one that still names Spoolman
+    modules.native_settings(cfg)           # a Hub as installed: `config set` needs the native inventory
     config.save(cfg)
     return tmp_path
 
