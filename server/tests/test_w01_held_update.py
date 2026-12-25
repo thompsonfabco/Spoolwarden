@@ -83,7 +83,7 @@ def _refused(done: subprocess.CompletedProcess, words: str = _HELD) -> None:
 
 @pytest.mark.parametrize("case", ["the hold", "journal", "restore files", "mark", "another reason", "enterprise on",
                                   "moved", "no modules", "damaged settings", "no settings", "damaged record",
-                                  "no database.xml", "no driver"])
+                                  "no database.xml", "no driver", "cut before the driver"])
 def test_the_installer_goes_past_that_one_hold_only(tmp_path, wheel, case):
     authority, etc = tmp_path / "authority", tmp_path / "etc"
     authority.mkdir()
@@ -107,8 +107,11 @@ def test_the_installer_goes_past_that_one_hold_only(tmp_path, wheel, case):
         (authority / "restore-journal.xml").write_text("x", encoding="utf-8")
     elif case == "restore files":
         (authority / "restore-files").mkdir()
-    done = _install(tmp_path, wheel, driver=case != "no driver")
-    if case == "the hold":
+    if case == "cut before the driver":
+        (tmp_path / "opt").mkdir()
+        (tmp_path / "opt" / "installing-release").write_text("0.9.0\n", encoding="utf-8")
+    done = _install(tmp_path, wheel, driver=case not in ("no driver", "cut before the driver"))
+    if case in ("the hold", "cut before the driver"):
         _went_on(done)
     else:
         _refused(done)

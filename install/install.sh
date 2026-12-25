@@ -177,11 +177,12 @@ with tempfile.TemporaryDirectory() as new:    # this release, not yet installed;
     zipfile.ZipFile(sys.argv[1]).extractall(new)
     sys.path.insert(0, new)
     from spoolwarden import config, datastore_mode as dm
-    import psycopg    # without the driver a database reads as not asked, which would end a hold over a mark
+    if not Path(sys.argv[3]).is_file():    # but a cut run that got past here asks again once it has the driver back
+        import psycopg    # without the driver a database reads as not asked, which would end a hold over a mark
     dm.AUTHORITY_DIR = Path(sys.argv[2])
     record = dm.read_mode().record
     goes = config.files_say_enterprise_off() and dm._unasked_end(dm.record_path(), record, None, None) is not None
-sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" 2>/dev/null
+sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" "$OPT/installing-release" 2>/dev/null
 }
 
 # An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
