@@ -1939,6 +1939,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/restore/situation.py": "the restore's notes in the authority folder (root's), and the earlier "
                                              "files kept beside them when their list is lost",
     "enterprise/store/restore/command.py": ROOTONLY + " (the restore command and its superuser connection)",
+    "enterprise/store/restore/from_backup.py": ROOTONLY + " (the dump of a backup zip in a root-only folder)",
     "enterprise/store/restore/leftovers.py": ROOTONLY + " (the work folder a restore holds, and those killed runs left)",
     "enterprise/store/restore/key_check.py": ROOTONLY + " (master key check of a restore)",
     "enterprise/store/restore/lost_key.py": ROOTONLY + " (restore without the sealed secrets)",

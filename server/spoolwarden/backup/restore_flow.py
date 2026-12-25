@@ -385,6 +385,9 @@ def _open_encrypted_for_restore(
     if password_file is not None:
         try:
             candidates.append(bio.read_named_file(Path(password_file)).decode("utf-8").rstrip("\r\n"))
+        except FileNotFoundError:
+            raise backup_crypt.WrongPasswordOrDamaged(
+                f"The password file {password_file} does not exist. Nothing was changed.") from None
         except (OSError, UnicodeDecodeError):
             raise backup_crypt.WrongPasswordOrDamaged() from None
     stored = read_password()
@@ -511,7 +514,9 @@ def _enterprise_refusal(work_zip: Path, m: Manifest, enterprise_on: bool) -> str
         )
         if not why and m.enterprise_db is not None and not enterprise_on:
             # Provisioning during apply is too late for the pre-restore access checks.
-            return "set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
+            return ("set up Enterprise on this Hub before restoring a backup that contains an Enterprise database "
+                    "(sudo spoolwarden features on enterprise; on a new machine give the installer "
+                    "--modules server,enterprise), then run the restore again")
         return why
     except BackupError as e:
         return str(e)
@@ -591,6 +596,9 @@ def _prepare_and_verify_restore(
             with bio.open_zip(work_zip) as zf:
                 bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")
             why = bio.enterprise_restore(dec_dir / "check.dump", check_only=True)
+            # An upload of the setup page is removed again, so no command can name it.
+            upload = JOB_UPLOAD.fullmatch(zip_path.name) and bio.same_folder(zip_path.parent, backups_dir())
+            why = bio.refusal_naming_backup(why, None if upload else zip_path)
         except Exception as e:  # noqa: BLE001
             log.warning("restore: the Enterprise database could not be checked first (%s)", type(e).__name__)
             why = f"this backup's Enterprise database could not be checked against this Hub first ({type(e).__name__})"
@@ -818,6 +826,16 @@ def _keep_enterprise_dump(dump: Path) -> Path | None:
     except OSError as e:
         log.warning("restore: the Enterprise database dump could not be kept (%s)", e)
         return None
+    sidecar = dump.with_name(dump.name + ".manifest.xml")     # an older release's dump loads only with it
+    try:
+        if bio.is_file(sidecar):
+            fd = bio.open_read(sidecar)
+            try:
+                bio.pin_copy(fd, kept.with_name(kept.name + ".manifest.xml"))
+            finally:
+                bio.close(fd)
+    except OSError as e:
+        log.warning("restore: the manifest of the kept Enterprise database dump could not be kept (%s)", e)
     return kept
 
 
@@ -904,7 +922,9 @@ def restore(
     zip_path = Path(zip_path)
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
+    bio.remove_dead_scratch(_scratch_parent(), ".restore-dec-", zip_path)   # the opened backup a killed run left
     with ExitStack() as locks, bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
+        bio.hold(dec_dir)       # in use until this run ends: what a killed run left is told apart by it
         try:
             prep = _prepare_and_verify_restore(
                 zip_path, dec_dir, password=password, password_file=password_file,
@@ -950,7 +970,8 @@ def restore(
                 out(f"error: {_refusal_text(e)}. Nothing was changed.")
                 return 1
             except (OSError, bio.SqliteError, BackupError) as e:
-                out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
+                why = str(e).rstrip(".") if isinstance(e, BackupError) else type(e).__name__
+                out(f"error: could not keep a backup of what is here first ({why}). Nothing was changed.")
                 return 1
         audit_before = _audit_state()
         step("Stopping the services")

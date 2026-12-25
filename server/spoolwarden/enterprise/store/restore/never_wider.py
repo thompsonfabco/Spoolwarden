@@ -884,7 +884,7 @@ _NO_ADMIN_LEFT_STEP_4 = (
 _NO_ADMIN_LEFT_ZIP = (
     "this backup's Enterprise database would leave no active built-in administrator who can sign in under this "
     "Hub's policy (root can restore that database alone on the Hub itself: "
-    "sudo spoolwarden enterprise db restore FILE --disaster)"
+    "sudo spoolwarden enterprise db restore ZIP --disaster, then sudo spoolwarden restore ZIP)"
 )
 _EMPTY_LIVE_REFUSAL = (  # Instructions before a fresh restore replaces any data.
     "the live Enterprise database has no users or service accounts, while the dump has some; "
@@ -896,6 +896,16 @@ _EMPTY_LIVE_RESUMED = (  # Tell the operator how to end the prior attempt before
     "choose the recovery mode explicitly. Use --abandon first. If this is the intended fresh "
     "Enterprise host, then run sudo spoolwarden enterprise db restore DUMP --disaster."
 )
+
+
+def empty_live_backup_refusal(named: str) -> str:
+    """`_EMPTY_LIVE_REFUSAL` for a backup zip, `named` as it is typed on the command line."""
+    return ("the live Enterprise database has no users or service accounts, while the backup has some; "
+            "choose the recovery mode explicitly. Verify this is the intended fresh Enterprise host, "
+            f"then run sudo spoolwarden enterprise db restore {named} --disaster and after it "
+            f"sudo spoolwarden restore {named}")
+
+
 _COPY_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 
 

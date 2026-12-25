@@ -937,6 +937,13 @@ def _apply_live_rules(conn: Any, cur: Any, live: dict[str, Any], *, allow_wider:
     return held_artifact_blobs, policy_carried
 
 
+def _refuse_without_manifest(said: object, src_dump: Path) -> None:
+    """The refusal `said` of a dump that has no manifest beside it, with that told; nothing when it has one."""
+    sidecar = manifest_sidecar_path(src_dump)
+    if not sidecar.is_file():
+        raise StoreError(f"{said}. The dump's manifest is missing: put {sidecar.name} beside the dump")
+
+
 def _execute_steps_2_to_5(
     *,
     restore_id: str,
@@ -956,6 +963,7 @@ def _execute_steps_2_to_5(
     keep_admin: bool = False,
     resumed: bool = False,
     artifacts_dir: Path | None = None,
+    source_dump: Path | None = None,       # the file a fresh restore was given, to name its missing manifest
 ) -> RestoreResult:
     """Steps 2 to 5 of the 6-step crash-safe restore."""
     _psycopg_mod, sql, _ts = _psycopg()
@@ -1069,6 +1077,8 @@ def _execute_steps_2_to_5(
                 else f"the database refused the dump's data: {exc}"
             )
             _record_refused_restore(reason, dump_sha256)
+            if source_dump is not None and not isinstance(exc, DestinationRefused):
+                _refuse_without_manifest(reason if isinstance(exc, _psycopg_mod.Error) else exc, source_dump)
             if isinstance(exc, _psycopg_mod.Error):
                 raise StoreError(reason) from exc
         raise
@@ -1410,6 +1420,7 @@ def run(
         _remove_work_dir(wdir)
         if isinstance(exc, StoreError):
             _record_refused_restore(str(exc), dump_sha256)
+            _refuse_without_manifest(exc, src_dump)
             raise
         if isinstance(exc, (OSError, ValueError, ET.ParseError)):
             refused = StoreError(f"the dump or its manifest cannot be read: {exc}")
@@ -1479,4 +1490,5 @@ def run(
         disaster=disaster,
         keep_admin=l_conninfo == t_conninfo,
         artifacts_dir=artifacts_dir,
+        source_dump=src_dump,
     )

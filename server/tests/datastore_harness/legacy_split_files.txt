@@ -148,6 +148,7 @@ test_enterprise_r12_wire_reauth.py
 test_enterprise_rc1_audit_capture.py
 test_enterprise_rc1_federation.py
 test_enterprise_rc1_signin_limits.py
+test_enterprise_restore_database_from_zip.py
 test_enterprise_role_conflict.py
 test_enterprise_root_proof_and_files.py
 test_enterprise_s1_factor_revoke_race.py

@@ -427,7 +427,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
     def action() -> int:
         if demo.is_on() or not database_hub():
             return not_ours(None)
-        leftovers.remove()
+        with leftovers.keeping(zip_path):
+            leftovers.remove()
         with leftovers.work_folder() as work:
             opened_with = None
             job_password = restore_flow._take_job_password(Path(zip_path))
@@ -513,6 +514,7 @@ def _step(word: str, run_word: Callable[[], list[str]]) -> Callable[[], list[str
 def resume(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --resume`: finish a restore that stopped after its load."""
     def action() -> int:
+        leftovers.remove()          # what a killed run of a backup zip left, with nothing unfinished too
         _unfinished_restore()
 
         def forward() -> list[str]:
@@ -537,6 +539,7 @@ def drop_kept(*, yes: bool, out) -> int:
 def abandon(*, out, run: Callable[[list[str]], int] | None = None) -> int:
     """`restore --abandon`: back to what was here before the restore."""
     def action() -> int:
+        leftovers.remove()
         _unfinished_restore()
 
         def back() -> list[str]:
