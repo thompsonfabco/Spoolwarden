@@ -24,6 +24,7 @@ owner configured and only when the owner asks for a revision. The number kept is
 from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
+from spoolwarden.inventory_client import InventoryError
 
 import datetime
 import hashlib
@@ -37,7 +38,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, datastore_mode, demo, event_sink, moved_store, read_confidence, safe_fs
+from . import config, datastore_mode, demo, event_sink, moved_store, read_confidence, safe_fs, spool_reuse
 from .pairing import _write_atomic, make_state_dir
 from .profiles import lines as lines_mod, statexml
 
@@ -940,6 +941,16 @@ def undo(sm, rid: str, revision) -> dict:
         tare = "tare" in _changed_fields(rev)
         weights = rev.get("spool_weights") or {}
         targets = rev["spool_ids"]
+        for s in targets:                   # before any write: the number may belong to another spool by now
+            try:
+                spool = inventory_provider(sm).get_spool(s)
+            except InventoryError as e:
+                if e.status != 404:
+                    raise
+                continue
+            if spool_reuse.added_after(spool, rec["at"]):
+                raise HistoryError(409, "spool_changed", f"spool {s} is not the spool of this entry: its number was "
+                                                         "given to another spool since; nothing was changed")
 
         def put_weight(patch: dict, s) -> dict:
             if tare and weights.get(str(s)) is not None:

@@ -642,3 +642,16 @@ def test_a_save_with_an_id_says_that_its_record_failed(sm, monkeypatch):
     with pytest.raises(OSError):
         _keyed(r.saved)
     assert intake_history.record_save(r.saved, source="phone") is None       # without an id the save goes on, as before
+
+
+def test_undo_refuses_when_the_number_belongs_to_another_spool_by_now(sm, monkeypatch):
+    """The record is older than the spool that has its number: nothing is written."""
+    monkeypatch.setattr(intake_history, "_now", lambda: "2020-01-01T00:00:00Z")
+    r, hid = add(sm)
+    intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    before = sm.get(f"spool/{r.spool_ids[0]}")
+    with pytest.raises(intake_history.HistoryError) as e:
+        intake_history.undo(sm, hid, None)
+    assert e.value.code == "spool_changed"
+    assert sm.get(f"spool/{r.spool_ids[0]}") == before
+    assert not intake_history.get(hid)["revisions"][-1].get("undone")
