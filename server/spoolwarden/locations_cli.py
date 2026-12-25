@@ -236,6 +236,10 @@ def _open_plan(sm_factory) -> "_Plan | int":
         denial = datastore_mode.refusal_from(e)
         if denial is not None:
             return _save_refused(denial)
+        from . import datastore_status, spools_cli
+        said = datastore_status.view(ready=datastore_status.ask_hub)
+        if said["action_id"].startswith(datastore_status.STOPPED):    # a stopped move is why: name what ends it
+            return spools_cli.down()
         output.error(f"The inventory did not answer: {e}", "check that the Hub and the inventory service are running, then try again.")
         return output.FAILED
 
