@@ -964,12 +964,13 @@ def _dead_lock(path: Path) -> Iterator[int | None]:
 
 
 def hold(path: Path) -> None:
-    """Lock the file `path` until this process ends, so that remove_unheld leaves it. Nothing on Windows."""
+    """Lock the file or folder `path` until this process ends, so that remove_unheld, or the removal of what killed
+    restores left, leaves it. Nothing on Windows."""
     try:
         import fcntl
     except ImportError:
         return
-    fd = open_read(path)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if is_dir(path) else open_read(path)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     _HELD.append(fd)
 
@@ -1058,7 +1059,13 @@ def note_reserved(scratch: Path, name: str) -> None:
 
 def remove_dead_scratch(parent: Path, prefix: str) -> None:
     """Remove the owned_scratch_dir folders in `parent` whose run is no longer alive (a power cut, a killed process).
-    Only the names that function makes, with folder and lock owned by this account. Never raises."""
+    Only the names that function makes, with folder and lock owned by this account. Never raises.
+    A restore's `.restore-dec-` folders are held on the folder itself and stay while a restore can be resumed."""
+    if prefix == ".restore-dec-":
+        from .enterprise.store.restore import leftovers
+
+        leftovers.remove_work_folders()
+        return
     made = re.compile(re.escape(prefix) + r"[0-9a-f]{12}" + re.escape(_SCRATCH_LOCK))
     for name in _left(parent, made):
         lock = Path(parent) / name

@@ -1,5 +1,5 @@
-"""The work folder of a database restore holds the opened, unencrypted backup. A killed run leaves it (D546): it is
-removed by the next restore or drill, and by the resume or abandon that ends the restore.
+"""The work folder of a restore (of the database, or of a backup zip) holds the opened, unencrypted backup. A killed
+run leaves it (D546): it is removed by the next restore or drill, and by the resume or abandon that ends the restore.
 
 Only a folder this program made: the work folder's name, this account (root) as owner and mode 0700; never through a
 link, never one a running process holds, and none while a restore can still be resumed. The run's mark inside is on the
@@ -22,7 +22,8 @@ from .journal import Refused
 
 log = logging.getLogger(__name__)  # for work folders of earlier runs that could not be removed
 
-PREFIX = ".restore-db-"                 # the start of a work folder's name
+PREFIX = ".restore-db-"                 # the start of a database restore's work folder name
+DEC_PREFIX = ".restore-dec-"            # the same for the restore of a backup zip and `db restore ZIP`
 MARK = ".restore-work"                  # the file in a work folder that says this program made it
 _MARK_TEXT = b"spoolwarden database restore\n"   # what that file holds
 
@@ -54,7 +55,7 @@ def _dead() -> Iterator[Path]:
     """Every work folder left by a run that no longer exists, each held while the caller has it."""
     if os.name == "nt":
         return
-    for folder in _parent().glob(f"{PREFIX}*"):
+    for folder in (f for prefix in (PREFIX, DEC_PREFIX) for f in _parent().glob(f"{prefix}*")):
         fd = _lock(folder)
         if fd is None:
             continue
@@ -91,6 +92,11 @@ def drop_uploads() -> None:
 def remove() -> None:
     """Remove what killed runs left. Nothing while a restore is unfinished."""
     drop_uploads()      # the uploaded copy too
+    remove_work_folders()
+
+
+def remove_work_folders() -> None:
+    """remove() without the upload copies, for a run whose input may be one that nothing holds."""
     if _resumable():
         return
     for folder in _dead():
@@ -104,7 +110,7 @@ def notice() -> str:
     found = [str(folder) for folder in _dead()]
     if not found:
         return ""
-    return ("a stopped database restore left its unencrypted work folder, which the next restore or restore drill "
+    return ("a stopped restore left its unencrypted work folder, which the next restore or restore drill "
             "removes (after --resume or --abandon when one is unfinished): " + ", ".join(found))
 
 
@@ -125,9 +131,9 @@ def _write_mark(work: Path) -> None:
 
 
 @contextlib.contextmanager
-def work_folder() -> Iterator[Path]:
+def work_folder(prefix: str = PREFIX) -> Iterator[Path]:
     """This run's own work folder, held and marked for as long as it runs and removed afterwards."""
-    with bio.scratch_dir(policy._scratch_parent(), PREFIX) as work:
+    with bio.scratch_dir(policy._scratch_parent(), prefix) as work:
         fd = None if os.name == "nt" else _lock(work)
         if fd is None and os.name != "nt":      # without the lock another run could remove it while it is in use
             raise Refused("work", f"the work folder {work} could not be held; nothing was changed")

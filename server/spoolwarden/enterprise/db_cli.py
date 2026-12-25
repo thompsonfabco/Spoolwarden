@@ -455,6 +455,10 @@ def _cmd_db_restore(
         err_line(f"{dump_path}: no such file")
         return 1
 
+    if backup is None:          # not the inner call, which runs on a work folder of its own
+        from .store.restore import leftovers
+
+        leftovers.remove_work_folders()      # what a killed `db restore ZIP` or restore left
     if dump_path is not None and not resume and not abandon:
         from .store.restore import from_backup
 

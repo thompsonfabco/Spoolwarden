@@ -2,7 +2,9 @@
 (D950). Before the change every one of these zips was handed to pg_restore as a dump."""
 from __future__ import annotations
 
+import os
 import shlex
+import signal
 import zipfile
 from pathlib import Path
 
@@ -11,8 +13,11 @@ from test_enterprise_c2r_restore_zip import PASSWORD, _plain, kit  # noqa: F401 
 from test_enterprise_pg_backup_restore import _release, _seed_local_user, _seed_policy
 from test_enterprise_pg_cli import _run_cli
 
-from spoolwarden import backup, backup_crypt, config
+from spoolwarden import backup, backup_crypt, config, output
+from spoolwarden.backup import restore_flow
 from spoolwarden.enterprise.store import restore as pg_restore
+from spoolwarden.enterprise.store.errors import StoreError
+from spoolwarden.enterprise.store.restore import command, leftovers, steps
 
 NOT_EMPTY = "has no users or service accounts"      # the refusal of an empty database without --disaster
 
@@ -154,3 +159,127 @@ def test_a_dump_without_its_manifest_says_so(kit, pg_role_conn, monkeypatch, cap
     rc, said = _db_restore(monkeypatch, capsys, str(dump), "--disaster")
     assert rc == 1 and "manifest is missing" in said and "alone.dump.manifest.xml" in said, said
     assert _users(pg_role_conn) == []
+
+
+def _killed(run) -> None:
+    """`run` in a process of its own, which must end by the SIGKILL it sends itself."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            run()
+        finally:
+            os._exit(3)
+    status = os.waitpid(pid, 0)[1]
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, status
+
+
+def _die(*_a, **_k):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def _opened(kit: Path) -> list[str]:  # noqa: F811
+    return sorted(p.name for p in (kit / "backups").glob(".restore-dec-*"))
+
+
+def _next_restore(z: Path) -> None:
+    backup.restore(z.with_name("no-such.zip"), yes=True, run=lambda cmd: 0, out=lambda _line: None)
+
+
+def _next_db_restore(monkeypatch, capsys, z: Path) -> None:
+    _db_restore(monkeypatch, capsys, "--abandon")
+
+
+def _next_resume(monkeypatch, capsys, z: Path) -> None:
+    command.resume(out=lambda _line: None, run=lambda cmd: 0)
+
+
+def _next_abandon(monkeypatch, capsys, z: Path) -> None:
+    command.abandon(out=lambda _line: None, run=lambda cmd: 0)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="work folders are held by a lock that Windows has not")
+@pytest.mark.parametrize("after", [
+    lambda monkeypatch, capsys, z: _next_restore(z), _next_db_restore, _next_resume, _next_abandon,
+], ids=["restore", "db-abandon", "resume", "abandon"])
+@pytest.mark.parametrize("stopped", ["at-the-question", "in-the-run"])
+@pytest.mark.parametrize("way", ["restore", "db-restore"])
+def test_what_a_killed_restore_opened_is_removed_by_the_next_one_but_never_a_running_ones(
+    kit, pg_role_conn, monkeypatch, capsys, way, stopped, after,  # noqa: F811
+):
+    z = _plain(_backup_then_empty(pg_role_conn), kit)
+    if way == "restore":
+        cfg = config.load()
+        cfg["modules"] = {"server": True}
+        config.save(cfg)
+        z = _plain(backup.create(), kit)
+        asked = dict(yes=False, ask=_die) if stopped == "at-the-question" else dict(yes=True, run=_die)
+        _killed(lambda: backup.restore(z, **{"run": lambda cmd: 0, "out": lambda _line: None, **asked}))
+    else:
+        def child() -> None:
+            if stopped == "at-the-question":
+                monkeypatch.setattr(output, "confirm", _die)
+                _run_cli(monkeypatch, capsys, ["enterprise", "db", "restore", str(z), "--disaster"])
+            else:
+                monkeypatch.setattr(pg_restore, "run", _die)
+                _db_restore(monkeypatch, capsys, str(z), "--disaster")
+        _killed(child)
+    left = _opened(kit)
+    assert len(left) == 1, left
+
+    after(monkeypatch, capsys, z)
+    assert _opened(kit) == []
+    with leftovers.work_folder(leftovers.DEC_PREFIX) as running:
+        after(monkeypatch, capsys, z)
+        assert _opened(kit) == [running.name]
+
+
+def test_a_load_that_fails_on_a_dump_without_its_manifest_says_so(
+    kit, pg_role_conn, monkeypatch, capsys,  # noqa: F811
+):
+    z = _plain(_backup_then_empty(pg_role_conn), kit)
+    dump = kit / "alone.dump"
+    with zipfile.ZipFile(z) as zf:
+        dump.write_bytes(zf.read("enterprise/spoolwarden.dump"))
+
+    def refuse(*_a, **_k):
+        raise StoreError("the dump's columns of audit.event are not the table's")
+
+    monkeypatch.setattr(steps, "_load_data", refuse)
+    rc, said = _db_restore(monkeypatch, capsys, str(dump), "--disaster")
+    assert rc == 1 and "are not the table's" in said, said
+    assert "manifest is missing" in said and "alone.dump.manifest.xml" in said, said
+
+
+def test_a_password_file_that_is_not_there_is_named(kit, pg_role_conn, monkeypatch, capsys):  # noqa: F811
+    z = _wrong_password(kit, _plain(_backup_then_empty(pg_role_conn), kit))
+    absent = kit / "no-such-password"
+    rc, said = _db_restore(monkeypatch, capsys, str(z), "--disaster", "--password-file", str(absent))
+    assert rc == 1 and f"password file {absent} does not exist" in said and "Wrong password" not in said, said
+
+
+def test_the_reason_why_what_is_here_could_not_be_kept_is_printed(kit, pg_role_conn, monkeypatch):  # noqa: F811
+    z = _without_database(kit, _plain(_backup_then_empty(pg_role_conn), kit))
+
+    def refuse(**_k):
+        raise backup.BackupError("a backup password is required for this test")
+
+    monkeypatch.setattr(restore_flow, "create", refuse)
+    said: list[str] = []
+    assert backup.restore(z, yes=True, run=lambda cmd: 0, out=said.append) == 1, said
+    assert any("could not keep a backup of what is here first (a backup password is required for this test)" in s
+               for s in said), said
+
+
+def test_a_wrong_password_says_once_that_nothing_changed(kit, pg_role_conn, monkeypatch, capsys):  # noqa: F811
+    z = _wrong_password(kit, _plain(_backup_then_empty(pg_role_conn), kit))
+    rc, said = _db_restore(monkeypatch, capsys, str(z), "--disaster")
+    assert rc == 1 and said.count("Nothing was changed") == 1 and ".." not in said, said
+
+
+def test_the_kept_dump_has_its_manifest_beside_it(kit):  # noqa: F811
+    dump = kit / "spoolwarden.dump"
+    dump.write_bytes(b"PGDMP the dump")
+    dump.with_name("spoolwarden.dump.manifest.xml").write_bytes(b"<manifest/>")
+    kept = restore_flow._keep_enterprise_dump(dump)
+    assert kept is not None and kept.read_bytes() == b"PGDMP the dump"
+    assert kept.with_name(kept.name + ".manifest.xml").read_bytes() == b"<manifest/>"

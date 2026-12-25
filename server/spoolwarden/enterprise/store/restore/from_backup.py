@@ -8,9 +8,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from .... import backup_crypt, backup_io as bio
-from ....backup import policy, restore_flow, verifier
+from ....backup import restore_flow, verifier
 from ..errors import StoreError
-from . import command
+from . import command, leftovers
+from .journal import Refused
 from .models import manifest_sidecar_path
 
 _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a backup
@@ -32,7 +33,12 @@ def dump_of(zip_path: Path, *, password_file: Path | None, yes: bool, ask: Calla
     """The dump of the backup `zip_path`, its manifest beside it, after the backup was checked as `restore` checks it.
     StoreError when it cannot be opened or is not one this command restores."""
     named = shlex.quote(str(zip_path))
-    with bio.scratch_dir(policy._scratch_parent(), ".restore-dec-") as work:
+    leftovers.remove_work_folders()      # what a killed run left
+    with contextlib.ExitStack() as stack:
+        try:
+            work = stack.enter_context(leftovers.work_folder(leftovers.DEC_PREFIX))
+        except Refused as e:
+            raise StoreError(str(e)) from None
         dump = work / "spoolwarden.dump"
         try:
             archive = restore_flow._copy_in(zip_path, work / "in.zip")
@@ -50,10 +56,9 @@ def dump_of(zip_path: Path, *, password_file: Path | None, yes: bool, ask: Calla
             with bio.open_zip(archive) as zf:
                 bio.extract_member(zf, _DUMP_MEMBER, dump)
             bio.write_file(manifest_sidecar_path(dump), found.enterprise_db_xml, 0o600)
-        except backup_crypt.WrongPasswordOrDamaged as e:
-            raise StoreError(f"{e}. Nothing was changed.") from None
-        except verifier.BackupError as e:
-            raise StoreError(f"{e}. Nothing was changed.") from None
+        except (backup_crypt.WrongPasswordOrDamaged, verifier.BackupError) as e:
+            said = str(e).removesuffix(" Nothing was changed.").rstrip(".")      # it may say so itself
+            raise StoreError(f"{said}. Nothing was changed.") from None
         except OSError as e:
             raise StoreError(f"the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was changed.") from e
         yield dump

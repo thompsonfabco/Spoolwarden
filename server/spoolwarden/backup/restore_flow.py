@@ -385,6 +385,9 @@ def _open_encrypted_for_restore(
     if password_file is not None:
         try:
             candidates.append(bio.read_named_file(Path(password_file)).decode("utf-8").rstrip("\r\n"))
+        except FileNotFoundError:
+            raise backup_crypt.WrongPasswordOrDamaged(
+                f"The password file {password_file} does not exist. Nothing was changed.") from None
         except (OSError, UnicodeDecodeError):
             raise backup_crypt.WrongPasswordOrDamaged() from None
     stored = read_password()
@@ -823,6 +826,16 @@ def _keep_enterprise_dump(dump: Path) -> Path | None:
     except OSError as e:
         log.warning("restore: the Enterprise database dump could not be kept (%s)", e)
         return None
+    sidecar = dump.with_name(dump.name + ".manifest.xml")     # an older release's dump loads only with it
+    try:
+        if bio.is_file(sidecar):
+            fd = bio.open_read(sidecar)
+            try:
+                bio.pin_copy(fd, kept.with_name(kept.name + ".manifest.xml"))
+            finally:
+                bio.close(fd)
+    except OSError as e:
+        log.warning("restore: the manifest of the kept Enterprise database dump could not be kept (%s)", e)
     return kept
 
 
@@ -909,7 +922,9 @@ def restore(
     zip_path = Path(zip_path)
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
+    bio.remove_dead_scratch(_scratch_parent(), ".restore-dec-")      # the opened backup a killed run left
     with ExitStack() as locks, bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
+        bio.hold(dec_dir)       # in use until this run ends: what a killed run left is told apart by it
         try:
             prep = _prepare_and_verify_restore(
                 zip_path, dec_dir, password=password, password_file=password_file,
@@ -955,7 +970,8 @@ def restore(
                 out(f"error: {_refusal_text(e)}. Nothing was changed.")
                 return 1
             except (OSError, bio.SqliteError, BackupError) as e:
-                out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
+                why = str(e).rstrip(".") if isinstance(e, BackupError) else type(e).__name__
+                out(f"error: could not keep a backup of what is here first ({why}). Nothing was changed.")
                 return 1
         audit_before = _audit_state()
         step("Stopping the services")
