@@ -523,6 +523,21 @@ def _stage_artifact_atomic(src: Path, dest: Path) -> None:
         raise
 
 
+def drop_copy(dirs: SubmitDirs, rec: SubmitRecord) -> None:
+    """Delete the queue's own copy of one item. The row stays, and the file it was copied from is never touched."""
+    name = Path(rec.staged_path).name
+    if name.startswith(f"{rec.queue_id}_"):  # only a name this queue made, in its own folder
+        with contextlib.suppress(OSError):  # held by another program: a later round deletes it
+            store.win_long_path(dirs.staged_dir / name).unlink()
+
+
+def drop_sent_copies(dirs: SubmitDirs, records: list[SubmitRecord]) -> None:
+    """Delete the copies of the items that were sent, also those an older version kept."""
+    for rec in records:
+        if rec.status == "submitted":
+            drop_copy(dirs, rec)
+
+
 def stage_submission(
     dirs: SubmitDirs,
     source_path: Path,

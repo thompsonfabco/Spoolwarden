@@ -343,7 +343,9 @@ def process_item(
             if resp.get("job_id"):
                 r.job_id = client.hub_text(resp["job_id"])
 
-        return submit_store.update_record(dirs, queue_id, _mark_submitted, now=now)
+        sent = submit_store.update_record(dirs, queue_id, _mark_submitted, now=now)
+        submit_store.drop_copy(dirs, sent)
+        return sent
 
     except submit_store.AlreadySending as exc:
         words = f"busy: {exc}"
@@ -387,7 +389,9 @@ def retry_all(
 ) -> list[submit_store.SubmitRecord]:
     """Retry all pending or uploaded items without replacing original contexts or keys."""
     out: list[submit_store.SubmitRecord] = []
-    for rec in submit_store.list_records(dirs):
+    records = submit_store.list_records(dirs)
+    submit_store.drop_sent_copies(dirs, records)
+    for rec in records:
         if rec.status in ("pending", "uploaded"):
             out.append(process_item(dirs, sc, rec.queue_id, now=now))
     return out
@@ -435,8 +439,11 @@ def new_order(
     if old is None:
         raise KeyError(f"unknown queue_id {queue_id}")
     staged = Path(old.staged_path)
-    if not win_long_path(staged).is_file():
-        raise FileNotFoundError(f"staged artifact missing for {queue_id}")
+    if not win_long_path(staged).is_file():  # deleted once sent: the file it was made from does, if unchanged
+        staged = Path(old.artifact_path)
+        if not win_long_path(staged).is_file() or submit_store.sha256_file(staged)[0] != old.artifact_sha256:
+            raise FileNotFoundError(f"the queue no longer keeps {old.filename}, and {old.artifact_path} is gone or "
+                                    "changed; send the file with 'spoolwarden-sync submit FILE'")
 
     p_id, pr_id = _destination_args(old.destination, destination_kind=old.destination_kind)
     artifact_id = old.artifact_id
@@ -453,7 +460,7 @@ def new_order(
         lambda r: setattr(r, "status", "superseded"),
         now=now,
     )
-    return submit_store.stage_submission(
+    new = submit_store.stage_submission(
         dirs,
         staged,
         artifact_sha256=old.artifact_sha256,
@@ -468,6 +475,8 @@ def new_order(
         artifact_id=artifact_id,
         now=now,
     )
+    submit_store.drop_copy(dirs, old)
+    return new
 
 
 def remove(dirs: submit_store.SubmitDirs, queue_id: str) -> submit_store.SubmitRecord:
@@ -477,7 +486,10 @@ def remove(dirs: submit_store.SubmitDirs, queue_id: str) -> submit_store.SubmitR
             r.status = "superseded"
             r.last_error = "removed"
 
-    return submit_store.update_record(dirs, queue_id, _mark_removed)
+    rec = submit_store.update_record(dirs, queue_id, _mark_removed)
+    if rec.status == "superseded" and rec.artifact_id:  # the copy goes only once the Hub has the content
+        submit_store.drop_copy(dirs, rec)
+    return rec
 
 
 def _cancel(dirs: submit_store.SubmitDirs, sc: submit_client.SubmitClient, account: str, sha256: str, project: str,
@@ -712,7 +724,9 @@ def watch_folder(
         if entries is None:
             return
         submit_store.drop_used_uploads(dirs)
-        enqueued.update(r.artifact_sha256 for r in submit_store.list_records(dirs))
+        records = submit_store.list_records(dirs)
+        submit_store.drop_sent_copies(dirs, records)
+        enqueued.update(r.artifact_sha256 for r in records)
         files: list[tuple[Path, str]] = []  # what can be read now, with its content
         settling = False  # a file is still being written: what it asks for is not known yet
         for entry in entries:

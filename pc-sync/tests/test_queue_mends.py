@@ -95,3 +95,58 @@ def test_the_watch_reads_an_unchanged_file_once(tmp_path, monkeypatch):
         _watch(sdirs, _client_for(hub), folder, [], ticks=8)
     assert read.count("held.gcode") == 1
     assert read.count("new.gcode") == 2  # the look, and once more right before it is sent
+
+
+def _copies(sdirs) -> list[str]:
+    """The names of the queue's own copies."""
+    return sorted(p.name for p in sdirs.staged_dir.iterdir())
+
+
+def test_the_copy_of_a_sent_item_is_deleted_and_the_users_file_is_not(tmp_path):
+    sdirs, folder = _folders(tmp_path)
+    artifact = folder / "a.gcode"
+    artifact.write_bytes(b"G28\n")
+    with MockSubmitHub(tmp_path) as hub:
+        sc = _client_for(hub)
+        rec = submit_queue.enqueue(sdirs, sc, artifact)
+        assert len(_copies(sdirs)) == 1
+        assert submit_queue.process_item(sdirs, sc, rec.queue_id).status == "submitted"
+        assert _copies(sdirs) == [] and artifact.read_bytes() == b"G28\n"
+        Path(rec.staged_path).write_bytes(b"G28\n")  # as an older version left it
+        assert submit_queue.retry_all(sdirs, sc) == []
+        assert _copies(sdirs) == []
+        assert [r.status for r in submit_store.list_records(sdirs)] == ["submitted"]
+
+        again = submit_queue.new_order(sdirs, sc, rec.queue_id, confirm=True)  # made from the user's file
+        assert _copies(sdirs) == [Path(again.staged_path).name]
+        newer = submit_queue.new_order(sdirs, sc, again.queue_id, confirm=True)  # an unsent copy goes when replaced
+        assert _copies(sdirs) == [Path(newer.staged_path).name]
+
+        artifact.write_bytes(b"G28\nchanged\n")
+        with pytest.raises(FileNotFoundError, match="submit FILE"):
+            submit_queue.new_order(sdirs, sc, rec.queue_id, confirm=True)
+    assert artifact.read_bytes() == b"G28\nchanged\n"
+
+
+def test_a_watch_deletes_sent_copies_and_keeps_waiting_ones(tmp_path):
+    sdirs, folder = _folders(tmp_path)
+    for name in ("sent.gcode", "waiting.gcode"):
+        (folder / name).write_bytes(name.encode())
+    sent = _refused(sdirs, folder / "sent.gcode", "submitted")
+    waiting = _refused(sdirs, folder / "waiting.gcode", "reconciliation_required")
+    with MockSubmitHub(tmp_path) as hub:
+        _watch(sdirs, _client_for(hub), folder, [])
+    assert _copies(sdirs) == [Path(waiting.staged_path).name]
+    assert (folder / "sent.gcode").exists() and submit_store.get_record(sdirs, sent.queue_id)
+
+
+def test_remove_deletes_the_copy_only_of_what_the_hub_has(tmp_path):
+    sdirs, folder = _folders(tmp_path)
+    (folder / "a.gcode").write_bytes(b"a")
+    (folder / "b.gcode").write_bytes(b"b")
+    unsent = submit_queue.enqueue(sdirs, None, folder / "a.gcode", context=CONTEXT)
+    stored = submit_queue.enqueue(sdirs, None, folder / "b.gcode", context={**CONTEXT, "artifact_id": "art"})
+    for rec in (unsent, stored):
+        submit_queue.remove(sdirs, rec.queue_id)
+    assert _copies(sdirs) == [Path(unsent.staged_path).name]
+    assert (folder / "b.gcode").exists()
