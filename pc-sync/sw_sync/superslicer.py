@@ -21,4 +21,4 @@ def running():
     return studio._running("superslicer.exe", None, None, app, "SuperSlicer")
 
 
-ADAPTER = NativeAdapter("superslicer", "ini", 1, destination, running, prusa.validate)
+ADAPTER = NativeAdapter("superslicer", "ini", 1, destination, running, prusa.validate, "SuperSlicer")

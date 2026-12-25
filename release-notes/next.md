@@ -45,6 +45,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 - The presets it backed up stay safe when the Bambu Studio folder changes. A change that is stopped part-way is finished on the next run.
 - Long Windows folder and file names work.
+- It sees PrusaSlicer's console program as an open PrusaSlicer, and a refused preset install names the slicer to close.
 - It no longer stops working when the Hub does not accept the report of an install. It goes on syncing and sends the report again later.
 - Changes you made to presets are kept when the Hub never heard of the install before.
 - When one folder, or one slicer, cannot be read, the others are still synced, and the message names the one that failed. A further Bambu Studio folder that cannot be written no longer holds up the others either.

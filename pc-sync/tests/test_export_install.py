@@ -160,3 +160,35 @@ def test_native_commands_from_packaged_script_entry(tmp_path, monkeypatch, capsy
             runpy.run_path(str(Path(cli.__file__)), run_name="__main__")
         assert result.value.code == (1 if command[0] == "exports" else 0)
         assert message in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("listed, want", [("prusa-slicer.exe", True), ("prusa-slicer-console.exe", True), ("", False)])
+def test_prusaslicer_running_sees_both_windows_programs(monkeypatch, listed, want):
+    from sw_sync import prusa, studio
+
+    monkeypatch.setattr(prusa.sys, "platform", "win32")
+    monkeypatch.setattr(studio, "_tasklist", lambda image: image if image == listed else "")
+    assert prusa.running() is want
+
+
+@pytest.mark.parametrize("target, name", [("prusa", "PrusaSlicer"), ("superslicer", "SuperSlicer")])
+def test_cli_refusal_names_the_open_slicer(tmp_path, monkeypatch, capsys, target, name):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from sw_sync import __main__ as cli, store, sync_slicers
+
+    live = tmp_path / "filament"
+    live.mkdir()
+    adapter = replace(sync_slicers.native_adapters()[target], destination=lambda: live, running=lambda: True)
+    monkeypatch.setattr(sync_slicers, "native_adapters", lambda: {target: adapter})
+    monkeypatch.setattr(store, "load_config", lambda _: {"host": "hub", "fp": "pin"})
+    monkeypatch.setattr(store, "active_token", lambda _: "paired")
+    row = {"target": target, "format": "ini", "files": 1, "version": 1, "schema_version": 1,
+           "manifest_sha256": "0" * 64}
+    hub = SimpleNamespace(export_state=lambda: {"stamp": "1", "exports": [row]},
+                          export=lambda *args, **kwargs: {"Spoolwarden 1 PLA.ini": b"filament_type = PLA\n"})
+    monkeypatch.setattr(cli.client, "Client", lambda *args: hub)
+
+    assert cli.cmd_exports(store.AppDirs(tmp_path / "pc-sync"), target, native=True, apply=True) == 1
+    assert f"close {name} before installing" in capsys.readouterr().out
+    assert not list(live.iterdir())

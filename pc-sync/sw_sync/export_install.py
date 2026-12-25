@@ -106,6 +106,10 @@ class NativeFolderMissing(ValueError):
     """The slicer has not created its preset folder yet (never started on this PC)."""
 
 
+class SlicerOpen(ValueError):
+    """The slicer is running, so nothing is written; the message names it."""
+
+
 @dataclass(frozen=True)
 class NativeAdapter:
     key: str
@@ -114,6 +118,7 @@ class NativeAdapter:
     destination: Callable[[], Path]  # trusted local discovery, never a server value
     running: Callable[[], bool]  # native process detection
     validate: Callable[[str, bytes], None]  # native format and compatibility check
+    name: str = "the slicer"  # what a refusal calls it while it is open
 
 
 def _read_native(path):
@@ -264,7 +269,7 @@ def reconcile(adapter, state_dir, *, apply=False):
         return "conflict"
     if apply:
         if adapter.running():
-            raise ValueError("close the slicer before reconciling")
+            raise SlicerOpen(f"close {adapter.name} before reconciling")
         if outcome == "completed":
             pending["state"] = "recovered"
             _finish_update(adapter, ledger, record, pending)
@@ -331,7 +336,7 @@ def restore_previous(adapter, state_dir, name, *, apply=False):
     if not apply:
         return "restore"
     if adapter.running():
-        raise ValueError("close the slicer before restoring")
+        raise SlicerOpen(f"close {adapter.name} before restoring")
     current = _read_native(dest / name)
     if current is None or _digest(current) != before:
         return "conflict"
@@ -381,7 +386,7 @@ def install(adapter, files, state_dir, *, apply=False):
     if not apply:
         return plan
     if adapter.running():
-        raise ValueError("close the slicer before installing")
+        raise SlicerOpen(f"close {adapter.name} before installing")
     store.win_long_path(state_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
     if store.win_long_path(state_dir).is_symlink():
         raise ValueError("linked install state")
@@ -390,7 +395,9 @@ def install(adapter, files, state_dir, *, apply=False):
             continue
         path = dest / name
         expected = owned.get(name)
-        if adapter.running() or _current(path) != expected:
+        if adapter.running():
+            raise SlicerOpen(f"close {adapter.name} before installing")
+        if _current(path) != expected:
             raise ValueError("native preset changed during installation")
         if action == "update":
             data = _read_native(path)
