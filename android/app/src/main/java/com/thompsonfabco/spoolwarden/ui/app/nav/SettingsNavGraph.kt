@@ -13,6 +13,7 @@ import com.thompsonfabco.spoolwarden.nav.SettingsDeveloperRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsGraph
 import com.thompsonfabco.spoolwarden.nav.SettingsHubRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsRoute
+import com.thompsonfabco.spoolwarden.nav.SettingsSecurityRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsUpdatesRoute
 import com.thompsonfabco.spoolwarden.nav.clearSavedStacks
 import com.thompsonfabco.spoolwarden.nav.hubAddress
@@ -47,6 +48,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
         }
         composable<SettingsAppearanceRoute> { SettingsGroupPage(SettingsGroup.Appearance, settingsFacts, settingsActions) }
         composable<SettingsHubRoute> { SettingsGroupPage(SettingsGroup.Hub, settingsFacts, settingsActions) }
+        composable<SettingsSecurityRoute> { SettingsGroupPage(SettingsGroup.Security, settingsFacts, settingsActions) }
         composable<SettingsAlertsRoute> { SettingsGroupPage(SettingsGroup.Alerts, settingsFacts, settingsActions) }
         composable<SettingsVoiceRoute> { SettingsGroupPage(SettingsGroup.Voice, settingsFacts, settingsActions) }
         composable<SettingsUpdatesRoute> { SettingsGroupPage(SettingsGroup.Updates, settingsFacts, settingsActions) }
@@ -75,6 +77,7 @@ private fun buildSettingsFacts(env: NavGraphEnv): SettingsFacts {
             revision = env.alertsConfigUi.revision,
         ),
         voice = env.voiceUi,
+        skipFingerprintCheck = env.skipFingerprintCheck,
     )
 }
 
@@ -95,6 +98,7 @@ private fun buildSettingsActions(env: NavGraphEnv): SettingsActions = SettingsAc
     },
     setupUrl = { HubPage.url(env.app.session.baseUrl()) },
     onOpenHubGlance = env.openHubGlance,
+    onOpenSecurity = { env.nav.navigate(SettingsGroup.Security.route()) { launchSingleTop = true } },
     update = UpdateActions(
         install = { env.app.updater.install() },
         cancel = { env.app.updater.cancel() },

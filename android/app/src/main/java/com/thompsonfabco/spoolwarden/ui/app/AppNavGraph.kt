@@ -45,6 +45,7 @@ import com.thompsonfabco.spoolwarden.nav.SettingsAppearanceRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsDeveloperRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsGraph
 import com.thompsonfabco.spoolwarden.nav.SettingsHubRoute
+import com.thompsonfabco.spoolwarden.nav.SettingsSecurityRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsUpdatesRoute
 import com.thompsonfabco.spoolwarden.nav.SpoolsScanRoute
 import com.thompsonfabco.spoolwarden.nav.Tab
@@ -278,6 +279,7 @@ private fun AppNavHost(
 internal fun SettingsGroup.route(): Any = when (this) {
     SettingsGroup.Appearance -> SettingsAppearanceRoute
     SettingsGroup.Hub -> SettingsHubRoute
+    SettingsGroup.Security -> SettingsSecurityRoute
     SettingsGroup.Alerts -> SettingsAlertsRoute
     SettingsGroup.Voice -> SettingsVoiceRoute
     SettingsGroup.Updates -> SettingsUpdatesRoute

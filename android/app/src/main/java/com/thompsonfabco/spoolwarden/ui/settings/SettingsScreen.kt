@@ -73,6 +73,7 @@ internal val SettingsGroup.icon: Int
     get() = when (this) {
         SettingsGroup.Appearance -> R.drawable.sw_ic_half_circle
         SettingsGroup.Hub -> R.drawable.sw_ic_plug
+        SettingsGroup.Security -> R.drawable.sw_ic_shield
         SettingsGroup.Alerts -> R.drawable.sw_ic_warning
         SettingsGroup.Voice -> R.drawable.sw_ic_scale
         SettingsGroup.Updates -> R.drawable.sw_ic_updates
@@ -86,6 +87,7 @@ internal val SettingsGroup.title: Int
     get() = when (this) {
         SettingsGroup.Appearance -> R.string.appearance_title
         SettingsGroup.Hub -> R.string.hub_sheet_title
+        SettingsGroup.Security -> R.string.settings_group_security
         SettingsGroup.Alerts -> R.string.settings_group_alerts
         SettingsGroup.Voice -> R.string.settings_group_voice
         SettingsGroup.Updates -> R.string.settings_updates_title
@@ -106,6 +108,10 @@ private fun summary(group: SettingsGroup, facts: SettingsFacts): String = when (
     SettingsGroup.Hub -> facts.hub?.let { hub ->
         stringResource(R.string.settings_summary_hub, hub.name, stringResource(facts.hubState.word))
     } ?: stringResource(R.string.settings_hub_none)
+    SettingsGroup.Security -> stringResource(
+        if (fingerprintCheckOn(facts.skipFingerprintCheck)) R.string.settings_app_security_summary_on
+        else R.string.settings_app_security_summary_off,
+    )
     SettingsGroup.Alerts -> stringResource(if (facts.alerts.on) R.string.settings_hub_check_on else R.string.settings_hub_check_off)
     SettingsGroup.Voice -> stringResource(if (facts.voice.settings?.speech == true) R.string.settings_hub_check_on else R.string.settings_hub_check_off)
     SettingsGroup.Updates -> when (val s = updatesSummary(facts.update)) {

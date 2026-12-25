@@ -30,7 +30,7 @@ class HubForgetBusyTest {
         rule.setContent {
             SpoolwardenTheme(Look.Console, Appearance.Light) {
                 HubSettings(
-                    hub = hub, state = HubState.Connected, skipFingerprintCheck = false, onSkipFingerprintCheck = {},
+                    hub = hub, state = HubState.Connected, onOpenSecurity = {},
                     onPairAgain = {}, onForget = { forgets++ }, setupUrl = { null },
                 )
             }

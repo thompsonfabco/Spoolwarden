@@ -21,6 +21,8 @@ internal class SettingsActions(
     val voice: VoiceActions = VoiceActions(),
     /** Opens the Hub at a glance screen. */
     val onOpenHubGlance: () -> Unit = {},
+    /** Opens Settings > Security, from the two pages that used to hold its switches. */
+    val onOpenSecurity: () -> Unit = {},
 )
 
 /** The page of one group: the route of a narrow window, and the right pane of a wide one. */
@@ -31,14 +33,14 @@ internal fun SettingsGroupPage(group: SettingsGroup, facts: SettingsFacts, actio
         SettingsGroup.Hub -> HubSettings(
             hub = facts.hub,
             state = facts.hubState,
-            skipFingerprintCheck = actions.skipFingerprintCheck,
-            onSkipFingerprintCheck = actions.onSkipFingerprintCheck,
+            onOpenSecurity = actions.onOpenSecurity,
             onPairAgain = actions.onPairAgain,
             onForget = actions.onForget,
             setupUrl = actions.setupUrl,
             onOpenGlance = actions.onOpenHubGlance,
             modifier = modifier,
         )
+        SettingsGroup.Security -> SecuritySettings(actions.skipFingerprintCheck, actions.onSkipFingerprintCheck, modifier)
         SettingsGroup.Alerts -> AlertsSettings(facts.alerts, actions.alerts, modifier)
         SettingsGroup.Voice -> VoiceSettingsPage(facts.voice, actions.voice, modifier)
         SettingsGroup.Updates -> UpdatesSettings(
@@ -48,6 +50,7 @@ internal fun SettingsGroupPage(group: SettingsGroup, facts: SettingsFacts, actio
             actions = actions.update,
             onCheck = actions.onCheckForUpdates,
             paired = facts.hub != null,
+            onOpenSecurity = actions.onOpenSecurity,
             modifier = modifier,
         )
         SettingsGroup.Licences -> LicencesScreen(modifier)
