@@ -5,6 +5,7 @@ Real code: the watcher's round, StoreSink, the apply's Enterprise step in both d
 spool, the file store, a real PostgreSQL. Held in place by the order of the calls. Stands in for the Hub: the database
 question has no answer for a Hub without the group (one patch), the owner's connection goes to the test cluster and
 the database drop-in lives under a folder of the test (one patch each)."""
+import os
 import threading
 import time
 
@@ -17,6 +18,8 @@ from spoolwarden import status, watch
 from spoolwarden.apply import executor
 from spoolwarden.enterprise.store import audit_spool, cluster, event_import, pool
 from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs fcntl: the transition lock is flock, which the Windows Hub does not use")    # every case moves the mode under the lock
 
 DROPIN = executor.ENTERPRISE_DB_DROPIN.format(unit=executor.ENTERPRISE_DB_UNITS[0])    # what the "on" apply leaves behind
 

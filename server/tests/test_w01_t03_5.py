@@ -62,6 +62,9 @@ class Away:
         return True
 
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.O_NOFOLLOW: the Linux record reader of datastore_mode")    # HOME is read as a Linux Hub reads it
+
+
 @pytest.fixture
 def no_files(monkeypatch):
     """Fail on any SQLite open."""
@@ -111,7 +114,8 @@ def mode_now(monkeypatch):
     return now
 
 
-@pytest.mark.parametrize("mode", [datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED, datastore_mode.HOME])
+@pytest.mark.parametrize("mode", [datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED,
+                                  pytest.param(datastore_mode.HOME, marks=posix_only)])
 def test_startup_writes_no_metadata_in_a_refusing_mode(mode_now, tmp_path, inventory_api, mode):
     mode_now[0] = mode    # HOME refuses a PostgreSQL store
     store = Seeded()

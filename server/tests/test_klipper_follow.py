@@ -25,6 +25,7 @@ LAN_CFG = {"inventory_backend": "native", "web": {"lan": ["192.168.50.0/24"]}}  
 ON_CFG = {**LAN_CFG, "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18"]}}    # the same Hub with the listener on for one printer
 START_JOB = ops_printers._jobs._start_job       # the real one: the fixture puts a stub in its place
 POSIX_QUEUE = pytest.mark.skipif(os.name != "posix", reason="the job reads a queue root wrote: root owner and mode checks are POSIX")    # the tests whose job reads the follow queue
+needs_fchown = pytest.mark.skipif(not hasattr(os, "fchown"), reason="needs os.fchown: the fixture plays root, and storage gives the file away")    # a root helper's write
 
 
 def _klipper(pid, host):
@@ -889,6 +890,7 @@ def test_a_forget_returns_at_once_and_its_answer_comes_within_four_seconds(hub, 
     assert left_at < 1 and took < 4 and said == [takeover.FORGET_UNSEEN]
 
 
+@needs_fchown
 def test_the_apps_forget_leaves_the_printer_before_it_waits(env, hub, monkeypatch, tmp_path):  # noqa: F811
     import test_api_printer_edit as edit
     from spoolwarden import pairing

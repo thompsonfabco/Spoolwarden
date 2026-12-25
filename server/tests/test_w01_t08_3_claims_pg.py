@@ -3,11 +3,14 @@ never claimed stays unclaimed, and a live device time that Python cannot read re
 name. The stand-ins are those of the T08-2 rules file."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from test_w01_t08_2_rules_pg import _backup_holds, _refused, _UNCLAIMED, hub  # noqa: F401  (fixture)
 
-pytestmark = pytest.mark.datastore_record      # the epg fixture binds a record of its own
+pytestmark = [pytest.mark.datastore_record,     # the epg fixture binds a record of its own
+              pytest.mark.skipif(os.name == "nt", reason="needs os.geteuid: the Hub fixture names the test account as the trusted owner")]
 
 # the station's device as the backup holds it: paired and claimed, its window another one than the live one
 _CLAIMED = ("UPDATE devices.paired_device SET paired_at = now() - interval '9 days', "

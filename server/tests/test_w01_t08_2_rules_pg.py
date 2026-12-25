@@ -20,6 +20,7 @@ from spoolwarden.enterprise.store.restore import target
 from spoolwarden.plugins.print_management import admission_anchor
 
 pytestmark = pytest.mark.datastore_record      # the epg fixture binds a record of its own
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.geteuid: the Hub fixture names the test account as the trusted owner")    # the cases on the `hub` fixture
 
 # one saved Weigh Station spool that has not finished, which refuses a restore
 _SAVE = ("INSERT INTO inventory.save_intent (installation, producer, save_id, request_digest, dataset_generation, "
@@ -141,6 +142,7 @@ def _refused(hub, code: str) -> str:
     return refused.value.message
 
 
+@posix_only
 def test_removed_devices_and_tokens_stay_removed(hub):
     hub.start()
     assert _devices(hub) == ["station"]
@@ -148,6 +150,7 @@ def test_removed_devices_and_tokens_stay_removed(hub):
         assert hub.read(f"SELECT count(*) FROM devices.{table}") == [(0,)], table
 
 
+@posix_only
 def test_accounts_are_never_wider(hub):
     hub.start()
     users = {row[0]: (row[1], row[2]) for row in hub.read("SELECT id, active, role_id FROM identity.app_user")}
@@ -155,32 +158,38 @@ def test_accounts_are_never_wider(hub):
     assert users["usr_down"][1] == "viewer" and users["usr_keep"] == (True, "administrator")
 
 
+@posix_only
 def test_the_client_list_is_not_wider(hub):
     hub.start()
     assert _client_list(hub) == (None, {"192.168.1.41": "read"})
 
 
+@posix_only
 def test_a_reader_number_is_not_given_again(hub):
     hub.start()
     assert _counter(hub) == 9
 
 
+@posix_only
 def test_removed_push_subscriptions_stay_removed(hub):
     hub.start()
     assert _subscriptions(hub) == {_SUB_KEPT}
 
 
+@posix_only
 def test_a_weigh_station_keeps_its_pin(hub):
     hub.start()
     assert hub.read("SELECT body->>'fp', body->>'port' FROM devices.paired_device WHERE device_id = 'station'") \
         == [(_PIN, "8443")]
 
 
+@posix_only
 def test_a_pending_save_refuses(hub):
     hub.run(_SAVE)
     _refused(hub, "saves")
 
 
+@posix_only
 def test_waiting_inventory_changes_refuse_and_are_counted(hub):
     hub.run(_WAITING.replace("%s", "'one'"), _WAITING.replace("%s", "'two'"))
     assert _refused(hub, "outbox").startswith("2 inventory change(s)")
@@ -196,16 +205,19 @@ def _during_the_load(monkeypatch, hub, statement: str) -> None:
     monkeypatch.setattr(bound_run.restore_load, "load", changing)
 
 
+@posix_only
 def test_a_device_removed_while_loading_stops_the_swap(hub, monkeypatch):
     _during_the_load(monkeypatch, hub, "DELETE FROM devices.paired_device WHERE device_id = 'station'")
     _refused(hub, "changed")
 
 
+@posix_only
 def test_a_save_begun_while_loading_stops_the_swap(hub, monkeypatch):
     _during_the_load(monkeypatch, hub, _SAVE)      # only the second admission reads the saves
     _refused(hub, "saves")
 
 
+@posix_only
 def test_disaster_brings_lists_back_and_still_reuses_no_reader_number(hub):
     hub.run(_WAITING.replace("%s", "'one'"))
     lines = "\n".join(hub.start(disaster=True))
@@ -250,6 +262,7 @@ def _rights(hub, *peers: str) -> dict:
 _R, _W = "read", "read-write"     # the two roles
 
 
+@posix_only
 @pytest.mark.parametrize("backup, live, expected", [
     pytest.param([("192.168.1.0/24", _W)], [("192.168.1.0/24", _W), ("192.168.1.40", _R)],
                  {"192.168.1.40": (_R, _R), "192.168.1.41": (_W, None)}, id="narrower-live-inside-wider"),
@@ -280,6 +293,7 @@ def test_no_address_does_more_than_before_or_than_the_backup_allowed(hub, monkey
     assert _rights(hub, *expected) == expected
 
 
+@posix_only
 @pytest.mark.parametrize("damaged", [
     '[{"x": 1}]', '["a"]', '[1]', _entries(("192.168.1.40", "admin")), _entries(("fd00::1", _W)),
     _entries(("::ffff:192.168.1.40", _R)), _entries(("192.168.1.1/24", _R)),
@@ -289,6 +303,7 @@ def test_a_damaged_live_client_list_refuses(hub, damaged):
     assert "client list of this Hub is damaged" in _refused(hub, "clients")
 
 
+@posix_only
 def test_an_ipv6_entry_in_the_backup_refuses(hub, monkeypatch):
     _backup_holds(monkeypatch, hub, _store_list(_entries(("fd00::/64", _W))))
     assert "client list of the backup is damaged" in _refused(hub, "clients")
@@ -303,6 +318,7 @@ _LIVE_PINS = (                                    # what the live Hub has pinned
     "('reader', 'pin-2', 'late')")
 
 
+@posix_only
 def test_certificate_pins_keep_the_live_value(hub, monkeypatch):
     _backup_holds(monkeypatch, hub, _BACKUP_PIN)
     hub.run(_LIVE_PINS)
@@ -310,6 +326,7 @@ def test_certificate_pins_keep_the_live_value(hub, monkeypatch):
     assert hub.read(_PINS) == [("reader", "pin-2", "late"), ("tag", "pin-1", "new")]
 
 
+@posix_only
 def test_disaster_brings_certificate_pins_back_and_says_to_check_them(hub, monkeypatch):
     _backup_holds(monkeypatch, hub, _BACKUP_PIN)
     hub.run(_LIVE_PINS)
@@ -319,6 +336,7 @@ def test_disaster_brings_certificate_pins_back_and_says_to_check_them(hub, monke
     assert "Certificate pins" in files.NEW_MACHINE_LINE      # the new machine's confirmation and closing text
 
 
+@posix_only
 def test_a_device_keeps_the_live_role_scope_and_name(hub):
     hub.run("UPDATE devices.paired_device SET role = 'viewer', scope = 'station', name = 'station' "
             "WHERE device_id = 'station'")
@@ -327,6 +345,7 @@ def test_a_device_keeps_the_live_role_scope_and_name(hub):
         == [("viewer", "station", "station")]
 
 
+@posix_only
 @pytest.mark.parametrize("statement", [
     "UPDATE devices.paired_device SET role = 'web' WHERE device_id = 'station'",
     "UPDATE devices.paired_device SET scope = 'pc-sync' WHERE device_id = 'station'",
@@ -337,6 +356,7 @@ def test_a_change_of_rights_or_pins_while_loading_stops_the_swap(hub, monkeypatc
     _refused(hub, "changed")
 
 
+@posix_only
 @pytest.mark.parametrize("next_id, disaster", [(2147483647, False), (1000000, False), (999999, True),
                                                (2147483000, True)])
 def test_a_counter_that_leaves_no_reader_number_refuses(hub, next_id, disaster):
@@ -347,6 +367,7 @@ def test_a_counter_that_leaves_no_reader_number_refuses(hub, next_id, disaster):
     assert _counter(hub) == next_id and _devices(hub) == ["station"]     # the live database, not the backup's
 
 
+@posix_only
 def test_the_last_reader_number_is_still_allowed(hub):
     hub.run("UPDATE devices.reader_token_counter SET next_id = 999999")
     hub.start()
@@ -355,6 +376,7 @@ def test_the_last_reader_number_is_still_allowed(hub):
 
 # ---------------------------------------------------------------- what is carried over, and what is said
 
+@posix_only
 def test_the_sealed_secret_of_a_removed_subscription_goes(hub, monkeypatch):
     values = ", ".join(f"('O16', '{key}', 'enc:v1:AAAA', 'p')" for key in (_SUB_KEPT, _SUB_GONE))
     _backup_holds(monkeypatch, hub,
@@ -364,12 +386,14 @@ def test_the_sealed_secret_of_a_removed_subscription_goes(hub, monkeypatch):
     assert hub.read("SELECT key FROM ops.sealed_secret WHERE store = 'O16'") == [(_SUB_KEPT,)]
 
 
+@posix_only
 def test_a_pairing_code_used_since_the_backup_stays_used(hub):
     hub.run(f"INSERT INTO devices.pairing_spent_code (code_hmac, spent_at) VALUES ('{'d' * 64}', now())")
     hub.start()
     assert ("d" * 64,) in hub.read("SELECT code_hmac FROM devices.pairing_spent_code")
 
 
+@posix_only
 def test_a_connector_token_used_since_the_backup_stays_used(hub):
     hub.run("INSERT INTO devices.connector_token (token_hash, kind, client_id, body) "
             "VALUES ('spent', 'used', 'app', '{}')")
@@ -463,6 +487,7 @@ _UNCLAIMED = ("UPDATE devices.paired_device SET paired_at = NULL, claimed_at = N
 _CLAIM = "UPDATE devices.paired_device SET paired_at = now(), claimed_at = now() WHERE device_id = 'station'"      # the link's first use since
 
 
+@posix_only
 def test_a_binding_that_lost_its_device_does_not_get_it_back(hub, monkeypatch):
     _backup_holds(monkeypatch, hub, _BOUND)
     hub.run(_BOUND.replace("'station'", "NULL"))
@@ -470,12 +495,14 @@ def test_a_binding_that_lost_its_device_does_not_get_it_back(hub, monkeypatch):
     assert hub.read("SELECT session_hash, device_id FROM devices.pc_sync_binding") == [("copied", None)]
 
 
+@posix_only
 def test_a_binding_changed_while_loading_stops_the_swap(hub, monkeypatch):
     hub.run(_BOUND)
     _during_the_load(monkeypatch, hub, _UNBIND)
     _refused(hub, "changed")
 
 
+@posix_only
 def test_a_device_claimed_since_the_backup_stays_claimed(hub, monkeypatch):
     _backup_holds(monkeypatch, hub, _UNCLAIMED)
     hub.run(_CLAIM)
@@ -485,12 +512,14 @@ def test_a_device_claimed_since_the_backup_stays_claimed(hub, monkeypatch):
     assert hub.read(query) == live and live[0][1] is not None
 
 
+@posix_only
 def test_a_claim_made_while_loading_stops_the_swap(hub, monkeypatch):
     hub.run(_UNCLAIMED)
     _during_the_load(monkeypatch, hub, _CLAIM)
     _refused(hub, "changed")
 
 
+@posix_only
 @pytest.mark.parametrize("extra, refused", [(31, False), (32, True)])      # 64 and 65 entries together
 def test_more_than_64_entries_together_refuse(hub, monkeypatch, extra, refused):
     wide = ("192.168.0.0/16", _W)
@@ -505,6 +534,7 @@ def test_more_than_64_entries_together_refuse(hub, monkeypatch, extra, refused):
         assert len(_client_list(hub)[1]) == 64
 
 
+@posix_only
 def test_a_new_machine_sends_nothing_and_the_database_says_so(hub, epg, tmp_path):
     """Finding 4: committed, so read here by another connection."""
     psycopg = pytest.importorskip("psycopg")

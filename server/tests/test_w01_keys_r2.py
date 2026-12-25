@@ -81,7 +81,9 @@ def test_a_set_aside_value_the_key_in_use_opens_survives_another_key(sealed):
 
 def secrets_store_rows() -> list[dict]:
     from spoolwarden.enterprise import key_anew
-    return key_anew.status_rows()
+    with pytest.MonkeyPatch.context() as patch:    # a Windows Hub counts nothing: count as a Linux one does
+        patch.setattr(datastore_mode, "windows", lambda: False)
+        return key_anew.status_rows()
 
 
 def test_a_damaged_key_is_named_and_key_import_replaces_it_and_keeps_the_file(sealed):

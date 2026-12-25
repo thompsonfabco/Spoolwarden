@@ -20,12 +20,14 @@ from spoolwarden.plugins.print_management import service as print_management
 from test_enterprise_pg_job_lifecycle import _paused_run, _session
 
 pytestmark = pytest.mark.datastore_record      # the Hub of these tests has a datastore record
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.geteuid: the test account is the trusted owner")    # a real restore
 
 # what the backup's work is, asked of a database: (claim, reservation, command)
 _WORK = ("SELECT state FROM production.execution_claim", "SELECT state FROM production.material_reservation",
          "SELECT state FROM production.command_intent")
 
 
+@posix_only
 def test_a_new_machine_holds_the_work_of_a_real_backup(epg, pg_store, pg_role_conn, tmp_path, monkeypatch):
     psycopg = pytest.importorskip("psycopg")
 

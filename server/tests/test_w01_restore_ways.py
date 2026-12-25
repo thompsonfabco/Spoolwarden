@@ -17,7 +17,8 @@ from spoolwarden.enterprise.store.restore import command, kept, leftovers
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from test_w01_t08_3_pg import OTHER_KEY, PASSWORD, hub  # noqa: F401 - hub is a fixture
 
-pytestmark = pytest.mark.datastore_record     # the hub fixture binds a record of its own
+pytestmark = [pytest.mark.datastore_record,     # the hub fixture binds a record of its own
+              pytest.mark.skipif(os.name == "nt", reason="needs os.geteuid: the Hub fixture names the test account as the trusted owner")]
 
 
 def _uploaded(hub):

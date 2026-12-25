@@ -2,6 +2,7 @@
 open, who reads security events while the handover is open, the spool's way to the files in batches.
 
 Real code and a real PostgreSQL, held in place by the order of the calls; the stand-ins are test_w01_e11_handover's."""
+import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,8 @@ from spoolwarden.apply import executor
 from spoolwarden.enterprise.store import audit_spool, cluster, event_import, migrate
 from spoolwarden.enterprise.store.conversion_validate import _verdict
 from spoolwarden.enterprise.store.errors import StoreUnavailable
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs fcntl: the transition lock is flock, which the Windows Hub does not use")    # every case moves the mode under the lock
 
 
 def verified(kit):

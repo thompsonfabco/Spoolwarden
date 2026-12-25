@@ -33,6 +33,9 @@ PLAN = [Action("datastore_record"), Action("native_init", "/inventory.db"), Acti
         Action("enable", "filament-kit.service")]
 
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs fcntl: the transition lock is flock, which the Windows Hub does not use")    # the applies that take that lock
+
+
 class _Lock:
     """The transition lock the apply holds; says when it is released."""
 
@@ -111,6 +114,7 @@ def _run(tmp_path, plan=PLAN):
     executor.execute(list(plan), run=lambda cmd: None, resources=tmp_path, root=tmp_path)
 
 
+@posix_only
 def test_empty_first_enable_activates_refilters_and_finishes_after_the_lock(tmp_path, monkeypatch, capsys):
     hub = _Hub(monkeypatch, tmp_path, mode=dm.RECOVERY_REQUIRED, reason="record_missing")
     _run(tmp_path)
@@ -129,6 +133,7 @@ def test_empty_first_enable_activates_refilters_and_finishes_after_the_lock(tmp_
     assert "archived" in out and "finished" in out
 
 
+@posix_only
 def test_the_listener_is_planned_again_from_the_database(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, clients=True)
     _run(tmp_path)
@@ -140,6 +145,7 @@ def test_the_listener_is_planned_again_from_the_database(tmp_path, monkeypatch):
     assert after.count(FILE_LISTENER) == 1          # the database's start, not the file's as well
 
 
+@posix_only
 def test_a_backup_timer_the_plan_starts_is_not_added_again(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path)
     _run(tmp_path, [*PLAN, Action("enable", BACKUP_TIMER)])     # Backup on in the settings
@@ -147,6 +153,7 @@ def test_a_backup_timer_the_plan_starts_is_not_added_again(tmp_path, monkeypatch
     assert Action("install_unit", BACKUP_TIMER) not in hub.ran
 
 
+@posix_only
 def test_an_unreadable_client_list_stops_the_apply(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path)
     monkeypatch.setattr(inventory_api_clients, "load", lambda: (_ for _ in ()).throw(OSError("down")))
@@ -155,6 +162,7 @@ def test_an_unreadable_client_list_stops_the_apply(tmp_path, monkeypatch):
     assert "finish" not in hub.calls and hub.run_file.exists()      # a later apply or --resume finishes it
 
 
+@posix_only
 def test_populated_enable_stays_split_with_the_conversion_offered(tmp_path, monkeypatch, capsys):
     hub = _Hub(monkeypatch, tmp_path, empty=False)
     _run(tmp_path)
@@ -185,6 +193,7 @@ def test_the_census_counts_an_unreadable_adapter_as_data(monkeypatch):
     assert user_data and stopping
 
 
+@posix_only
 def test_an_unreadable_census_keeps_the_hub_split(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path)
     monkeypatch.setattr(conversion_preflight, "read_sources",
@@ -317,6 +326,7 @@ def test_a_phone_paired_with_enterprise_on_is_data_though_its_event_is_only_spoo
     assert executor._fresh_census() is None
 
 
+@posix_only
 @pytest.mark.parametrize("case", ["split_before", "database_on_before", "enterprise_pg"])
 def test_a_later_apply_does_nothing(tmp_path, monkeypatch, case):
     if case == "split_before":           # an existing LEGACY_SPLIT Hub, even with Enterprise off and on again
@@ -330,6 +340,7 @@ def test_a_later_apply_does_nothing(tmp_path, monkeypatch, case):
     assert hub.mode == (dm.ENTERPRISE_PG if case == "enterprise_pg" else dm.LEGACY_SPLIT)
 
 
+@posix_only
 def test_a_later_apply_finishes_an_unfinished_activation(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
     hub.run_file.write_text("run", encoding="utf-8")
@@ -337,6 +348,7 @@ def test_a_later_apply_finishes_an_unfinished_activation(tmp_path, monkeypatch):
     assert hub.calls == [("archive", None, hub.lock), "release", "finish"] and not hub.run_file.exists()
 
 
+@posix_only
 def test_a_left_run_is_archived_before_phase_2_starts_a_unit(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
     hub.run_file.write_text("run", encoding="utf-8")        # an archive that failed in the first apply left it
@@ -353,6 +365,7 @@ def test_a_left_run_is_archived_before_phase_2_starts_a_unit(tmp_path, monkeypat
     assert hub.calls == [("archive", None, hub.lock), "release", "finish"]
 
 
+@posix_only
 def test_a_left_run_that_cannot_be_archived_starts_nothing(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, mode=dm.ENTERPRISE_PG)
     hub.run_file.write_text("run", encoding="utf-8")
@@ -362,6 +375,7 @@ def test_a_left_run_that_cannot_be_archived_starts_nothing(tmp_path, monkeypatch
     assert hub.ran == [] and hub.calls == [("archive", None, hub.lock), "release"] and hub.run_file.exists()
 
 
+@posix_only
 def test_a_migrating_run_is_left_to_the_conversion_tool(tmp_path, monkeypatch):
     hub = _Hub(monkeypatch, tmp_path, mode=dm.LEGACY_SPLIT)
     hub.run_file.write_text("run", encoding="utf-8")
@@ -369,6 +383,7 @@ def test_a_migrating_run_is_left_to_the_conversion_tool(tmp_path, monkeypatch):
     assert hub.calls == ["release"] and hub.run_file.exists()
 
 
+@posix_only
 def test_the_restore_flag_omits_the_activation(tmp_path, monkeypatch, capsys):
     hub = _Hub(monkeypatch, tmp_path)
     monkeypatch.setenv(executor.NO_FRESH_ACTIVATION, "1")
@@ -384,6 +399,7 @@ def test_install_restore_sets_the_flag():
     assert executor.NO_FRESH_ACTIVATION not in text[text.index('argv = [cli, "restore"'):text.index("PY_OWNER\n")]
 
 
+@posix_only
 def test_a_failure_before_the_freeze_leaves_the_split_hub(tmp_path, monkeypatch, capsys):
     hub = _Hub(monkeypatch, tmp_path)
     hub.fail_at = "start"
@@ -392,6 +408,7 @@ def test_a_failure_before_the_freeze_leaves_the_split_hub(tmp_path, monkeypatch,
     assert executor.CONVERT_ACTION in capsys.readouterr().out
 
 
+@posix_only
 @pytest.mark.parametrize("fail_at,mode", [("start", dm.MIGRATING), ("archive", dm.ENTERPRISE_PG)])
 def test_a_failure_past_the_freeze_stops_the_apply(tmp_path, monkeypatch, fail_at, mode):
     hub = _Hub(monkeypatch, tmp_path)
@@ -402,6 +419,7 @@ def test_a_failure_past_the_freeze_stops_the_apply(tmp_path, monkeypatch, fail_a
     assert "finish" not in hub.calls
 
 
+@posix_only
 def test_a_hub_not_ready_after_the_activation_names_resume(tmp_path, monkeypatch, capsys):
     hub = _Hub(monkeypatch, tmp_path)
     hub.fail_at = "finish"
