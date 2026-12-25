@@ -198,6 +198,13 @@ refuse_held_restore() {
         fi
         ! grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record" || traces=1
     fi
+    # A release from before the database (no datastore_mode) put over such a Hub, as its get.sh does without refusing.
+    if [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] && [ ! -f "$OPT/installing-release" ] \
+            && grep -qs '<mode>ENTERPRISE_PG</mode>' "$record" \
+            && compgen -G "$VENV/lib/python*/site-packages/spoolwarden-*.dist-info" >/dev/null \
+            && ! compgen -G "$VENV/lib/python*/site-packages/spoolwarden/datastore_mode.py" >/dev/null; then
+        die "an older Spoolwarden, which does not know this Hub's database, was installed over it, so nothing is installed. To go back, run \`sudo spoolwarden uninstall\` (without --purge), then \`sudo ./install.sh\` in the folder this build was unpacked in. The database is kept; what was entered under the older release is not in it"
+    fi
     # A cut install: the program cannot answer, and $OPT/installing-release is written only by a run that got past here.
     if [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] && [ -f "$OPT/installing-release" ]; then
         return 0
@@ -266,6 +273,9 @@ if not installed:  # a half-finished install: install.sh writes the release down
             installed = [number(handle.read(64).strip())]
     except (OSError, ValueError):
         pass
+newest = max(filter(None, installed), default=None)
+if newest and newest[2] >= 90 and wanted[2] < 90 and wanted < newest:  # a build from unstable keeps an older minimum
+    refuse(f"Spoolwarden {target} is older than {'.'.join(map(str, newest))}, the installed build from unstable")
 if unknown_goes_on and not any(installed):
     sys.exit(0)  # nothing to compare with: the repair of a half-finished install must not be stopped
 if installed and all(installed) and wanted >= max(installed):
@@ -1650,7 +1660,7 @@ fi
 if [ -n "$MODE" ]; then
     # Only the modules and the station link change; on a first install there is no
     # server_name yet, so `modules apply` asks the first-run questions.
-    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 SW_AGAIN="$AGAIN" "$VENV/bin/python" -I -c '
+    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" SW_AGAIN="$AGAIN" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
 from spoolwarden import config, modules
 config.editing().acquire()     # held until this script ends: no other save between the read and the write

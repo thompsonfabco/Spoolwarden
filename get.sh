@@ -43,6 +43,7 @@ FK_GET_TMP_TEMPLATE="/tmp/filament-kit-get.XXXXXX"
 FK_MIN_UBUNTU_MAJOR=24
 SW_AUTHORITY_DIR=/etc/spoolwarden-authority      # where the database mode record is
 SW_PROGRAM_VENV=/opt/filament-kit/venv           # the installed program
+SW_RELEASES=/opt/filament-kit/releases           # the verified releases kept for a rollback
 
 fk_die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 fk_usage() {
@@ -191,6 +192,9 @@ if not installed:  # a half-finished install: install.sh writes the release down
             installed = [number(handle.read(64).strip())]
     except (OSError, ValueError):
         pass
+newest = max(filter(None, installed), default=None)
+if newest and newest[2] >= 90 and wanted[2] < 90 and wanted < newest:  # a build from unstable keeps an older minimum
+    refuse(f"Spoolwarden {target} is older than {'.'.join(map(str, newest))}, the installed build from unstable")
 if unknown_goes_on and not any(installed):
     sys.exit(0)  # nothing to compare with: the repair of a half-finished install must not be stopped
 if installed and all(installed) and wanted >= max(installed):
@@ -220,6 +224,11 @@ if number(minimum) is None:
 if wanted < number(minimum):
     refuse(f"Spoolwarden {target} is older than {minimum}, the oldest release this Hub's database allows")
 SW_MINIMUM_PY
+}
+
+# The release the latest lookup kept for a rollback before it was refused: removed, unless it was there before.
+sw_drop_fetched() {      # the releases folder, the version, the folder's names before the download
+    printf '%s\n' "$3" | grep -qxF -- "$2" || rm -rf -- "${1:?}/${2:?}"
 }
 
 fk_main() {
@@ -795,6 +804,8 @@ if __name__ == "__main__":
     sys.exit(main())
 FK_RELEASE_PY
 
+    local had
+    had=$(ls -A "$SW_RELEASES" 2>/dev/null) || had=""
     local -a args=(fetch --dest "$tmp" --keep /opt/filament-kit/releases)
     [ -z "$version" ] || args+=(--version "$version")
     [ -z "$token_file" ] || args+=(--token-file "$token_file")
@@ -806,7 +817,7 @@ FK_RELEASE_PY
         || fk_die "nothing was installed"
     [ -f "$root/install.sh" ] || fk_die "nothing was installed (no install.sh)"
     # the latest release can be older than the installed one (a build from unstable): the same refusal as --version
-    [ -n "$version" ] || sw_refuse_older "${root##*-}" || exit 1
+    [ -n "$version" ] || sw_refuse_older "${root##*-}" || { sw_drop_fetched "$SW_RELEASES" "${root##*-}" "$had"; exit 1; }
     fk_hold_printers
 
     local rc=0 owner="" outer="" saved=""

@@ -9,10 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 import spoolwarden
-from spoolwarden import config, release, updates
+from spoolwarden import config, hub_view, klipper_cli, release, updates
 from spoolwarden.backup import verifier
+from spoolwarden.setup_console import device_tab
 from test_release_files import _bash, _wrapper_half
 from test_updates import Runner, _cfg, env, key, srv  # noqa: F401 - the fixtures
+from test_w01_t07_4_downgrade import run_check
 
 ROOT = Path(__file__).resolve().parents[2]  # the repository
 RUNNING = spoolwarden.__version__          # the number this tree ships
@@ -101,7 +103,7 @@ def test_the_installer_of_an_unstable_build_names_its_folder(version, again):
 
 
 def test_get_sh_checks_the_latest_release_as_it_checks_a_named_one():
-    assert '[ -n "$version" ] || sw_refuse_older "${root##*-}" || exit 1' in _read("get.sh")
+    assert '[ -n "$version" ] || sw_refuse_older "${root##*-}" || {' in _read("get.sh")
 
 
 @pytest.mark.skipif(not _bash() or os.name == "nt", reason="runs the workflow's own shell step")
@@ -119,3 +121,103 @@ def test_the_release_workflow_refuses_an_unstable_tag(tmp_path):
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "it is never published" in done.stdout, done.stdout + done.stderr
     assert f'-ge {release.UNSTABLE_PATCH} ]' in text
+
+
+def _function(script: str, name: str) -> str:
+    text = _read(script)
+    start = text.index(f"\n{name}() {{") + 1
+    return text[start:text.index("\n}\n", start) + 3]
+
+
+def test_the_add_on_of_an_unstable_build_is_the_newest_published_one(env, srv, key, monkeypatch, capsys):
+    monkeypatch.setattr(updates, "current_version", lambda: "0.8.90")
+    srv.add("0.8.2", extra={klipper_cli.PACK: b"pack"})
+    assert klipper_cli.pack(_cfg(env), fetcher=srv.fetcher()) == 0
+    out = capsys.readouterr().out
+    assert f"/releases/download/v0.8.2/{klipper_cli.PACK}" in out and "v0.8.90" not in out
+    assert "published release 0.8.2." in _words(out) and "(0.8.90)" in _words(out)
+    info = klipper_cli.pack_info("0.8.90", _cfg(env), fetcher=srv.fetcher())
+    assert (info["version"], info["instead_of"]) == ("0.8.2", "0.8.90")
+    # a number that was asked for by name stays as it is
+    assert "instead_of" not in klipper_cli.pack_info("0.8.2", _cfg(env), fetcher=srv.fetcher())
+    with pytest.raises(release.ReleaseError):
+        klipper_cli.pack_info("0.9.90", _cfg(env), fetcher=srv.fetcher())
+
+
+def test_a_client_on_the_newest_published_release_is_not_out_of_date(env, monkeypatch):
+    monkeypatch.setattr(device_tab, "__version__", "0.8.90")
+    paired = [{"id": "a", "name": "PC", "kind": "slicer-sync", "version": "0.8.2"},
+              {"id": "b", "name": "old", "kind": "weigh-station", "version": "0.8.1"}]
+
+    def rows():
+        found = hub_view.devices({}, hub_version="0.8.90", paired=paired, readers=[])
+        return {r["name"]: r["out_of_date"] for r in found}
+
+    # before any check nothing is known to be published
+    assert rows() == {"PC": False, "old": False} and not device_tab._judge("pc", "0.8.2")["out_of_date"]
+    updates._write_state(latest={"version": "0.8.2"})
+    assert rows() == {"PC": False, "old": True}
+    assert not device_tab._judge("pc", "0.8.2")["out_of_date"]
+    assert not device_tab._judge("station", "0.8.2")["out_of_date"]
+    old = device_tab._judge("station", "0.8.1")
+    assert old["newest_release"] is True and "the newest release is 0.8.2" in old["advice"], old
+    # a published Hub judges by its own number, as before
+    monkeypatch.setattr(device_tab, "__version__", "0.9.0")
+    said = device_tab._judge("station", "0.8.2")
+    assert said["advice"].startswith("Out of date (0.8.2; the Hub is 0.9.0).") and "newest_release" not in said
+
+
+@pytest.mark.skipif(not _bash() or os.name == "nt", reason="the fake installed program is a shell script")
+def test_the_installer_names_the_way_back_after_an_older_release_went_over_the_hub(tmp_path):
+    authority, venv, opt = tmp_path / "authority", tmp_path / "venv", tmp_path / "opt"
+    packages = venv / "lib" / "python3.12" / "site-packages"
+    for folder in (authority, opt, venv / "bin", packages / "spoolwarden", packages / "spoolwarden-0.8.2.dist-info"):
+        folder.mkdir(parents=True)
+    (authority / "datastore-mode.xml").write_text("<datastore-mode><mode>ENTERPRISE_PG</mode></datastore-mode>")
+    program = venv / "bin" / "python"
+    program.write_text("#!/bin/sh\nexit 1\n")      # 0.8.2 cannot answer: it has no datastore_mode
+    program.chmod(0o755)
+    script = (f"die() {{ printf 'error: %s\\n' \"$*\" >&2; exit 1; }}\nAUTHORITY_DIR={authority}\nVENV={venv}\n"
+              f"OPT={opt}\n{_function('install/install.sh', 'refuse_held_restore')}refuse_held_restore\n")
+
+    def said():
+        return subprocess.run([_bash(), "-c", script], capture_output=True, text=True, timeout=30).stderr
+
+    err = said()
+    assert "sudo spoolwarden uninstall` (without --purge)" in err and "`sudo ./install.sh`" in err, err
+    assert "datastore verify" not in err
+    (packages / "spoolwarden" / "datastore_mode.py").write_text("")     # a program that knows the database
+    assert "datastore verify" in said()
+    notes = _read("release-notes/next.md")
+    assert "sudo spoolwarden uninstall" in notes and "without `--purge`" in notes
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake installed program is a shell script")
+@pytest.mark.parametrize("installed, target, goes", [("0.8.90", "0.8.2", False), ("0.8.90", "0.9.0", True),
+                                                     ("0.8.91", "0.8.90", True), ("0.9.1", "0.9.0", True)])
+def test_get_sh_compares_with_the_installed_build_from_unstable(tmp_path, installed, target, goes):
+    done = run_check(tmp_path, "ENTERPRISE_PG", target, installed=installed, minimum="0.8.2")
+    assert (done.returncode == 0) is goes, done.stderr
+    assert goes or f"older than {installed}" in done.stderr
+
+
+def test_a_halfway_update_is_given_the_repair_status_names(env, capsys):
+    (env / "opt" / "venv").mkdir()
+    (env / "opt" / "installing-release").write_text("0.9.0\n")
+    assert updates._restore(_cfg(env), "0.8.90", False, None, Runner()) == 1
+    err = _words(capsys.readouterr().err)
+    assert updates.half_install() in err and "--version 0.9.0" in err and config.FROM_FOLDER not in err, err
+
+
+@pytest.mark.skipif(not _bash(), reason="needs bash")
+def test_a_refused_get_sh_leaves_no_fetched_release(tmp_path):
+    for name in ("0.8.1", "0.8.2"):
+        (tmp_path / name).mkdir()
+    drop = _function("get.sh", "sw_drop_fetched")
+    # 0.8.1 was there before the download, 0.8.2 is what this run fetched
+    for version in ("0.8.2", "0.8.1"):
+        done = subprocess.run([_bash(), "-c", f"{drop}sw_drop_fetched . {version} 0.8.1"], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+    assert [p.name for p in tmp_path.iterdir()] == ["0.8.1"]
+    assert 'sw_drop_fetched "$SW_RELEASES" "${root##*-}" "$had"; exit 1; }' in _read("get.sh")

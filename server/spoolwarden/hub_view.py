@@ -197,14 +197,14 @@ def devices(cfg: dict, this_device: str | None = None, hub_version: str | None =
     `readers` is `reader_tokens.readers()`. A row with no kind has the name alone. Out of date means a Weigh
     Station or a Slicer Sync PC below the Hub's version; a Tag Reader below the firmware on offer; a phone only when
     the pairing says so (`out_of_date`)."""
-    from . import pairing, reader_tokens
-    hub_version = hub_version or __version__
+    from . import pairing, reader_tokens, updates
+    hub_offer = updates.client_offer(hub_version or __version__)
     rows = []
     for d in paired if paired is not None else pairing.devices():
         raw_kind = CLIENT_KINDS.get(d.get("kind"), d.get("kind"))
         kind = raw_kind if raw_kind in KINDS else ("station" if d.get("type") == "station" else ("home-assistant" if d.get("role") == "viewer" else None))
         version = d.get("version") if isinstance(d.get("version"), str) and d.get("version") else None
-        offer = _phone_offer() if kind == "phone" else (hub_version if kind in ("station", "pc") else None)
+        offer = _phone_offer() if kind == "phone" else (hub_offer if kind in ("station", "pc") else None)
         late = bool(offer and older(version, offer))
         rows.append({"name": redact.text(str(d.get("name") or ""), redact.known_values(cfg)), "kind": kind,
                      **({"version": version} if version else {}), "last_seen": iso(d.get("last_seen")),

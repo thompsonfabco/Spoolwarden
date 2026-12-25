@@ -101,6 +101,22 @@ def current_version() -> str:
     return __version__
 
 
+def newest_published(cfg: dict, *, fetcher: release.Fetcher | None = None) -> str:
+    """The number of the newest published release, asked of the release server: what a build from unstable takes where
+    a published one takes its own. Raises ReleaseError."""
+    return (fetcher or default_fetcher(cfg)).release(settings(cfg)["repo"])["version"]
+
+
+def client_offer(hub: str) -> str | None:
+    """The version a Weigh Station or a Slicer Sync PC is judged against: the Hub's own. A build from unstable publishes
+    none, so there it is the newest published release the last check saw; None before any check."""
+    if not release.VERSION_RE.fullmatch(hub) or not release.unpublished(hub):
+        return hub
+    seen = _read_state().get("latest")
+    version = seen.get("version") if isinstance(seen, dict) else None
+    return version if isinstance(version, str) and release.VERSION_RE.fullmatch(version) else None
+
+
 def version_text() -> str:
     """The version to show: `current_version()`, or its -nightly.YYYYMMDD form on a nightly build (install.sh leaves the
     tarball's NIGHTLY file in resources/). Only for showing: the updater compares `current_version()`."""
@@ -985,7 +1001,9 @@ def hardware_feed(fetcher: release.Fetcher, rel: dict, asset: tuple = HW_ASSETS[
 def _restore(cfg: dict, cur: str, kept: bool, old_previous, run) -> int:
     """After a failed install: reinstall `cur` from its kept copy. Always returns 1 (the update failed)."""
     if not kept:
-        how = (f"it was never published; {config.FROM_FOLDER}" if release.unpublished(cur)
+        repair = half_install() if release.unpublished(cur) else None      # the one `status` names
+        how = (f"it was never published; to repair the Hub, run: {repair}" if repair and repair != config.FOLDER_COMMAND
+               else f"it was never published; {config.FROM_FOLDER}" if release.unpublished(cur)
                else f"reinstall it by hand: curl -fsSL <get.sh url> | sudo bash -s -- --version {cur}")
         output.err(f"error: no kept copy of {cur} to go back to; {how}")
         return 1
