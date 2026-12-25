@@ -1276,7 +1276,10 @@ PY_OWNER
     # `status` asks this lock whether an install is at work (updates.under_way): it is inherited through to the end of
     # `modules apply`, whatever started this run, and dropped by the kernel when the run dies.
     local running    # the descriptor holding that shared lock
-    if [ -d "$OPT/releases" ] && exec {running}<"$OPT/releases"; then flock -s -w 10 "$running" || true; fi
+    # a root-only file: no other account can hold its lock and keep `status` or an update waiting
+    if [ -d "$OPT/releases" ] && (umask 077; : >>"$OPT/releases/.lock") && exec {running}<"$OPT/releases/.lock"; then
+        flock -s -w 10 "$running" || true
+    fi
     exec {snapshot}<<< "$INSTALL_CODE"
     exec /usr/bin/python3 -I -S -c "$owner" "$0" "$snapshot" "$AUTHORITY_DIR" "$ETC" "$@"
     exit 1

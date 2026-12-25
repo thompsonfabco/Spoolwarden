@@ -59,6 +59,8 @@ from .release import ReleaseError
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between automatic checks, by schedule name
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
 MODULE = "updates"                # the module name the automatic update is switched on under
+LOCK = ".lock"              # root-only file in releases/ that an install at work holds a shared lock on
+LOCK_WAIT = 10.0            # seconds an update waits for that lock before it goes on without it
 HW_ASSET = "bambu_hardware.xml"    # the Bambu hardware data file a release carries
 NOTES_LIMIT = 32 * 1024         # characters of a release's notes kept for the setup console
 BUSY_TEXT = "a printer is mapping or loading; try again when it is done"   # said when an update waits for a busy printer
@@ -419,18 +421,45 @@ def cut_short() -> bool:
 
 @contextlib.contextmanager
 def _marked_under_way():
-    """Say that this process is installing or finishing a release for as long as the block runs: a shared lock on the
-    kept releases' folder, which `status` can ask about as any user and which a killed process or a reset drops."""
+    """Say that this process is installing or finishing a release for as long as the block runs: a shared lock on a
+    root-only file in the kept releases' folder, which `under_way` can ask about and which a killed process or a reset
+    drops. Root-only, so that no other account can take the lock and hold an update up."""
     fd = None
     if fcntl is not None:
         with contextlib.suppress(OSError):    # no folder yet: nothing has been installed that could be cut
-            fd = os.open(store(), os.O_RDONLY)
-            fcntl.flock(fd, fcntl.LOCK_SH)
+            fd = os.open(store() / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+            _share_lock(fd)
     try:
         yield
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def _share_lock(fd: int) -> None:
+    """The shared lock on `fd`, waited for LOCK_WAIT seconds at most: the mark is not worth an update that never runs."""
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                output.err(f"warning: another program holds {store() / LOCK}, so `status` cannot tell that this run "
+                           "is at work; going on. To see which program: sudo lslocks")
+                return
+            time.sleep(0.1)
+
+
+def _lock_listed(path: Path) -> bool:
+    """True when the kernel lists a flock on `path`: how an account that may not open the file asks."""
+    try:
+        st = os.stat(path)
+        locks = Path("/proc/locks").read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError):
+        return False
+    file_id = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    return any(f[1] == "FLOCK" and f[5] == file_id for f in map(str.split, locks.splitlines()) if len(f) > 5)
 
 
 def _installer_runs() -> bool:
@@ -453,7 +482,10 @@ def under_way() -> bool:
     """True while an install or an update is running on this machine."""
     if fcntl is not None:
         try:
-            fd = os.open(store(), os.O_RDONLY)
+            fd = os.open(store() / LOCK, os.O_RDONLY)
+        except PermissionError:
+            if _lock_listed(store() / LOCK):
+                return True
         except OSError:
             pass
         else:

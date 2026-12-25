@@ -1,0 +1,80 @@
+"""Mends to the updater from the full review of 7772180ae: findings S2, B4, C8 and C9."""
+from __future__ import annotations
+
+import os
+import stat
+import threading
+
+import pytest
+
+from spoolwarden import updates
+
+POSIX = pytest.mark.skipif(os.name == "nt", reason="flock and Unix file modes")    # the Linux-only cases
+ROOT_READS_ALL = pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0,
+                                    reason="root opens a file whatever its mode")    # needs an ordinary account
+
+
+@pytest.fixture
+def releases(tmp_path, monkeypatch):
+    """A Hub's kept releases folder, with no installer unit or process looked for."""
+    monkeypatch.setenv("SPOOLWARDEN_OPT", str(tmp_path / "opt"))
+    monkeypatch.setattr(updates, "_installer_runs", lambda: False)    # other installs may run on the test host
+    updates.store().mkdir(parents=True)
+    return updates.store()
+
+
+def _mark_in_time() -> bool:
+    """Take and drop the updater's mark on another thread; False when it is still waiting after 5 seconds."""
+    done = threading.Event()    # set once the mark was taken and dropped
+
+    def mark():
+        with updates._marked_under_way():
+            pass
+        done.set()
+    threading.Thread(target=mark, daemon=True).start()
+    return done.wait(5)
+
+
+# ---------------------------------------------------------------- S2: the lock an update is marked with
+
+@POSIX
+def test_a_lock_on_the_releases_folder_neither_holds_up_an_update_nor_hides_the_rows(releases):
+    import fcntl
+    fd = os.open(releases, os.O_RDONLY)    # what any account that can read the folder can do
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        assert not updates.under_way()
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert _mark_in_time()
+    finally:
+        os.close(fd)
+
+
+@POSIX
+def test_the_mark_is_a_file_only_its_owner_can_open(releases):
+    with updates._marked_under_way():
+        assert updates.under_way()
+    assert not updates.under_way()
+    assert stat.S_IMODE((releases / ".lock").stat().st_mode) == 0o600
+
+
+@POSIX
+def test_a_held_mark_is_waited_for_a_limited_time_and_named(releases, monkeypatch, capsys):
+    import fcntl
+    monkeypatch.setattr(updates, "LOCK_WAIT", 0.2, raising=False)
+    fd = os.open(releases / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert _mark_in_time()
+    finally:
+        os.close(fd)
+    assert "lslocks" in capsys.readouterr().err
+
+
+@POSIX
+@ROOT_READS_ALL
+def test_an_account_that_cannot_open_the_mark_still_sees_an_update_at_work(releases):
+    with updates._marked_under_way():
+        (releases / ".lock").chmod(0)
+        assert updates.under_way()
+    assert not updates.under_way()
