@@ -1005,7 +1005,7 @@ if [ "$PURGE" -eq 1 ]; then
         else
             echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no $PG_MARKER marker)."
             if [ -e "${PG_ETC:-/etc/postgresql}/$v/spoolwarden/postgresql.conf" ]; then    # it may hold the Hub's data
-                UNSEEN="$UNSEEN PostgreSQL cluster $v/spoolwarden is still there; if it was the Hub's, remove it with: sudo pg_dropcluster --stop $v spoolwarden."
+                UNSEEN="$UNSEEN PostgreSQL cluster $v/spoolwarden is still there and may hold the data of the Hub; list what is left with: sudo pg_lsclusters."
             fi
         fi
     done
