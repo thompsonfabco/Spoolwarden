@@ -1377,6 +1377,7 @@ def establish(*, recompute: bool = False, path: Path | None = None,
 
 def _restore_holds(p: Path, facts: Facts, mode: str, reason: str, recorded: bool) -> tuple[str, str]:
     """(mode, reason) to write instead, when a database restore left something behind."""
+    from . import config
     if _restore_journal_there(p):
         return RECOVERY_REQUIRED, RESTORE_INTERRUPTED
     if not facts.enterprise_installed:
@@ -1386,8 +1387,11 @@ def _restore_holds(p: Path, facts: Facts, mode: str, reason: str, recorded: bool
     except ImportError:
         return mode, reason
     trace = situation.database_trace()
-    # without a record, a server that cannot be asked holds: its marks may say that a restore is unfinished
-    if trace == "restore" or trace == situation.UNKNOWN and not recorded and mode in FILE_MODES:
+    # without a record, a server that cannot be asked holds: its marks may say that a restore is unfinished. Not with
+    # Enterprise off, where its cluster is stopped; the next switch on asks the marks (D929)
+    unasked = (trace == situation.UNKNOWN and not recorded and mode in FILE_MODES
+               and not config.files_say_enterprise_off())
+    if trace == "restore" or unasked:
         return RECOVERY_REQUIRED, RESTORE_INTERRUPTED
     if trace == "kept" and mode in FILE_MODES:
         return RECOVERY_REQUIRED, "cutover_row"
@@ -1409,18 +1413,22 @@ def unasked_hold(rec: Record | None) -> bool:
 def _unasked_end(p: Path, rec: Record | None, probe: Callable[[Path], tuple[str, str]] | None,
                  roots: Iterable[Path] | None) -> tuple[str, str, Facts] | None:
     """(mode, reason, facts) that end a `_held_unasked` hold: the server answers and nothing shows a restore (no
-    journal, no mark, no kept copy). None while the record stays."""
+    journal, no mark, no kept copy), or it cannot be asked and Enterprise is off (D929). None while the record
+    stays."""
     if not _held_unasked(rec) or _restore_journal_there(p) or not _enterprise_installed():
         return None
     try:
         from .enterprise.store.restore import situation
     except ImportError:
         return None
-    if situation.database_trace():    # a mark, a kept copy, or still no answer
+    from . import config
+    trace = situation.database_trace()
+    off = trace == situation.UNKNOWN and config.files_say_enterprise_off()
+    if trace and not off:    # a mark, a kept copy, or still no answer
         return None
     facts = gather_facts(probe=probe, roots=roots)
     mode, reason = decide_root(facts)
-    if mode is None or facts.database == DB_NO_ANSWER:
+    if mode is None or facts.database == DB_NO_ANSWER and not off:
         return None
     return mode, reason, facts
 
@@ -1437,8 +1445,10 @@ def _release_unasked(p: Path, probe: Callable[[Path], tuple[str, str]] | None, r
         if _current(p).record != before.record or _restore_journal_there(p):
             return ""
         write_record(transition(before.record, mode, reason=reason), p)
-    log.info("database mode hold ended: the server answers and shows no restore; %s %s", mode, reason)
-    return "the database answers and shows no restore: that hold is ended; "
+    why = ("Enterprise is off and its database was not asked" if _facts.database == DB_NO_ANSWER else
+           "the database answers and shows no restore")
+    log.info("database mode hold ended: %s; %s %s", why, mode, reason)
+    return f"{why}: that hold is ended; "
 
 
 def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_leftover: bool) -> Outcome:

@@ -340,6 +340,17 @@ def load_files_raw() -> dict:
     return _load_files()
 
 
+def files_say_enterprise_off() -> bool:
+    """True only when the settings files read and say that Enterprise is off; missing or unreadable ones say nothing."""
+    from . import modules
+    try:
+        _read_xml(_xml_file())    # a damaged config.xml is not answered for by an older config.json
+        raw = _load_files()
+    except (OSError, ValueError):
+        return False
+    return bool(raw) and isinstance(raw.get("modules"), (dict, type(None))) and "enterprise" not in modules.enabled(raw)
+
+
 def load_bootstrap() -> dict:
     """The settings for a caller that needs the bootstrap keys only and must not wait for the database. ENTERPRISE_PG:
     those keys alone, with their defaults, so another key is missing rather than a default. Other modes: `load()`."""
