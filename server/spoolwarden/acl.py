@@ -106,6 +106,25 @@ def _without_users(entries: list[tuple[int, int, int]], uids) -> list[tuple[int,
     return [(tag, perm & mask if tag == GROUP_OBJ else perm, eid) for tag, perm, eid in kept]
 
 
+def allows(path, uid: int, gids: set[int], perm: int) -> bool:
+    """Whether the user `uid` in the groups `gids` has all of `perm` on `path`, as the kernel decides it: the owner's
+    entry, else the named user's, else those of its groups, else the others'; the mask limits the middle two. False
+    for a link."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return False
+    entries = _read(path, ACCESS) or _base(st.st_mode)
+    mask = next((p for tag, p, _ in entries if tag == MASK), 7)
+    if uid == st.st_uid:
+        held = [next(p for tag, p, _ in entries if tag == USER_OBJ)]
+    else:
+        held = [p & mask for tag, p, eid in entries if tag == USER and eid == uid]
+        held = held or [p & mask for tag, p, eid in entries
+                        if (tag == GROUP_OBJ and st.st_gid in gids) or (tag == GROUP and eid in gids)]
+        held = held or [next(p for tag, p, _ in entries if tag == OTHER)]
+    return any(p & perm == perm for p in held)
+
+
 def _table_mode(where) -> int | None:
     """The mode perms.TABLE gives the path `where`; None when it has none."""
     from . import perms

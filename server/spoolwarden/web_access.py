@@ -405,6 +405,14 @@ def grant(web_uid: int, kit_uid: int) -> list[str]:
     return done
 
 
+def reads_database(name: str, uid: int, gid: int) -> bool:
+    """The web user can open the database settings: it passes both folders and reads the file (OSError when one is
+    missing). Worked out from modes and ACLs: a root unit need not be able to become that user."""
+    etc, gids = config.paths().etc, set(os.getgrouplist(name, gid))
+    needed = ((etc, acl.X), (etc / "enterprise", acl.X), (etc / "enterprise" / "database.xml", acl.R))
+    return all(acl.allows(path, uid, gids, perm) for path, perm in needed)
+
+
 def _settings() -> dict:
     """The settings file as it stands: config.xml when it reads, else config.json (the form a release before the
     XML one wrote, kept for one release); a config.json that an older release changed after config.xml was saved wins,

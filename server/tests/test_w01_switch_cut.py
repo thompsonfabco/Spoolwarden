@@ -1,4 +1,5 @@
 """A reset during a switch-on: dpkg is finished before apt, a finished switch loses its mark, status says the switch."""
+import errno
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from test_setup_page import env  # noqa: F401
 
-from spoolwarden import datastore_mode as dm, status
+from spoolwarden import acl, config, datastore_mode as dm, status, web_access
 from spoolwarden.apply import dpkg, executor, systemd_units
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the Windows Hub has no dpkg and no switch")  # Linux only
@@ -149,3 +150,51 @@ def test_the_boot_check_ends_a_finished_switch(env, tmp_path, monkeypatch, answe
     monkeypatch.setattr(dm, "establish", lambda **kw: dm.Outcome(state, message="checked"))
     _, line = dm.check_start(probe=lambda path: (answer, ""))
     assert _mark_there() is not gone, line
+
+
+WEB = "nobody"    # an account that is not the tests' own, in the web user's place
+
+
+def _lost_right(tmp_path, monkeypatch):
+    """A finished switch whose database settings the web user cannot read; its (name, uid, gid)."""
+    pwd = pytest.importorskip("pwd")
+    monkeypatch.setattr(config, "WEB_USER", WEB)
+    _dropin(tmp_path, monkeypatch, "[Service]\n")
+    folder = config.paths().etc / "enterprise"
+    folder.mkdir(exist_ok=True)
+    (folder / "database.xml").write_text("<database/>", encoding="ascii")
+    (folder / "database.xml").chmod(0o640)
+    folder.chmod(0o750)
+    _cut_mark()
+    web = pwd.getpwnam(WEB)
+    return web.pw_name, web.pw_uid, web.pw_gid
+
+
+@pytest.mark.datastore_legacy_split
+def test_the_start_gives_the_web_user_its_right_back(env, tmp_path, monkeypatch):  # noqa: F811
+    web = _lost_right(tmp_path, monkeypatch)
+    state = dm.read_mode()
+    monkeypatch.setattr(dm, "establish", lambda **kw: dm.Outcome(state, message="checked"))
+    assert not web_access.reads_database(*web)
+    _, line = dm.check_start(probe=lambda path: (dm.DB_NO_ROW, ""))
+    assert web_access.reads_database(*web) and not _mark_there(), line
+
+
+@pytest.mark.datastore_legacy_split
+def test_a_right_that_cannot_be_written_keeps_the_mark(env, tmp_path, monkeypatch):  # noqa: F811
+    _lost_right(tmp_path, monkeypatch)
+
+    def read_only(*a, **kw):
+        raise OSError(errno.EROFS, "Read-only file system")    # what a unit's read-only mount answers
+
+    monkeypatch.setattr(os, "setxattr", read_only)
+    assert not dm.settle_switch_on() and _mark_there()
+
+
+@pytest.mark.datastore_legacy_split
+def test_a_right_the_mode_shuts_out_keeps_the_mark(env, tmp_path, monkeypatch):  # noqa: F811
+    web = _lost_right(tmp_path, monkeypatch)
+    folder = config.paths().etc / "enterprise"
+    acl.grant(folder, {web[1]: acl.X})
+    folder.chmod(0o700)    # the mask now shuts the web user out, and no grant widens it
+    assert not dm.settle_switch_on() and _mark_there()
