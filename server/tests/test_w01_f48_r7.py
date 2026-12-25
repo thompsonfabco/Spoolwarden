@@ -24,7 +24,8 @@ pytestmark = [pytest.mark.datastore_record,     # the epg fixture binds a record
 
 CLIENT = ("enterprise/mtls_client.pem", "enterprise/mtls_client.key")    # the client certificate and its key
 OWNED = (STATE, "kept/own.sqlite3")    # a database no store registers
-ODD = [os.fsdecode(b"caf\xe9.txt"), "bell\x07.txt"]    # a name that is no UTF-8, and one with a control character
+# a name that is no UTF-8, and one with a control character; Windows cannot decode the first, and runs no case here
+ODD = [os.fsdecode(b"caf\xe9.txt"), "bell\x07.txt"] if safe_fs.supported() else []
 
 
 def _database(path: Path, rows: list[str], *, log: bool) -> None:

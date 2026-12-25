@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ from test_w01_restore_ways import _uploaded
 from test_w01_t08_3_pg import hub  # noqa: F401 - hub is a fixture
 
 pytestmark = pytest.mark.datastore_record     # the hub fixture binds a record of its own
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.geteuid: the Hub fixture names the test account as the trusted owner")    # the case on the `hub` fixture
 
 # the page helper's unit
 UNIT = next((Path(__file__).resolve().parents[2] / "install" / "systemd").glob("*-setup@.service"))
@@ -48,6 +50,7 @@ def confined(monkeypatch):
     return runs
 
 
+@posix_only
 def test_a_kept_database_is_told_from_the_page(hub, confined):
     path = hub.make()
     hub.change_since()
@@ -60,6 +63,9 @@ def test_a_kept_database_is_told_from_the_page(hub, confined):
 
 
 def test_an_unfinished_restore_is_answered_by_the_unit(monkeypatch, confined):
+    if os.name == "nt":    # a Windows Hub has no record and asks nothing: stand in for a Linux Hub
+        monkeypatch.setattr(dm, "windows", lambda: False)
+        monkeypatch.setattr(dm, "read_mode", lambda: dm.ModeState(dm.HOME))
     monkeypatch.setattr(dm, "_restore_journal_there", lambda _p: True)
     monkeypatch.setattr(ask, "held_text", lambda traces: f"asked, traces {traces}")
     assert dm.restore_held_text() == "asked, traces True"

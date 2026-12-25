@@ -61,7 +61,9 @@ def _files(history, count: int = 6) -> list[int]:
 
 def _take_out(history, *idents: int) -> None:
     for ident in idents:
-        _edit(history, ident, lambda block: "")
+        # the line break left behind keeps the size from matching an earlier one: the month cache is keyed by size
+        # and time, and both can repeat within one step of the file clock
+        _edit(history, ident, lambda block: "\n")
 
 
 def test_a_break_is_listed_and_its_word_lets_the_switch_on_go_on(history):

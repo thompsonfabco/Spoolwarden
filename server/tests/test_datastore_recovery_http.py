@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
+import os
 
 import pytest
 
@@ -13,6 +14,9 @@ from spoolwarden.enterprise.store import break_glass
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.helper import tx
 from spoolwarden.setup_page import auth_gate
+
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.O_NOFOLLOW: the Linux record reader of datastore_mode")    # it pretends to be a Linux Hub
 
 
 @pytest.fixture(params=[dm.HOME, dm.LEGACY_SPLIT])
@@ -30,6 +34,7 @@ def lingering_files(request, tmp_path, monkeypatch):
     assert policy.setup_code_fallback_break_glass() is True
 
 
+@posix_only
 def test_sign_in_and_network_controls_stay_on(lingering_files, monkeypatch):
     pub = SimpleNamespace(toggles_on={"multiuser_login", "rbac"}, admins_local_only=True)
     read = SimpleNamespace(public_policy=Mock(return_value=pub))

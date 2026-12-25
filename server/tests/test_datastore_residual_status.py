@@ -1,5 +1,6 @@
 """One inaccessible status source must not suppress the database readiness checks."""
 from unittest.mock import Mock
+import os
 
 import pytest
 
@@ -10,6 +11,10 @@ from spoolwarden.enterprise.store import datastore_epoch
 from spoolwarden.inventory_client import InventoryError
 
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.O_NOFOLLOW: the Linux record reader of datastore_mode")    # it pretends to be a Linux Hub
+
+
+@posix_only
 def test_bound_server_keeps_status_rows(monkeypatch, tmp_path):
     for name in ("ETC", "STATE"):
         monkeypatch.setenv("SPOOLWARDEN_" + name, str(tmp_path / name))

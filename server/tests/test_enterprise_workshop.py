@@ -1,6 +1,7 @@
 """Real service-role PostgreSQL transactions scope workshop evidence and immutable attribution."""
 import datetime as dt
 import hashlib
+import time
 import uuid
 
 import enterprise_seal
@@ -29,6 +30,7 @@ def test_workshop_attributes_only_verified_checkouts_and_freezes_centers(enterpr
     with pytest.raises(PermissionDenied):
         view(tb, b, action="choose", id=center)
     def emit(kind, token=None):
+        time.sleep(0.02)    # a coarse clock must move: a checkout counts only strictly before a use
         now = dt.datetime.now(dt.timezone.utc)
         db = store.get("service")
         handle = db.write.task("maintenance") if token is None else db.write.user(hashlib.sha256(token.encode()).digest())

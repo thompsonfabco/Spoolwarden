@@ -8,7 +8,7 @@ import pytest
 
 import sw_pg
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import apply, cli, config, database_ask, modules, readiness, updates
+from spoolwarden import apply, cli, config, database_ask, datastore_mode, modules, readiness, updates
 from spoolwarden.apply import Action
 from spoolwarden.cli import cmd_core, context
 from spoolwarden.enterprise.store import migrate
@@ -135,8 +135,25 @@ def test_a_schema_behind_is_finished_even_with_no_record_of_the_update(hub, caps
     assert schema() == _LATEST
 
 
-def test_every_place_names_the_one_command(hub, capsys):
+def _record_stand_in(pg_cluster, pg_db, monkeypatch) -> None:
+    """A host record bound to the database, held in memory and given to every read."""
+    import psycopg
+    import sw_epg
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user="postgres"), autocommit=True) as connection:
+        system = str(connection.execute("SELECT system_identifier FROM pg_control_system()").fetchone()[0])
+        record = datastore_mode.transition(None, datastore_mode.ENTERPRISE_PG, database_name=pg_db, system_identifier=system,
+                                           cutover_id=sw_epg.CUTOVER_ID, epoch=1)
+        connection.execute("INSERT INTO sw_meta.datastore_singleton (cutover_id, generation, epoch) VALUES (%s, %s, %s)",
+                           (sw_epg.CUTOVER_ID, record.generation, record.epoch))
+    state = datastore_mode.ModeState(datastore_mode.ENTERPRISE_PG, record=record)    # what every read answers
+    monkeypatch.setattr(datastore_mode, "read_mode", lambda path=None: state)
+
+
+def test_every_place_names_the_one_command(hub, pg_cluster, pg_db, monkeypatch, capsys):
     """The ready page, `status` and a command that only reads."""
+    if datastore_mode.windows():    # the readiness check holds the database against a host record, which a Windows Hub lacks
+        _record_stand_in(pg_cluster, pg_db, monkeypatch)
     body = readiness.probe()
     assert _COMMAND in str(body), body
     cli.main(["status"])

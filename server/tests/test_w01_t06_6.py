@@ -479,7 +479,7 @@ def test_a_read_error_while_comparing_names_the_file_and_moving_it_away_goes_thr
 @posix_only
 @pytest.mark.parametrize("name,damaged", [
     ("encoding.xml", b'<?xml version="1.0" encoding="no-such"?><a/>'),
-    ("deep.json", b"[" * 100_000),
+    pytest.param("deep.json", b"[" * 100_000, id="deep.json"),
     ("format.db", None),
 ])
 def test_content_that_cannot_be_read_counts_as_damaged_and_is_put_back(tmp_path, name, damaged):

@@ -28,7 +28,7 @@ def state_env(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("content", [b'[{"id": "a"}', b"\xff\xfe\x00", b'"text"', b'{"orders": 3}', b'[{"id": "a"}, 7]',
-                                     b"", b"[" * 100000])
+                                     b"", pytest.param(b"[" * 100000, id="deeply-nested")])
 def test_a_damaged_file_refuses_the_import_and_stays_as_it_is(state_env, content):
     path = orders_import.orders_path()
     path.write_bytes(content)

@@ -343,7 +343,8 @@ def _stops(history: History, at: int) -> str:
 
 def _drop(history, *idents: int) -> None:
     for ident in idents:
-        _edit(history, ident, lambda block: "")
+        # the line break left behind keeps the size from matching an earlier one, which the month cache is keyed by
+        _edit(history, ident, lambda block: "\n")
 
 
 DAMAGE = {      # (what is deleted by hand, the event both then name)

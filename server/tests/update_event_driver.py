@@ -21,7 +21,10 @@ def main() -> None:
     if store == "database":
         from spoolwarden.enterprise.auth import helper_client
         from spoolwarden.events import sink
+        from spoolwarden import datastore_mode as dm
 
+        if dm.windows():    # no host record there: the stand-in `moved_pg` gives the test's own process
+            dm.read_mode = lambda path=None: dm.ModeState(dm.ENTERPRISE_PG)
         helper_client.root_process = lambda: True
         sink._is_root = lambda: True                        # root writes events with the helper's database role
         updates._schema_fits = lambda target: True          # the target's schema has its own tests

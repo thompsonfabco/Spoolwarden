@@ -25,6 +25,8 @@ from spoolwarden.enterprise.store import audit_spool, cluster, conversion_recove
 linux_removal = pytest.mark.skipif(os.name == "nt", reason="writes the mode record under a flock: a Windows Hub is "
                                    "always HOME and never removes Enterprise")
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.O_NOFOLLOW: the Linux record reader of datastore_mode")    # the starts that read it
+
 REAL_AUDIT = enterprise_ops._enterprise_audit    # the real writers, for the tests that count stored events
 REAL_CMD_AUDIT = cmd_enterprise._enterprise_audit    # the command's own name for the same writer
 REAL_TAKE_LOCK = datastore_mode.take_transition_lock    # the real lock, for the test that hands one down
@@ -592,6 +594,7 @@ def _as_older(journal: Path) -> None:
     enterprise_removal.write(journal, data)
 
 
+@posix_only
 @pytest.mark.parametrize("stage,completes", [
     ("journal_written", False), ("services_stopped", False), ("copied", False),
     ("moved", False), pytest.param("noted", True, marks=linux_removal), pytest.param("home_written", True, marks=linux_removal),
@@ -621,6 +624,7 @@ def test_a_stop_at_every_journal_stage_is_resolved_at_the_next_start(tmp_path, m
         assert audits == []
 
 
+@posix_only
 @pytest.mark.parametrize("damage", ["missing", "changed"])
 @pytest.mark.parametrize("stage", ["moved"])
 def test_a_bad_backup_at_start_puts_the_split_hub_back(tmp_path, monkeypatch, capsys, stage, damage):
@@ -878,7 +882,7 @@ def test_apply_after_enterprise_is_on_again_sets_the_old_journal_aside(tmp_path,
     assert _service_events(env) == []
 
 
-@pytest.mark.parametrize("journal_left", [True, False])
+@pytest.mark.parametrize("journal_left", [pytest.param(True, marks=posix_only), False])
 def test_a_start_with_enterprise_on_again_touches_no_service(tmp_path, monkeypatch, capsys, journal_left):
     env = _setup_split_hub(tmp_path, monkeypatch, cluster_running=False)
     _ready(env, monkeypatch)
@@ -1381,7 +1385,8 @@ def test_once_home_is_written_the_backup_is_not_looked_at(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("stage", ["journal_written", "cluster_start"])
-@pytest.mark.parametrize("listed", ["not_installed", "down", "online", "unknown"])
+@pytest.mark.parametrize("listed", ["not_installed", "down", pytest.param("online", marks=posix_only),
+                                    pytest.param("unknown", marks=posix_only)])
 def test_a_cluster_that_is_gone_or_down_counts_as_stopped(tmp_path, monkeypatch, capsys, stage, listed):
     env = _setup_split_hub(tmp_path, monkeypatch, cluster_running=False)
     _ready(env, monkeypatch)
@@ -1727,6 +1732,7 @@ def test_a_second_stop_after_the_note_still_ends_with_one_event(tmp_path, monkey
     assert datastore_mode.read_mode(env.rec_path).mode == datastore_mode.HOME and not env.db_xml.exists()
 
 
+@posix_only
 @pytest.mark.parametrize("damaged", [False, True])
 @pytest.mark.parametrize("stage", ["journal_written", "services_stopped", "copied", "moved"])
 def test_before_the_note_a_start_only_goes_back(tmp_path, monkeypatch, capsys, stage, damaged):
@@ -1934,6 +1940,7 @@ def test_an_unreadable_record_with_postgresql_selected_is_queued_once(tmp_path, 
     assert _all_removed_events(env) == 1 and _event_files(env) == []
 
 
+@posix_only
 @pytest.mark.parametrize("stage,on", [("moved", False), ("journal_written", True), ("journal_written", False)])
 def test_a_journal_that_stays_on_the_way_back_is_said_and_refuses_nothing(tmp_path, monkeypatch, capsys, stage, on):
     env = _setup_split_hub(tmp_path, monkeypatch)
@@ -2110,6 +2117,7 @@ def test_an_event_in_the_selected_store_is_found(tmp_path, monkeypatch):
     assert enterprise_removal.record_removed("backup", "moved.xml", _raiser(AssertionError("written again"))) == ""
 
 
+@posix_only
 def test_an_older_journal_is_not_completed_while_enterprise_is_on(tmp_path, monkeypatch, capsys):
     env = _setup_split_hub(tmp_path, monkeypatch)
     original = env.db_xml.read_bytes()

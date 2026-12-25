@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 import sys
 import uuid
 from types import SimpleNamespace
@@ -20,11 +21,13 @@ from test_w01_t08_2_files import _new_machine, host  # noqa: F401 - host is a fi
 from test_w01_t08_3_pg import OTHER_KEY, _broken, hub  # noqa: F401 - hub is a fixture
 
 pytestmark = pytest.mark.datastore_record     # the hub fixture binds a record of its own
+posix_only = pytest.mark.skipif(os.name == "nt", reason="needs os.geteuid: the Hub fixture names the test account as the trusted owner")    # the cases on the `hub` fixture
 LINE = "Authenticator codes cannot work on this machine"    # how the line of the unreadable accounts begins
 
 
 # ---------------------------------------------------------------- another installation (D730 1)
 
+@posix_only
 def test_another_installations_archive_says_which_way_works_before_a_key_is_asked_for(hub, monkeypatch):
     """A Hub set up by hand on a new machine has its own cutover id and its own master key."""
     path = hub.make()
@@ -67,6 +70,7 @@ def _sql(hub, database: str, statement: str) -> None:
         conn.execute(statement)
 
 
+@posix_only
 def test_the_kept_database_is_shown_and_removed_only_on_the_word(hub, monkeypatch):
     name = _restored(hub, monkeypatch)
     rc, said = _drop(hub, monkeypatch, "yes")
@@ -81,6 +85,7 @@ def test_the_kept_database_is_shown_and_removed_only_on_the_word(hub, monkeypatc
     assert rc == 0 and "No database is kept" in said, said
 
 
+@posix_only
 def test_the_command_line_removes_it_with_yes(hub, monkeypatch):
     name = _restored(hub, monkeypatch)
     said: list[str] = []
@@ -90,6 +95,7 @@ def test_the_command_line_removes_it_with_yes(hub, monkeypatch):
     assert name not in hub.databases()
 
 
+@posix_only
 def test_the_next_restore_names_the_command(hub, monkeypatch):
     _restored(hub, monkeypatch)
     monkeypatch.setattr(command, "RESTORE_COMMAND_OPEN", True)
@@ -97,6 +103,7 @@ def test_the_next_restore_names_the_command(hub, monkeypatch):
     assert rc == 1 and "`sudo spoolwarden restore --drop-kept`" in said, said
 
 
+@posix_only
 def test_nothing_is_removed_while_a_restore_is_unfinished(hub, monkeypatch):
     _broken(hub, monkeypatch, sorted(_breaks())[0])
     before = hub.databases()
@@ -112,6 +119,7 @@ def _breaks() -> dict:
     return _BREAKS
 
 
+@posix_only
 def test_nothing_is_removed_while_the_hub_is_held(hub, monkeypatch):
     name = _restored(hub, monkeypatch)
     monkeypatch.setattr(kept.dm, "restore_held_text", lambda: "A restore of the database is not finished")
@@ -119,6 +127,7 @@ def test_nothing_is_removed_while_the_hub_is_held(hub, monkeypatch):
     assert rc == 1 and name in hub.databases(), said
 
 
+@posix_only
 @pytest.mark.parametrize("change", [
     {"cutover_id": uuid.uuid4().hex},
     {"system_identifier": "1"},
@@ -135,6 +144,7 @@ def test_nothing_is_removed_while_the_live_database_is_not_proven(hub, monkeypat
     assert (rc == 1 or "No database is kept" in said) and name in hub.databases(), said
 
 
+@posix_only
 @pytest.mark.parametrize("statement", [
     "UPDATE sw_meta.datastore_singleton SET cutover_id = gen_random_uuid()::text",
     "UPDATE sw_meta.datastore_singleton SET epoch = epoch + 1000000",
@@ -147,6 +157,7 @@ def test_the_name_alone_removes_nothing(hub, monkeypatch, statement):
     assert rc == 1 and "nothing was removed" in said and name in hub.databases(), said
 
 
+@posix_only
 def test_the_empty_database_of_a_new_machine_is_removed(hub, monkeypatch):
     name = _restored(hub, monkeypatch)
     # as the install's own: never bound
@@ -157,6 +168,7 @@ def test_the_empty_database_of_a_new_machine_is_removed(hub, monkeypatch):
     assert name not in hub.databases()
 
 
+@posix_only
 def test_the_live_database_is_never_taken_for_the_kept_one(hub, monkeypatch):
     _restored(hub, monkeypatch)
     with pytest.raises(restore_journal.Refused, match="not the kept database"):
@@ -184,6 +196,7 @@ def _account(hub, name: str, seed: str) -> None:
             f"WHERE u.username = '{name}' AND c.type = 'totp'")
 
 
+@posix_only
 def test_each_account_whose_seed_this_key_does_not_open_is_named_once(hub, monkeypatch):
     for name, seed in (("zoe", "enc:v2:" + "A" * 64), ("amy", "enc:v2:" + "B" * 64), ("kim", "enc:v2:" + "C" * 64)):
         _account(hub, name, seed)
