@@ -68,6 +68,7 @@ class Verdict:
     ended: bool = False                 # the restore had ended: only an unreadable note is left
     left: str = ""                      # a scratch database without a mark, left alone
     restore: str = ""                   # the id the marks name the restore by
+    unit: str = ""                      # the stopped local cluster's unit, for a hold that only was not asked
 
 
 def _names_of(live: str) -> tuple[str, str, str]:
@@ -395,7 +396,24 @@ def make_ready(connect, word: str) -> tuple[list[str], bool]:
     return said, False
 
 
+def _unit_to_start() -> str:
+    """The local cluster's unit when the Hub is held only because its database was not asked (`dm.unasked_hold`): the
+    way on is to start it and revalidate. "" for any other hold, and for a remote database."""
+    from .. import cluster
+
+    try:
+        cfg = conninfo.load_config()
+        if cfg.mode != "local" or cfg.major is None or not dm.unasked_hold(dm.read_mode().record):
+            return ""
+    except Exception:  # noqa: BLE001 - what cannot be read gives the general words
+        return ""
+    return cluster.cluster_unit(cfg.major, cfg.cluster)
+
+
 def advice_of(decision: Verdict) -> str:
+    if decision.unit:
+        return (f"{decision.why} (`sudo systemctl start {decision.unit}`). Then run "
+                "`sudo spoolwarden datastore revalidate`")
     if decision.why:
         return f"{decision.why}. Then run `sudo spoolwarden datastore verify`"
     if decision.none:
@@ -415,7 +433,7 @@ def decide_now(connect=None) -> Verdict:
         return decide(look(connect or command.connect, open_closed=False))
     except Exception as exc:  # noqa: BLE001 - whatever keeps the facts from being read, the Hub is held and told so
         return Verdict((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
-                        "cannot be told which word goes on: make it answer")
+                        "cannot be told which word goes on: make it answer", unit=_unit_to_start())
 
 
 def advice(connect: Any = None) -> str:
