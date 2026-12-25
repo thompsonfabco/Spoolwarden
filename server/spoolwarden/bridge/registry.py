@@ -841,9 +841,9 @@ def _write_after_slot_rename(printers: dict[str, Printer], pending: bool) -> Non
 
 @dataclass(frozen=True)
 class RenameResult:
-    previous: str
-    current: str
-    changed: bool
+    previous: str  # the printer's display name before the rename
+    current: str  # its display name after it
+    changed: bool  # False: it already had that name and no rename was pending
 
 
 def rename(serial: str, name: str, *, actor=None, inventory_client=None) -> bool:

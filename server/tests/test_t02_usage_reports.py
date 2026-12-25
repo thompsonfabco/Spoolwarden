@@ -14,10 +14,10 @@ from spoolwarden.bridge import registry, usage
 from test_api_bridge2 import CODE, NAME, SERIAL, client, fk_env, mapper, mgr, sm  # noqa: F401
 
 
-PEER = "0948AD222222222"
-PEER_NAME = "Second H2D"
-NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
-MONTH = NOW.strftime("%Y-%m")
+PEER = "0948AD222222222"  # serial of a second printer
+PEER_NAME = "Second H2D"  # its name, as the reports show it
+NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)  # the pinned time of the usage module
+MONTH = NOW.strftime("%Y-%m")  # the month file that the seeded records go into
 
 
 def _seed_month(serial, keys, undo=False):

@@ -10,6 +10,7 @@ from test_hub_presets_ui import hub  # noqa: F401
 from w2c01_lib import drive
 
 
+# page script: fakes an Enterprise Hub with one role; __SECTIONS__ is what the role editor may show
 ARM = """
 window.__patch["GET /setup/api/state"] = (j) => ({
   ...j, modules: [...(j.modules || []).filter(m => m.name !== "enterprise"), { name: "enterprise", on: true }]
@@ -25,6 +26,7 @@ window.__fake["GET /setup/api/enterprise/roles"] = () => ({ json: {
 window.__fake["POST /setup/api/enterprise/roles"] = () => ({ json: { ok: true } });
 """
 
+# page script: changes one grant of that role, saves, and returns what was shown and sent
 EDIT = """
 location.hash = "#enterprise/users";
 await pageUp();

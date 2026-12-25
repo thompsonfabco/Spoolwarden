@@ -10,11 +10,12 @@ from spoolwarden.inventory_backends import NATIVE_URL
 from spoolwarden.inventory_database import NativeInventory, import_inventory
 from spoolwarden.inventory_port import inventory_provider
 
-HEADER = "name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n"
-CSV = HEADER + 'Box,containers,,110,"Annex  ",any,,no,no,no\n'
-EDIT = HEADER + "Peer,bulk,17,,,any,,no,no,no\n"
-OLD = ("Box 01", "Box 07", "Box 101")
-NEW = ("Annex  01", "Annex  07", "Annex  101")
+HEADER = "name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n"  # the column row of a storage CSV
+CSV = HEADER + 'Box,containers,,110,"Annex  ",any,,no,no,no\n'  # the import that renames the box's prefix
+EDIT = HEADER + "Peer,bulk,17,,,any,,no,no,no\n"  # an unrelated change, to import while the rename is pending
+OLD = ("Box 01", "Box 07", "Box 101")  # the spools' places before the rename
+NEW = ("Annex  01", "Annex  07", "Annex  101")  # their places after it
+# when each spool was registered, by id: tells one inventory's spools from another's
 BIRTH = {i: f"2026-10-0{i}T12:00:00Z" for i in range(1, 4)}
 
 
@@ -24,8 +25,8 @@ class Interrupted(Exception):
 
 class Client:
     """Native SQLite behind the same observation adapter used by the selected client."""
-    inventory_backend_key = "native"
-    base_url = NATIVE_URL
+    inventory_backend_key = "native"  # the adapter names itself as the native backend
+    base_url = NATIVE_URL  # the address the inventory identity is taken from
 
     def __init__(self, path, places=OLD, registrations=BIRTH):
         self.path = path

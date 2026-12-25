@@ -12,7 +12,7 @@ from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import admin_ops, audit_spool as spool, restore
 from spoolwarden.enterprise.store.repos import events
 
-pytestmark = pytest.mark.datastore_legacy_split
+pytestmark = pytest.mark.datastore_legacy_split  # needs the PostgreSQL record, not HOME
 
 
 def log(phase, **facts):

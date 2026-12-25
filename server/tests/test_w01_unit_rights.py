@@ -430,6 +430,7 @@ def test_the_sign_in_page_keeps_own_pages_only(elsewhere):
     assert _login_link(next=elsewhere) == "/setup#login"
 
 
+# Node script: runs the page's sign-in outcome handler; prints where it went and how often it redrew
 JS_DRIVER = """
 let went = "", redrawn = 0;
 const location = { search: process.argv[1], hash: "#login", assign: (to) => { went = to; } };

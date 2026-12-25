@@ -55,6 +55,7 @@ from .types import (
 
 _LOCK = threading.Lock()
 _STORES: dict[ProcessName, Store] = {}
+# the names get_store accepts; each one gets its own pools
 _VALID_PROCESSES: tuple[ProcessName, ...] = ("service", "web", "helper", "owner", "backup", "inventory")
 
 

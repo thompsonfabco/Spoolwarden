@@ -161,7 +161,7 @@ def _helper_constants(tree: ast.AST) -> list[ast.Constant]:
     return found
 
 
-SPOOL = "enterprise/store/audit_spool.py"
+SPOOL = "enterprise/store/audit_spool.py"  # the one module whose root arm may name the helper role
 
 
 def _spool_helper_arm(tree: ast.Module) -> ast.Constant:

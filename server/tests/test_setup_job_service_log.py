@@ -21,6 +21,7 @@ from test_console_core import CODE, app, client, env, helper, post, write_log  #
 
 BACKUP = setup_helper.job_unit("backup")      # the unit of the backup job
 SECRETS = ("hunter2-in-the-log", "192.168.50.77", "sk-ant-planted-key")      # what must never be read here
+# log output that holds each secret in a form the reader must hide
 SECRET_LINES = f"password={SECRETS[0]}\nprinter at {SECRETS[1]}\nkey {SECRETS[2]}\n"
 
 

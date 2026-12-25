@@ -84,7 +84,7 @@ export class ESPLoader { constructor(o) {} async main() { await new Promise((r) 
 
 let browserErr = "";      // the browser's last lines: the pipe has to be read for as long as it runs
 proc.stderr.on("data", (d) => { browserErr = (browserErr + d).slice(-1500); });
-const cdpPort = await announcedPort(proc, START_MS);
+const cdpPort = await announcedPort(proc, START_MS);  // the port the browser chose for DevTools; nothing when it did not start
 if (!cdpPort) { console.error(`AUT-5: the browser could not start (${proc.exitCode === null && proc.signalCode === null ? `no DevTools port after ${START_MS} ms` : "it exited"})\n${browserErr.trim()}`); process.exit(3); }
 // The page target opened by this walk's browser: asked for again until it is there, and the socket opened twice.
 const { ws } = await connectToPage(cdpPort);

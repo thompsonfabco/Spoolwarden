@@ -11,7 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
 
-VENDOR_URL = "/api/v1/vendor"
+VENDOR_URL = "/api/v1/vendor"  # the vendor list route of the native inventory service
 
 
 def test_native_http_inventory_lifecycle(tmp_path):

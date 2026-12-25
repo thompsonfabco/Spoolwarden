@@ -22,10 +22,10 @@ from spoolwarden.spoolman import Spoolman
 from spoolwarden.web import event_outbox as eo
 
 
-BACKENDS = [pytest.param(False, id='home')]
-MOVE = "spool.moved"
-FIELDS = ("id", "kind", "at", "severity", "subject", "actor", "data")
-RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,
+BACKENDS = [pytest.param(False, id='home')]  # what the `kit` fixture is given here: False, the HOME store
+MOVE = "spool.moved"  # the event that a spool move records
+FIELDS = ("id", "kind", "at", "severity", "subject", "actor", "data")  # the parts of an event that must be the same after recovery
+RULES = {"pla_location": "Rack 1", "box_prefix": "Storage box ", "box_count": 2,  # storage rules for the spools the test adds
          "overflow": "Overflow", "sealed_location": "Sealed stock"}
 
 

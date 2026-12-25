@@ -13,8 +13,9 @@ from spoolwarden.profiles import statexml
 from spoolwarden.setup_page import proxy
 
 
-SESSION = "/setup/api/enterprise/sessions"
-ME = "/setup/api/auth/me"
+SESSION = "/setup/api/enterprise/sessions"  # where a signed-out client gets its sign-in challenge
+ME = "/setup/api/auth/me"  # who the client is signed in as
+# the addresses that list the second-factor providers
 FACTORS = ("/setup/api/auth/factors/available", "/auth/factors/available", "/api/auth/factors/available")
 
 

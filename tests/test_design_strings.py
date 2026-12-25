@@ -22,6 +22,7 @@ STRINGS_JS = ROOT / "strings" / "strings.js"
 STRINGS_XML = ROOT / "android" / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 ALLOWLIST = TESTS / "allowlists" / "strings"
 
+# placeholder -> the catalogue key whose text replaces it
 RESERVED = {"product": "app_name", "command": "command_name", "check_unit": "check_unit_name"}
 WEB_ONLY_KEYS: set[str] = set()  # catalogue keys that strings.xml leaves out, because only the web pages read them
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")

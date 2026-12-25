@@ -260,11 +260,11 @@ class _TarWriter:
 class _StorageCapture:
     """Storage publishes by replacement. Pair its generation with the online native copy."""
 
-    inventory: Path
-    path: Path
-    expected: bio.StatResult | None
-    scratch: Path
-    included: bool = False
+    inventory: Path  # the native database; its datastore gate is asked again when the walk is done
+    path: Path  # the storage.xml that goes with that database
+    expected: bio.StatResult | None  # its lstat before the database copy was taken; None: there was no file
+    scratch: Path  # where Windows holds the checked bytes while they go into the archive
+    included: bool = False  # storage.xml went into the archive; finish() checks this against `expected`
 
     @staticmethod
     def _generation(st):

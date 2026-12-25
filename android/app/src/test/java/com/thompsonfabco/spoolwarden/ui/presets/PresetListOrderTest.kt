@@ -26,6 +26,7 @@ class PresetListOrderTest {
     private val base = FakePresets() // the rest of the Hub
     private val lineReads = mutableListOf<CompletableDeferred<List<ProfileLine>>>() // each read of the lines, answered by the test
     private val openReads = mutableListOf<CompletableDeferred<List<UncoveredFilament>>>() // the same for the filaments without a line
+    // a backend whose list reads wait until the test answers them, in any order
     private val hub = object : PresetsBackend by base {
         override suspend fun lines() = CompletableDeferred<List<ProfileLine>>().also { lineReads += it }.await()
         override suspend fun uncovered() = CompletableDeferred<List<UncoveredFilament>>().also { openReads += it }.await()

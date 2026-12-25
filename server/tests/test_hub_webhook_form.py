@@ -6,6 +6,7 @@ from test_hub_presets_ui import hub  # noqa: F401
 from w2c01_lib import drive
 
 
+# page script shared by the webhook tests: opens the Settings group under a chosen sign-in state
 COMMON = """
 await pageUp();
 const core = await import("/setup/setup_core.js");
@@ -29,6 +30,7 @@ function exposed(hooks) {
 }
 """
 
+# page script: which sign-in states are offered the webhook panel
 SCRIPT = COMMON + """
 const denied = [
   {enabled: true, login_required: false, user: null, permissions: null},

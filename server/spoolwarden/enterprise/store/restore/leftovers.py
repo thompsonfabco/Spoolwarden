@@ -20,7 +20,7 @@ from ....backup import policy
 from . import journal as restore_journal
 from .journal import Refused
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # for work folders of earlier runs that could not be removed
 
 PREFIX = ".restore-db-"                 # the start of a work folder's name
 MARK = ".restore-work"                  # the file in a work folder that says this program made it

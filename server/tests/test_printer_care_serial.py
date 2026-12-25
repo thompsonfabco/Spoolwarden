@@ -9,12 +9,12 @@ from spoolwarden import analytics, demo, enterprise, operational_state as storag
 from spoolwarden import printer_care as care, printer_observations as obs
 from spoolwarden.printer_care_baseline import LifetimeReading, history_record, restore_history
 
-P = "fixture-P"
-S, C = (str(UUID(int=i)) for i in (1, 2))
-H = 3600
-SERVICE = int(datetime(2026,12,10,10,tzinfo=timezone.utc).timestamp())
-START = SERVICE - 20*H
-ENTRY = SERVICE + 5*H
+P = "fixture-P"  # serial of the printer under care
+S, C = (str(UUID(int=i)) for i in (1, 2))  # the schedule's id and its completion's id (the ids of requests 1 and 2)
+H = 3600  # seconds in an hour
+SERVICE = int(datetime(2026,12,10,10,tzinfo=timezone.utc).timestamp())  # when the service was done
+START = SERVICE - 20*H  # when the schedule was made, before the service
+ENTRY = SERVICE + 5*H  # when the completion is entered, after the service
 
 
 @pytest.fixture

@@ -11,6 +11,7 @@ from test_t02_sink_recovery import (
 )
 
 
+# what the `kit` fixture is given here: True, the PostgreSQL store
 BACKENDS = [pytest.param(True, id="pg", marks=pytest.mark.datastore_legacy_split)]
 
 

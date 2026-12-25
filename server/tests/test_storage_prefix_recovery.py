@@ -7,11 +7,11 @@ import subprocess
 import sys
 import pytest
 from spoolwarden import config, csv_io, datastore_mode, storage, storage_api as api
-HEAD = "name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n"
+HEAD = "name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n"  # the column row of a storage CSV
 
-SUFFIXES = ("01", "07", "101")
+SUFFIXES = ("01", "07", "101")  # the slots of the box that is renamed
 
-PEER = HEAD + "Peer,bulk,17,,,any,,no,no,no\n"
+PEER = HEAD + "Peer,bulk,17,,,any,,no,no,no\n"  # an unrelated change, to import while the rename is pending
 
 
 def state(name):

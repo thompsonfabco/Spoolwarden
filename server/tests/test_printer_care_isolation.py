@@ -11,10 +11,10 @@ from spoolwarden import printer_care as care, printer_observations
 from spoolwarden.bridge import registry
 from spoolwarden.core import maintenance, plugins
 
-TASK = "printers.service-due"
-START = 1700000000
-REFUSED = "unavailable-printer"
-OTHER = "independent-printer"
+TASK = "printers.service-due"  # the maintenance task that the hourly loop runs
+START = 1700000000  # the clock's start, epoch seconds
+REFUSED = "unavailable-printer"  # the printer whose record is refused
+OTHER = "independent-printer"  # the printer that must still be served
 
 
 def printers(*names):

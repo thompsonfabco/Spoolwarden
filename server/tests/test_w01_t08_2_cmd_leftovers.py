@@ -11,6 +11,7 @@ from spoolwarden.backup import policy
 from spoolwarden.enterprise.store import drill
 from spoolwarden.enterprise.store.restore import command, journal, leftovers
 
+# the restore command does not run on Windows
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the database restore runs on Linux only")
 
 

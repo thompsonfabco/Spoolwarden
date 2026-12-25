@@ -152,6 +152,7 @@ async def spools_low(request: Request):
     return JSONResponse(await run_in_threadpool(alerts_api.low_view, ctx.sm))
 
 
+# this module's part of the web app's route table
 ROUTES = (
     route("GET", "/api/events", events_get),
     route("POST", "/api/events/web", events_web),
