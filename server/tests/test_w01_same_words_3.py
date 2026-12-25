@@ -78,7 +78,7 @@ def test_datastore_show_says_busy_while_waiting_lookups_fill_the_pool(real, pg_c
 def no_inventory(monkeypatch):
     """No Hub answers, so the spool counts a location change reads first cannot be read."""
     def refuse(_sm):
-        raise InventoryError("spoolman_unreachable")
+        raise InventoryError("no answer")
 
     monkeypatch.setattr(executor, "https_local_refusal", lambda url, **_kw: f"{url} does not answer (URLError)")
     monkeypatch.setattr(storage, "current", lambda: None)
