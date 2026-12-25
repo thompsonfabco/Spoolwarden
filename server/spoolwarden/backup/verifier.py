@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -256,6 +257,16 @@ def _verify_member_hashes(zf, m: Manifest) -> None:
             raise BackupError(f"a file in the backup is damaged or changed ({it.root or 'spoolman'}/{it.path})")
 
 
+def _free_bytes() -> int:
+    """Free bytes where a restore writes: the backups folder and the state folder, or the nearest folder above."""
+    found = []  # free bytes of each of the two places
+    for place in (config.paths().backups, config.paths().state):
+        while not bio.exists(place) and place != place.parent:
+            place = place.parent
+        found.append(shutil.disk_usage(place).free)
+    return min(found)
+
+
 def verify(path: Path, *, with_host_files: bool = False) -> Manifest:
     """Read and check a backup zip: its manifest, that it lists exactly what the zip holds, and every hash."""
     try:
@@ -288,8 +299,11 @@ def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
             + (m.meta_inventory.size if m.meta_inventory else 0)
             + (m.enterprise_db.size if m.enterprise_db else 0)
         )
-        if total > MAX_TOTAL:
-            raise BackupError("the backup is larger than Spoolwarden restores")
+        # MAX_TOTAL always passes; more than that only when it fits, since the print files can exceed any fixed size
+        if total > MAX_TOTAL and total > (free := _free_bytes()):
+            raise BackupError(
+                f"the backup is larger than Spoolwarden restores on this disk: it unpacks to {total / 2**30:.1f} GiB "
+                f"and {free / 2**30:.1f} GiB is free. Free more space on this machine, then try again")
         _verify_member_hashes(zf, m)
     return m
 

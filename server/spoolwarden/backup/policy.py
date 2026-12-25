@@ -24,7 +24,7 @@ PRE_RESTORE = "pre-restore"
 NEW, OLD = ".fk-restore-new", ".fk-restore-old"
 MAX_MANIFEST = 16 * 2**20
 MAX_REL = 1024                 # the longest path below a root a backup holds (verify refuses longer; the walk skips it)
-MAX_TOTAL = 8 * 2**30          # what a zip may unpack to
+MAX_TOTAL = 8 * 2**30          # what a zip may unpack to whatever is free; more only when the disk has room
 CHUNK = 2**20
 UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
 # The root helper's own second-factor key and seed store (enterprise/root_mfa.py, group b): root only, never in a
