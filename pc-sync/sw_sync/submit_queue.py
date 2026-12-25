@@ -470,6 +470,16 @@ def new_order(
     )
 
 
+def remove(dirs: submit_store.SubmitDirs, queue_id: str) -> submit_store.SubmitRecord:
+    """Take an item out of the queue unless it was sent. The row stays, so a watch does not order it again."""
+    def _mark_removed(r: submit_store.SubmitRecord) -> None:
+        if r.status not in ("submitted", "superseded"):
+            r.status = "superseded"
+            r.last_error = "removed"
+
+    return submit_store.update_record(dirs, queue_id, _mark_removed)
+
+
 def _cancel(dirs: submit_store.SubmitDirs, sc: submit_client.SubmitClient, account: str, sha256: str, project: str,
             wanted: Callable[[dict], bool]) -> bool:
     """Cancel and forget the upload of one content, unless it is being sent just now."""
@@ -588,6 +598,19 @@ def watch_folder(
     def release(sha_hex: str) -> None:
         submit_store.patch_upload(dirs, sc.account_key(), sha_hex, project_id, refused="", folder="")
 
+    def held_back(name: str) -> str:
+        """Why a new version of a queued file is not queued, and what ends that."""
+        older = next((r for r in submit_store.list_records(dirs) if r.status not in ("submitted", "superseded")
+                      and r.filename == name and r.destination == dest), None)
+        if older is None:  # sent or removed since the look
+            return "this new version is queued at the next look"
+        remove_it = f"'spoolwarden-sync submit-queue remove {older.queue_id}'"
+        if older.status in ("failed", "reconciliation_required"):
+            return (f"this new version is not queued: the older one in the queue was not taken and is not sent again. "
+                    f"Remove it with {remove_it}")
+        return (f"this new version waits until the one already queued is sent ('spoolwarden-sync submit-queue retry') "
+                f"or removed ({remove_it})")
+
     def attempt(entry: Path, sha_hex: str, held: dict | None, asked: set[str]) -> None:
         """Queue one file."""
         def queue() -> submit_store.SubmitRecord:
@@ -603,10 +626,9 @@ def watch_folder(
                     raise
                 record = queue()
         except ConfirmationRequired as exc:
-            if sha_hex not in told:
-                told.add(sha_hex)
-                why = ("this new version waits until the one already queued is sent"
-                       if str(exc).startswith("staged file") else client.hub_text(exc))
+            why = held_back(entry.name) if str(exc).startswith("staged file") else client.hub_text(exc)
+            if f"{sha_hex} {why}" not in told:  # said again when the older item's fate changes
+                told.add(f"{sha_hex} {why}")
                 say(f"{entry.name}: {why}.")
             raise
         except submit_store.AlreadySending as exc:

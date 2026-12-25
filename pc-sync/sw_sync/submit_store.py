@@ -639,6 +639,8 @@ def _update_locked(dirs: SubmitDirs, queue_id: str, mutator: Callable[[SubmitRec
         before = SubmitRecord(**row)
         after = SubmitRecord(**row)
         mutator(after)
+        if before.status == "superseded" and after.status != "submitted":  # a send that ended late reopens nothing
+            after.status = "superseded"
         for field_name in IMMUTABLE_IDENTITY_FIELDS:
             if getattr(after, field_name) != getattr(before, field_name):
                 raise ImmutableRecordError(f"cannot mutate immutable field {field_name}")

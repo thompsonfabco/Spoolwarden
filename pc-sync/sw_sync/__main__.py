@@ -1101,6 +1101,28 @@ def cmd_submit(
         return 1
 
 
+def _remove_queued(sdirs, queue_id: str, *, yes: bool) -> int:
+    """`submit-queue remove`: needs no Hub, and never touches the file the item was made from."""
+    from sw_sync import submit_queue, submit_store
+
+    rec = submit_store.get_record(sdirs, queue_id)
+    if rec is None:
+        _out("There is no such item in the queue; 'submit-queue list' shows their ids.")
+        return 1
+    if rec.status != "submitted":
+        question = f"Remove {rec.filename} from the queue? An order the Hub already has stays there. [y/N]"
+        if not (yes or _ask(question).lower() in ("y", "yes")):
+            _out("Nothing was removed.")
+            return 1
+        rec = submit_queue.remove(sdirs, queue_id)
+    if rec.status == "submitted":
+        _out(f"{rec.filename} was already sent, so it was not removed; cancel the job on the Hub.")
+        return 1
+    _out(f"Removed {rec.filename} from the queue. Your file was not touched. To send it after all, run "
+         "'spoolwarden-sync submit FILE'.")
+    return 0
+
+
 def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     """Manage the opt-in companion offline submission queue."""
     from sw_sync import submit_queue, submit_store
@@ -1113,6 +1135,9 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
         if not records:
             _out("Submit queue is empty.")
         return 0
+
+    if args.queue_cmd == "remove":
+        return _remove_queued(sdirs, args.queue_id, yes=args.yes)
 
     _, sc = _build_submit_client(dirs)
     if sc is None:
@@ -1253,6 +1278,9 @@ def _parser() -> argparse.ArgumentParser:
     sq_new = sq_sub.add_parser("new-order", help="explicitly supersede a held item and create a new order")
     sq_new.add_argument("queue_id", help="queue_id of the held item")
     sq_new.add_argument("-y", "--yes", action="store_true", help="confirm creating a new order without prompting")
+    sq_rm = sq_sub.add_parser("remove", help="take an item that was not sent out of the queue; your file stays")
+    sq_rm.add_argument("queue_id", help="queue_id from 'submit-queue list'")
+    sq_rm.add_argument("-y", "--yes", action="store_true", help="remove without asking")
     sq_w = sq_sub.add_parser("watch", help="watch an explicit export folder for completed artifacts")
     sq_w.add_argument("folder", help="folder to watch")
     sq_w.add_argument("--project", default="", help="production project identifier")
