@@ -1693,6 +1693,7 @@
     <!-- 1=reason -->
     <string name="overview_error">Could not check the Hub. %1$s</string>
     <string name="overview_half_body">To repair it, run this on the Hub:</string>
+    <string name="overview_half_folder">To repair it, run the installer again on the Hub, from the folder it was unpacked in:</string>
     <string name="overview_half_title">The last install or update stopped halfway</string>
     <!-- 1=job_title -->
     <string name="overview_job_running">%1$s is running</string>
@@ -4399,6 +4400,8 @@
     <string name="cli_kind_edited_by_hand">edited by hand</string>
     <string name="cli_kind_revised_by_ai">revised by AI</string>
     <string name="cli_klipper_add_on_intro">Installs the spool macros and Spoolwarden\'s Moonraker settings on a Klipper printer. Run these on the printer:</string>
+    <!-- 1=hub 2=release -->
+    <string name="cli_klipper_add_on_release">This Hub runs a build from unstable (%1$s), which has no add-on of its own: these commands install the one of the published release %2$s.</string>
     <string name="cli_label_error">Error:</string>
     <string name="cli_label_fix">Fix:</string>
     <string name="cli_label_next">Next:</string>
@@ -5567,6 +5570,8 @@
     <string name="devices_kind_version">%1$s · %2$s</string>
     <!-- 1=version 2=newest -->
     <string name="devices_ood_station">Out of date (%1$s; the Hub is %2$s). On that machine: sudo spoolwarden update</string>
+    <!-- 1=version 2=newest -->
+    <string name="devices_ood_station_unstable">Out of date (%1$s; the newest release is %2$s). On that machine: sudo spoolwarden update</string>
     <string name="devices_panel_usb">Panel: on USB</string>
     <string name="devices_panel_wifi">Panel: on Wi-Fi</string>
     <!-- 1=version -->

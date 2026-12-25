@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import __version__, release
 from .envnames import env_for_old, new_name
 
 
@@ -98,6 +99,11 @@ def grant_web_read(path) -> None:
 
 # The one install line (README). It also repairs an install: get.sh fetches the release, unlike an ./install.sh it deleted.
 GET_COMMAND = "curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh"
+# A build from unstable has no release to fetch, and get.sh would put an older one over it: its own folder installs it.
+FOLDER_COMMAND = "sudo ./install.sh"
+FROM_FOLDER = f"run the installer again from the folder it was unpacked in: {FOLDER_COMMAND}"  # the repair sentence
+# what to run to install this version again
+INSTALL_AGAIN = f"{FOLDER_COMMAND}, in the folder it was unpacked in" if release.unpublished(__version__) else GET_COMMAND
 
 DEFAULTS: dict = {
     "server_name": socket.gethostname(),

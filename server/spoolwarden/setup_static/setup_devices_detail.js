@@ -14,7 +14,7 @@ export let refreshReader = null;
 // the count decides; a reply with no count, or of another Hub process, is taken as it arrives.
 const isNewerRead = (read, shown) => !read || !shown || read[0] !== shown[0] || read[1] > shown[1];
 
-export const devOod = (d) => (d.out_of_date && d.kind ? devT("devices_ood_" + devKindKey(d.kind), { version: d.version, newest: d.newest }) : null);
+export const devOod = (d) => (d.out_of_date && d.kind ? devT(d.newest_release ? "devices_ood_station_unstable" : "devices_ood_" + devKindKey(d.kind), { version: d.version, newest: d.newest }) : null);
 export const devSeen = (d) => d.last_seen || SW.t(d.last_seen_unknown ? "common_unknown" : "common_never");
 const devSay = (v) => (v == null ? SW.t("common_unknown") : typeof v === "object" ? Object.entries(v).map(([k, x]) => `${k.replace(/_/g, " ")} ${devSay(x)}`).join(" · ") : String(v));
 const devLabel = (k) => { const w = String(k == null ? "" : k).replace(/_/g, " ").trim(); return w ? w[0].toUpperCase() + w.slice(1) : SW.t("common_unknown"); };

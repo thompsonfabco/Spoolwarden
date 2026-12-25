@@ -51,7 +51,7 @@ function versionCard(u) {
     : [h("span", { class: "mono", textContent: u.latest }), SW.status("ok")];
   return h("section", { class: "card" }, h("h2", {}, SW.t("updates_version_title")),
     u.half_install ? h("div", { class: "updates__half" },
-      SW.banner({ kind: "warn", inline: true, title: SW.t("overview_half_title"), text: SW.t("overview_half_body") }),
+      SW.banner({ kind: "warn", inline: true, title: SW.t("overview_half_title"), text: SW.t(u.half_install_from_folder ? "overview_half_folder" : "overview_half_body") }),
       updatesCode(u.half_install, SW.t("updates_code_caption"))) : null,
     h("dl", { class: "kv" },
       versionRow("updates_installed", h("span", { class: "mono", textContent: u.installed_text || u.installed })),

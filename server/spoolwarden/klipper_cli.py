@@ -114,7 +114,10 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
     to run on the printer, one per line. `inventory_url` and `allow` (see pack_spoolman), when given, go into the install
     line; it never carries --yes or --parts: the pack still asks about each part and shows each edit. Raises ReleaseError
     (a development build, no signed release, a bad signature, the pack not listed, no network, a value that isn't a plain
-    address): then there is no command at all."""
+    address): then there is no command at all.
+
+    A running build from unstable has no release of its own: asked for its number, this takes the newest published
+    release, and the answer also holds `instead_of`, that number."""
     if inventory_url and not PACK_URL.fullmatch(inventory_url):       # the value may hold a password: never in the error
         raise ReleaseError("the Spoolman URL for the printer must be a plain http:// or https:// address, with no "
                            "user or password")
@@ -130,6 +133,9 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
         # it goes into a shell line, and a kept copy never reaches the fetcher's own check
         if not isinstance(repo, str) or not REPO_NAME.fullmatch(repo):
             raise ReleaseError(f"bad repo name {repo!r} (owner/name)")
+        instead = {}
+        if version == updates.current_version() and release.unpublished(version):
+            instead, version = {"instead_of": version}, updates.newest_published(cfg, fetcher=fetcher)
         table = _signed_table(version, cfg, fetcher)
     except (OSError, ValueError) as e:
         raise ReleaseError(str(e)) from None
@@ -137,13 +143,15 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
     if want is None:
         raise ReleaseError(f"the signed {release.SUMS} does not list {PACK}")
     url = pack_url(version, repo)
-    return {"version": version, "sha256": want, "url": url, "lines": [
+    return {"version": version, **instead, "sha256": want, "url": url, "lines": [
         f"curl -fsSLo {PACK} {url}",
         f'echo "{want}  {PACK}" | sha256sum -c - && tar xzf {PACK} && sh fk-printer-pack/fk-printer-pack.sh install{options}']}
 
 
 ADD_ON_INTRO = ("Installs the spool macros and Spoolwarden's Moonraker settings on a Klipper printer. Run these on the "
                 "printer:")        # the Hub page's sentence (strings.js cli_klipper_add_on_intro)
+ADD_ON_RELEASE = ("This Hub runs a build from unstable ({hub}), which has no add-on of its own: these commands install "
+                  "the one of the published release {release}.")    # strings.js cli_klipper_add_on_release
 
 
 def pack(cfg: dict | None = None, *, fetcher: release.Fetcher | None = None) -> int:
@@ -160,6 +168,8 @@ def pack(cfg: dict | None = None, *, fetcher: release.Fetcher | None = None) -> 
         return output.FAILED
     output.emit({"ok": True, **info})
     output.out(ADD_ON_INTRO)
+    if info.get("instead_of"):
+        output.out(ADD_ON_RELEASE.format(hub=info["instead_of"], release=info["version"]))
     output.out()
     output.out_lines(info["lines"])      # a command is never wrapped
     return 0
