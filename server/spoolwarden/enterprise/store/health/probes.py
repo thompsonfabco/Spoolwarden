@@ -389,6 +389,8 @@ def _collect_health_snapshot() -> dict[str, Any]:
         except datastore_mode.DatastoreRefused as exc:
             store_refusal = datastore_mode.refusal_fields(exc)
 
+    if connected and not (role_failed or schema_old or schema_new or store_refusal):
+        datastore_mode.settle_switch_on()    # a switch-on that a reset cut after its work was done
     switch = datastore_mode.switch_on_refusal()
     if switch is not None and (not connected or role_failed or schema_old or schema_new or store_refusal):
         store_refusal = datastore_mode.refusal_fields(switch)    # why the database is not there, in one row
