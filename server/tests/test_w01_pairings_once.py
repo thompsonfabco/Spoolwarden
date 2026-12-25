@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from spoolwarden import config, datastore_mode as dm, pairing
+from spoolwarden import pairing
 from spoolwarden.api.routes_intake import INTAKE_TOKEN
 from spoolwarden.cli import cmd_certs
 from spoolwarden.cli.common import CLI_TOKEN
@@ -53,7 +53,6 @@ def _converted_export(connection, live, tmp_path):
 
 
 @posix
-@pytest.mark.datastore_record    # the new Hub has a mode record of its own
 def test_the_hub_s_own_pairings_work_on_the_new_hub_and_are_listed_once(connection, monkeypatch, tmp_path):
     live, old = _old_hub(monkeypatch, tmp_path)
     phone = pairing.issue("test phone").token
@@ -62,11 +61,6 @@ def test_the_hub_s_own_pairings_work_on_the_new_hub_and_are_listed_once(connecti
 
     new = tmp_path / "new"
     _hub(monkeypatch, new)
-    monkeypatch.setattr(dm, "record_path", lambda: tmp_path / "new-record" / dm.RECORD_NAME)    # never converted
-    (tmp_path / "new-record").mkdir()
-    with dm.record_lock():                             # as the install's boot check leaves a new Hub
-        dm.forget_cache()
-        dm.write_record(dm.transition(dm.read_mode().record, dm.HOME))
     _pair_own(new)      # a new install has paired its own processes before the files are copied over it
     for name in rx.ROOTS:
         shutil.copytree(out / name, new / name, dirs_exist_ok=True)
