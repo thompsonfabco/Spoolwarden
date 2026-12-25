@@ -24,8 +24,9 @@ AHEAD = (20 * 60, 86400 - 60)  # how far the clock was ahead: 20 minutes and (ne
 def configure(monkeypatch, tmp_path):
     for name, folder in (("STATE", tmp_path), ("ETC", tmp_path / "etc")):
         monkeypatch.setenv(f"FK_{name}", str(folder))
-    monkeypatch.setattr(config, "load", lambda: {"inventory_backend": "native", "spoolman_url": "http://127.0.0.1:7913",
-                                                 "modules": {"server": True, "environment_monitoring": True}})
+    cfg = config._with_inventory_urls({"inventory_backend": "native", "inventory_url": "http://127.0.0.1:7913",
+                                       "modules": {"server": True, "environment_monitoring": True}}, {})
+    monkeypatch.setattr(config, "load", lambda: cfg)
     monkeypatch.setattr(hub.pairing, "devices", lambda: [{"type": "station", "id": "station1", "name": "Bench"}])
 
 
