@@ -1057,14 +1057,16 @@ def note_reserved(scratch: Path, name: str) -> None:
             fh.write(name.encode("utf-8"))
 
 
-def remove_dead_scratch(parent: Path, prefix: str) -> None:
+def remove_dead_scratch(parent: Path, prefix: str, given: Path | None = None) -> None:
     """Remove the owned_scratch_dir folders in `parent` whose run is no longer alive (a power cut, a killed process).
     Only the names that function makes, with folder and lock owned by this account. Never raises.
-    A restore's `.restore-dec-` folders are held on the folder itself and stay while a restore can be resumed."""
+    A restore's `.restore-dec-` folders are held on the folder itself and stay while a restore can be resumed, as does
+    the one that holds `given`, the file the restore was given."""
     if prefix == ".restore-dec-":
         from .enterprise.store.restore import leftovers
 
-        leftovers.remove_work_folders()
+        with leftovers.keeping(given):
+            leftovers.remove_work_folders()
         return
     made = re.compile(re.escape(prefix) + r"[0-9a-f]{12}" + re.escape(_SCRATCH_LOCK))
     for name in _left(parent, made):

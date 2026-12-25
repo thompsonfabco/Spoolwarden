@@ -3,16 +3,19 @@ run leaves it (D546): it is removed by the next restore or drill, and by the res
 
 Only a folder this program made: the work folder's name, this account (root) as owner and mode 0700; never through a
 link, never one a running process holds, and none while a restore can still be resumed. The run's mark inside is on the
-disk before the first unencrypted byte; a folder whose mark a reset lost or cut short is a left one like any other."""
+disk before the first unencrypted byte; a folder whose mark a reset lost or cut short is a left one like any other.
+Never a leftover that is, or holds, the file the running command was given (`keeping`)."""
 from __future__ import annotations
 
 import contextlib
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
 from collections.abc import Iterator
+from contextvars import ContextVar
 from pathlib import Path
 
 from .... import backup_io as bio
@@ -26,10 +29,28 @@ PREFIX = ".restore-db-"                 # the start of a database restore's work
 DEC_PREFIX = ".restore-dec-"            # the same for the restore of a backup zip and `db restore ZIP`
 MARK = ".restore-work"                  # the file in a work folder that says this program made it
 _MARK_TEXT = b"spoolwarden database restore\n"   # what that file holds
+_MADE = re.compile(f"(?:{re.escape(PREFIX)}|{re.escape(DEC_PREFIX)})[a-z0-9_]{{8}}")  # a work folder as mkdtemp names it
+_KEPT: ContextVar[tuple[str, ...]] = ContextVar("kept", default=())  # the real paths of the files given to commands
 
 
 def _parent() -> Path:
     return policy._scratch_parent() or Path(tempfile.gettempdir())
+
+
+@contextlib.contextmanager
+def keeping(given: Path | str | None) -> Iterator[None]:
+    """While this runs, no cleaning removes a leftover that is or holds `given`, the file the command was given."""
+    token = _KEPT.set(_KEPT.get() + ((os.path.realpath(given),) if given else ()))
+    try:
+        yield
+    finally:
+        _KEPT.reset(token)
+
+
+def _holds_given(left: Path) -> bool:
+    """By real paths, so a given file reached through a link counts."""
+    real = Path(os.path.realpath(left))
+    return any(Path(given).is_relative_to(real) for given in _KEPT.get())
 
 
 def _lock(folder: Path) -> int | None:
@@ -56,6 +77,8 @@ def _dead() -> Iterator[Path]:
     if os.name == "nt":
         return
     for folder in (f for prefix in (PREFIX, DEC_PREFIX) for f in _parent().glob(f"{prefix}*")):
+        if not _MADE.fullmatch(folder.name) or _holds_given(folder):
+            continue
         fd = _lock(folder)
         if fd is None:
             continue
@@ -86,6 +109,8 @@ def drop_uploads() -> None:
             if name != copy:
                 beside.append(folder / name)
     for copy, beside in notes.items():
+        if _holds_given(folder / copy):
+            continue
         bio.remove_unheld(folder / copy, *beside)
 
 

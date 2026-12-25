@@ -1042,7 +1042,10 @@ def dispatch(
         if db_cmd == "maintain":
             return _cmd_db_maintain(args, err_line=err_line)
         if db_cmd == "restore":
-            return _cmd_db_restore(args, confirm=confirm, err_line=err_line)
+            from .store.restore import leftovers
+
+            with leftovers.keeping(getattr(args, "dump", None)):     # no cleaning on the way removes what was given
+                return _cmd_db_restore(args, confirm=confirm, err_line=err_line)
         if db_cmd == "drill":
             return _cmd_db_drill(args, err_line=err_line)
         if db_cmd == "upgrade":

@@ -922,7 +922,7 @@ def restore(
     zip_path = Path(zip_path)
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
-    bio.remove_dead_scratch(_scratch_parent(), ".restore-dec-")      # the opened backup a killed run left
+    bio.remove_dead_scratch(_scratch_parent(), ".restore-dec-", zip_path)   # the opened backup a killed run left
     with ExitStack() as locks, bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
         bio.hold(dec_dir)       # in use until this run ends: what a killed run left is told apart by it
         try:

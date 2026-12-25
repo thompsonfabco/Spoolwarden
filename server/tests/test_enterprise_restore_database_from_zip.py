@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import signal
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -14,10 +15,11 @@ from test_enterprise_pg_backup_restore import _release, _seed_local_user, _seed_
 from test_enterprise_pg_cli import _run_cli
 
 from spoolwarden import backup, backup_crypt, config, output
-from spoolwarden.backup import restore_flow
+from spoolwarden.backup import restore_flow, verifier
 from spoolwarden.enterprise.store import restore as pg_restore
 from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.enterprise.store.restore import command, leftovers, steps
+from spoolwarden.enterprise.store.restore.models import manifest_sidecar_path
 
 NOT_EMPTY = "has no users or service accounts"      # the refusal of an empty database without --disaster
 
@@ -283,3 +285,67 @@ def test_the_kept_dump_has_its_manifest_beside_it(kit):  # noqa: F811
     kept = restore_flow._keep_enterprise_dump(dump)
     assert kept is not None and kept.read_bytes() == b"PGDMP the dump"
     assert kept.with_name(kept.name + ".manifest.xml").read_bytes() == b"<manifest/>"
+
+
+def _in_leftover(kit: Path, z: Path, way: str) -> tuple[Path, Path]:  # noqa: F811
+    """The file of `way` put in a work folder that a killed run left, and a second such folder beside it."""
+    holding, beside = (Path(tempfile.mkdtemp(prefix=leftovers.DEC_PREFIX, dir=kit / "backups")) for _ in range(2))
+    (beside / "database.dump").write_bytes(b"x")
+    if way != "db-restore-dump":
+        return z.rename(holding / "hub.zip"), beside
+    dump = holding / "hub.dump"
+    with zipfile.ZipFile(z) as zf:
+        dump.write_bytes(zf.read("enterprise/spoolwarden.dump"))
+    manifest_sidecar_path(dump).write_bytes(verifier.verify(z).enterprise_db_xml)
+    return dump, beside
+
+
+@pytest.mark.skipif(os.name == "nt", reason="work folders are held by a lock that Windows has not")
+@pytest.mark.parametrize("linked", [False, True], ids=["path", "link"])
+@pytest.mark.parametrize("way", ["db-restore-zip", "db-restore-dump", "restore", "restore-postgresql-hub"])
+def test_a_given_file_in_a_leftover_folder_stays_and_the_leftover_beside_it_goes(
+    kit, pg_role_conn, monkeypatch, capsys, way, linked,  # noqa: F811
+):
+    z = _plain(_backup_then_empty(pg_role_conn), kit)
+    if way.startswith("restore"):
+        z = _without_database(kit, z)
+    given, beside = _in_leftover(kit, z, way)
+    real = given
+    if linked:
+        link = kit / ("link to " + given.name)
+        link.symlink_to(given)
+        if way == "db-restore-dump":
+            manifest_sidecar_path(link).symlink_to(manifest_sidecar_path(given))
+        given = link
+
+    if way.startswith("db-restore"):
+        rc, said = _db_restore(monkeypatch, capsys, str(given), "--disaster")
+        assert rc == 0 and "restored (disaster)" in said, said
+    elif way == "restore":
+        said = []
+        assert backup.restore(given, yes=True, run=lambda cmd: 0, out=said.append) == 0, said
+    else:
+        monkeypatch.setattr(command, "database_hub", lambda: True)
+        said = []
+        assert command.restore(given, yes=True, ask=input, out=said.append) == (None, None), said
+    assert real.is_file() and given.is_file()
+    assert not beside.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="upload copies are told dead by a lock that Windows has not")
+@pytest.mark.parametrize("linked", [False, True], ids=["path", "link"])
+def test_a_given_file_with_the_name_of_an_upload_stays_and_another_upload_goes(
+    kit, pg_role_conn, monkeypatch, linked,  # noqa: F811
+):
+    z = _without_database(kit, _plain(_backup_then_empty(pg_role_conn), kit))
+    real = z.rename(kit / "backups" / ".restore-1700000000.zip")
+    other = kit / "backups" / ".restore-1600000000.zip"
+    other.write_bytes(b"x")
+    given = real
+    if linked:
+        given = kit / "link to upload.zip"
+        given.symlink_to(real)
+    monkeypatch.setattr(command, "database_hub", lambda: True)
+    said: list[str] = []
+    assert command.restore(given, yes=True, ask=input, out=said.append) == (None, None), said
+    assert real.is_file() and not other.exists()

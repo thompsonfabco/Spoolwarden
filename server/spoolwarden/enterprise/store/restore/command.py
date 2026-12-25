@@ -427,7 +427,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
     def action() -> int:
         if demo.is_on() or not database_hub():
             return not_ours(None)
-        leftovers.remove()
+        with leftovers.keeping(zip_path):
+            leftovers.remove()
         with leftovers.work_folder() as work:
             opened_with = None
             job_password = restore_flow._take_job_password(Path(zip_path))

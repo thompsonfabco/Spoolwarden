@@ -577,7 +577,8 @@ def _drill(
 
     base = _drill_base_dir()
     _remove_earlier_drills(base)
-    leftovers.remove()          # a killed restore's opened backup
+    with leftovers.keeping(dump_path):
+        leftovers.remove()          # a killed restore's opened backup
     drill_dir = base / f"spoolwarden-drill-{secrets.token_hex(8)}"
     drill_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=False)
 
