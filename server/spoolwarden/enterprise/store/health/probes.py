@@ -20,7 +20,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, database_ask, datastore_mode, pg_release
+from .... import config, database_ask, datastore_mode, datastore_status, pg_release
 from .. import audit_spool, break_glass
 from ..types import DrillResult
 
@@ -272,7 +272,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
         last_drill = _last_drill_safe()
     except datastore_mode.DatastoreRefused as exc:
         last_drill = None
-        drill_refusal = datastore_mode.refusal_fields(exc)
+        drill_refusal = datastore_status.refusal_fields(exc)
     req_ver, _ = _schema_requirement_safe()
 
     store_refusal = None
@@ -350,7 +350,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
                 unreachable_since = _unreachable_since(info.get("unreachable_since"))
     except datastore_mode.DatastoreRefused as exc:
         connected = False
-        store_refusal = datastore_mode.refusal_fields(exc)
+        store_refusal = datastore_status.refusal_fields(exc)
     except RestorePendingError as exc:
         restore_step = restore_step or str(getattr(exc, "step", None) or "unknown")
     except RoleCheckError as exc:
@@ -361,7 +361,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
         required = getattr(exc, "required", req_ver)
         compat = getattr(exc, "compatible_from", None)
         if actual is None:    # no schema to read (an empty database): there is no number to tell
-            store_refusal = datastore_mode.refusal_fields(
+            store_refusal = datastore_status.refusal_fields(
                 datastore_mode.DatastoreRefused("enterprise_unfinished", str(exc)))
         elif required is not None and int(actual) < int(required):
             schema_old = (int(actual), int(required))
@@ -387,13 +387,13 @@ def _collect_health_snapshot() -> dict[str, Any]:
         try:
             audit_spool.check_service_spool_parent()
         except datastore_mode.DatastoreRefused as exc:
-            store_refusal = datastore_mode.refusal_fields(exc)
+            store_refusal = datastore_status.refusal_fields(exc)
 
     if connected and not (role_failed or schema_old or schema_new or store_refusal):
         datastore_mode.settle_switch_on()    # a switch-on that a reset cut after its work was done
     switch = datastore_mode.switch_on_refusal()
     if switch is not None and (not connected or role_failed or schema_old or schema_new or store_refusal):
-        store_refusal = datastore_mode.refusal_fields(switch)    # why the database is not there, in one row
+        store_refusal = datastore_status.refusal_fields(switch)    # why the database is not there, in one row
         role_failed = role_why = schema_old = schema_new = None
 
     if disk_percent is None and mode == "local":

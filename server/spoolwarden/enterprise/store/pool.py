@@ -813,6 +813,11 @@ class _PooledConnector:
                 pass
 
 
+def used_up() -> bool:
+    """Callers of this process hold every connection of one of its pools: the next one waits."""
+    return any(c._taken >= c._spec.max_size for c in list(_POOLED) if not c._closed)
+
+
 class _OnDemandConnector:
     """Single on-demand connection connector for helper / owner / backup processes."""
 

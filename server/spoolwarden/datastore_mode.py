@@ -173,7 +173,9 @@ class DatastoreRefused(Exception):
     """A store was not opened (or a mode was not changed) because of the database mode. Derived from Exception
     directly: not a StorageError (a ValueError) and not a RuntimeError, which broad handlers report as "unreachable"
     or "failed part-way". `reason` is one of REASONS; `action` defaults to the reason's ACTIONS text and is
-    given when the refusal comes from a record (RECORD_ACTIONS), whose action differs from a store guard's."""
+    given when the refusal comes from a record (RECORD_ACTIONS), whose action differs from a store guard's. The text of
+    a move that has stopped says so and names the way on; `action` and `refusal_fields` stay what the wire carries,
+    and the command line takes datastore_status.refusal_fields."""
 
     def __init__(self, reason: str, detail: str = "", *, mode: str = RECOVERY_REQUIRED, action: str | None = None):
         self.reason = reason                    # the reason code (REASONS key)
@@ -181,7 +183,14 @@ class DatastoreRefused(Exception):
         self.mode = mode                        # the mode the refusal was decided in
         self.action = action if action is not None else action_text(reason)   # the one action that helps
         text = REASONS.get(reason, reason)
-        super().__init__(f"{text}{' (' + detail + ')' if detail else ''}")
+        ending = ""                             # a stopped move's way on, for a caller that prints the exception alone
+        if reason == "migrating" and action in (None, ACTIONS["migrating"]):
+            from . import datastore_status      # it imports this module
+            said = datastore_status.stopped_move(reason)
+            if said:
+                text, way = said[0].rstrip("."), said[1]
+                ending = f". {way[:1].upper()}{way[1:]}."
+        super().__init__(f"{text}{' (' + detail + ')' if detail else ''}{ending}")
 
 
 class RecordWriteError(OSError):
@@ -1920,10 +1929,12 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
         if r.changed_at:
             lines.append(f"last transition: {r.changed_at}{' (release ' + r.release + ')' if r.release else ''}")
     if cur.reason:
-        lines += [f"reason: {cur.reason}: {REASONS.get(cur.reason, '')}", f"detail: {cur.detail}"]
+        from . import datastore_status      # it imports this module
+        sentence, way = datastore_status.stopped_move(cur.reason) or (REASONS.get(cur.reason, ""), cur.action)
+        lines += [f"reason: {cur.reason}: {sentence}", f"detail: {cur.detail}"]
     if cur.mode in (MIGRATING, ENTERPRISE_PG):
         if cur.reason:
-            lines.append(f"fix: {cur.action}")
+            lines.append(f"fix: {way}")
         held = restore_held_text() if p == record_path() else ""    # the record stays while a restore is unfinished
         if held:
             lines.append(f"restore: {held}")
