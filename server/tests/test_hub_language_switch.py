@@ -205,6 +205,7 @@ const pick = $('[name="appearance.language"]');
 pick.value = "de";
 pick.dispatchEvent(new Event("change", { bubbles: true }));
 await sleep(500);
+await until(() => btnIn(pick.closest(".settings__choice"), "Reload now"), "Reload now, after the language file");
 return { alive: window.alive === true, open: panel.isConnected && panel.open, key: panel.textContent.includes("key-once-77"),
   lang: document.documentElement.lang, reload: !!btnIn(pick.closest(".settings__choice"), "Reload now") };
 """
