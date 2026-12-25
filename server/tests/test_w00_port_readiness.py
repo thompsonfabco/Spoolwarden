@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+from contextlib import suppress
 
 import pytest
 
@@ -57,14 +58,28 @@ class _ThreadChild:
     def __init__(self, sock, control):
         import threading
 
+        self.started = threading.Event()
         self.thread = threading.Thread(target=self._run, args=(sock.dup(), control.dup()), daemon=True)
         self.thread.start()
 
     def _run(self, sock, control):
         import asyncio
 
-        with sock, control:
-            asyncio.run(port_handoff.serve_child(sock, control))
+        async def serve():
+            self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+            self.started.set()
+            await port_handoff.serve_child(sock, control)
+
+        with sock, control, suppress(asyncio.CancelledError):
+            asyncio.run(serve())
+
+    def terminate(self):
+        """What supervise does to a process that has not ended in time: the child's task is cancelled."""
+        if self.started.wait(1):
+            with suppress(RuntimeError):  # The loop has closed: the child has ended.
+                self.loop.call_soon_threadsafe(self.task.cancel)
+
+    kill = terminate
 
     def poll(self):
         return None if self.thread.is_alive() else 0

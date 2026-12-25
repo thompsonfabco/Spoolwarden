@@ -29,7 +29,7 @@ const after = window.__calls.slice(before).map((c) => c.key).filter((k) => !k.in
 return { after };
 """  # page script: the database banner, the database back, Try now; the requests the page sends besides the probe
 
-ARM_STACK = """
+TRACK = """
 window.__edges = [];
 window.__pending = new Set();
 window.__edge = (what, id, status) => {
@@ -55,6 +55,9 @@ new MutationObserver(records => {
       window.__edge(key, 0, node.matches(".offline-banner") ? "offline" : "db");
   }
 }).observe(document, { childList: true, subtree: true });
+"""  # transport control: the page's reads still open (__pending) and a trace of them and of the banners
+
+ARM_STACK = TRACK + """
 window.__mode = "up";
 window.__fake["GET /intake/api/vendors"] = () => (window.__mode === "down" ? { reject: true } : null);
 window.__fake["GET /intake/api/storage"] = () => (window.__mode === "db" ? { status: 503, json: { error: "ent_db_unavailable", message: "The database is down." } } : null);
@@ -90,12 +93,12 @@ def test_a_database_error_does_not_stack_on_the_offline_banner(served_web, tmp_p
 
 
 
-ARM_BUSY = """
+ARM_BUSY = TRACK + """
 window.__fake["GET /intake/api/storage"] = () => ({ status: 503, json: { error: "ent_db_unavailable", reason: "__REASON__", message: "Busy." } });
 """  # transport control: one page read answers 503 ent_db_unavailable with a busy reason
 
 DRIVE_BUSY = """
-await until(() => $(".add__bar"), "the Add spools screen");
+await until(() => $(".add__bar") && !window.__pending.size, "the Add spools screen and settled startup requests");
 api("storage").catch(() => {});
 await until(() => $(".ent-db-banner"), "the database banner");
 return { text: $(".ent-db-banner").textContent, busy: SW.t("ent_db_busy") };

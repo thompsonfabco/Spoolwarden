@@ -608,6 +608,7 @@ class _SlowSecondAnswer(http.server.BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         if size > 100:
             return                                      # closes: the photo is cut off
+        self.rfile.read(size)                           # a close with the body unread resets the connection on Windows
         mode = self.server.mode
         head = b"HTTP/1.0 %d x\r\n" % (403 if mode == "forbidden" else self.server.status)
         if mode == "cut":                               # a body that ends before its length
