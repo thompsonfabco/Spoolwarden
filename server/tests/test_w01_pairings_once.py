@@ -9,6 +9,7 @@ import pytest
 
 from spoolwarden import config, datastore_mode as dm, pairing
 from spoolwarden.api.routes_intake import INTAKE_TOKEN
+from spoolwarden.cli import cmd_certs
 from spoolwarden.cli.common import CLI_TOKEN
 from spoolwarden.enterprise.store import reverse_export as rx
 from spoolwarden.web import slots
@@ -26,6 +27,7 @@ def _hub(monkeypatch, folder) -> None:
     for name, variable in (("etc", "ETC"), ("state", "STATE"), ("web", "WEB_STATE"), ("backups", "BACKUPS")):
         (folder / name).mkdir(parents=True, exist_ok=True)
         monkeypatch.setenv(f"SPOOLWARDEN_{variable}", str(folder / name))
+    assert cmd_certs.cmd_cert() == 0     # pairing needs the Hub's certificate
 
 
 def _pair_own(folder) -> dict[str, str]:
