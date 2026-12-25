@@ -873,8 +873,8 @@ In the examples `spoolwarden` is the old database name (`dbname` in `database.xm
 
    A label reader installed on this Hub keeps running: it does not write to the database.
 
-2. **Another server only.** Put its address (`host`, `hostaddr`, `sslrootcert`) in
-   `/etc/filament-kit/enterprise/database.xml` and its credentials beside the others. Leave `dbname` as it is.
+2. **Another server only.** Put its address (`host`, `hostaddr`, `sslrootcert`) in `database.xml` and its credentials in
+   the folder `db/` beside it (step 4 shows where that is). Leave `dbname` as it is.
 
 3. **Make the empty database.** On the Hub:
 
@@ -886,7 +886,16 @@ In the examples `spoolwarden` is the old database name (`dbname` in `database.xm
    to the database names of the `hostssl` line in `pg_hba.conf` and reloads PostgreSQL. On another server the
    administrator also sets the role passwords.
 
-4. **Bring it to the backup's schema.** On the Hub:
+4. **Bring it to the backup's schema.** With password sign-in (`<process>.pass` files), first change the database name in
+   those files: each line names the old database, and the commands below would fail with `fe_sendauth: no password
+   supplied`. Put `*` in its place, so that the line serves both the old and the new database. On the Hub (this edits every
+   `.pass` file as root and keeps its owner and mode):
+
+   ```bash
+   sudo sh -c 'sed -i "s/:spoolwarden:/:*:/" /etc/filament-kit/enterprise/db/*.pass'
+   ```
+
+   With client certificates there is nothing to change. Then, on the Hub:
 
    ```bash
    sudo spoolwarden datastore migrate-schema --database spoolwarden_new --archive hub-backup.zip --out /root/db-load
