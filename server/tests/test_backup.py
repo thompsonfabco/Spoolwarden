@@ -365,7 +365,8 @@ def test_a_newer_kits_backup_is_refused_with_what_to_install(kit, monkeypatch, c
     assert backup.restore(z, yes=True, run=run) == 1
     out = capsys.readouterr().out
     assert "this backup was made by Spoolwarden " in out and "made by filament-kit" not in out
-    assert f"install {__version__} first" in out and f"--version {__version__}" in out and "Nothing was changed" in out
+    how = "it was never published" if release.unpublished(__version__) else f"--version {__version__}"
+    assert f"install {__version__} first" in out and how in out and "Nothing was changed" in out
     assert run.cmds == []
 
 

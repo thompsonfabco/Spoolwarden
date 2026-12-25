@@ -51,10 +51,14 @@ print(p if isinstance(p, str) else "")
     case "$half" in *[!0-9.]*) half="" ;; esac
     earlier=${half:-$earlier}
     case "$earlier" in *[!0-9.]*) earlier="" ;; esac
-    if [ -n "$earlier" ]; then
-        repair="$repair --version $earlier"
-    fi
-    printf 'error: the last install or update stopped halfway. To repair it, run:\n  %s\n' "$repair" >&2
+    how="run"
+    case "$earlier" in
+        "") ;;
+        # a last part of 90 or higher is a build from unstable, never published: only its own folder installs it
+        *.*.9[0-9]) how="run the installer again from the folder it was unpacked in"; repair="sudo ./install.sh" ;;
+        *) repair="$repair --version $earlier" ;;
+    esac
+    printf 'error: the last install or update stopped halfway. To repair it, %s:\n  %s\n' "$how" "$repair" >&2
     if [ ! -x "$BIN" ]; then
         exit 1
     fi

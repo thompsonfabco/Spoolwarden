@@ -1373,6 +1373,7 @@ window.SW_TEXT = Object.freeze({
   "common_field_status": "Status",
   "overview_error": "Could not check the Hub. {reason}",
   "overview_half_body": "To repair it, run this on the Hub:",
+  "overview_half_folder": "To repair it, run the installer again on the Hub, from the folder it was unpacked in:",
   "overview_half_title": "The last install or update stopped halfway",
   "overview_job_running": "{job_title} is running",
   "overview_loading": "Checking the Hub.",

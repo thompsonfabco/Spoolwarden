@@ -44,6 +44,7 @@ LIMIT_SIG = 1 << 10  # most bytes read from the signature
 LIMIT_TARBALL = 1 << 30  # most bytes downloaded for the release tarball
 # MAJOR.MINOR.PATCH as release.yml allows it (no pre-release tags)
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)")
+UNSTABLE_PATCH = 90  # a last part this high or higher: a build from unstable, never published (release.yml refuses the tag)
 _SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")  # one line of the hash list: hash, then file name
 _CHUNK = 1 << 16  # bytes read per step when hashing or downloading
 
@@ -160,6 +161,11 @@ def parse_version(text: str) -> tuple[int, int, int]:
     if not m:
         raise ReleaseError(f"{text!r} is not a release version (MAJOR.MINOR.PATCH)")
     return (int(m[1]), int(m[2]), int(m[3]))
+
+
+def unpublished(version: str) -> bool:
+    """True for a build from unstable: there is no release of this number to fetch or to name."""
+    return parse_version(version)[2] >= UNSTABLE_PATCH
 
 
 def tarball_name(version: str) -> str:

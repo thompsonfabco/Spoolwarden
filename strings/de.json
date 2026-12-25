@@ -1426,6 +1426,7 @@
   "common_field_status": "Status",
   "overview_error": "Hub konnte nicht geprüft werden. {reason}",
   "overview_half_body": "Zur Reparatur auf dem Hub ausführen:",
+  "overview_half_folder": "Zur Reparatur das Installationsprogramm auf dem Hub erneut ausführen, aus dem Ordner, in den es entpackt wurde:",
   "overview_half_title": "Die letzte Installation oder Aktualisierung wurde mittendrin abgebrochen",
   "overview_job_running": "{job_title} läuft",
   "overview_loading": "Hub wird geprüft.",

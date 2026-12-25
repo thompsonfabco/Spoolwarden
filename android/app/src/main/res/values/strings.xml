@@ -1693,6 +1693,7 @@
     <!-- 1=reason -->
     <string name="overview_error">Could not check the Hub. %1$s</string>
     <string name="overview_half_body">To repair it, run this on the Hub:</string>
+    <string name="overview_half_folder">To repair it, run the installer again on the Hub, from the folder it was unpacked in:</string>
     <string name="overview_half_title">The last install or update stopped halfway</string>
     <!-- 1=job_title -->
     <string name="overview_job_running">%1$s is running</string>

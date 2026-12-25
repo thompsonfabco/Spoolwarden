@@ -112,6 +112,8 @@ class UpdaterTest {
         assertTrue(isNewer(" 12\n", 5))
         assertFalse(isNewer("six", 5))
         assertFalse(isNewer("", 5))
+        assertFalse(isNewer("802", 890))    // a phone on a build from unstable (0.8.90) is not offered 0.8.2
+        assertTrue(isNewer("900", 890))
     }
 
     @Test fun noBannerWhenServerHasNoApk() {

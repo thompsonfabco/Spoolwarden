@@ -109,6 +109,8 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     "run sudo spoolwarden modules apply, which hands the Hub's keys out again, then run the command again.",
     'run sudo spoolwarden pair --weigh-station on the Hub, then sudo spoolwarden weigh-station pair here',
     'run the install command again: curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh (they live in /opt/' + HUB_USER + '/resources/remote)',
+    'run the install command again: sudo ./install.sh, in the folder it was unpacked in (they live in /opt/' + HUB_USER + '/resources/remote)',
+    'in the folder the installer was unpacked in, run:',
     'run the same command again to see what is there.',
     'run the same command again; it finishes where it stopped.',
     'run: sudo spoolwarden catalog add --ask',

@@ -20,12 +20,15 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 if str(SRC / "tools") not in sys.path:
     sys.path.insert(0, str(SRC / "tools"))
+if str(SRC / "server") not in sys.path:
+    sys.path.insert(0, str(SRC / "server"))
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import sign_release  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
+from spoolwarden import release  # noqa: E402
 
 OWNER_REPO = "e2e/filament-kit"
 PUBLIC_URL = "https://kit.e2e.test/filament"
@@ -475,7 +478,10 @@ class Releases:
 
     def base_version(self) -> str:
         m = re.search(r'^__version__ = "([^"]+)"', (SRC / "server/spoolwarden/__init__.py").read_text(), re.M)
-        return m[1]
+        if not release.unpublished(m[1]):
+            return m[1]
+        major, minor = release.parse_version(m[1])[:2]
+        return f"{major}.{minor + 1}.0"        # the scenarios publish releases, and a build from unstable never is one
 
     def build(self, version: str, mutate=None) -> Path:
         """dist/ of a release built from a copy of this checkout carrying the throwaway key and `version`; `mutate(tree)`, when

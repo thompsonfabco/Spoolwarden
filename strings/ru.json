@@ -1462,6 +1462,7 @@
   "common_field_status": "Статус",
   "overview_error": "Не удалось проверить Hub. {reason}",
   "overview_half_body": "Для восстановления выполните на Hub:",
+  "overview_half_folder": "Для восстановления снова запустите установщик на Hub из папки, в которую он был распакован:",
   "overview_half_title": "Последняя установка или обновление прервались на полпути",
   "overview_job_running": "Выполняется: {job_title}",
   "overview_loading": "Проверка Hub…",

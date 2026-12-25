@@ -666,6 +666,8 @@ for w in "$HERE"/filament_kit-*.whl; do
         if [ "$TWO_WHEELS" -eq 1 ]; then STUB_WHEEL="$w"; else WHEEL="$w"; fi
     fi
 done
+# A build from unstable (last part 90 or higher) was never published: get.sh would fetch another release.
+case "${WHEEL##*/}" in *-*.*.9[0-9]-*) AGAIN='sudo ./install.sh, in the folder it was unpacked in' ;; esac
 
 # ---------- 0. checks ----------
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
@@ -1648,7 +1650,7 @@ fi
 if [ -n "$MODE" ]; then
     # Only the modules and the station link change; on a first install there is no
     # server_name yet, so `modules apply` asks the first-run questions.
-    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
+    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 SPOOLWARDEN_NO_SYSTEMD=1 SW_AGAIN="$AGAIN" "$VENV/bin/python" -I -c '
 import os, sys
 from spoolwarden import config, modules
 config.editing().acquire()     # held until this script ends: no other save between the read and the write
@@ -1701,7 +1703,8 @@ if os.environ.get("FK_STATION_PORT"):
 try:
     modules.validate(cfg)
 except modules.ModuleError as e:
-    sys.exit(f"error: {e}\nfix: choose again by running the install command again: curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh")
+    again = os.environ["SW_AGAIN"]
+    sys.exit(f"error: {e}\nfix: choose again by running the install command again: {again}")
 config.save(cfg)
 print("Install mode: " + mode)
 '
