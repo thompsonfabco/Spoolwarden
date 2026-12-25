@@ -6,6 +6,7 @@ import hashlib
 import io
 import secrets
 import shutil
+import time
 import tarfile
 import zipfile
 from contextlib import contextmanager
@@ -751,3 +752,14 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
         assert all(facts[event_id] == (None, None, None, None) for event_id in (6, 8, 9, 12, 13, 15))
         assert migrate.run_migrations(owner, pre_dump=False) == _LATEST
         inspect.close()
+
+
+def test_pg_a_slow_dump_before_a_migration_keeps_the_session(pg_cluster, pg_template_db, monkeypatch):
+    """The owner role's idle limit is 60 s; here it is half a second, and the dump takes three times that."""
+    with _fresh_owner_db(pg_cluster) as (_db_name, db):
+        assert migrate.run_migrations(db, to_version=38, render=False, pre_dump=False) == 38
+        db.execute("SET idle_in_transaction_session_timeout = '500ms'")
+        dumped = []
+        monkeypatch.setattr(migrate, "_take_pre_migrate_dump", lambda *v: (time.sleep(1.5), dumped.append(v)))
+        assert migrate.run_migrations(db) == _LATEST
+        assert dumped == [(38, _LATEST)]

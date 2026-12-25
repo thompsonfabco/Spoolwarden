@@ -392,6 +392,8 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
 
     with conn.transaction():
         with conn.cursor() as cur:
+            # checking a large file trail happens between statements and may pass the owner's idle limit
+            cur.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
             cur.execute("INSERT INTO audit.chain_head (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING")
             cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head FOR UPDATE")
             hrow = cur.fetchone()

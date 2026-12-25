@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 
 from spoolwarden import config, datastore_mode as dm
-from spoolwarden.enterprise.store import activation, conversion_recovery
+from spoolwarden.enterprise.store import activation, conversion_recovery, event_import
 from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.enterprise.store.conversion_freeze import FreezeRefused
+from spoolwarden.enterprise.store.restore import models
+from spoolwarden.events.sqlite_backend import EventStore
 from test_w01_t06_4 import connection, tree  # noqa: F401 - fixture: the owner's connection
 
 pytestmark = [pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record"),   # Linux only
@@ -124,3 +128,35 @@ def test_no_setting_is_saved_while_the_move_is_unfinished(run, interrupted):
     with pytest.raises(dm.DatastoreRefused):
         config.save(json.loads(json.dumps(config.DEFAULTS)))
     assert tree(config.paths().etc) == before
+
+
+@pytest.mark.parametrize("switch_on", [False, True], ids=["move", "switch on"])
+def test_a_long_scan_in_a_transaction_keeps_the_owners_session(connection, run, pg_db, pg_cluster, monkeypatch,
+                                                              tmp_path, switch_on):
+    """The owner role's idle limit is 60 s; here it is half a second, and the scan takes three times that."""
+    def short(conninfo, **kwargs):
+        found = psycopg.connect(conninfo, **kwargs)
+        found.execute("SET idle_in_transaction_session_timeout = '500ms'")
+        return found
+
+    monkeypatch.setattr(models, "_connect", short)
+    monkeypatch.setattr(models, "_build_conninfo_for_role", lambda role: (
+        pg_cluster.conninfo(dbname=pg_db, user=f"sw_{role}"), None))
+    if switch_on:
+        real = event_import._verify_file_events
+
+        def slow(*args):
+            time.sleep(1.5)
+            return real(*args)
+
+        monkeypatch.setattr(event_import, "_verify_file_events", slow)
+        connection.execute("SET idle_in_transaction_session_timeout = '500ms'")
+        with dm.record_lock():      # a switch on runs with both stores allowed, not during a move
+            dm.write_record(dm.transition(dm.read_mode().record, dm.LEGACY_SPLIT))
+        EventStore(tmp_path / "events").write("device.paired", {"type": "hub", "id": "x"}, {"type": "hub"},
+                                              {"kind": "phone"})
+        assert event_import.import_from_files(connection, events_dir=tmp_path / "events") == 1
+        return
+    with conversion_recovery._connections() as (owner, _helper), owner.transaction():
+        time.sleep(1.5)         # conversion_validate and conversion_import read the files between two statements
+        assert owner.execute("SELECT 1").fetchone() == (1,)

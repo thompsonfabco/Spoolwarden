@@ -60,6 +60,8 @@ def _connections():
         try:
             for role in ("owner", "helper_w"):
                 opened.append(_connect(_build_conninfo_for_role(role)[0], autocommit=True))
+            # a move reads large files inside its transactions, longer than the owner's idle limit
+            opened[0].execute("SET idle_in_transaction_session_timeout = 0")
         except Exception as exc:  # noqa: BLE001 - whatever stops the connection, nothing has changed yet
             raise freezer.FreezeRefused("database", f"no database connection ({exc}); {_START_DATABASE}") from exc
         yield tuple(opened)
