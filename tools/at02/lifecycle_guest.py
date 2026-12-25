@@ -41,19 +41,19 @@ import time
 BASE = Path("/root/at02")  # Private directory in the disposable guest.
 LAB = BASE / "lab.json"  # The lab's own values, written by the controller.
 RELEASE = BASE / "release"  # Unpacked candidate distribution.
-PREFIX = "filament-kit"  # Existing Linux install layout on both upgrade and fresh images.
-ETC = Path("/etc") / PREFIX  # Installed settings.
+# The folder and unit names are the existing Linux install layout, on upgrade and fresh images alike.
+ETC = Path("/etc/filament-kit")  # Installed settings.
 RECORD = Path("/etc/spoolwarden-authority/datastore-mode.xml")  # Root-owned mode record.
 DATABASE = ETC / "enterprise/database.xml"  # Enterprise configuration retained when off.
 NATIVE = Path("/var/lib/spoolwarden-inventory/inventory.db")  # Initial native inventory.
-PYTHON = f"/opt/{PREFIX}/venv/bin/python"  # Installed interpreter.
+PYTHON = "/opt/filament-kit/venv/bin/python"  # Installed interpreter.
 CLI = "/usr/local/bin/spoolwarden"  # Installed CLI.
 CHECK = "spoolwarden-datastore-check.service"  # Root check on each boot.
 SYSTEM = Path("/etc/systemd/system")  # Local systemd overrides.
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")  # Proves verification happened after a real boot.
 # All scenarios use a native server. Optional long-running writers depend on the modules installed.
-WRITERS = (f"{PREFIX}.service", f"{PREFIX}-inventory.service", f"{PREFIX}-web.service",
-           f"{PREFIX}-moonraker-inventory.service", f"{PREFIX}-station.service")
+WRITERS = ("filament-kit.service", "filament-kit-inventory.service", "filament-kit-web.service",
+           "filament-kit-moonraker-inventory.service", "filament-kit-station.service")
 CASES = ("toggle", "bound-off", "fresh", "update-home", "update-legacy", "update-off",
          "boot-missing", "boot-unreadable", "boot-failed")  # Each starts from an independent image.
 APPLY_LIMIT = 1200  # seconds for a command that may run a whole apply, such as a disable that is wrongly allowed
@@ -187,7 +187,7 @@ def expect_off():
     rows = command("pg_lsclusters", "--no-header")[1].splitlines()
     states = [r.split()[3] for r in rows if len(r.split()) >= 4 and r.split()[1] == cluster]
     require(states == ["down"], "local Enterprise cluster was not stopped")
-    for unit in (f"{PREFIX}.service", f"{PREFIX}-web.service", f"{PREFIX}-setup@.service"):
+    for unit in ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service"):
         for drop in ("40-enterprise-db.conf", "41-enterprise-db-remote.conf"):
             require(not (SYSTEM / (unit + ".d") / drop).exists(), "Enterprise drop-in remained")
     require(not (SYSTEM / (CHECK + ".d") / "41-enterprise-db-remote.conf").exists(), "remote check remained")
@@ -286,7 +286,7 @@ def boot(case, firewall, phase):
         roots = (RELEASE / "install/systemd", RELEASE / "systemd")
         source = next((root for root in roots if (root / CHECK).is_file()), None)
         require(source is not None, "missing release systemd directory")
-        units = sorted(u for u in source.iterdir() if u.is_file() and (u.name.startswith(PREFIX) or u.name == CHECK))
+        units = sorted(u for u in source.iterdir() if u.is_file() and (u.name.startswith("filament-kit") or u.name == CHECK))
         require(units and any(u.name == CHECK for u in units), "unit set missing")
         _, diagnostics = command("systemd-analyze", "verify", *units)
         require("ordering cycle" not in diagnostics.lower(), "ordering cycle")
@@ -309,7 +309,7 @@ def boot(case, firewall, phase):
     require(data["before"] == firewall["boot"] and data["firewall"] == firewall,
             "pre-install isolation evidence changed across reboot")
     command("systemctl", "is-active", "multi-user.target")
-    command("systemctl", "is-active", f"{PREFIX}-setup.socket")
+    command("systemctl", "is-active", "filament-kit-setup.socket")
     started = command("systemctl", "show", CHECK, "-p", "ExecMainStartTimestampMonotonic", "--value")[1]
     require(int(started) > 0, "oneshot did not execute")
     result = command("systemctl", "show", CHECK, "-p", "Result", "--value")[1].strip()
@@ -323,7 +323,7 @@ def boot(case, firewall, phase):
     expected = "HOME" if case == "boot-missing" else "RECOVERY_REQUIRED"
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(30)
-        sock.connect(f"/run/{PREFIX}-setup/setup.sock")
+        sock.connect("/run/filament-kit-setup/setup.sock")
         sock.sendall(b"null\n")
         with sock.makefile("rb") as stream:
             reply = json.loads(stream.readline(65536))

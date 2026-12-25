@@ -25,6 +25,7 @@ import uvicorn
 from .pg_fixture import stopped_pg, unavailable_pg  # noqa: F401 - pytest fixture registration
 from spoolwarden import api, config, datastore_mode as dm, enterprise, modules, moonraker_takeover, pairing
 from spoolwarden import native_inventory_service as native
+from spoolwarden.envnames import new_name
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import break_glass, network_lkg
 from spoolwarden.profiles import statexml
@@ -74,12 +75,15 @@ def _installation(tmp_path, monkeypatch, *, legacy=False, off=False):
     for key in ("STATE", "WEB_STATE", "OPT", "BACKUPS", "SETUP_RUN"):
         directory = tmp_path / key.lower()
         directory.mkdir(exist_ok=True)
-        for prefix in ("SPOOLWARDEN_", "FK_"):
-            monkeypatch.setenv(prefix + key, str(directory))
-    for prefix in ("SPOOLWARDEN_", "FK_"):
-        monkeypatch.setenv(prefix + "SETUP_SOCKET", str(tmp_path / "unused.sock"))
-        monkeypatch.setenv(prefix + "NO_SYSTEMD", "1")
-        monkeypatch.setenv(prefix + "NATIVE_INVENTORY_DB", str(tmp_path / "inventory" / "inventory.db"))
+        monkeypatch.setenv("SPOOLWARDEN_" + key, str(directory))
+    for old, value in (("FK_STATE", tmp_path / "state"), ("FK_WEB_STATE", tmp_path / "web_state"),
+                       ("FK_OPT", tmp_path / "opt"), ("FK_BACKUPS", tmp_path / "backups"),
+                       ("FK_SETUP_RUN", tmp_path / "setup_run")):  # the older names the harness and fixtures read
+        monkeypatch.setenv(old, str(value))
+    for old, value in (("FK_SETUP_SOCKET", tmp_path / "unused.sock"), ("FK_NO_SYSTEMD", "1"),
+                       ("FK_NATIVE_INVENTORY_DB", tmp_path / "inventory" / "inventory.db")):
+        for name in (old, new_name(old)):
+            monkeypatch.setenv(name, str(value))
     if not off:
         # Mirror Enterprise apply before the outage. The service creates the audit buffer on first use.
         from spoolwarden.apply.executor import _ensure_service_spool_parent
