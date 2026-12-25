@@ -167,7 +167,8 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
                 PYVER FK_MARKER OLD_NAME)
 
 # The one refusal gone past (D936): an earlier build held a Hub with Enterprise off because its database, which is off,
-# was not asked. Only this release's program ends that hold, so it has to get in. Its own rules say which hold that is.
+# was not asked. Only this release's program ends that hold, so it has to get in. Its own rules say which hold that is,
+# and that it can be ended: the databases are asked now, while the installed venv still has the driver.
 held_for_an_unasked_database() {
     [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -e "$AUTHORITY_DIR/restore-files" ] || return 1
     "$VENV/bin/python" -I -c 'import sys, tempfile, zipfile
@@ -176,9 +177,12 @@ with tempfile.TemporaryDirectory() as new:    # this release, not yet installed;
     zipfile.ZipFile(sys.argv[1]).extractall(new)
     sys.path.insert(0, new)
     from spoolwarden import config, datastore_mode as dm
+    if not Path(sys.argv[3]).is_file():    # but a cut run that got past here asks again once it has the driver back
+        import psycopg    # without the driver a database reads as not asked, which would end a hold over a mark
     dm.AUTHORITY_DIR = Path(sys.argv[2])
-    goes = dm.unasked_hold(dm.read_mode().record) and config.files_say_enterprise_off()
-sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" 2>/dev/null
+    record = dm.read_mode().record
+    goes = config.files_say_enterprise_off() and dm._unasked_end(dm.record_path(), record, None, None) is not None
+sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" "$OPT/installing-release" 2>/dev/null
 }
 
 # An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
@@ -192,7 +196,10 @@ refuse_held_restore() {
             [ -z "$words" ] || held_for_an_unasked_database || die "$words"
             return 0
         fi
-        if [ -n "$traces" ] || grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record"; then die "$unsure"; fi
+        ! grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record" || traces=1
+    fi
+    # A cut install: the program cannot answer, and $OPT/installing-release is written only by a run that got past here.
+    if [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] && [ -f "$OPT/installing-release" ]; then
         return 0
     fi
     [ -z "$traces" ] || die "$unsure"
@@ -1361,14 +1368,22 @@ end_program_files
 # A Hub on PostgreSQL keeps its settings in the database. Its driver is installed and its cluster runs before anything
 # reads them: a plain uninstall leaves neither, and a rebuilt venv has no driver.
 DB_MODE=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as dm; print(dm.read_mode().mode)') || DB_MODE=""
-if [ "$DB_MODE" = ENTERPRISE_PG ]; then
+# A held Hub whose database was not asked (D936) needs the driver too: the check-start below asks that database, and a
+# cut install can have left the venv without it. Its cluster is not started.
+HELD_UNASKED=0
+if [ "$DB_MODE" = RECOVERY_REQUIRED ] && "$VENV/bin/python" -I -c 'import sys
+from spoolwarden import datastore_mode as dm
+sys.exit(not (dm.unasked_hold(dm.read_mode().record) and dm._enterprise_installed()))'; then HELD_UNASKED=1; fi
+if [ "$DB_MODE" = ENTERPRISE_PG ] || [ "$HELD_UNASKED" = 1 ]; then
     "$VENV/bin/python" -I -c 'import subprocess, sys
 from spoolwarden.apply import egress
 down = egress.enterprise_downgrades()           # pins older than what the base install has: pip would downgrade
 if down:
     sys.exit("pinned older than installed: " + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in down))
 sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)' \
-        || die "the PostgreSQL driver could not be installed, and this Hub's settings are in the database; the data is as it was. Run the install command again: $AGAIN"
+        || die "the PostgreSQL driver could not be installed, and this Hub needs its database; the data is as it was. Run the install command again: $AGAIN"
+fi
+if [ "$DB_MODE" = ENTERPRISE_PG ]; then
     for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do          # a remote database has no cluster here
         [ -f "$d/.fk-installed" ] || continue
         unit="postgresql@$(basename "$(dirname "$d")")-spoolwarden.service"
