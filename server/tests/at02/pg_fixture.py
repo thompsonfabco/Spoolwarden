@@ -13,6 +13,7 @@ import pytest
 
 from spoolwarden import datastore_mode as dm
 from spoolwarden.enterprise.store import conninfo, restore as pg_restore, server_ca
+from spoolwarden.envnames import new_name
 
 
 def load_rig():
@@ -64,7 +65,8 @@ def checked_xml(root):
 
 
 def pin_etc(root, patch, directory="etc"):
-    patch.setenv("SPOOLWARDEN_ETC", str(root / directory))
+    for name in ("FK_ETC", new_name("FK_ETC")):  # both generations: some fixtures still read the older one
+        patch.setenv(name, str(root / directory))
     xml = checked_xml(root)
     assert xml == root / directory / "enterprise" / "database.xml"
     return xml

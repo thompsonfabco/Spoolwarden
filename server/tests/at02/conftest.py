@@ -10,6 +10,13 @@ import uuid
 
 import pytest
 
+from spoolwarden.envnames import new_name
+
+# The older names of the path settings a case pins, by the part that follows their prefix.
+_PINNED = {name.removeprefix("FK_"): name for name in (
+    "FK_ETC", "FK_STATE", "FK_WEB_STATE", "FK_OPT", "FK_BACKUPS", "FK_SETUP_RUN",
+    "FK_NO_SYSTEMD", "FK_FAILED_DIR", "FK_NATIVE_INVENTORY_DB")}
+
 
 @pytest.fixture(autouse=True)
 def _isolate_paths(monkeypatch, tmp_path, _no_real_kit_paths, _state_dir):
@@ -25,9 +32,10 @@ def _isolate_paths(monkeypatch, tmp_path, _no_real_kit_paths, _state_dir):
 
 @pytest.fixture
 def at02_paths(monkeypatch):
-    """Pin path settings for product readers and their child processes; the current name wins over the older one."""
+    """Pin both generations of path settings for product readers and their child processes."""
     def pin(key, value):
-        monkeypatch.setenv("SPOOLWARDEN_" + key, str(value))
+        for name in (_PINNED[key], new_name(_PINNED[key])):
+            monkeypatch.setenv(name, str(value))
 
     return pin
 
@@ -44,7 +52,8 @@ def at02_apply_record(tmp_path, monkeypatch):
         assert record.is_absolute() and record.resolve().is_relative_to(tmp_path.resolve())
         # The patched record already includes tmp_path. Do not prepend the harness sysroot again.
         with monkeypatch.context() as apply_env:
-            apply_env.setenv("SPOOLWARDEN_NO_SYSTEMD", "0")
+            for name in ("FK_NO_SYSTEMD", new_name("FK_NO_SYSTEMD")):
+                apply_env.setenv(name, "0")
             executor.execute([Action("datastore_record", None)], root=Path(record.anchor), resources=tmp_path,
                              run=lambda cmd: pytest.fail(str(cmd)))
 

@@ -27,6 +27,7 @@ import pytest
 from spoolwarden import alerts_api, config, database_ask, datastore_mode as dm, event_sink, modules, pairing, report, status, watch
 from spoolwarden.enterprise import store
 from spoolwarden.enterprise.store import audit_spool, conninfo, pool
+from spoolwarden.envnames import new_name
 from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable
 from spoolwarden.enterprise.store.health import probes
 
@@ -127,10 +128,13 @@ def hub(tmp_path, monkeypatch):
             for key in ("STATE", "WEB_STATE", "OPT", "BACKUPS", "SETUP_RUN"):
                 (tmp_path / key.lower()).mkdir(exist_ok=True)
                 monkeypatch.setenv("SPOOLWARDEN_" + key, str(tmp_path / key.lower()))
+            for old in ("FK_STATE", "FK_WEB_STATE", "FK_OPT", "FK_BACKUPS", "FK_SETUP_RUN"):  # older names, still read
+                monkeypatch.setenv(old, str(tmp_path / old.removeprefix("FK_").lower()))
             (tmp_path / "inventory").mkdir()
-            monkeypatch.setenv("SPOOLWARDEN_SETUP_SOCKET", str(tmp_path / "unused.sock"))
-            monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
-            monkeypatch.setenv("SPOOLWARDEN_NATIVE_INVENTORY_DB", str(tmp_path / "inventory" / "inventory.db"))
+            for old, value in (("FK_SETUP_SOCKET", tmp_path / "unused.sock"), ("FK_NO_SYSTEMD", "1"),
+                               ("FK_NATIVE_INVENTORY_DB", tmp_path / "inventory" / "inventory.db")):
+                for name in (old, new_name(old)):
+                    monkeypatch.setenv(name, str(value))
             pairing.make_cert("localhost", [], config.paths().etc)
             cfg = {"modules": {"server": True, "printers": True, "enterprise": True, "web": True},
                    "server_name": "Shop", "web": {"public_url": "https://localhost", "lan": ["127.0.0.0/8"]}}

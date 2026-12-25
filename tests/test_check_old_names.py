@@ -51,6 +51,7 @@ def test_a_name_built_at_run_time_is_found(tmp_path, capsys):
              'x = "{}-kit".format("filament")')                 # filled in
     for source in built:
         planted.write_text(source + "\n", encoding="utf-8")
+        _git(tmp_path, "add", "-A")  # the scan reads the files git knows
         assert con.main([], root=tmp_path) == 1, source
         assert "tools/at02/planted.py:" in capsys.readouterr().out, source
     planted.write_text('x = "SPOOLWARDEN_" + key\n', encoding="utf-8")

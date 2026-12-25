@@ -156,7 +156,10 @@ KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pi
 KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
 KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
 # The at02 names below were put together while the program ran (step 11a); they are written in full so the check sees them.
-KEEP | server/tests/at02/conftest.py | "FK_(?:WEB_STATE|FAILED_DIR|BACKUPS|SETUP_RUN|NATIVE_INVENTORY_DB)" | 5 | K9 | older environment names the product still reads; a case's own setting of the current name must still win
+KEEP | server/tests/at02/conftest.py | "FK_[A-Z_]+" | 8 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | server/tests/at02/endpoint_cases.py | "FK_[A-Z_]+" | 5 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | server/tests/at02/outage_cases.py | "FK_[A-Z_]+" | 3 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | server/tests/at02/pg_fixture.py | "FK_[A-Z_]+" | 1 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
 KEEP | tools/at02/lifecycle_guest.py | (?:"|/etc/|/opt/|/run/)filament-kit | 8 | H1 | the guest script reads the installed layout; Hub host layout names stay in Part 1
 KEEP | server/tests/at02/compat_cases.py | ^[ \t]*response = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
 KEEP | server/tests/at02/mode_cases.py | ^[ \t]*r = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
