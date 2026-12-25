@@ -16,6 +16,7 @@ from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.enterprise.store.conversion_freeze import FreezeRefused
 from spoolwarden.enterprise.store.restore import models
 from spoolwarden.events.sqlite_backend import EventStore
+from sw_pg import write_database_xml
 from test_w01_t06_4 import connection, tree  # noqa: F401 - fixture: the owner's connection
 
 pytestmark = [pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record"),   # Linux only
@@ -146,6 +147,21 @@ def test_the_waiting_rows_are_not_all_held_in_memory(connection, run):
         tracemalloc.stop()
     assert count(connection, TABLE) == 1
     assert peak < 48_000_000, peak     # all 129 MB at once, or two batches of 16 MB
+
+
+def test_verify_asks_the_database_it_is_bound_to(connection, run, pg_db, pg_cluster):
+    (config.paths().etc / "config.json").write_text("{}", encoding="utf-8")
+    activation.activate(SimpleNamespace(owner=connection, run=run, seals=()))
+    write_database_xml(config.paths().etc, pg_cluster, pg_db)
+    ok, lines = dm.verify()
+    assert ok and "database: it answers and is the one this Hub is bound to" in lines, lines
+    record = dm.read_mode().record
+    for change, said in (({"cutover_id": "4" * 32}, "database: it is not the one this Hub is bound to"),
+                         ({"epoch": record.epoch + 1}, "database: it is older than the one this Hub last used")):
+        with dm.record_lock():
+            dm.write_record(replace(record, **change))
+        ok, lines = dm.verify()
+        assert not ok and said in lines and any(line.startswith("fix: ") for line in lines), lines
 
 
 @pytest.mark.parametrize("switch_on", [False, True], ids=["move", "switch on"])
