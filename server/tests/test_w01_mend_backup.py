@@ -2,13 +2,15 @@
 folders name the way on, and the nightly works in the backups folder."""
 from __future__ import annotations
 
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from test_backup import _verify_mod, kit  # noqa: F401 - fixture
-from spoolwarden import backup, backup_crypt
+from test_w01_backup_edges import _nightly, posix_only
+from spoolwarden import backup, backup_crypt, backup_io
 from spoolwarden.backup import restore_flow
 from spoolwarden.enterprise.store.restore import bound_run
 from spoolwarden.enterprise.store.restore.journal import Refused
@@ -82,3 +84,41 @@ def test_a_missing_folder_gets_its_earlier_one_back(tmp_path):
     old.mkdir()
     advice = restore_flow._leftover_advice({"etc": tmp_path / "etc"})
     assert _moves(advice) == [[str(old), str(tmp_path / "etc")]]
+
+# ---------------------------------------------------------------- B3: the nightly needs no room in /tmp
+
+
+@posix_only
+def test_the_nightly_runs_where_tmp_takes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "no-such-folder"))
+    done, _dest, _calls = _nightly(tmp_path, encrypted=False, fail="")
+    assert done.returncode == 0 and "backup written" in done.stdout, done.stderr
+
+
+def test_the_nightly_works_in_its_own_folder_of_the_backups_folder(kit, monkeypatch):  # noqa: F811
+    dest = backup.backups_dir()
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out = dest / ".nightly.tmp"
+    out.write_bytes(b"")
+    used: list[Path] = []  # the working folder of the run
+    monkeypatch.setattr(backup.archive, "_capture_inventory_and_state", lambda w, scratch, *_a: used.append(scratch))
+    backup.archive.nightly_tar(out, dest, dest / "2030-01-01.tar.gz.enc")
+    assert used[0].parent == dest and used[0].name.startswith(".backup-"), used
+    assert [p.name for p in dest.iterdir()] == [out.name]
+
+
+def test_the_nightly_takes_the_dump_without_a_second_copy(tmp_path, monkeypatch):
+    dump = tmp_path / "spoolwarden.dump"
+    dump.write_bytes(b"PGDMP the dump")
+    monkeypatch.setattr(backup_io, "enterprise_dump_manifest_bytes", lambda _manifest: b"<m/>")
+
+    def no_copy(_parent):
+        raise AssertionError("the dump was copied again")
+
+    monkeypatch.setattr(backup_io, "spooled", no_copy)
+    with (tmp_path / "o.tar.gz").open("wb") as fh, dump.open("rb") as src:
+        w = backup.archive._TarWriter(fh, tmp_path)
+        w.enterprise_db(src, None)
+        w.finish()
+    with tarfile.open(tmp_path / "o.tar.gz") as tf:
+        assert tf.extractfile("enterprise/spoolwarden.dump").read() == b"PGDMP the dump"
