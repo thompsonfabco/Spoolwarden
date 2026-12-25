@@ -1917,6 +1917,8 @@
   "settings_security_hosts_label": "Namen für diese Seite",
   "settings_security_lan_explain": "Nur diese Adressbereiche dürfen die Hub-Seite und die Web-App öffnen, durch Leerzeichen getrennt. Die Liste darf nicht leer sein, und eine Änderung, die Ihre eigene Adresse aussperren würde, wird abgelehnt.",
   "settings_security_lan_label": "Adressbereiche des Heimnetzes",
+  "settings_security_mdns_explain": "Ein: Die Apps finden den Hub selbst. Aus: Sie finden ihn nicht mehr selbst; scannen Sie den QR-Code oder geben Sie die Adresse des Hubs ein. Der .local-Name des Hubs funktioniert weiterhin.",
+  "settings_security_mdns_label": "Den Hub im Heimnetz ankündigen",
   "settings_security_passphrase_explain": "Bestätigt den Connector auf der Anmeldeseite des Webzugriffs. Sie lässt sich nicht ausschalten: Ohne Passphrase kann kein Connector bestätigt werden.",
   "settings_security_passphrase_label": "Web-Passphrase",
   "settings_security_public_changes_explain": "Aus: Die Web-App unter der öffentlichen Adresse zeigt Drucker, kann sie aber nicht hinzufügen, ändern oder entfernen. Zu Hause geht das immer.",

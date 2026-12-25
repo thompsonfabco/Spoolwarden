@@ -16,6 +16,7 @@ import pytest
 from spoolwarden import cli, config, helper, intake, library, local_intake_install, modules, remote, setting_keys, status
 from spoolwarden import rule_execution, rules, tagsources, updates, watch
 from spoolwarden.api import context as api_context
+from spoolwarden.apply import systemd_units
 from spoolwarden.bridge import mapping, slottest
 from spoolwarden.cli import cmd_config, context
 from spoolwarden.plugins.print_management import control_gate, service
@@ -27,6 +28,7 @@ DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "datastore
 # per key: a value as typed, what it is read as, and a value that must be refused
 SAMPLES = {
     "web.push": ("on", True, "maybe"),
+    "security.mdns": ("off", False, "maybe"),
     "remote.hostname": ("hub.example.com", "hub.example.com", "Not A Host"),
     "remote.email": ("owner@example.com", "owner@example.com", "owner"),
     "remote.acme_window": ("03:30 Europe/Berlin", "03:30 Europe/Berlin", "25:00"),
@@ -386,6 +388,7 @@ def _web(held):
 # per key: what the program does with it. Run on parts built before the change and on parts built after.
 PROBES = {
     "web.push": lambda h: h["intake"].printers.push_on,
+    "security.mdns": lambda h: systemd_units.mdns_on(config.load()),
     "remote.hostname": _remote("hostname"),
     "remote.email": _remote("email"),
     "remote.acme_window": _remote("window"),

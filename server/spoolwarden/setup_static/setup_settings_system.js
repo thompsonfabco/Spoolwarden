@@ -203,6 +203,8 @@ function secSchedule(v) {
     options: Object.entries(names).map(([value, label]) => ({ value, label })) }), "update_schedule");
 }
 
+const secApplies = (el) => { el._control.dataset.effect = "applies"; return el; };     // a switch the apply job puts into effect
+
 export function groupSecurity({ g, trust }) {
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
@@ -211,6 +213,7 @@ export function groupSecurity({ g, trust }) {
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
+    secRow(secApplies(SW.check({ name: "security.mdns", label: SW.t("settings_security_mdns_label"), desc: SW.t("settings_security_mdns_explain"), checked: v["security.mdns"] !== false })), "mdns"),
     heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"),
   ];
   let pass = null;

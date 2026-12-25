@@ -25,6 +25,9 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   computer you are using is refused, and the list cannot be empty or allow everyone.
 - **Names for this page.** Other names under which the Hub page may be opened. The Hub's own names and addresses always
   work.
+- **Announce the Hub on the home network.** On (the default), the apps find the Hub by themselves. Off, they no longer
+  do: scan the QR code or type the Hub's address. The Hub's `.local` name goes on working. Set it on the Hub page, or
+  with `sudo spoolwarden config set security.mdns off` (or `on`) and then `sudo spoolwarden features apply`.
 - **API clients** (set under **Settings**, **Inventory**, not on this page). Port 7912 is the Klipper and Spoolman-compatible API port.
   It has no sign-in, so it answers only the Klipper printers you registered and the tools you list here, by address or private network inside your home network, each with a name. These tools send no
   credentials, so this address list is the access control. A tool's role is **Read only** (it reads the inventory and
@@ -83,7 +86,8 @@ These rows are kept on that phone only and need no setup code.
 
 The web app has no **Security** group yet. At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
 and **Allow printer changes from the public address**; `sudo spoolwarden setup-code`, `sudo spoolwarden backup password`
-and `sudo spoolwarden features` cover the setup code, the backup password and the Features.
+and `sudo spoolwarden features` cover the setup code, the backup password and the Features. `sudo spoolwarden config set security.mdns off` (or `on`),
+followed by `sudo spoolwarden features apply`, switches the network announcement.
 
 ## Always on
 

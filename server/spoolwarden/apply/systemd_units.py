@@ -305,10 +305,24 @@ def write_hub_dropin(ex: _Exec, port: int) -> None:
     ex.write(hubport.HUB_DROPIN, text.encode("utf-8"), int(FileMode.PUBLIC_FILE), "")
 
 
+def mdns_on(cfg: dict) -> bool:
+    """`security.mdns`: only a saved false switches the network advert off."""
+    block = cfg.get("security")
+    return not (isinstance(block, dict) and block.get("mdns") is False)
+
+
 def write_avahi(ex: _Exec, port: int) -> None:
-    """The network advert with the Hub's real port, then avahi reloaded (restarted when it will not reload)."""
-    text = (ex.resources / "avahi" / "filament-kit.service").read_text(encoding="utf-8")
-    ex.write(AVAHI_FILE, text.replace("<port>8710</port>", f"<port>{port}</port>").encode("utf-8"), int(FileMode.PUBLIC_FILE))
+    """The network advert with the Hub's real port, or no advert while `security.mdns` is off, then avahi reloaded
+    (restarted when it will not reload). avahi-daemon stays on either way: it also answers for `<hub>.local`."""
+    if mdns_on(config.load()):
+        text = (ex.resources / "avahi" / "filament-kit.service").read_text(encoding="utf-8")
+        ex.write(AVAHI_FILE, text.replace("<port>8710</port>", f"<port>{port}</port>").encode("utf-8"),
+                 int(FileMode.PUBLIC_FILE))
+    else:
+        f = _under(ex.root, AVAHI_FILE)
+        if f.exists():
+            f.unlink()
+            safe_fs.fsync_dir(f.parent)     # a power cut must not bring the advert back
     ex.cmd(["systemctl", "enable", "--now", "avahi-daemon"])
     if not ex.ok(["systemctl", "reload", "avahi-daemon"]):
         ex.cmd(["systemctl", "restart", "avahi-daemon"])

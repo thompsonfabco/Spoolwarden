@@ -37,7 +37,7 @@ LINK_TARGETS = {"backups", "features", "devices", "enterprise"}
 # the merge (LATER). A key listed here that the helper has learned fails, so the list shrinks to nothing.
 PENDING_HELPER_KEYS = {
     "security.require_code", "security.code_tries", "security.device_idle_days", "security.passphrase_required",
-    "security.login_tries", "security.connector_days", "security.private_only", "security.mdns", "trusted.days",
+    "security.login_tries", "security.connector_days", "security.private_only", "trusted.days",
 }
 
 

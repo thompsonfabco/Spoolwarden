@@ -217,6 +217,7 @@ def _key(kind: str, check, expected: str, after: str, optional: bool = False, *,
 
 KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (web.push and updates.schedule also have a Hub row)
     "web.push": _key("bool", _is_bool, "on or off", RESTART_PUSH, off_after=RESTART_WEB, warn=True),
+    "security.mdns": _key("bool", _is_bool, "on or off", APPLY),
     "remote.hostname": _key("text", _hostname, "a host name", APPLY, True, warn=True),
     "remote.email": _key("text", _email, "an email address", APPLY, True, warn=True),
     "remote.acme_window": _key("text", _acme_window, "a time, HH:MM", APPLY, True, warn=True),

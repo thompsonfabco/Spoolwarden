@@ -166,6 +166,7 @@ GENERAL = {
     "setup.hosts": (_hosts, None),
     "web.printer_changes": (_bool, None),
     "web.lan": (lambda v: _cidrs(v, allow_empty=False), "apply"),
+    "security.mdns": (_bool, "apply"),           # the apply writes or removes the network advert
     "intake.reader": (_reader, None),
     "local_intake.url": (_reader_url, None),
     "local_intake.tier": (_reader_tier, None),

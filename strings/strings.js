@@ -1813,6 +1813,8 @@ window.SW_TEXT = Object.freeze({
   "settings_security_hosts_label": "Names for this page",
   "settings_security_lan_explain": "Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.",
   "settings_security_lan_label": "Home network ranges",
+  "settings_security_mdns_explain": "On, the apps find the Hub by themselves. Off, they no longer do: scan the QR code or type the Hub's address. The Hub's .local name goes on working.",
+  "settings_security_mdns_label": "Announce the Hub on the home network",
   "settings_security_passphrase_explain": "Approves the connector on the web access sign-in page. It cannot be turned off: without a passphrase no connector can be approved.",
   "settings_security_passphrase_label": "Web passphrase",
   "settings_security_public_changes_explain": "Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.",

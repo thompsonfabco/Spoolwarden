@@ -90,7 +90,7 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
+    assert page["rows"] == ["trusted", "lan", "hosts", "mdns", "devices_link", "public_changes", "push", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -119,6 +119,21 @@ out.codes = codes;
         ["passphrase", {"passphrase": "twelve chars ok"}],
         ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"]}],
     ]
+
+
+def test_the_announcement_shows_on_while_unsaved_and_is_saved_with_an_apply(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const box = grp().elements["security.mdns"];
+out.was = box.checked;
+out.effect = box.dataset.effect;
+box.click();
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => calls.slice(before).some((c) => c[0] === "general"), "the save");
+out.saved = calls.slice(before).filter((c) => c[0] === "general").map((c) => c[1]);
+""")
+    assert page["was"] is True and page["effect"] == "applies"
+    assert page["saved"] == [{"security.mdns": False}]
 
 
 def test_the_schedule_is_saved_and_web_push_asks_before_it_is_turned_on(hub, tmp_path):
