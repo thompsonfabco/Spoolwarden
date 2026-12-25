@@ -314,6 +314,7 @@ def _events(side: Side) -> dict:
         ids = sorted({e["id"] for e in found})
         side.notes["event ids"] = ids
         return {"events": {"count": len(ids), "last id": ids[-1] if ids else 0}}
+    from ..enterprise.store import trail_word
     from ..enterprise.store.repos import events as events_repo
 
     ids = side.notes.get("event ids")
@@ -329,7 +330,8 @@ def _events(side: Side) -> dict:
         if type(staged) is not int:
             raise LookFailed("events", "a waiting event has no id")
         held.add(staged)
-    kept = [i for i in ids if i in held or i <= below]
+    passed = trail_word.passed_over(side.connection)    # not taken at a switch on, and named so in the trail
+    kept = [i for i in ids if i in held or i <= below or i in passed]
     return {"events": {"count": len(kept), "last id": kept[-1] if kept else 0}}
 
 
