@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
+import contextvars
 import json
 import os
 import re
@@ -32,6 +33,8 @@ _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks
 BUILD_UNIT = "filament-kit-build.service"  # the preset build's unit, asked how its last run ended
 LIBRARY_UNIT = "filament-kit-library.service"  # the catalog update's unit, asked the same
 LIBRARY_TIMER = "filament-kit-library.timer"   # its timer: when the next try is
+# unit -> what systemd said of it, held while one `collect` runs
+_ASKED_UNITS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = contextvars.ContextVar("asked_units", default=None)
 
 
 @dataclass(frozen=True)
@@ -618,18 +621,35 @@ def _failed_at(at: float) -> list[str]:
 
 def _unit_values(unit: str, *names: str) -> dict[str, str]:
     """`systemctl show` of those properties; {} when systemd cannot be asked."""
+    return _show((unit,), names)[0]
+
+
+def _show(units: tuple[str, ...], names: tuple[str, ...]) -> list[dict[str, str]]:
+    """The properties of each of `units`, from one `systemctl show`: it gives one block of lines per unit, in order, with
+    an empty line between them. {} for each when systemd cannot be asked or answers in another shape."""
     try:
-        r = subprocess.run(["systemctl", "show", unit, "--property=" + ",".join(names)], capture_output=True, text=True,
+        r = subprocess.run(["systemctl", "show", *units, "--property=" + ",".join(names)], capture_output=True, text=True,
                            timeout=15)
     except (OSError, subprocess.SubprocessError):
-        return {}
-    return dict(line.split("=", 1) for line in str(r.stdout).splitlines() if "=" in line)
+        return [{} for _ in units]
+    blocks = [str(r.stdout)] if len(units) == 1 else str(r.stdout).strip().split("\n\n")
+    if len(blocks) != len(units):
+        return [{} for _ in units]
+    return [dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in blocks]
 
 
 def _unit_failure(unit: str) -> tuple[float, float] | None:
     """When systemd holds `unit` as failed (its last run ended with an error): when that run started and when it failed,
     in epoch seconds (0.0: systemd does not say). None when it is not failed."""
-    values = _unit_values(unit, "ActiveState", "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
+    names = ("ActiveState", "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
+    asked = _ASKED_UNITS.get()
+    if asked is None:
+        values = _unit_values(unit, *names)
+    else:
+        if unit not in asked:      # one report: both job units in one call
+            units = tuple(dict.fromkeys((unit, LIBRARY_UNIT, BUILD_UNIT)))
+            asked.update(zip(units, _show(units, names)))
+        values = asked[unit]
     if values.get("ActiveState") != "failed":
         return None
 
@@ -1669,7 +1689,11 @@ def collect(cfg: dict | None = None, client_factory=None, station_pairing: str |
     """The console's Overview: `status` without spending an Anthropic call, and `web status` when the web module is on."""
     with database_ask.once():
         database_ask.ask()
-        return _collect(cfg, client_factory, station_pairing)
+        token = _ASKED_UNITS.set({})
+        try:
+            return _collect(cfg, client_factory, station_pairing)
+        finally:
+            _ASKED_UNITS.reset(token)
 
 
 def _collect(cfg: dict | None, client_factory, station_pairing: str | None) -> list[Row]:

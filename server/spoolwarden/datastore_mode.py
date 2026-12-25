@@ -350,7 +350,7 @@ class ModeState:
 
 
 _WINDOWS_STATE = ModeState(HOME, detail="the Windows Hub: HOME is fixed in code")    # what every read gives on Windows
-_cache: dict[str, tuple[bytes, ModeState]] = {}    # path -> the bytes last parsed and what they said
+_cache: dict[str, tuple[tuple | None, bytes, ModeState]] = {}    # path -> signature, bytes last parsed, what they said
 
 
 def _state_of(rec: Record) -> ModeState:
@@ -377,11 +377,18 @@ def _read_uncached(p: Path) -> ModeState:
 
 def _read_record(p: Path, *, cache: bool) -> ModeState:
     key = str(p)
+    signature = hit = None
+    if cache:
+        from . import safe_fs
+        signature = safe_fs.settled_signature(p)       # taken before the read: a change during it is seen next time
+        hit = _cache.get(key)
+        if signature is not None and hit is not None and hit[0] == signature:
+            return hit[2]
     try:
         data = _record_bytes(p)
-        hit = _cache.get(key) if cache else None
-        if hit is not None and hit[0] == data:
-            return hit[1]
+        if hit is not None and hit[1] == data:         # the same record object: `readiness` keeps its answer by it
+            _cache[key] = (signature, data, hit[2])
+            return hit[2]
         state = _state_of(parse(data))
         if _interrupted(state.record):
             state = replace(state, record_action=_way_out_action(p, state.record) or state.record_action)
@@ -392,7 +399,7 @@ def _read_record(p: Path, *, cache: bool) -> ModeState:
         _cache.pop(key, None)
         return ModeState(RECOVERY_REQUIRED, "record_unreadable", f"{p}: {e}")
     if cache:
-        _cache[key] = (data, state)
+        _cache[key] = (signature, data, state)
     return state
 
 
@@ -490,6 +497,7 @@ class _SettingsReading:
     open: bool = True         # False once the request has ended: a task it started reads for itself
     damaged: bool = False     # a read of this request found the settings damaged
     modules: bool = False     # the damage was a `modules` value of the wrong type
+    unsealed: dict[Path, float] = field(default_factory=dict)   # places a read found no seal at, and when (guard_store)
 
 
 _READING: contextvars.ContextVar[_SettingsReading | None] = contextvars.ContextVar("settings_reading", default=None)   # this request's
@@ -887,15 +895,18 @@ REFUSAL_CODE = "datastore_refused"         # the error code every interface answ
 # File stores that stay files in ENTERPRISE_PG (datastore-mode.md, "File exceptions in ENTERPRISE_PG"): the web unit's
 # event hand-over queue and its rejected items. A transport queue, never an authority; seals still close them.
 PG_FILE_EXCEPTIONS = frozenset({"O18", "O19"})
+SEAL_REUSE_S = 1.0    # how long a read's look for a seal serves the same request (a long request looks again)
 
 
 def guard_store(code: str, path: Path | str | None = None, *, backend: str = "file",
-                holder: TransitionLock | None = None) -> ModeState:
+                holder: TransitionLock | None = None, read: bool = False) -> ModeState:
     """The one guard call of every guarded writer (and of every read that serves guarded data), made before any side
     effect: the mode state when access is allowed; DatastoreRefused (reason, detail, mode, action) when not. `code`
     is the store's guard-list code; `path` the store's root (file or folder), whose seal is checked; `holder` the
     transition lock the migration holds (only it may act in MIGRATING). The decision is read from the record on
-    every call, so a refusal is never answered from a cached allow."""
+    every call, so a refusal is never answered from a cached allow. `read` says that the caller only reads: within one
+    request (one_settings_reading) a place it found without a seal is not looked at again for SEAL_REUSE_S, so a seal
+    set meanwhile is seen by the next request. A writer leaves it False and looks every time."""
     if backend not in GUARD_BACKENDS:
         raise ValueError(f"guard_store: unknown backend {backend!r} (one of {', '.join(GUARD_BACKENDS)})")
     if backend != "postgresql" and path is None and code != GUARD_GENERIC:   # a sealable store is never unchecked
@@ -925,10 +936,16 @@ def guard_store(code: str, path: Path | str | None = None, *, backend: str = "fi
     if files and absolute is not None:
         from . import safe_fs
         # A seal beside either the configured name or its symlink target closes the store.
+        held = _READING.get() if read else None
+        seen = held.unsealed if held is not None and held.open else None
         for source in dict.fromkeys(p for named in (absolute, safe_fs.seal_target(path)) for p in _with_parents(named)):
+            if seen is not None and time.monotonic() - seen.get(source, -SEAL_REUSE_S) < SEAL_REUSE_S:
+                continue
             if is_sealed(source):
                 raise DatastoreRefused("sealed_source", f"{where} (sealed: {read_seal(source) or 'no cutover id'})",
                                        mode=state.mode)
+            if seen is not None:
+                seen[source] = time.monotonic()
     return state
 
 
@@ -1140,13 +1157,37 @@ def is_sealed(store: Path | str) -> bool:
 def _with_parents(store: Path) -> list[Path]:
     """`store` and each folder above it that lies below the state folder it is in: a folder store is sealed as one, and
     its seal closes what is inside. Nothing at or above the state folder is looked at."""
-    from . import config
+    return list(_below(store, _closing_roots()))
 
-    for root in (*seal_roots(), config.paths().backups):
-        root = Path(os.path.abspath(root))
+
+@functools.lru_cache(maxsize=1024)
+def _below(store: Path, roots: tuple[Path, ...]) -> tuple[Path, ...]:
+    """_with_parents for one set of roots: names only, nothing on disk is looked at."""
+    for root in roots:
         if root in store.parents:
-            return [store, *(p for p in store.parents if root in p.parents)]
-    return [store]
+            return (store, *(p for p in store.parents if root in p.parents))
+    return (store,)
+
+
+_closing: dict[tuple, tuple[Path, ...]] = {}    # what `seal_roots` is made from -> the absolute roots of _with_parents
+
+
+def _closing_roots() -> tuple[Path, ...]:
+    """The seal roots and the backups folder, absolute. Worked out once for each set of folders: every guard of a
+    file store asks."""
+    from . import config, hostlayout
+    from .backup.policy import native_db
+    p = config.paths()
+    key = (seal_roots, p.etc, p.state, p.web, p.backups, native_db(), hostlayout.STATION_STATE)
+    roots = _closing.get(key)
+    if roots is None:
+        given = (*seal_roots(), p.backups)
+        roots = tuple(Path(os.path.abspath(root)) for root in given)
+        if all(os.path.isabs(root) for root in given):      # a relative one moves with the working folder
+            if len(_closing) >= 16:
+                _closing.clear()
+            _closing[key] = roots
+    return roots
 
 
 def read_seal(store: Path | str) -> str:
