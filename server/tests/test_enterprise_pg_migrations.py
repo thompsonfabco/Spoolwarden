@@ -763,3 +763,14 @@ def test_pg_a_slow_dump_before_a_migration_keeps_the_session(pg_cluster, pg_temp
         monkeypatch.setattr(migrate, "_take_pre_migrate_dump", lambda *v: (time.sleep(1.5), dumped.append(v)))
         assert migrate.run_migrations(db) == _LATEST
         assert dumped == [(38, _LATEST)]
+
+
+def test_pg_a_server_that_refuses_md5_is_set_up(pg_cluster, pg_template_db):
+    """A server in FIPS mode refuses md5(); here the right to call it is taken away."""
+    import psycopg
+
+    with _fresh_owner_db(pg_cluster) as (db_name, db):
+        with psycopg.connect(host=pg_cluster.connect_host, port=pg_cluster.port, dbname=db_name, user="postgres",
+                             autocommit=True) as admin:
+            admin.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.md5(text), pg_catalog.md5(bytea) FROM PUBLIC")
+        assert migrate.run_migrations(db, pre_dump=False) == _LATEST
