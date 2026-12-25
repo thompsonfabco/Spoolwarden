@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import stat
 import threading
+from fnmatch import fnmatch
 
 import pytest
 
@@ -116,7 +117,7 @@ def test_an_install_by_hand_ends_the_record_of_a_failed_update(releases, monkeyp
     monkeypatch.setattr(apply, "execute", lambda *a, **k: None)
     monkeypatch.setattr(apply, "finish", lambda *a, **k: None)
     monkeypatch.setattr(context, "_remember_network_lkg", lambda: None)
-    for name in ("SPOOLWARDEN_HAND_INSTALL", "FK_HAND_INSTALL", "SPOOLWARDEN_REPAIR", "FK_REPAIR"):
+    for name in ("SPOOLWARDEN_HAND_INSTALL", "SPOOLWARDEN_REPAIR"):
         monkeypatch.delenv(name, raising=False)
     if mark:
         monkeypatch.setenv("SPOOLWARDEN_HAND_INSTALL", mark)
@@ -150,4 +151,5 @@ def test_a_unit_an_older_program_does_not_ship_is_skipped_under_it(unit):
     /etc/systemd/system: the condition asks for this release's copy, so the unit is skipped instead of failing."""
     lines = (durable.ROOT / "install" / "systemd" / unit).read_text(encoding="utf-8").splitlines()
     section = lines[lines.index("[Unit]") + 1:lines.index("[Service]")]
-    assert f"ConditionPathExists={hostlayout.OPT_DIR}/resources/systemd/{unit}" in section
+    wanted = [line.partition("=")[2] for line in section if line.startswith("ConditionPathExistsGlob=")]
+    assert len(wanted) == 1 and fnmatch(f"{hostlayout.OPT_DIR}/resources/systemd/{unit}", wanted[0])
