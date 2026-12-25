@@ -20,6 +20,7 @@ import ctypes
 import errno
 import os
 import stat
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -42,6 +43,25 @@ class Refused(nofollow.LinkRefused):
 def seal_target(path: str | os.PathLike[str]) -> Path:
     """Resolve a possible symlink for a second seal lookup, never to authorize a write through the link."""
     return Path(os.path.realpath(path))
+
+
+SETTLED_NS = 2_000_000_000     # a file changed more recently is read again: its times may not have moved yet
+
+
+def settled_signature(path: str | os.PathLike[str]) -> tuple | None:
+    """What moves when the file at `path` is replaced, written, removed or given another owner or mode, so that what
+    was parsed from it can be kept while this stays the same. None when nothing may be kept: no such regular file, one
+    changed within SETTLED_NS (two writes inside one clock step look the same), or Windows (no change time). A change of
+    this process's user counts too: it may no longer be allowed to read the file."""
+    if os.name == "nt":
+        return None
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except (OSError, ValueError):
+        return None          # the read itself says why
+    if not stat.S_ISREG(st.st_mode) or time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < SETTLED_NS:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, os.geteuid(), os.getegid())
 
 
 def supported() -> bool:

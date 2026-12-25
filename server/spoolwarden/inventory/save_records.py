@@ -32,6 +32,8 @@ from ..profiles import statexml
 from .provider import inventory_provider
 
 log = logging.getLogger(__name__)  # this module's logger
+VERDICTS_MAX = 4096  # more judged records than this are forgotten together
+_verdicts: dict[Path, tuple] = {}  # record file -> (its signature, verdict, the record if it waits), see `_judged`
 
 VERSION = 1  # the record format this code reads and writes
 TAG = "intake-save"  # the root element of a record
@@ -189,7 +191,7 @@ def load(key: str) -> dict | None:
         raw = _in_db("record", key)
         return None if raw is None else _parse(raw, key)
     path = _path(key)
-    datastore_mode.guard_store(STORE, path)
+    datastore_mode.guard_store(STORE, path, read=True)
     try:
         raw = safe_fs.read_bytes(path)
     except FileNotFoundError:
@@ -368,13 +370,30 @@ def tidy(now: float | None = None) -> None:
 
 
 def _judged(key: str) -> tuple[str, dict | None]:
-    """("damaged", "newer" or "", the record) of one save."""
+    """("damaged", "newer" or "", the record) of one save. Of a record only what `problems` needs is given: the record
+    itself when its save waits for a person, else None. A file that stays as it was is not parsed again."""
+    signature = path = None
+    if not _db() and not is_kept(key):
+        path = _path(key)
+        datastore_mode.guard_store(STORE, path, read=True)
+        signature = safe_fs.settled_signature(path)
+        hit = _verdicts.get(path)
+        if hit is not None and hit[0] == signature:
+            return hit[1], copy.deepcopy(hit[2])
     try:
-        return "", load(key)
+        rec = load(key)
+        state = ""
     except NewerRecord:
-        return "newer", None
+        state, rec = "newer", None
     except ValueError:
-        return "damaged", None
+        state, rec = "damaged", None
+    if rec is not None and not (rec["phase"] != CLOSED and rec["looks"] >= LOOKS):
+        rec = None
+    if signature is not None:
+        if len(_verdicts) >= VERDICTS_MAX:
+            _verdicts.clear()
+        _verdicts[path] = (signature, state, copy.deepcopy(rec))
+    return state, rec
 
 
 def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
@@ -387,7 +406,7 @@ def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
     for key in keys():
         state, rec = _judged(key)
         found[state].append(_where(key))
-        if rec is not None and rec["phase"] != CLOSED and rec["looks"] >= LOOKS:
+        if rec is not None:
             waiting.append(rec)
     with _guard:
         kept = len(_kept)

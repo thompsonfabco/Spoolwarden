@@ -80,13 +80,13 @@ def _db() -> bool:
     return moved_store.in_database("S04")
 
 
-def _guard_registry():
+def _guard_registry(*, read: bool = False):
     """XML and its rollback mirror are one store. Either seal closes both."""
     state = config.paths().state
     if _db():
         return state
-    datastore_mode.guard_store("S04", state / FILE)
-    datastore_mode.guard_store("S04", state / OLD_FILE)
+    datastore_mode.guard_store("S04", state / FILE, read=read)
+    datastore_mode.guard_store("S04", state / OLD_FILE, read=read)
     return state
 
 
@@ -486,7 +486,7 @@ _cache: tuple | None = None    # (signature of the two files, the registry read 
 def _signature() -> tuple | None:
     """Where the registry files stand (path, mtime, size, inode of both), or None when printers.xml is not there:
     then a read may have to migrate printers.json and nothing is cached."""
-    state = _guard_registry()
+    state = _guard_registry(read=True)
     sig: list = [str(state)]
     for name in (FILE, OLD_FILE):
         try:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
 
+import functools
 import logging
 import math
 import re
@@ -817,9 +818,24 @@ def action_of(ev: dict) -> dict | None:
     return {"place": place, "id": "" if place == "storage-use" else (sub.get("id") or "")}
 
 
+MASKED_TEXTS = 4096       # how many texts keep their masked form
+MASKED_LENGTH = 2000      # a longer text is masked every time, which bounds the memory the kept ones take
+
+
+@functools.lru_cache(maxsize=MASKED_TEXTS)
+def _masked_kept(text: str) -> str:
+    return secrets(text)
+
+
+def _masked(text: str) -> str:
+    """`secrets(text)`, a pure function: an event's texts are the same at every poll. The keys hold the texts as they
+    were stored, secrets included: they stay in this process and are never logged or listed."""
+    return _masked_kept(text) if len(text) <= MASKED_LENGTH else secrets(text)
+
+
 def _without_secrets(fields: dict, *names: str) -> dict:
     """A copy of `fields` with the secrets taken out of its texts, of all or of those in `names`."""
-    return {k: secrets(v) if isinstance(v, str) and (not names or k in names) else v for k, v in fields.items()}
+    return {k: _masked(v) if isinstance(v, str) and (not names or k in names) else v for k, v in fields.items()}
 
 
 def event_view(ev: dict, settings: dict | None = None, *, predicates=None, hub=False) -> dict:
@@ -827,7 +843,7 @@ def event_view(ev: dict, settings: dict | None = None, *, predicates=None, hub=F
     its title, sentence and action in the Hub's language. Any value can quote an error (`text`, `reason`, `detail`, `changes`
     and so on), and a name is typed by a person, so secrets are taken out of all of them here and not in `words`: the audit
     export and the SIEM rows are compared with what was stored."""
-    title, text = map(secrets, words(ev))
+    title, text = map(_masked, words(ev))
     out = {"id": ev["id"], "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
            "subject": _without_secrets(ev["subject"], "name"), "actor": _without_secrets(ev["actor"], "name"),
            "data": _without_secrets(ev["data"]),

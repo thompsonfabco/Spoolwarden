@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -11,10 +12,11 @@ import socket
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from .envnames import env_for_old
+from .envnames import env_for_old, new_name
 
 
 @dataclass(frozen=True)
@@ -26,28 +28,39 @@ class Paths:
     web: Path            # the web unit's own state (its OAuth store, kit token, Web Push keys), user filament-kit-web
 
 
+_OLD_VARS = _ETC, _STATE, _BACKUPS, _OPT, _WEB = ("FK_ETC", "FK_STATE", "FK_BACKUPS", "FK_OPT", "FK_WEB_STATE")  # the folders
+_PATH_VARS = tuple(name for old in _OLD_VARS for name in (new_name(old), old))     # every variable `paths` reads
+
+
 def paths() -> Paths:
+    """The folders the environment names now. Built once for each set of values: a request asks many times."""
+    return _paths_of(tuple(map(os.environ.get, _PATH_VARS)))
+
+
+@functools.lru_cache(maxsize=16)
+def _paths_of(values: tuple[str | None, ...]) -> Paths:
+    env = {name: value for name, value in zip(_PATH_VARS, values) if value is not None}
     return Paths(
-        etc=Path(env_for_old("FK_ETC", "/etc/filament-kit")),
-        state=Path(env_for_old("FK_STATE", "/var/lib/filament-kit")),
-        backups=Path(env_for_old("FK_BACKUPS", "/var/backups/filament-kit")),
-        opt=opt_dir(),
-        web=_web_state(),
+        etc=Path(env_for_old(_ETC, "/etc/filament-kit", env)),
+        state=Path(env_for_old(_STATE, "/var/lib/filament-kit", env)),
+        backups=Path(env_for_old(_BACKUPS, "/var/backups/filament-kit", env)),
+        opt=opt_dir(env),
+        web=_web_state(env),
     )
 
 
-def opt_dir() -> Path:
+def opt_dir(environ: Mapping[str, str] | None = None) -> Path:
     """The program folder: `paths().opt`, for a caller that needs nothing else."""
-    return Path(env_for_old("FK_OPT", "/opt/filament-kit"))
+    return Path(env_for_old(_OPT, "/opt/filament-kit", environ))
 
 
-def _web_state() -> Path:
+def _web_state(environ: Mapping[str, str]) -> Path:
     """FK_WEB_STATE; else beside an FK_STATE given (tests, a dev copy: `<state>-web`); else the installed place.
     Each is read under its SPOOLWARDEN_ name first."""
-    web = env_for_old("FK_WEB_STATE") or os.environ.get("FK_WEB_STATE")     # an empty new name falls through
+    web = env_for_old(_WEB, environ=environ) or environ.get(_WEB)     # an empty new name falls through
     if web:
         return Path(web)
-    state = env_for_old("FK_STATE") or os.environ.get("FK_STATE")
+    state = env_for_old(_STATE, environ=environ) or environ.get(_STATE)
     if state:
         st = Path(state)
         return st.with_name(st.name + "-web")
