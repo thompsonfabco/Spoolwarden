@@ -1418,6 +1418,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'web/event_outbox.py': W,
     'web/push.py': W,
     'web/slots.py': W,
+    'api/routes_core.py': "the web service hashes the installed app package (in /opt, root's) before serving it; reads only",
 }
 
 OTHER_SITES: dict[tuple[str, str, str], int] = {
