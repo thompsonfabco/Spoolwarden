@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+import tracemalloc
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -128,6 +129,23 @@ def test_no_setting_is_saved_while_the_move_is_unfinished(run, interrupted):
     with pytest.raises(dm.DatastoreRefused):
         config.save(json.loads(json.dumps(config.DEFAULTS)))
     assert tree(config.paths().etc) == before
+
+
+def test_the_waiting_rows_are_not_all_held_in_memory(connection, run):
+    payload = ci._canonical(ROW) + " " * 1_000_000      # a megabyte a row, as a print file's chunk has
+    with connection.cursor() as cur:
+        for seq in range(2, 130):
+            cur.execute("INSERT INTO sw_meta.import_pending (run_id, target_table, source_key, seq, payload, digest)"
+                        " VALUES (%s, %s, %s, %s, %s, %s)", (RUN, TABLE, f"k{seq}", seq, payload, "0" * 64))
+    tracemalloc.start()
+    try:
+        with connection.transaction(), connection.cursor() as cur:
+            activation._release_waiting(cur, RUN)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert count(connection, TABLE) == 1
+    assert peak < 48_000_000, peak     # all 129 MB at once, or two batches of 16 MB
 
 
 @pytest.mark.parametrize("switch_on", [False, True], ids=["move", "switch on"])
