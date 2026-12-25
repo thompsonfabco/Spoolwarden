@@ -177,7 +177,7 @@ def test_a_held_hub_gets_its_driver_before_check_start_and_no_cluster(tmp_path, 
     program.chmod(0o755)
     cluster_folder = tmp_path / "pgetc" / "16" / "spoolwarden"
     cluster_folder.mkdir(parents=True)
-    (cluster_folder / ".fk-installed").touch()
+    (cluster_folder / cluster.MARKER_NAME).touch()
     code = ('set -eu\ndie() { echo "$*" >&2; exit 1; }\nAGAIN=again; VENV="$1"; PG_ETC="$2"\n'
             f'systemctl() {{ echo cluster >> "{tmp_path}/did"; }}\n' + block)
     done = subprocess.run([shutil.which("bash"), "-c", code, "bash", str(tmp_path / "venv"), str(tmp_path / "pgetc")],
