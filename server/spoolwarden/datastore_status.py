@@ -88,6 +88,8 @@ def action_id(state: dm.ModeState) -> str:
         for way, text in dm.WAY_OUT_ACTIONS.items():
             if state.record_action == text:
                 return f"{state.reason}.{way}"
+    if dm.unasked_hold(state.record):    # `datastore verify` names the way: revalidate, or a restore's word
+        return "recovery_required"
     if state.reason in ("sealed_source", "stale_dataset") and state.record_action:
         return f"record.{state.reason}"
     return state.reason
@@ -561,6 +563,8 @@ def _live(state: dm.ModeState, ready: Callable[[], dict | None] | None) -> tuple
     from . import readiness
 
     reason, action, ident, answer = state.reason, state.action, action_id(state), None
+    if dm.unasked_hold(state.record):    # the words go with the id
+        action = dm.ACTIONS[ident]
     if ready is not None and state.ok and state.mode == dm.ENTERPRISE_PG:
         answer = ready()
         if answer is None:

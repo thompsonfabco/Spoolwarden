@@ -6,7 +6,7 @@ import contextlib
 
 import pytest
 
-from spoolwarden import datastore_mode as dm, safe_fs
+from spoolwarden import datastore_mode as dm, datastore_status, safe_fs
 from spoolwarden.enterprise.store.restore import command, marks
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from test_w01_t08_3_pg import hub    # noqa: F401 - the fixture
@@ -73,12 +73,10 @@ def test_a_cutover_row_takes_the_place_of_the_hold(hub, monkeypatch):
     assert (now.mode, now.reason) == (dm.RECOVERY_REQUIRED, "cutover_row")    # rebind goes on from here
 
 
-def test_only_check_start_ends_the_hold(hub, monkeypatch):
+def test_establish_leaves_the_hold(hub, monkeypatch):
     _no_row(hub)
     held = _held_unasked(monkeypatch)
     dm.establish(recompute=True, refuse_leftover=False)
-    with pytest.raises(dm.DatastoreRefused):
-        dm.revalidate()
     dm.forget_cache()
     assert dm.read_mode().record == held
 
@@ -97,6 +95,56 @@ def test_evidence_of_a_restore_still_holds(hub, monkeypatch, evidence):
         restore_journal.path().write_text("damaged", encoding="utf-8")
     with there:
         assert _boot() == held
+
+
+def _told() -> tuple[str, str, str]:
+    """The held words, what verify says to do, and the action id of status, page and app."""
+    dm.forget_cache()
+    fixes = [line for line in dm.verify()[1] if line.startswith(("fix:", "restore:", "revalidate"))]
+    return dm.restore_held_text(), " ".join(fixes), datastore_status.action_id(dm.read_mode())
+
+
+def test_the_way_out_is_named_and_runs(hub, monkeypatch):
+    _no_row(hub)
+    held = _held_unasked(monkeypatch)
+
+    def down(*_a, **_k):
+        raise OSError("the server is down")
+
+    with monkeypatch.context() as patch:    # server down: make it answer, then verify
+        patch.setattr(command, "connect", down)
+        patch.setattr(dm, "probe_database", lambda _xml: (dm.DB_NO_ANSWER, "the server is down"))
+        words, fixes, _ident = _told()
+        assert "make it answer" in words and "datastore verify" in words, words
+        assert "datastore revalidate" not in words and "fix: sudo spoolwarden datastore revalidate" not in fixes
+        with pytest.raises(dm.DatastoreRefused):
+            dm.revalidate()
+        assert dm.read_mode().record == held
+
+    words, fixes, ident = _told()    # server back
+    assert words.endswith(dm.ACTIONS["recovery_required"]) and "restore --" not in words, words
+    assert fixes == "fix: sudo spoolwarden datastore revalidate" and ident == "recovery_required"
+    assert dm.revalidate().written
+
+    words, fixes, ident = _told()    # after it
+    assert (words, ident, dm.read_mode().mode) == ("", "", dm.LEGACY_SPLIT), (words, fixes)
+
+
+@pytest.mark.parametrize("evidence", ["journal", "scratch mark"])
+def test_revalidate_refuses_over_a_restore(hub, monkeypatch, evidence):
+    _no_row(hub)
+    held = _held_unasked(monkeypatch)
+    there = contextlib.nullcontext()
+    if evidence == "journal":
+        restore_journal.path().write_text("damaged", encoding="utf-8")
+    else:
+        there = _database(hub, "_restore", marks.Mark("r1", marks.SCRATCH, marks.NEW))
+    with there:
+        assert dm.ACTIONS["recovery_required"] not in dm.restore_held_text()
+        with pytest.raises(dm.DatastoreRefused):
+            dm.revalidate()
+        dm.forget_cache()
+        assert dm.read_mode().record == held
 
 
 def test_a_hold_a_restore_wrote_stays(hub):

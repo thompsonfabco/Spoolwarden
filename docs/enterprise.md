@@ -1148,7 +1148,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `datastore verify` | Checks the record and whether the root rules agree with it (read-only) |
 | `datastore check-start` | Boot check: writes a missing record, updates a `HOME` or `LEGACY_SPLIT` record that no longer fits, or ends a dead migration; ends the hold of a missing record written while PostgreSQL could not be asked, once it answers and shows no restore; never fails the boot |
 | `datastore establish` | Writes the database mode record when it is missing (used by `install.sh` and root entry points) |
-| `datastore revalidate` | Re-reads current facts and leaves `RECOVERY_REQUIRED` only when they yield `HOME` or `LEGACY_SPLIT` |
+| `datastore revalidate` | Re-reads current facts and leaves `RECOVERY_REQUIRED` only when they yield `HOME` or `LEGACY_SPLIT`; also ends the hold of a missing record written while PostgreSQL could not be asked, once it answers and shows no restore (a Hub on PostgreSQL then reads `cutover_row`) |
 | `datastore rebind [--database NAME] [--archive FILE [--password-file FILE] [--disaster]] [-y]` | Shows the server, port, database and epoch found, asks, then binds the record to that database again (`ENTERPRISE_PG`). With `--archive`, checks a loaded backup and binds the Hub to it (remote server) |
 | `datastore clear [-y]` | Removes an `ENTERPRISE_PG`, `MIGRATING` or `RECOVERY_REQUIRED` record left by an earlier installation, when `database.xml` is absent (never a `sealed_source` record) |
 | `datastore discard-rename [-y]` | Discards an unfinished location or printer rename |
