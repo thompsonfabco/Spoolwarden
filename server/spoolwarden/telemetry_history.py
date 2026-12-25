@@ -15,10 +15,11 @@ import math
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
 
-from . import config, datastore_mode, demo, moved_store, operational_state, telemetry_pages, telemetry_projection_pages
+from . import config, datastore_mode, demo, moved_store, operational_state, safe_fs, telemetry_pages, telemetry_projection_pages
 from .enterprise.store.repos import operations_b
 from .telemetry import checked_sample
 
@@ -51,6 +52,25 @@ def snapshot_lock(index_path, *, code="O07"):
         yield
 
 
+def remove_left_files(path: Path | None = None) -> None:
+    """At the Hub's start: remove the temp files that a stop in the middle of a write left. Every writer of the index
+    and its pages holds the snapshot lock, so a temp file seen while it is held is in use by no process."""
+    path = path if path is not None else config.paths().state / FILE
+    names = re.compile(re.escape(path.name) + r"\..+\.tmp")  # temp names of the index, its pages and projections
+    try:
+        # look first: a start with nothing left takes no lock and makes no folder
+        if moved_store.in_database("O07") or not any(map(names.fullmatch, safe_fs.listdir(path.parent))):
+            return
+        with snapshot_lock(path):
+            for name in safe_fs.listdir(path.parent):
+                if names.fullmatch(name):
+                    safe_fs.unlink(path.with_name(name), missing_ok=True)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, datastore_mode.DatastoreRefused) as e:
+        log.warning("telemetry history: unfinished writes were not removed: %s", e)
+
+
 class TelemetryHistory:
     def __init__(self, registry, *, path: Path | None = None, capacity: int = CAPACITY,
                  retention_seconds: int = RETENTION):
@@ -80,8 +100,10 @@ class TelemetryHistory:
             if not isinstance(row, dict):
                 raise ValueError("invalid telemetry row")
             # Keep disabled definitions out of active reads, but retain valid recent rows.
+            # A reading may be dated later than this clock, which ran ahead and was set back. It was accepted under
+            # the Hub's own time, so it is kept and shown; it must not stop the history.
             at = row.get("at")
-            if type(at) not in (int, float) or not 0 <= at <= now + 60:
+            if type(at) not in (int, float) or not 0 <= at < math.inf:
                 raise ValueError("invalid sample timestamp")
             if at > now - self.retention:
                 out.append(row)

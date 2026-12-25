@@ -22,7 +22,7 @@ from ..intake import ReadCap
 from ..spoolman import Spoolman
 from ..station_client import StationClient
 from ..telemetry import configured_registry as telemetry_registry
-from ..telemetry_history import TelemetryHistory
+from ..telemetry_history import TelemetryHistory, remove_left_files
 from ..hardware_readers import configured_registry as hardware_registry
 from ..telemetry_ingress import StationIngress
 from ..rule_journal import RuleJournal
@@ -78,6 +78,7 @@ def build_context(
     """Construct an ``AppContext`` from explicit overrides, config, and ``core.hooks``."""
     cfg = config.load_for_start()
     storage.migrate_at_start()
+    remove_left_files()
     on = enabled_modules if enabled_modules is not None else modules.enabled(cfg)
     sm = sm if sm is not None else configured_client(cfg, default=Spoolman)
     if "printers" in on:
