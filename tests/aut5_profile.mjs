@@ -1,16 +1,21 @@
 // The profile folder of a test browser: who owns it, and when a folder that a killed run left behind may go. A folder is
 // deleted only when every process named in its mark (the driver and its browser) is proven gone. Its age proves nothing:
 // a run with a moved clock once took the profiles of living runs in a shared temp folder for old ones. In doubt it stays.
-import { spawnSync } from "node:child_process";
+// Linux: the browser's helper processes outlive it and write into the profile again, so a run ends them before it removes
+// its folder, and a guard process does both for a driver that was killed.
+import { fork, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROFILE_PREFIX = "aut5-";      // every folder the sweep looks at starts with this
 export const MARK = "aut5-owner.json";      // the mark, a file in the profile folder
 const LATER_MS = 2000;      // Windows: a process made this much after the owner was seen running is another one with its number
 const FILETIME_MS = 11644473600000;      // from 1601, where Windows starts counting (in 100 ns), to 1970
 const HOUR_MS = 3600_000;      // an unmarked folder is named as left behind after this; never a reason to delete one
+const GUARD = "--guard";      // the argument that starts this file as the guard of one profile
+const SELF = fileURLToPath(import.meta.url);      // this file, for that start
 
 const read = (file) => { try { return readFileSync(file, "utf8").trim(); } catch { return null; } };
 const link = (file) => { try { return readlinkSync(file); } catch { return null; } };
@@ -48,11 +53,43 @@ export function markBrowser(dir, proc) {
   mark.owners.push(identity(proc.pid, seenAt()));
   delete mark.pending;
   writeFileSync(join(dir, MARK), JSON.stringify(mark));
+  if (process.platform === "linux") guardProfile(dir, proc.pid);      // Windows ends a child of Node with Node
+}
+
+// A process of its own (no signal to the driver's group reaches it) that learns from its channel that the driver ended
+function guardProfile(dir, browser) {
+  const guard = fork(SELF, [GUARD, dir, String(browser)], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], execArgv: [], env: { ...process.env, NODE_OPTIONS: "" } });
+  guard.on("error", () => {});      // without it the next sweep is what is left
+  guard.unref();
+  guard.channel?.unref();
+}
+
+// Linux: the running processes whose command line names this profile: its browser and the browser's helpers
+function users(dir) {
+  if (process.platform !== "linux") return [];
+  const flag = `--user-data-dir=${dir}`;
+  return readdirSync("/proc").filter((pid) => /^\d+$/.test(pid))
+    .filter((pid) => (read(`/proc/${pid}/cmdline`) || "").split(/[\0 ]/).includes(flag)).map(Number);
+}
+
+// Ends them and waits until they are gone (at most 5 s)
+function endUsers(dir) {
+  for (let i = 0; i < 100; i++) {
+    const pids = users(dir);
+    if (!pids.length) return;
+    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* gone meanwhile */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
+
+// For the run that made the folder: ends what still writes into it, then deletes it. Returns whether the folder is gone.
+export function removeProfile(dir) {
+  endUsers(dir);
+  return deleteProfile(dir);
 }
 
 // Deletes the folder, the mark last: what a process still holds keeps its mark, and a later sweep can finish the work.
-// Returns whether the folder is gone.
-export function removeProfile(dir) {
+function deleteProfile(dir) {
   const gone = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 };
   try {
     for (const name of readdirSync(dir)) if (name !== MARK) rmSync(join(dir, name), gone);
@@ -98,7 +135,9 @@ function ownerState(owner, mark, here) {
 export function sweepDeadProfiles(say = console.error) {
   const root = tmpdir(), here = place(), asked = [];      // asked: folders whose owners' numbers are in use on Windows
   const kept = [];      // [folder, why] of the old folders that stay and are not a living run's
-  const drop = (dir, name, old) => { if (!removeProfile(dir) && old) kept.push([name, "could not be deleted (something still holds it)"]); };
+  const drop = (dir, name, old) => {      // a sweep ends no process: a folder that one still names stays
+    if ((users(dir).length || !deleteProfile(dir)) && old) kept.push([name, "could not be deleted (something still holds it)"]);
+  };
   for (const name of readdirSync(root)) {
     if (!name.startsWith(PROFILE_PREFIX)) continue;
     const dir = join(root, name);
@@ -127,4 +166,18 @@ export function sweepDeadProfiles(say = console.error) {
   for (const [name, reason] of kept) why.set(reason, [...(why.get(reason) || []), name]);
   const named = [...why].map(([reason, names]) => `${reason}: ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`);
   say(`AUT-5: kept ${kept.length} old ${PROFILE_PREFIX}* folder(s) in ${root}; nothing shows that no run uses them. ${named.join("; ")}`);
+}
+
+// The guard: once its driver has ended, however it ended, ends that run's browser and removes the folder. A browser that
+// runs and does not name the folder is not known to be this run's: both are left alone.
+if (process.argv[1] === SELF && process.argv[2] === GUARD) {
+  const [dir, browser] = [process.argv[3], Number(process.argv[4])];
+  const finish = () => {
+    let runs = true;
+    try { process.kill(browser, 0); } catch (e) { runs = e.code !== "ESRCH"; }
+    if (!runs || users(dir).includes(browser)) removeProfile(dir);
+    process.exit(0);
+  };
+  if (process.connected) process.once("disconnect", finish);
+  else finish();
 }
