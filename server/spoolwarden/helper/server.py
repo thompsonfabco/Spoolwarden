@@ -312,6 +312,9 @@ def main(argv: list[str] | None = None) -> int:
     bootstrap_core_providers()
     if len(argv) == 2 and argv[0] == "job-run":
         return job_run(argv[1])
+    if len(argv) >= 2 and argv[0] == "restore-ask":     # one question of the database, in its own unit (ask.py)
+        from ..enterprise.store.restore import ask
+        return ask.answer(argv[1:])
     if argv:
         print("usage: python -m spoolwarden.helper job-run NAME", file=sys.stderr)
         return 2

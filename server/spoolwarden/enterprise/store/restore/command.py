@@ -19,7 +19,7 @@ from ....backup import policy, restore_flow, verifier
 from .. import conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
-from . import bound_run, files, key_check, leftovers, lost_key, situation
+from . import ask, bound_run, files, key_check, leftovers, lost_key, situation
 from . import journal as restore_journal
 from . import load as restore_load
 from .journal import Refused
@@ -150,12 +150,24 @@ def _refuse_before_the_stop(manifest: DumpManifest, *, new_machine: bool) -> Non
         if new_machine:
             files._admit_new(manifest, dm.read_mode())
         live = conninfo.load_config().dbname if new_machine else dm.read_mode().record.database_name
-        with contextlib.closing(connect("postgres", True)) as admin:
-            bound_run.refuse_taken_names(admin, live)
+        _refuse_taken_names(live)
     except Refused:
         raise
     except Exception as e:  # noqa: BLE001 - the steps ask again and say what is wrong
         log.warning("restore: this backup could not be checked before the stop (%s)", type(e).__name__)
+
+
+def _refuse_taken_names(live: str) -> None:
+    """bound_run.refuse_taken_names, also from the page's helper, which cannot connect itself."""
+    if ask.can_ask_here():
+        with contextlib.closing(connect("postgres", True)) as admin:
+            bound_run.refuse_taken_names(admin, live)
+        return
+    found = ask.ask(ask.NAMES, live)
+    if found is None:
+        log.warning("restore: the database names could not be asked before the stop")
+    elif found["code"]:
+        raise Refused(found["code"], found["message"])
 
 
 def _present(path: Path) -> bool:
