@@ -50,14 +50,15 @@ def _seed_user(cur, username: str, role_id: str, *, subject: str | None = None) 
 
 def _seed_session(cur, user_id: str, *, method: str = "local", created_ago_s: int = 0,
                   auth_time: datetime | None = None) -> tuple[bytes, str]:
-    """A browser session stored as session_mint stores it; returns (presented hash, session id)."""
+    """A browser session stored as session_mint stores it; returns (presented hash, session id).
+    Without `auth_time` the sign-in takes the database's clock, which also dates the attempt reservations."""
     presented = secrets.token_bytes(32)
     now = datetime.now(timezone.utc)
     cur.execute(
         "INSERT INTO auth.session (token_hash, user_id, kind, client_type, auth_method, amr, aal, "
         "  phishing_resistant, auth_time, created_at, expires_at, abs_expires_at, idle_s, sliding_s) "
-        "VALUES (%s, %s, 'browser', 'web', %s, %s, 1, false, %s, %s, %s, %s, 1800, 0) RETURNING id",
-        (_sha256(presented), user_id, method, ["pwd"], auth_time or now, now - timedelta(seconds=created_ago_s),
+        "VALUES (%s, %s, 'browser', 'web', %s, %s, 1, false, COALESCE(%s, clock_timestamp()), %s, %s, %s, 1800, 0) RETURNING id",
+        (_sha256(presented), user_id, method, ["pwd"], auth_time, now - timedelta(seconds=created_ago_s),
          now + timedelta(hours=1), now + timedelta(hours=8)),
     )
     return presented, str(cur.fetchone()[0])
