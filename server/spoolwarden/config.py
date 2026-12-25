@@ -341,14 +341,16 @@ def load_files_raw() -> dict:
 
 
 def files_say_enterprise_off() -> bool:
-    """True only when the settings files read and say that Enterprise is off; missing or unreadable ones say nothing."""
+    """True only when the settings files read and their `modules` dict says that Enterprise is off; missing or unreadable
+    ones, and ones without that dict, say nothing. A Hub marked as moved to PostgreSQL is never said to be off."""
     from . import modules
     try:
         _read_xml(_xml_file())    # a damaged config.xml is not answered for by an older config.json
         raw = _load_files()
     except (OSError, ValueError):
         return False
-    return bool(raw) and isinstance(raw.get("modules"), (dict, type(None))) and "enterprise" not in modules.enabled(raw)
+    return (isinstance(raw.get("modules"), dict) and "enterprise" not in modules.enabled(raw)
+            and not os.path.lexists(paths().etc / SPLIT_MARKER))
 
 
 def load_bootstrap() -> dict:
