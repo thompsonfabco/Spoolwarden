@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from .. import alerts_api, audit_read, config, csv_io, inventory, pairing, storage, storage_api
 from ..bridge import registry
 from ..core.constants import BodyLimit
+from ..spool_reuse import known_reused
 from .context import AppContext, get_ctx
 from .middleware import (
     _AUDIT_EVENT_PREFIXES,
@@ -152,6 +153,8 @@ async def spool_get(request: Request):
         spool = inventory_provider(ctx.sm).get_spool(request.path_params["id"])
         if labels._generation(None) != authority or getattr(spool, "authority", authority) != authority:
             return _err(409, "changed_since", "Inventory generation changed.")
+        if getattr(request, "query_params", {}).get("label") == "number" and known_reused(spool):
+            return _err(404, "number_reused", labels.TEXT_NUMBER_REUSED.format(number=spool["id"]))
         return JSONResponse({"spool": spool, "view": inventory.spool_view(spool),
                              "label_ref": labels.reference(authority, "s", spool["id"], spool.get("registered"))})
     return await run_in_threadpool(read)

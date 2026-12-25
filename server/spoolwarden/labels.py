@@ -32,7 +32,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
-from . import config, hubport, modules, pairing, qr
+from . import config, hubport, modules, pairing, qr, spool_reuse
 from .inventory_client import InventoryClient, InventoryError
 
 DEFAULT_SIZE = "62x29"
@@ -80,6 +80,8 @@ TEXT_LABELS_PRINT = "Print"
 TEXT_LABELS_ADDRESS = ("The code holds this Hub's address, {address}. If the Hub is renamed or moves to another port, old "
                        "labels still open in the Spoolwarden app's scanner but not from a phone's camera.")
 TEXT_LABELS_NOT_FOUND = "Spool {number} was not found."
+TEXT_NUMBER_REUSED = ("Spool number {number} was used by another spool before, so this label does not say which one it is on. "  # said of a number-only label
+                      "Open Spools, find the spool in your hand and print it a new label.")
 TEXT_LABELS_ERROR = "Could not draw the labels. {reason}"
 TEXT_LABELS_TRY_AGAIN = "Try again"
 TEXT_LABELS_ARIA = "Label of spool {number}: {name}, {material}, {net}"
@@ -566,6 +568,8 @@ def kit_routes(sm_factory, cfg_factory=config.load) -> list[KitRoute]:
             spool = await anyio.to_thread.run_sync(fetch, sm_factory(), number)
             if spool is None:
                 raise not_found(number)
+            if await anyio.to_thread.run_sync(spool_reuse.known_reused, spool):    # a bound label says which; this cannot
+                raise LabelError("number_reused", TEXT_NUMBER_REUSED.format(number=number), 404)
         except LabelError as e:
             return error_response(e)
         return RedirectResponse(redirect_target(number, web_app_on(cfg_factory())), 302,
