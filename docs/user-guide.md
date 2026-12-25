@@ -1138,6 +1138,15 @@ On a machine with **another computer name**, the Hub makes a new certificate, an
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one
 step. For a backup of a Hub on PostgreSQL add `--modules server,enterprise`.
 
+**A restore that failed part way** can leave the earlier folders in place, named after the Hub's own folders with
+`.fk-restore-old`, `.fk-restore-new` or `.retiring` at the end (in `/etc` and `/var/lib`). No further restore starts
+while they are there, and the message gives one `sudo mv` command for each. Run those commands, then restore again.
+Move these folders, do not delete them: they may hold the only copy of your earlier data. For example:
+
+```bash
+sudo mv /etc/filament-kit.fk-restore-old /etc/filament-kit.fk-restore-old.kept
+```
+
 ### Your own printer data (override)
 
 Printer and AMS specifications are stored in `bambu_hardware.xml`. To add or correct an entry, place an override at `/etc/filament-kit/bambu_hardware.xml`. It overrides matching elements in

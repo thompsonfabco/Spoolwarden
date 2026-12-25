@@ -694,6 +694,26 @@ def _recovery_locations(here):
     return " ".join(str(path.with_name(path.name + OLD)) for path in here.values())
 
 
+def _leftover_advice(here) -> str:
+    """Why the folders an earlier restore left stop this one, with the commands that move them out of the way; "" when
+    none is there. Nothing is removed for the person: they may hold the only copy of the earlier data."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    moves = []  # one shell command for each folder that is there
+    for target in here.values():
+        old = target.with_name(target.name + OLD)
+        for left in (old, old.with_name(old.name + ".retiring"), target.with_name(target.name + NEW)):
+            if bio.lstat(left) is None:
+                continue
+            # a folder the Hub uses that is missing gets its earlier one back
+            dest = target if left == old and bio.lstat(target) is None else f"{left}.kept-{stamp}"
+            moves.append(f"\n  sudo mv {left} {dest}")
+    if not moves:
+        return ""
+    return ("folders of an earlier restore are still here, so no restore can start. Nothing was changed. They may hold "
+            "the only copy of the data from before that restore, so move them and do not delete them. Run these "
+            "commands, then restore again:" + "".join(moves))
+
+
 def _swap_in_archive(
     work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
     run: Callable[[list[str]], int], out, fault: str | None = None, *, slots,
@@ -961,9 +981,10 @@ def restore(
         try:
             slots = _restore_slots(here, m, locks)
         except (BackupError, OSError):
-            out("error: unresolved or unverified restore folders. Keep the current data and earlier folders "
+            out("error: " + (_leftover_advice(here) or (
+                "unresolved or unverified restore folders. Keep the current data and earlier folders "
                 "for recovery. Check these locations and their staging and retirement siblings: "
-                + _recovery_locations(here))
+                + _recovery_locations(here))))
             return 1
         if _has_data():
             step("Keeping what is here now as a backup")
