@@ -396,6 +396,14 @@ def test_only_the_busy_reasons_are_taken_from_the_helper():
         assert catalogue_text("ent_db_busy", "") not in body.values()
 
 
+@pytest.mark.parametrize("reason, says", [("pool_exhausted", "pool_exhausted"), ("conflict", "conflict"),
+                                          ("no_answer", None), ("", None)])
+def test_a_moved_store_that_was_busy_is_told_as_busy(reason, says):
+    from spoolwarden.enterprise.store import errors
+
+    assert errors.busy_reason(errors.Unreachable("x", reason=reason)) == says
+
+
 @pytest.mark.parametrize("step", ["begin_identify", "begin"])
 def test_a_busy_store_inside_sign_in_reaches_every_final_answer(isolated_registry, monkeypatch, step):
     _assert_busy_sign_in(isolated_registry, monkeypatch, step, StoreBusy(), "pool_exhausted")

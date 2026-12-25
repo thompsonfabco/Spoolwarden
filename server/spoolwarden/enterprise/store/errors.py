@@ -163,6 +163,8 @@ def busy_reason(exc: object) -> str | None:
         return exc.reason
     if isinstance(exc, TransactionConflict):
         return "conflict"
+    if isinstance(exc, Unreachable) and exc.reason in BUSY_REASONS:    # a moved store passes the reason on
+        return exc.reason
     reason = getattr(exc, "busy_reason", None)    # a sign-in outcome carries it
     extra = getattr(exc, "extra", None)           # the setup helper's refusal carries it with its code
     if not reason and getattr(exc, "status", None) == 503 and isinstance(extra, dict):
