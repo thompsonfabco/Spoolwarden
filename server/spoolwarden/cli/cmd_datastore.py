@@ -205,8 +205,8 @@ def _rebind_archive(args) -> int:
         print(f"Database: {found.database} holds what the backup records (the record names {found.bound}).")
         print("Accounts and devices: as the backup had them." if found.disaster else
               "Accounts and devices: no wider than the bound database has them now.")
-        return context._confirm("Bind this installation to the restored database?", "Re-binding the database",
-                                yes=args.yes, word="bind")
+        return context._confirm("Bind this installation to the restored database? Type bind to go on:",
+                                "Re-binding the database", yes=args.yes, word="bind")
 
     def step() -> int:
         code, lines, record = remote_restore.rebind(

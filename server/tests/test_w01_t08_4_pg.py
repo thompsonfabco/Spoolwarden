@@ -20,7 +20,7 @@ import psycopg
 import pytest
 from sw_epg import TEST_KEY, fill
 
-from spoolwarden import config, datastore_mode as dm, hostlayout, inventory_backends, local_intake_install, perms, status
+from spoolwarden import config, datastore_mode as dm, hostlayout, inventory_backends, local_intake_install, output, perms, status
 from spoolwarden.backup import policy
 from spoolwarden.cli import cmd_datastore, cmd_inventory, context
 from spoolwarden.enterprise import db_cli
@@ -257,6 +257,21 @@ def test_without_the_word_nothing_changes_and_the_command_can_be_given_again(sit
     assert code == 0, said
 
 
+def test_the_question_names_its_word_and_another_answer_changes_nothing(site, monkeypatch):
+    before = site.binding()
+    site.loaded()
+    held = _column(site, _FORCED, site.new)
+    asked: list[str] = []      # the prompts the terminal was given
+    monkeypatch.setattr(output, "terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "y")
+    code, said = site.rebind(yes=False)
+    assert code == output.CANCELLED and "Nothing changed." in said, said
+    assert "Type bind to go on:" in " ".join(f"{said} {' '.join(asked)}".split())
+    assert len(asked) == 1
+    assert site.binding() == before
+    assert _column(site, _FORCED, site.new) == held and held
+
+
 @pytest.mark.parametrize("cut", ["rules", "bind"])
 def test_a_stop_after_the_migration_leaves_the_old_binding_and_a_rerun_ends_it(site, monkeypatch, cut):
     before = site.binding()
@@ -448,6 +463,7 @@ def test_step_1_of_the_guide_leaves_the_label_reader_running():
 def test_the_guide_says_what_is_so():
     section = " ".join(_remote_section().split())
     assert "sudo rm -r /root/db-load" in section and "may hold the database unencrypted" in section
+    assert """sed -i "s/:spoolwarden:/:*:/" /""" in section      # the password files stop naming the old database
     assert "without the list" not in section      # such a load is accepted when its rows are the backup's
     assert "every service account is switched off and the SCIM token is removed" in section
     assert "inventory end-save <number>" in section and "inventory changes are still waiting" in section
