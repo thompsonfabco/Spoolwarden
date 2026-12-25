@@ -449,23 +449,36 @@ def database_trace(connect=None) -> str:
     return "kept" if kept in names else ""
 
 
-def switch_on_stop(connect=None) -> tuple[str, str]:
-    """For a switch on from the files: (why it stops, the command that settles it); ("", "") when nothing a restore left
-    is there. The command is "" when the server cannot be asked."""
+def switch_on_stop(connect=None) -> tuple[str, str, bool]:
+    """For a switch on from the files: (why it stops, the command to run, whether to switch on again after it);
+    ("", "", False) when nothing a restore left and no cutover row is there. The command is "" when the server cannot be
+    asked."""
     from . import command
 
     connect = connect or command.connect
+    unasked = ("PostgreSQL could not be asked what its database holds", "", True)
     trace = database_trace(connect)
-    if not trace:
-        return "", ""
     if trace == UNKNOWN:
-        return "PostgreSQL could not be asked whether a database restore left something behind", ""
+        return unasked
     if trace == "restore":
-        words = decide_now(connect).words
+        decision = decide_now(connect)
+        words = decision.words
         word = ABANDON if ABANDON in words else words[0] if words else ""    # abandon: back to the Hub as it is
-        return ("its database holds what an unfinished database restore left",
-                f"restore --{word}" if word else "datastore verify")
-    with contextlib.closing(connect("postgres", True)) as admin:
-        proven = swap.kept_by_restore(admin, conninfo.load_config().dbname)
+        why = "its database holds what an unfinished database restore left"
+        if not word and decision.why:    # `datastore verify` alone does not say it
+            why += f": {decision.why}"
+        return why, f"restore --{word}" if word else "datastore verify", True
+    try:
+        live, _scratch, kept = _names_of(conninfo.load_config().dbname)
+        with contextlib.closing(connect("postgres", True)) as admin:
+            if row(connect, admin, live) is not None:    # a file-mode record over it: the record was lost
+                return ("its database holds a finished move to PostgreSQL that this Hub's record does not show, and no "
+                        "command binds it again from here", "datastore verify", False)
+            if not trace:
+                return "", "", False
+            # the Hub's database has no row, so a kept one with a row is the newer and is not dropped
+            proven = swap.kept_by_restore(admin, live) and row(connect, admin, kept) is None
+    except Exception:  # noqa: BLE001 - what the server would have said is not known
+        return unasked
     return ("a database kept from before a restore is still there",
-            "restore --drop-kept" if proven else "datastore verify")
+            "restore --drop-kept" if proven else "datastore verify", True)

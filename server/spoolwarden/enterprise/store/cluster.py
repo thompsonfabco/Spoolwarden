@@ -1165,6 +1165,9 @@ def provision_local_cluster(
         raise ClusterError(f"cluster {major}/{CLUSTER_NAME} did not appear in pg_lsclusters after provisioning")
 
     if before_bootstrap is not None and not initial:    # the cluster answers, and nothing in it is changed yet
+        # database.xml first: the question, and the command it names, go by this port also where the file was lost
+        if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
+            changed = True
         before_bootstrap()
     run_bootstrap(info_after.port, socket_dir=socket_dir, bootstrap_sql=bootstrap_sql, run=run)
     if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):

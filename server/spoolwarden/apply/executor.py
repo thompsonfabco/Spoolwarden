@@ -870,18 +870,22 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
 
 
 def _refuse_over_a_restore(was_off: bool) -> None:
-    """A switch on from the files stops before the database is changed when a database restore left something in it, or
-    when it cannot be asked. No hold is written: the Hub goes on with its files."""
+    """A switch on from the files stops before the database is changed when a database restore left something in it, it
+    holds a cutover row, or it cannot be asked. No hold is written: the Hub goes on with its files."""
     from ..enterprise.store.restore import situation
-    why, command = situation.switch_on_stop()
+    why, command, again = situation.switch_on_stop()
     if not why:
         return
     if was_off:    # saved as on, every page would ask a database that was not set up
         modules.save_enterprise(False)
-        why += ". Enterprise is off again in the settings and the Hub goes on with its files"
+        why += ". Enterprise is off again in the settings"
+        if again:
+            why += " and the Hub goes on with its files"
+    stopped, then = (("Enterprise was not switched on", "switch Enterprise on again") if was_off else
+                     ("The Enterprise database was not set up again", "run `sudo spoolwarden modules apply` again"))
     first = f"run `sudo spoolwarden {command}`" if command else "make PostgreSQL answer"
-    raise ApplyError(f"Enterprise was not switched on and nothing in its database was changed: {why}.",
-                     fix=f"{first}, then switch Enterprise on again")
+    raise ApplyError(f"{stopped} and nothing in its database was changed: {why}.",
+                     fix=f"{first}, then {then}" if again else first)
 
 
 def database_failed(e: Exception) -> ApplyError:

@@ -17,14 +17,22 @@ pytestmark = [pytest.mark.datastore_record,     # the epg fixture binds a record
 
 
 def _settings(state: str) -> None:
-    """Write the settings files as `state` says: Enterprise "off" or "on", or "missing" or "damaged" ones."""
+    """Write the settings files as `state` says: Enterprise "off" or "on", "missing" or "damaged" ones, ones without a
+    `modules` dict ("no-modules", "null-modules"), or "off" ones of a Hub marked as moved to PostgreSQL ("moved")."""
     etc = config.paths().etc
     for path in (etc / "config.xml", etc / "config.json"):
         path.unlink(missing_ok=True)
-    if state in ("off", "on"):
+    if state in ("off", "on", "moved"):
         cfg = config.load()
         cfg["modules"] = {"inventory": True, "enterprise": state == "on"}
         config.save(cfg)
+        if state == "moved":
+            (etc / config.SPLIT_MARKER).write_text("", encoding="utf-8")
+        else:    # the fixture's Hub is bound, so the save marked it; one from 0.8.2 has no mark
+            (etc / config.SPLIT_MARKER).unlink(missing_ok=True)
+    elif state in ("no-modules", "null-modules"):
+        (etc / "config.json").write_text('{"modules": null}' if state == "null-modules" else '{"web": {}}',
+                                         encoding="utf-8")
     elif state == "damaged":
         (etc / "config.xml").write_text("<config", encoding="utf-8")
         (etc / "config.json").write_text('{"modules": {"enterprise": false}}', encoding="utf-8")
@@ -48,7 +56,7 @@ def test_the_first_update_takes_the_files(hub, monkeypatch):    # noqa: F811
     assert dm.restore_held_text() == ""
 
 
-@pytest.mark.parametrize("state", ["on", "missing", "damaged"])
+@pytest.mark.parametrize("state", ["on", "missing", "damaged", "no-modules", "null-modules", "moved"])
 def test_settings_that_do_not_say_off_still_hold(hub, monkeypatch, state):    # noqa: F811
     _settings(state)
     held = _held_unasked(monkeypatch)

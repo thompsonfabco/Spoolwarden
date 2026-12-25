@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .... import datastore_mode as dm, output
 from .. import conninfo, datastore_rebind
-from . import bound_run, files, swap
+from . import bound_run, files, situation, swap
 from .journal import Refused
 from .models import _psycopg
 
@@ -25,7 +25,7 @@ class Kept:
     size: str           # as PostgreSQL words it
     restored: str       # when the restore that kept it made the Hub's database
     epoch: int | None   # the kept row's database epoch; None for the empty database of an installation
-    live_epoch: int | None    # the Hub's own; None for a Hub on its files, whose rows are not compared
+    live_epoch: int | None    # the Hub's own; None for a Hub on its files
 
 
 def _plain(cutover) -> str:
@@ -80,6 +80,12 @@ def facts(connect: bound_run.Connect, name: str) -> Kept:
     with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
         if on_files and not swap.kept_by_restore(admin, live):
             raise _refuse(f"the database {name} is not marked as kept by a finished restore of this Hub")
+        if on_files:    # no record to compare with: the two rows are, and a newer kept database stays
+            old, new = situation.row(connect, admin, name), situation.row(connect, admin, live)
+            if old is not None and (new is None or _plain(old.cutover_id) != _plain(new.cutover_id)
+                                    or old.epoch >= new.epoch):
+                raise _refuse(f"the database {name} is not from before a restore of this Hub: it holds another "
+                              "installation's binding or a newer one")
         row = None if on_files else _kept_row(connect, admin, name)
         if row is not None and (_plain(row[0]) != _plain(record.cutover_id) or row[1] >= live_epoch):
             raise _refuse(f"the database {name} is not from before a restore of this Hub: it holds another "
