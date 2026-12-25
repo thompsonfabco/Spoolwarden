@@ -463,6 +463,45 @@ def is_waiting(pid: str) -> bool:
     return bool(_kept_state(pid).get("waiting"))
 
 
+def seen() -> int:
+    """The owner has read the Checks rows about jobs without an id and refused jobs: they are counted no more. How many
+    there were."""
+    if not usage_ledger.active():
+        return 0
+    total = usage_state.klipper_seen()
+    with _state_lock:
+        total += sum(_unsaved.values())
+        _unsaved.clear()
+    return total
+
+
+def forget(pid: str) -> None:
+    """A removed printer leaves the Checks rows: its counts and its waiting go. A process that may not write the Hub's
+    table (the command line) leaves that to the Hub's 5-minute round."""
+    with _state_lock:
+        _waiting.discard(pid)
+        for key in [k for k in _unsaved if k[0] == pid]:
+            del _unsaved[key]
+    if not usage_ledger.active():
+        return
+    try:
+        usage_state.forget_klipper(pid)
+    except Exception as exc:  # noqa: BLE001 - the removal itself is done
+        log.warning("klipper usage %s: its Checks counts stay for now (%s)", pid, exc)
+
+
+def kept_printers() -> set[str]:
+    """The printers that have a count or wait, as this process knows them and as the Hub's table kept them."""
+    if not usage_ledger.active():
+        return set()
+    try:
+        kept = usage_state.klipper_counters()
+    except OSError:
+        kept = {}
+    with _state_lock:
+        return set(kept) | _waiting | {pid for pid, _ in _unsaved}
+
+
 def waiting_printers() -> set[str]:
     """The printers whose jobs wait for a catch-up, as this process knows them and as the Hub's table kept them."""
     if not usage_ledger.active():

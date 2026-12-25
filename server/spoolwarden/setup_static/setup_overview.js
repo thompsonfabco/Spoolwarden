@@ -343,6 +343,11 @@ function fixCell(r) {
     return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_klipper_go_on"),
       { action: "klipper-jobs-go-on", run: () => change(box, "inventory/klipper-jobs/go-on", {}, () => say(box, SW.t("check_klipper_going_on"), true)) })));
   }
+  if (r.action === "klipper_jobs_seen") {      // Klipper jobs that are not in the usage history, counted until seen
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_not_sent_seen"),
+      { action: "klipper-jobs-seen", run: () => change(box, "inventory/klipper-jobs/seen", {}, () => say(box, SW.t("check_klipper_seen_done"), true)) })));
+  }
   if (r.action === "storage_use") return ovStorageFix();      // the Storage row's panel, whatever its state (setup_overview_alerts.js)
   if (r.state === "ok") return null;
   if (!r.fix) return null;

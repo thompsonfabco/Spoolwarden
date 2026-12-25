@@ -86,6 +86,15 @@ def accept_gap(cursor) -> int:
     return cursor.rowcount
 
 
+def klipper_seen(cursor) -> int:
+    """The owner has read the Checks rows: the counted jobs (COUNTS) of every printer leave them. How many there were."""
+    cursor.execute("SELECT body FROM ops.hub_usage_state WHERE kind = %s FOR UPDATE", (KLIPPER,))
+    total = sum(int(json.loads(body).get(field) or 0) for (body,) in cursor.fetchall() for field in COUNTS)
+    cursor.execute("UPDATE ops.hub_usage_state SET updated_at = clock_timestamp(),"
+                   " body = (body::jsonb - 'unidentified' - 'refused')::text WHERE kind = %s", (KLIPPER,))
+    return total
+
+
 def replace_addresses(cursor, addresses: dict[str, str]) -> None:
     """The addresses as they are now: {IPv4 address: the Hub's printer id}; an address of two printers is left out."""
     cursor.execute("DELETE FROM ops.hub_usage_state WHERE kind = %s", (ADDRESS,))

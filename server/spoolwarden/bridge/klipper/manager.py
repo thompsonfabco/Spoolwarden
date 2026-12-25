@@ -833,7 +833,13 @@ class KlipperFamily(LoadsMixin):
 
     def catch_up_waiting(self) -> None:
         """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its
-        next job end."""
+        next job end. A printer removed by the command line loses its Checks counts here."""
+        if demo.is_on():
+            return
+        gone = {pid for pid in kusage.kept_printers() if self._conn(pid) is None}
+        if gone:
+            for pid in gone - set(registry.peek()):
+                kusage.forget(pid)
         for pid in sorted(kusage.waiting_printers()):
             c = self._conn(pid)
             if c is not None and c.state in ONLINE:

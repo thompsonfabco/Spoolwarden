@@ -8556,7 +8556,7 @@
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
     <!-- 1=count -->
     <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
-    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
     <string name="check_build_unit_failed">the build service stopped with an error</string>
     <!-- 1=time -->
     <string name="check_failed_at">Failed %1$s.</string>
@@ -8575,9 +8575,11 @@
     <string name="check_klipper_go_on">Record what is left</string>
     <string name="check_klipper_going_on">The Hub records what Moonraker still holds within a few minutes. Jobs it no longer holds stay out of the usage history; check those spools\' weights.</string>
     <string name="check_klipper_none_waiting">No Klipper jobs are waiting.</string>
+    <string name="check_klipper_seen_done">Marked as seen. Checks no longer counts those jobs.</string>
+    <string name="check_klipper_none_counted">Checks counts no Klipper job.</string>
     <!-- 1=count -->
     <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
-    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
     <!-- 1=tag 2=id 3=at -->
     <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
     <!-- 1=number -->

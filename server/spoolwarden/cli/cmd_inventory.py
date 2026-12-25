@@ -1,6 +1,7 @@
 """Inventory CLI commands (plan 5.2): `inventory import --pending`, `klipper-compat --pending`, `inventory old-data
 [remove]`, `inventory report`, `inventory fields ...`, `inventory set currency`, `inventory vendor edit`,
-`inventory delete`, `inventory not-sent [seen]` (D457), `inventory klipper-jobs go-on`, `inventory end-save`, and `demo start`.
+`inventory delete`, `inventory not-sent [seen]` (D457), `inventory klipper-jobs go-on|seen`,
+`inventory end-save`, and `demo start`.
 
 The root commands run the pending request NI-5's helper jobs write (`inventory_migration.run_pending()`,
 `remove_old_data()`) and return their exit status; the others call the inventory service as the Hub's pages do.
@@ -213,6 +214,27 @@ def cmd_klipper_jobs_go_on() -> int:
     return 0
 
 
+def cmd_klipper_jobs_seen() -> int:
+    """`inventory klipper-jobs seen`: the Checks button for counted Klipper jobs, through the running Hub."""
+    from .. import spools_cli
+    from ..station.page import catalogue_text
+    from ..web.slots import SlotError
+    api = context._server_api()
+    if api is None:
+        return spools_cli.down()
+    try:
+        answer = api.post("/api/inventory/klipper-jobs/seen", {})
+    except SlotError as e:
+        return spools_cli.fail(e)
+    output.emit(answer)
+    if not answer["jobs"]:
+        output.out(catalogue_text("check_klipper_none_counted", "Checks counts no Klipper job."))
+        return 0
+    context._hub_audit(f"{answer['jobs']} Klipper jobs not in the usage history marked as seen")
+    output.result(catalogue_text("check_klipper_seen_done", "Marked as seen. Checks no longer counts those jobs."))
+    return 0
+
+
 def cmd_report() -> int:
     """The newest import report."""
     from ..setup_console import inventory_state as inv
@@ -399,6 +421,8 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "klipper-jobs"), help="Klipper jobs that Checks names"),
     CommandSpec(path=("inventory", "klipper-jobs", "go-on"), help="record the waiting jobs Moonraker still holds (root)",
                 requires_root=True, handler=lambda _a, **_kw: cmd_klipper_jobs_go_on()),
+    CommandSpec(path=("inventory", "klipper-jobs", "seen"), help="mark the counted Klipper jobs as seen (root)",
+                requires_root=True, handler=lambda _a, **_kw: cmd_klipper_jobs_seen()),
     CommandSpec(path=("inventory", "end-save"), help="end an unfinished Weigh Station save; the spool stays (root)",
                 args=(ArgSpec(("number",), {"help": "the number Checks gives the save"}),), requires_root=True,
                 handler=lambda a, **_kw: cmd_end_save(a.number)),

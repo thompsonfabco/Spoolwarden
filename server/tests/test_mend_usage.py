@@ -134,3 +134,56 @@ def test_the_command_line_accepts_the_gap_through_the_running_hub(service, monke
     monkeypatch.setattr(context, "_hub_audit", lambda what: None)
     assert cmd_inventory.cmd_klipper_jobs_go_on() == 0
     assert "Moonraker still holds" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------------------------- C5
+
+def test_refused_jobs_are_marked_as_seen(service, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(kusage, "_send", lambda pid, entry: (_ for _ in ()).throw(InventoryError("no", status=400)))
+    kusage.record(PRINTER, _job("7", START), None, client=History())
+    kusage.record(PRINTER, {**_job("8", START), "job_id": ""}, None, client=History())
+    assert kusage.counts() == (1, 1, 0)
+    assert [r.action for r in status.klipper_usage_rows()] == ["klipper_jobs_seen", "klipper_jobs_seen"]
+    answer = _api().post("/api/inventory/klipper-jobs/seen", json={})
+    assert answer.status_code == 200 and answer.json() == {"jobs": 2}
+    assert kusage.counts() == (0, 0, 0) and list(status.klipper_usage_rows()) == []
+
+
+def test_a_removed_printers_rows_go_with_it(service, monkeypatch):  # noqa: F811
+    printer = registry.add_klipper("Ender", "192.0.2.7")
+    kusage.record(printer.serial, {**_job("8", START), "job_id": ""}, None, client=History())
+    _leave_waiting_of(monkeypatch, printer.serial)
+    assert kusage.counts() == (1, 0, 1)
+    assert registry.remove(printer.serial)
+    assert kusage.counts() == (0, 0, 0)
+
+
+def _leave_waiting_of(monkeypatch, pid):
+    job = _job("9", START + 100)
+    with monkeypatch.context() as away:
+        away.setattr(kusage, "_send", lambda p, entry: (_ for _ in ()).throw(InventoryError("away", status=503)))
+        kusage.record(pid, job, None, client=History(job))
+
+
+def test_the_round_drops_the_rows_of_a_printer_the_command_line_removed(service, monkeypatch):  # noqa: F811
+    _leave_waiting_of(monkeypatch, "gone")      # no registry entry and no connection: removed by another process
+    kusage.record("gone", {**_job("8", START), "job_id": ""}, None, client=History())
+    assert kusage.counts() == (1, 0, 1)
+    _round(monkeypatch, History())
+    assert kusage.counts() == (0, 0, 0)
+
+
+def test_the_command_line_marks_the_counted_jobs_as_seen(service, monkeypatch, capsys):  # noqa: F811
+    kusage.record(PRINTER, {**_job("8", START), "job_id": ""}, None, client=History())
+    client = _api()
+    monkeypatch.setattr(context, "_server_api", lambda: SimpleNamespace(post=lambda path, body: client.post(path, json=body).json()))
+    monkeypatch.setattr(context, "_hub_audit", lambda what: None)
+    assert cmd_inventory.cmd_klipper_jobs_seen() == 0
+    assert "Marked as seen" in capsys.readouterr().out and kusage.counts() == (0, 0, 0)
+
+
+def test_the_checks_page_has_the_buttons():
+    from pathlib import Path
+
+    source = (Path(status.__file__).parent / "setup_static" / "setup_overview.js").read_text(encoding="utf-8")
+    assert '"inventory/klipper-jobs/go-on"' in source and '"inventory/klipper-jobs/seen"' in source

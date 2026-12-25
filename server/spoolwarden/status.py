@@ -459,16 +459,16 @@ def klipper_usage_rows() -> Iterator[Row]:
         return
     if unidentified:
         yield Row(FAIL, catalogue_text("check_klipper_unidentified", "{count} Klipper jobs had no job id and are not in the usage history", count=str(unidentified)),
-                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on"),
-                  group="Printers", key=KLIPPER_USAGE_KEY)
+                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs seen", command=address_texts.COMMAND),
+                  action="klipper_jobs_seen", group="Printers", key=KLIPPER_USAGE_KEY)
     if waiting:
         yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
                   catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs go-on", command=address_texts.COMMAND),
                   action="klipper_jobs_go_on", group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
     if refused:
         yield Row(FAIL, catalogue_text("check_klipper_refused", "{count} Klipper jobs were refused by the inventory and are not in the usage history", count=str(refused)),
-                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job"),
-                  group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
+                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs seen", command=address_texts.COMMAND),
+                  action="klipper_jobs_seen", group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
 
 
 def save_rows() -> Iterator[Row]:
