@@ -286,3 +286,23 @@ def test_a_mark_that_cannot_be_written_leaves_no_browser(box):
         time.sleep(0.05)
     assert not any(_alive(p) for p in made), "the browser was left running"
     assert not list(box.temp.glob("aut5-*")), "the profile was left"
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux only: the guard of a killed driver")
+def test_a_killed_driver_leaves_no_browser_and_no_folder(box):
+    code = ('import { makeProfile, markBrowser } from %r; import { spawn } from "node:child_process"; const d = makeProfile();'
+            'const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", "--user-data-dir=" + d], { stdio: "ignore" });'
+            'markBrowser(d, p); console.log(d, p.pid); setInterval(() => {}, 1000);')
+    proc = subprocess.Popen([_node(), "--input-type=module", "-e", code % (TESTS / "aut5_profile.mjs").as_uri()], stdout=subprocess.PIPE, text=True,
+                            env={**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(box.temp))})
+    box.procs.append(proc)
+    profile, browser = proc.stdout.readline().split()
+    box.pids.add(int(browser))
+    proc.kill()
+    proc.wait(10)
+    assert _gone(Path(profile)), "the folder of a killed run was left"
+    with pytest.raises(OSError):      # its browser was ended and, having no parent left, collected
+        for _ in range(100):
+            os.kill(int(browser), 0)
+            time.sleep(0.05)
+
