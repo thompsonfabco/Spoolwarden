@@ -41,6 +41,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'a Containers location takes --count.',
     'add --yes to accept the cascade, or switch the others first.',
     'add the grams by hand in the web app or the console',
+    'do not add these grams by hand; answer the question in the printer\'s usage list in the web app or on the Hub page; one without a question finishes by itself',
     'change the rows and apply again.',
     'change the selection and apply again (q leaves).',
     'change them later with: sudo spoolwarden locations',

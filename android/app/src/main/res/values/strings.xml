@@ -8622,6 +8622,9 @@
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->
     <string name="check_failed_usage">%1$d usage reports could not be written to the inventory</string>
+    <!-- 1=count -->
+    <string name="check_open_usage">%1$d deductions are not confirmed yet</string>
+    <string name="check_open_usage_fix">do not add these grams by hand; answer the question in the printer\'s usage list in the web app or on the Hub page; one without a question finishes by itself</string>
     <string name="start_line_inventory_unknown">The inventory did not answer.</string>
     <string name="start_line_inventory_done">The inventory has spools.</string>
     <string name="start_line_inventory_open">The inventory has no spools yet.</string>

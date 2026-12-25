@@ -6481,6 +6481,8 @@ window.SW_TEXT = Object.freeze({
   "save_tag_not_linked": "Spool {id} is saved, but its tag is not linked. Link it on Open spool.",
   "check_old_data": "{count} old inventory data items are kept on this machine",
   "check_failed_usage": "{count} usage reports could not be written to the inventory",
+  "check_open_usage": "{count} deductions are not confirmed yet",
+  "check_open_usage_fix": "do not add these grams by hand; answer the question in the printer's usage list in the web app or on the Hub page; one without a question finishes by itself",
   "start_line_inventory_unknown": "The inventory did not answer.",
   "start_line_inventory_done": "The inventory has spools.",
   "start_line_inventory_open": "The inventory has no spools yet.",

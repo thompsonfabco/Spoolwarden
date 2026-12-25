@@ -6915,6 +6915,8 @@
   "save_tag_not_linked": "Spule {id} ist gespeichert, aber ihr Tag ist nicht verknüpft. Verknüpfen Sie ihn unter Spule öffnen.",
   "check_old_data": "{count} alte Inventardaten werden auf diesem Rechner aufbewahrt",
   "check_failed_usage": "{count} Verbrauchsmeldungen konnten nicht ins Inventar geschrieben werden",
+  "check_open_usage": "{count} Abzüge sind noch nicht bestätigt",
+  "check_open_usage_fix": "diese Gramm nicht von Hand nachtragen; die Frage in der Verbrauchsliste des Druckers in der Web-App oder auf der Hub-Seite beantworten; ein Abzug ohne Frage wird von selbst abgeschlossen",
   "start_line_inventory_unknown": "Das Inventar hat nicht geantwortet.",
   "start_line_inventory_done": "Das Inventar enthält Spulen.",
   "start_line_inventory_open": "Das Inventar enthält noch keine Spulen.",

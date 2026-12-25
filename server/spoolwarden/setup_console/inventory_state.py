@@ -168,6 +168,15 @@ def failed_usage(limit: int = 20) -> list[dict]:
         return []
 
 
+def open_usage(limit: int = 20) -> list[dict]:
+    """Usage entries whose deduction is not confirmed yet, newest first: `{job, printer, grams, at}`."""
+    try:
+        return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(inventory_migration.open_usage())[:limit]]
+    except Exception as e:      # noqa: BLE001 - a list beside the rows
+        log.warning("open usage not read: %s", e)
+        return []
+
+
 def sources(cfg: dict) -> list[dict]:
     """What the import offers, by kind and label (no address: the import form asks for one)."""
     try:

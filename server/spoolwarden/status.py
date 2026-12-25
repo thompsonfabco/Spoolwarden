@@ -1099,6 +1099,14 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         for i, f in enumerate(failed[:5]):
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
+    unconfirmed = inv.open_usage()
+    if unconfirmed:
+        yield Row(FAIL, catalogue_text("check_open_usage", "{count} deductions are not confirmed yet", count=str(len(unconfirmed))),
+                  catalogue_text("check_open_usage_fix", "do not add these grams by hand; answer the question in the printer's usage list in the web app or on the Hub page; one without a question finishes by itself"),
+                  group="Hub", key="hub.open-usage")
+        for i, f in enumerate(unconfirmed[:5]):
+            grams = "" if f["grams"] is None else f" {f['grams']:g} g"
+            yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.open-usage.{i}")
     yield from not_sent_rows()
     yield from station_save_rows()
 
