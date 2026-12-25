@@ -43,7 +43,7 @@ FK_GET_TMP_TEMPLATE="/tmp/filament-kit-get.XXXXXX"
 FK_MIN_UBUNTU_MAJOR=24
 SW_AUTHORITY_DIR=/etc/spoolwarden-authority      # where the database mode record is
 SW_PROGRAM_VENV=/opt/filament-kit/venv           # the installed program
-SW_RELEASES=/opt/filament-kit/releases           # the verified releases kept for a rollback
+SW_RELEASES=${SW_PROGRAM_VENV%/venv}/releases  # the verified releases kept for a rollback
 
 fk_die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 fk_usage() {
