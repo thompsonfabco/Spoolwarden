@@ -46,10 +46,11 @@ def _database(root, phase):
         xml.parent.mkdir(exist_ok=True)
         xml.write_text(f'<enterprise-database><server mode="local" host="127.0.0.1" port="{port}" '
                        'dbname="spoolwarden"/></enterprise-database>', encoding="utf-8")
-        if phase == "stopped":
+        def stop():    # for "stopped", once the record is written: with none, a stopped server holds the Hub (D667)
             rig._stop_cluster(bins["pg_ctl"], pgdata, mode="fast")
             assert not (pgdata / "postmaster.pid").exists()
-        yield
+
+        yield stop
     finally:
         rig.teardown_stage(stage, owner=owner)
 
@@ -116,15 +117,24 @@ def test_at02_10_11_store_parity(phase, tmp_path, monkeypatch, at02_trace, at02_
     modules.native_settings(cfg)
     config.save(cfg)
     record = tmp_path / "authority" / "datastore-mode.xml"
-    with _database(tmp_path, phase):
+    with _database(tmp_path, phase) as stop:
         if not _REFERENCE:
             from spoolwarden import datastore_mode as dm
             monkeypatch.setattr(dm, "record_path", lambda: record)
             monkeypatch.setattr(dm, "seal_roots", lambda: (config.paths().state, config.paths().etc,
                                                              config.paths().web, db.parent))
+            if phase != "home":    # the record's writer asks as the account postgres; the case is no root
+                import psycopg
+                from spoolwarden.enterprise.store import conninfo
+                from spoolwarden.enterprise.store.restore import command
+                monkeypatch.setattr(command, "connect", lambda name, autocommit: psycopg.connect(
+                    host="127.0.0.1", port=conninfo.load_config().port, dbname=name, user="postgres",
+                    autocommit=autocommit, connect_timeout=5))
             dm.forget_cache()
             at02_apply_record()
             assert dm.parse(record.read_bytes()).mode == (dm.HOME if phase == "home" else dm.LEGACY_SPLIT)
+        if phase == "stopped":
+            stop()
 
         # Setup is outside the evidence window. Give every reader a real store to open.
         native_inventory_service.init_empty(db, db.with_name("inventory-meta.db"))

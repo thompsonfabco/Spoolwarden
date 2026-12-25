@@ -1394,6 +1394,53 @@ def _restore_holds(p: Path, facts: Facts, mode: str, reason: str, recorded: bool
     return mode, reason
 
 
+def _held_unasked(rec: Record | None) -> bool:
+    """A hold a start wrote where there was no record: the first generation, bound to nothing. A restore's own steps
+    carry the earlier mode or a binding. Such a hold may only be for a server that could not be asked."""
+    return (rec is not None and (rec.mode, rec.reason, rec.generation) == (RECOVERY_REQUIRED, RESTORE_INTERRUPTED, 1)
+            and not (rec.earlier_mode or rec.cutover_id or rec.system_identifier or rec.database_name or rec.epoch))
+
+
+def unasked_hold(rec: Record | None) -> bool:
+    """A `_held_unasked` record with no restore's journal: all that an account that cannot ask the databases can tell."""
+    return _held_unasked(rec) and not _restore_journal_there(record_path())
+
+
+def _unasked_end(p: Path, rec: Record | None, probe: Callable[[Path], tuple[str, str]] | None,
+                 roots: Iterable[Path] | None) -> tuple[str, str, Facts] | None:
+    """(mode, reason, facts) that end a `_held_unasked` hold: the server answers and nothing shows a restore (no
+    journal, no mark, no kept copy). None while the record stays."""
+    if not _held_unasked(rec) or _restore_journal_there(p) or not _enterprise_installed():
+        return None
+    try:
+        from .enterprise.store.restore import situation
+    except ImportError:
+        return None
+    if situation.database_trace():    # a mark, a kept copy, or still no answer
+        return None
+    facts = gather_facts(probe=probe, roots=roots)
+    mode, reason = decide_root(facts)
+    if mode is None or facts.database == DB_NO_ANSWER:
+        return None
+    return mode, reason, facts
+
+
+def _release_unasked(p: Path, probe: Callable[[Path], tuple[str, str]] | None, roots: Iterable[Path] | None) -> str:
+    """For check-start and revalidate: write what `_unasked_end` gives. Returns what was done, "" when the record
+    stays."""
+    before = _current(p)
+    end = _unasked_end(p, before.record, probe, roots)
+    if end is None:
+        return ""
+    mode, reason, _facts = end
+    with _record_lock_at(p):
+        if _current(p).record != before.record or _restore_journal_there(p):
+            return ""
+        write_record(transition(before.record, mode, reason=reason), p)
+    log.info("database mode hold ended: the server answers and shows no restore; %s %s", mode, reason)
+    return "the database answers and shows no restore: that hold is ended; "
+
+
 def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_leftover: bool) -> Outcome:
     from . import config
     if cur.reason == "record_unreadable":
@@ -1457,6 +1504,8 @@ def restore_held_text() -> str:
         return ""
     if not ask.can_ask_here():      # the page's helper: its unit cannot ask the databases
         return ask.held_text(traces)
+    if _unasked_end(p, state.record, None, None):    # no restore is there to resume or abandon
+        return f"{REASONS[RESTORE_INTERRUPTED]} {ACTIONS['recovery_required']}"
     decision = situation.decide_now()
     if decision.none:
         return ""
@@ -1491,7 +1540,7 @@ def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, s
     """`spoolwarden datastore revalidate`: the explicit root command that leaves RECOVERY_REQUIRED.
     It reads the facts again for a RECOVERY_REQUIRED record (a valid one, or a damaged or unreadable file) and,
     under the record lock, writes the mode the root rules now give: HOME or LEGACY_SPLIT only, never MIGRATING or
-    ENTERPRISE_PG. It refuses (DatastoreRefused) while the rules still give RECOVERY_REQUIRED (a seal, a cutover row,
+    ENTERPRISE_PG. The one other thing it writes is what ends a `_held_unasked` hold (_release_unasked). It refuses (DatastoreRefused) while the rules still give RECOVERY_REQUIRED (a seal, a cutover row,
     an unreadable cutover table), when the facts cannot be read, and for any other mode."""
     if windows():
         return Outcome(_WINDOWS_STATE, message="Windows: HOME is fixed in code")
@@ -1502,6 +1551,11 @@ def revalidate(*, path: Path | None = None, probe: Callable[[Path], tuple[str, s
     if before.mode != RECOVERY_REQUIRED:
         raise DatastoreRefused("recovery_required", f"the record says {before.mode}; only RECOVERY_REQUIRED is "
                                "re-validated", mode=before.mode)
+    ended = _release_unasked(p, probe, roots)
+    if ended:
+        now = _current(p)
+        return Outcome(now, written=True, message=f"{ended}mode {now.mode} written (generation {now.record.generation})"
+                                                   + (f"; reason {now.reason}" if now.reason else ""))
     if _restore_journal_there(p) or before.reason == RESTORE_INTERRUPTED:
         raise DatastoreRefused(RESTORE_INTERRUPTED, "a database restore is unfinished", mode=before.mode)
     if before.record is not None and before.record.reason == "migration_interrupted":
@@ -1877,6 +1931,7 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                     return 0, f"{removal}MIGRATING with no migration running: mode {back} restored"
             finally:
                 lock.release()
+        removal += _release_unasked(p, probe, roots)
         out = establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
         left = switch_on_refusal() if path is None else None    # a switch-on that a reset cut
         if left is not None and left.reason == "enterprise_unfinished":
@@ -1971,7 +2026,9 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
     lines.append(f"the root rules give {want}" + (f" ({why})" if why else ""))
     if cur.mode == RECOVERY_REQUIRED and cur.reason != "record_missing":
         blocker = revalidate_blocker(facts, want)
-        if _restore_journal_there(p) or cur.reason == RESTORE_INTERRUPTED:
+        if p == record_path() and _unasked_end(p, cur.record, probe, roots):
+            lines.append("fix: sudo spoolwarden datastore revalidate")
+        elif _restore_journal_there(p) or cur.reason == RESTORE_INTERRUPTED:
             lines.append(f"fix: {action_text(RESTORE_INTERRUPTED)}")
         elif cur.reason in ("migration_interrupted", "stale_dataset"):
             lines.append(f"fix: {cur.action}")
