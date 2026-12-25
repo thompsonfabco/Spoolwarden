@@ -30,6 +30,7 @@ FORMAT = 1                                  # the format this code writes, and t
 FILE_NAME = "datastore-status.json"         # beside the mode record
 MAX_BYTES = 4096                            # a larger file is not a status
 ASK_SECONDS = 2.5                           # a Hub that answers takes at most its database's 2 s and the way
+BUSY_ASK_SECONDS = 15.0                     # /api/info after a passed check: its reads each wait for a connection
 LOOKUP_SECONDS = 2.0                        # a status request's sign-in lookup: the readiness check's own limit
 WAIT_SECONDS = 2.2                          # a status request's whole wait: below the web unit's ASK_SECONDS
 RUN_LOCK_NAME = "datastore-run.lock"        # root's own lock file (0600) by which the commands exclude each other
@@ -497,7 +498,8 @@ def ask_hub() -> dict | None:
         answer = {"ready": True} if not why else {"ready": False, "reason": reason} if known else None
         # the check has a connection of its own: a Hub whose others are all taken says so only elsewhere
         if answer is None or answer["ready"]:
-            said = executor.https_local_refusal(base + "info", timeout=ASK_SECONDS)
+            wait = BUSY_ASK_SECONDS if answer else ASK_SECONDS    # a Hub that passed its check is there: hear it out
+            said = executor.https_local_refusal(base + "info", timeout=wait)
             word = said.rsplit(" ", 1)[-1]
             if word in errors.BUSY_REASONS:
                 answer = {**(answer or {"ready": False, "reason": UNANSWERED}), "busy": True}

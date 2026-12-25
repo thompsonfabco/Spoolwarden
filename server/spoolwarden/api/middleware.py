@@ -151,7 +151,8 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
         from ..enterprise.auth.helper_client import HelperRefused
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
-    if StoreBusy and isinstance(e, StoreBusy):    # before StoreUnavailable, its base
+    # before StoreUnavailable, its base; moved_store.Unreachable keeps a busy pool's reason, not its class
+    if StoreBusy and (isinstance(e, StoreBusy) or isinstance(e, StoreUnavailable) and e.reason == "pool_exhausted"):
         return _db_busy_response(e.reason)
     if TransactionConflict and isinstance(e, TransactionConflict):
         return _db_busy_response("conflict")
