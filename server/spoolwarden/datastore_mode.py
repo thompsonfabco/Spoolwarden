@@ -1419,11 +1419,13 @@ def restore_held_text() -> str:
         return ""
     try:
         from .enterprise.auth import helper_client
-        from .enterprise.store.restore import situation
+        from .enterprise.store.restore import ask, situation
     except ImportError:     # without the Enterprise packages nothing can be asked
         return f"{REASONS[RESTORE_INTERRUPTED]} {ACTIONS[RESTORE_INTERRUPTED]}" if traces else ""
     if not traces and not helper_client.root_process():    # only root can ask the databases
         return ""
+    if not ask.can_ask_here():      # the page's helper: its unit cannot ask the databases
+        return ask.held_text(traces)
     decision = situation.decide_now()
     if decision.none:
         return ""
