@@ -422,3 +422,26 @@ def test_two_phone_channels_record_only_their_own_deliveries_across_dst(env, mon
     calls.clear()
     feed.send(cond(6, key, severity="warn"))
     assert {ep for ep, _, title in calls if title == "title 6"} == {primary["endpoint"], secondary["endpoint"]}
+
+
+def test_a_failed_ask_for_the_recipients_keeps_the_alert_for_the_next_round(env):
+    kit = EventKit([])
+    feed, sent = make_feed(kit)
+    feed.tick()
+    real, failures = feed.store.recipients, [2]        # the ask fails twice: on arrival and on the first retry
+
+    def recipients(event, **kw):
+        if event["id"] == 1 and failures[0]:
+            failures[0] -= 1
+            raise SlotError("no answer", code="hub_unreachable", http=503)
+        return real(event, **kw)
+
+    feed.store.recipients = recipients
+    kit.events.append(alert(1))
+    feed.tick()
+    assert feed.last == 1 and sent.payloads == []      # the cursor is not held
+    kit.events.append(alert(2))
+    feed.tick()                                        # a retry that fails stops nothing else
+    assert [p["title"] for p in sent.payloads] == ["title 2"]
+    feed.tick()
+    assert [p["title"] for p in sent.payloads] == ["title 2", "title 1"] and not feed.pending

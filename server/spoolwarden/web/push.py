@@ -650,7 +650,13 @@ class Feed(threading.Thread):
         if not ending and not notify:
             return
         targets = self.pending.get(event["id"], (None, None))[1]
-        recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
+        try:
+            recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
+        except datastore_mode.DatastoreRefused:
+            raise
+        except Exception:
+            self.keep(event, targets)    # who to tell is not known yet: ask again
+            raise
         if not recipients:
             self.pending.pop(event["id"], None)
             return
@@ -668,11 +674,15 @@ class Feed(threading.Thread):
         finally:
             # The cursor may already be past this event. Keep only targets without a saved receipt.
             if outstanding:
-                self.pending[event["id"]] = (event, outstanding)
-                while len(self.pending) > alert_delivery.MAX_KEYS:
-                    self.pending.pop(next(iter(self.pending)))
+                self.keep(event, outstanding)
             else:
                 self.pending.pop(event["id"], None)
+
+    def keep(self, event: dict, targets: dict | None) -> None:
+        """Hold `event` for another try, to `targets` (None: not asked yet, so whoever is subscribed then)."""
+        self.pending[event["id"]] = (event, targets)
+        while len(self.pending) > alert_delivery.MAX_KEYS:
+            self.pending.pop(next(iter(self.pending)))
 
     def texts_in(self, event: dict, lang: str) -> tuple[str, str] | None:
         """(title, body) of `event` in a phone's language: the same event asked of the Hub again with `lang` (the Hub
@@ -708,7 +718,12 @@ class Feed(threading.Thread):
         if not demo.is_on():
             for event, _ in retries:
                 if event["id"] in self.pending:
-                    self.send(event)
+                    try:
+                        self.send(event)
+                    except datastore_mode.DatastoreRefused:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - it stays in `pending`; the others still go
+                        log.warning("push of event %s: %s: %s", event["id"], type(e).__name__, e)
             self.flush_digests()
 
     def flush_digests(self) -> None:
