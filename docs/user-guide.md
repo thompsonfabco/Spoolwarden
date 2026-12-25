@@ -1138,13 +1138,13 @@ On a machine with **another computer name**, the Hub makes a new certificate, an
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one
 step. For a backup of a Hub on PostgreSQL add `--modules server,enterprise`.
 
-**A restore that failed part way** can leave the earlier folders in place, named after the Hub's own folders with
-`.fk-restore-old`, `.fk-restore-new` or `.retiring` at the end (in `/etc` and `/var/lib`). No further restore starts
-while they are there, and the message gives one `sudo mv` command for each. Run those commands, then restore again.
-Move these folders, do not delete them: they may hold the only copy of your earlier data. For example:
+**A restore that failed part way** can leave earlier folders in place beside the Hub's own folders in `/etc` and
+`/var/lib`. Their names end in `-restore-old`, `-restore-new` or `.retiring`. No further restore starts while they are
+there, and the message names each one and gives one `sudo mv` command for it. Run those commands, then restore again.
+Move these folders, do not delete them: they may hold the only copy of your earlier data. The commands look like this:
 
 ```bash
-sudo mv /etc/filament-kit.fk-restore-old /etc/filament-kit.fk-restore-old.kept
+sudo mv /etc/<folder>-restore-old /etc/<folder>-restore-old.kept
 ```
 
 ### Your own printer data (override)

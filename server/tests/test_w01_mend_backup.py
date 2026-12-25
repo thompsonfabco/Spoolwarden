@@ -57,7 +57,7 @@ def _moves(text: str) -> list[list[str]]:
 
 def test_a_refused_restore_names_each_leftover_folder_and_the_command(kit):  # noqa: F811
     z = backup.create()
-    old, new = kit / "etc.fk-restore-old", kit / "state.fk-restore-new"
+    old, new = kit / f"etc{restore_flow.OLD}", kit / f"state{restore_flow.NEW}"
     old.mkdir(mode=0o700)
     new.mkdir(mode=0o700)
     said: list[str] = []
@@ -70,7 +70,7 @@ def test_a_refused_restore_names_each_leftover_folder_and_the_command(kit):  # n
 
 
 def test_the_database_restore_names_the_leftover_folder_and_the_command(kit):  # noqa: F811
-    old = kit / "etc.fk-restore-old"
+    old = kit / f"etc{restore_flow.OLD}"
     old.mkdir(mode=0o700)
     with pytest.raises(Refused) as refused:
         bound_run._no_unresolved_folders()
@@ -78,6 +78,7 @@ def test_the_database_restore_names_the_leftover_folder_and_the_command(kit):  #
 
 
 def test_a_missing_folder_gets_its_earlier_one_back(tmp_path):
-    (tmp_path / "etc.fk-restore-old").mkdir()
-    advice = restore_flow._leftover_advice({"etc/filament-kit": tmp_path / "etc"})
-    assert _moves(advice) == [[str(tmp_path / "etc.fk-restore-old"), str(tmp_path / "etc")]]
+    old = tmp_path / f"etc{restore_flow.OLD}"
+    old.mkdir()
+    advice = restore_flow._leftover_advice({"etc": tmp_path / "etc"})
+    assert _moves(advice) == [[str(old), str(tmp_path / "etc")]]
