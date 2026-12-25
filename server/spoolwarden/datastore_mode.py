@@ -1372,6 +1372,38 @@ def _restore_holds(p: Path, facts: Facts, mode: str, reason: str, recorded: bool
     return mode, reason
 
 
+def _held_unasked(rec: Record | None) -> bool:
+    """A hold a start wrote where there was no record: the first generation, bound to nothing. A restore's own steps
+    carry the earlier mode or a binding. Such a hold may only be for a server that could not be asked."""
+    return (rec is not None and (rec.mode, rec.reason, rec.generation) == (RECOVERY_REQUIRED, RESTORE_INTERRUPTED, 1)
+            and not (rec.earlier_mode or rec.cutover_id or rec.system_identifier or rec.database_name or rec.epoch))
+
+
+def _release_unasked(p: Path, probe: Callable[[Path], tuple[str, str]] | None, roots: Iterable[Path] | None) -> str:
+    """For check-start: end a `_held_unasked` hold once the server answers and nothing shows a restore (no journal, no
+    mark, no kept copy): the mode and reason the facts give are written. Returns what was done, "" when the record
+    stays."""
+    before = _current(p)
+    if not _held_unasked(before.record) or _restore_journal_there(p) or not _enterprise_installed():
+        return ""
+    try:
+        from .enterprise.store.restore import situation
+    except ImportError:
+        return ""
+    if situation.database_trace():    # a mark, a kept copy, or still no answer
+        return ""
+    facts = gather_facts(probe=probe, roots=roots)
+    mode, reason = decide_root(facts)
+    if mode is None or facts.database == DB_NO_ANSWER:
+        return ""
+    with _record_lock_at(p):
+        if _current(p).record != before.record or _restore_journal_there(p):
+            return ""
+        write_record(transition(before.record, mode, reason=reason), p)
+    log.info("database mode hold ended: the server answers and shows no restore; %s %s", mode, reason)
+    return "the database answers and shows no restore: that hold is ended; "
+
+
 def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_leftover: bool) -> Outcome:
     from . import config
     if cur.reason == "record_unreadable":
@@ -1855,6 +1887,7 @@ def check_start(*, path: Path | None = None, probe: Callable[[Path], tuple[str, 
                     return 0, f"{removal}MIGRATING with no migration running: mode {back} restored"
             finally:
                 lock.release()
+        removal += _release_unasked(p, probe, roots)
         out = establish(recompute=True, path=path, probe=probe, roots=roots, refuse_leftover=False)
         left = switch_on_refusal() if path is None else None    # a switch-on that a reset cut
         if left is not None and left.reason == "enterprise_unfinished":

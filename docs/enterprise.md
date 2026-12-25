@@ -1146,7 +1146,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `enterprise ldap-claim OLD_HOST [-y]` | After the LDAP server was renamed, moves the accounts of the old host to the directory configured now |
 | `datastore show` | Displays the database mode recorded in `/etc/spoolwarden-authority/datastore-mode.xml` |
 | `datastore verify` | Checks the record and whether the root rules agree with it (read-only) |
-| `datastore check-start` | Boot check: writes a missing record, updates a `HOME` or `LEGACY_SPLIT` record that no longer fits, or ends a dead migration; never fails the boot |
+| `datastore check-start` | Boot check: writes a missing record, updates a `HOME` or `LEGACY_SPLIT` record that no longer fits, or ends a dead migration; ends the hold of a missing record written while PostgreSQL could not be asked, once it answers and shows no restore; never fails the boot |
 | `datastore establish` | Writes the database mode record when it is missing (used by `install.sh` and root entry points) |
 | `datastore revalidate` | Re-reads current facts and leaves `RECOVERY_REQUIRED` only when they yield `HOME` or `LEGACY_SPLIT` |
 | `datastore rebind [--database NAME] [--archive FILE [--password-file FILE] [--disaster]] [-y]` | Shows the server, port, database and epoch found, asks, then binds the record to that database again (`ENTERPRISE_PG`). With `--archive`, checks a loaded backup and binds the Hub to it (remote server) |
