@@ -112,7 +112,17 @@ def checks_settings() -> tuple[dict, bool]:
         return config._merge(defaults, config.load_short()), True
 
 
+def _switching_row(key: str, group: str) -> Row | None:
+    """While a switch-on runs, what the page says, in the place of anything about a database that is not there."""
+    if not datastore_mode.switching_on():
+        return None
+    fields = datastore_mode.refusal_fields(datastore_mode.switch_on_refusal())
+    return UnreadRow(FAIL, fields["message"], fields["action"] or "", group=group, key=key)
+
+
 def _unread_row(what: str, key: str, group: str) -> Row:
+    if (switching := _switching_row(key, group)) is not None:
+        return switching
     why, fix = database_ask.say_unread()
     return UnreadRow(FAIL, f"{what} could not be read ({why}).", fix, group=group, key=key)
 
@@ -1424,6 +1434,9 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
     if os.environ.get(cli_credentials.FILE_MISSING_ENV):      # not a database that is down
         from .database_ask import say_unread
         yield Row(FAIL, *say_unread("credential_unreadable"), group="Hub", key="hub.enterprise-db")
+        return
+    if (switching := _switching_row("hub.enterprise-db", "Hub")) is not None:
+        yield switching    # no advice about the database's service or its waiting events until the switch has ended
         return
     try:
         from .enterprise.store import health

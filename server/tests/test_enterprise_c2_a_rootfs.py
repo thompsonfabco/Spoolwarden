@@ -1847,6 +1847,7 @@ def _listed() -> dict[tuple[str, str, str], tuple[int, str]]:
 PG_MODULE_REASONS: dict[str, str] = {
     "alerts.py": TRUSTED,
     "alerts_api.py": TRUSTED,
+    "apply/dpkg.py": SYS,
     "apply/egress.py": SYS,
     "apply/executor.py": SYS,
     "apply/packages.py": SYS,

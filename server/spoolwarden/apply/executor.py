@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from .. import config, demo, envnames, firstrun, hostlayout, hubport, modules, pairing, remote, secret_input
-from . import packages
+from . import dpkg, packages
 from ..core.constants import FileMode, Timeouts
 from .egress import _enterprise_deps, _enterprise_egress_dropin, enterprise_pip_command
 from .plan import LISTENER_SOURCE, Action, bound_actions, log_retired_store
@@ -698,6 +698,7 @@ def _relay_emptied_packages(ex: _Exec) -> None:
     emptied = cluster.emptied_packages(root=ex.root)
     if emptied:
         print(f"Empty PostgreSQL package files: installing again: {', '.join(emptied)}")
+        dpkg.finish_cut(ex)
         ex.cmd([*APT, "install", "--reinstall", "-y", "-q", *emptied])
         _write_out_system(ex)
 
@@ -1000,6 +1001,7 @@ def _client_of_its_own(ex: _Exec):
                              "then run the command again")
         if ctypes.util.find_library("pq") is None:
             print("==> Installing the database client's system library (libpq5), ahead of every other step")
+            dpkg.finish_cut(ex)
             ex.ok([*APT, "install", "-y", "-q", "libpq5"])
         sys.path.append(folder)      # last: what the program already has stays in use
         importlib.invalidate_caches()
@@ -1271,6 +1273,7 @@ def _step(ex: _Exec, a: Action) -> None:
         ex.cmd(["udevadm", "trigger", "--subsystem-match=hidraw"])
     elif k == "remove_pkg":
         if ex.probe(["dpkg", "-s", arg]):
+            dpkg.finish_cut(ex)
             ex.cmd([*APT, "remove", "-y", "-q", arg])
     elif k == "disable_ext":
         if ex.probe(["systemctl", "is-enabled", arg]):
@@ -1563,9 +1566,10 @@ def _execute(ex: _Exec, actions: list[Action], step: Callable[[str], None] | Non
                 i += 1
             flags = ["--no-install-recommends"] if a.kind == "apt_lean" else []
             try:
+                dpkg.finish_cut(ex)    # a failure there is dpkg's: not the step's network hint
                 ex.cmd([*APT, "install", "-y", "-q", *flags, *pkgs])
                 _write_out_system(ex)
-            except (subprocess.CalledProcessError, OSError) as e:
+            except (subprocess.CalledProcessError, OSError, ApplyError) as e:
                 _fail(Action(a.kind, " ".join(pkgs)), e)
             continue
         try:
