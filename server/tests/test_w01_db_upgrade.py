@@ -3,6 +3,7 @@ says. No PostgreSQL: the commands and the database are stand-ins."""
 from __future__ import annotations
 
 import contextlib
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ import pytest
 
 from spoolwarden import config, datastore_mode, perms
 from spoolwarden.apply import executor, systemd_units
+from spoolwarden.enterprise import db_cli
 from spoolwarden.enterprise import store as store_mod
 from spoolwarden.enterprise.store import admin_ops, cluster, datastore_rebind, render, restore
 
@@ -128,3 +130,17 @@ def test_the_install_record_goes_to_the_new_cluster(upgrade, monkeypatch, ours):
     upgrade.run()
     assert written == ([(18, {"installed_packages": ["postgresql-16", "postgresql-common"],
                               "preexisting_packages": []})] if ours else [])
+
+
+def test_a_start_that_fails_says_what_to_do(monkeypatch, capsys):
+    def fail(**kw):
+        raise subprocess.CalledProcessError(1, ["systemctl", "start", "postgresql@16-spoolwarden.service"])
+
+    monkeypatch.setattr(admin_ops, "read_database_config", lambda path=None: None)
+    monkeypatch.setattr(cluster, "start_cluster", fail)
+    monkeypatch.setattr(cluster, "cluster_info", lambda: cluster.ClusterInfo(
+        16, "spoolwarden", Path("/run/spoolwarden-db"), 5433, Path("/var/lib/postgresql/16/spoolwarden"), False, True))
+    said: list[str] = []
+    assert db_cli._cmd_db_start(err_line=said.append, audit_fn=lambda kind, data: None) == 1
+    assert "journalctl -u postgresql@16-spoolwarden.service" in said[0]
+    assert "enterprise db start" in said[0]

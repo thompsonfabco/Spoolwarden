@@ -8042,6 +8042,8 @@
     <!-- 1=why -->
     <string name="cli_ent_db_apply_failed">The Enterprise database did not take the change: %1$s.</string>
     <string name="cli_ent_db_apply_failed_fix">Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply</string>
+    <!-- 1=unit -->
+    <string name="cli_ent_db_start_failed">The Enterprise database did not start. See why with: sudo journalctl -u %1$s Then run: sudo spoolwarden enterprise db start</string>
     <string name="cli_ent_db_fix_connect">Ask the database administrator to let it connect (GRANT CONNECT ON DATABASE &lt;database> TO &lt;role>), then try again.</string>
     <string name="cli_ent_db_fix_role_names">Check the role names in /etc/filament-kit/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate</string>
     <string name="cli_ent_db_fix_other">Correct what it names, in /etc/filament-kit/enterprise/database.xml or on the database server, then try again.</string>
