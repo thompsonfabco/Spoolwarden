@@ -117,3 +117,14 @@ def test_the_units_and_the_core_limit_follow_the_new_cluster(upgrade, monkeypatc
     assert upgrade.at("systemctl daemon-reload") < upgrade.at("systemctl restart postgresql@18-spoolwarden")
     assert "systemctl disable postgresql@16-spoolwarden.service" in upgrade.steps
     assert "systemctl enable postgresql@18-spoolwarden.service" in upgrade.steps
+
+
+@pytest.mark.parametrize("ours", [True, False], ids=["installed-by-us", "not-ours"])
+def test_the_install_record_goes_to_the_new_cluster(upgrade, monkeypatch, ours):
+    record = {"installed_packages": "postgresql-16 postgresql-common", "preexisting_packages": ""}
+    written: list[tuple] = []
+    monkeypatch.setattr(cluster, "read_marker", lambda major: record if ours and major == 16 else None)
+    monkeypatch.setattr(cluster, "write_marker", lambda major, **kw: written.append((major, kw)))
+    upgrade.run()
+    assert written == ([(18, {"installed_packages": ["postgresql-16", "postgresql-common"],
+                              "preexisting_packages": []})] if ours else [])

@@ -633,6 +633,17 @@ def _move_units_to_cluster(old_major: int, new_major: int, run_fn: Callable[...,
                                "Run: sudo spoolwarden modules apply")
 
 
+def _carry_install_marker(old_major: int, new_major: int) -> None:
+    """The upgraded cluster gets the old one's install record (.fk-installed): `uninstall.sh --purge` removes only a
+    cluster that has it. A cluster Spoolwarden did not install gets none."""
+    from . import cluster
+
+    old = cluster.read_marker(old_major)
+    if old is not None:
+        cluster.write_marker(new_major, installed_packages=old.get("installed_packages", "").split(),
+                             preexisting_packages=old.get("preexisting_packages", "").split())
+
+
 def _drop_old_cluster(major: int, cluster_name: str, run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
     say(f"Dropping old PostgreSQL {major} cluster {cluster_name}...")
     res = run_fn(
@@ -778,6 +789,7 @@ def db_upgrade(
 
         # Step 4: Re-check configuration files, grants, policies, RLS gate and self-check.
         log_say("Re-checking configuration, grants, policies and start-up self-check...")
+        _carry_install_marker(old_major, new_major)
         _update_database_xml_major(new_major, database_xml)
         _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record)
         _move_units_to_cluster(old_major, new_major, run_fn, log_say)

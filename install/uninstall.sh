@@ -954,12 +954,12 @@ if [ "$PURGE" -eq 1 ]; then
         inside=$(pg_marker_value "$1" inside_mount)
         [ -z "$inside" ] || UNSEEN="$UNSEEN Files on the disk that was mounted at $inside were not deleted."
     }
-    pg_other_clusters() {   # every cluster on the machine that is not Spoolwarden's, as MAJOR/NAME
+    pg_other_clusters() {   # every cluster on the machine that is not marked as Spoolwarden's, as MAJOR/NAME
         local f
         for f in "${PG_ETC:-/etc/postgresql}"/*/*/postgresql.conf; do
             [ -e "$f" ] || continue
             f=${f%/postgresql.conf}
-            [ "${f##*/}" = spoolwarden ] || echo "$(basename -- "${f%/*}")/${f##*/}"
+            [ "${f##*/}" = spoolwarden ] && [ -f "$f/$PG_MARKER" ] || echo "$(basename -- "${f%/*}")/${f##*/}"
         done
     }
     pg_apt_remove() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout="${DPKG_LOCK_TIMEOUT:-300}" remove -y -q "$@" </dev/null; }
@@ -1004,6 +1004,9 @@ if [ "$PURGE" -eq 1 ]; then
             rm -f "${PG_COMMON_DIR:-/etc/postgresql-common}/createcluster.d/50-spoolwarden.conf"
         else
             echo "Left PostgreSQL cluster $v/spoolwarden: not installed by Spoolwarden (no $PG_MARKER marker)."
+            if [ -e "${PG_ETC:-/etc/postgresql}/$v/spoolwarden/postgresql.conf" ]; then    # it may hold the Hub's data
+                UNSEEN="$UNSEEN PostgreSQL cluster $v/spoolwarden is still there; if it was the Hub's, remove it with: sudo pg_dropcluster --stop $v spoolwarden."
+            fi
         fi
     done
     if [ "${NEEDS_PROOF:-0}${GOING_ON:-0}" != 00 ] && [ -n "$LEFT_PG" ]; then    # it has to be checkable by the next purge
