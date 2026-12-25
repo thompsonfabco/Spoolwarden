@@ -144,8 +144,8 @@ class DatastorePanelTest {
             assertFalse(action, lines.any { "HUB-" in it || "%" in it || "{" in it })
             assertTrue(action, lines[2].startsWith("What to do: "))
         }
-        assertEquals(21, DATASTORE_REASONS.size)
-        assertEquals(28, DATASTORE_ACTIONS.size)
+        assertEquals(23, DATASTORE_REASONS.size)
+        assertEquals(30, DATASTORE_ACTIONS.size)
     }
 
     @Test fun theInventoryServiceIsNamed() {
