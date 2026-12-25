@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import config, datastore_mode
+from spoolwarden import config, datastore_mode, perms
 from spoolwarden.enterprise import store as store_mod
 from spoolwarden.enterprise.store import admin_ops, cluster, datastore_rebind, render, restore
 
@@ -86,3 +86,11 @@ def test_an_upgrade_stops_before_anything_when_the_record_is_not_in_force(upgrad
     with pytest.raises(datastore_mode.DatastoreRefused):
         upgrade.run()
     assert not any(s.startswith(("systemctl stop", "pg_upgradecluster")) for s in upgrade.steps)
+
+
+def test_the_rewritten_database_xml_keeps_the_services_group(upgrade, monkeypatch):
+    applied: list[str] = []
+    monkeypatch.setattr(perms, "supported", lambda: True)
+    monkeypatch.setattr(perms, "apply", lambda key, fd: applied.append(key))
+    upgrade.run()
+    assert applied == ["etc/enterprise/database.xml"]

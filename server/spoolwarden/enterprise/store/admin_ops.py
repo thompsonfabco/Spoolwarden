@@ -27,7 +27,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from ... import config, hostlayout, safe_fs
+from ... import config, hostlayout, perms, safe_fs
 from ...envnames import env_for_old
 from .errors import RestorePendingError, RoleCheckError, StoreError, StoreUnavailable
 
@@ -186,6 +186,9 @@ def _update_database_xml_major(new_major: int, path: Path | None = None) -> bool
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
+            key = perms.key_of(p)
+            if perms.supported() and key is not None and perms.lookup(key) is not None:
+                perms.apply(key, fh.fileno())    # the service's group: without it the Hub cannot read the file
         config.grant_web_read(tmp)
         safe_fs.rename(tmp, p)
         safe_fs.fsync_dir(p.parent)
