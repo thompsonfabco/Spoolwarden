@@ -1605,6 +1605,12 @@ def enterprise_dump(out_path: Path):
     return pg_restore.dump_to_file(out_path)
 
 
+def enterprise_seal_dump(dump_path: Path) -> Path:
+    """Encrypt a dump kept in the backups folder when a backup password is set; returns the file that holds it."""
+    from .enterprise.store import restore as pg_restore
+    return pg_restore.seal_dump_at_rest(dump_path)
+
+
 def enterprise_dump_manifest_element(manifest) -> ET.Element:
     """Serialize a DumpManifest into an <enterprise-db> XML element for backup manifest.xml."""
     from .enterprise.store import restore as pg_restore

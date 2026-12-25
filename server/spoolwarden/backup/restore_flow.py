@@ -814,7 +814,8 @@ def _swap_in_archive(
 
 def _keep_enterprise_dump(dump: Path) -> Path | None:
     """The backup's Enterprise database dump copied into the root-only backups folder (it is in the restore's scratch,
-    which is removed when the restore ends); its path, or None when it could not be copied."""
+    which is removed when the restore ends) and sealed with the backup password when one is set; the path of the file
+    that holds it, or None when it could not be kept."""
     kept = backups_dir() / f"enterprise-restore-{time.strftime('%Y%m%d-%H%M%S')}.dump"
     try:
         bio.make_dirs(kept.parent, 0o700)
@@ -836,7 +837,11 @@ def _keep_enterprise_dump(dump: Path) -> Path | None:
                 bio.close(fd)
     except OSError as e:
         log.warning("restore: the manifest of the kept Enterprise database dump could not be kept (%s)", e)
-    return kept
+    try:
+        return bio.enterprise_seal_dump(kept)      # nothing removes this file later, so it must not stay plain
+    except Exception as e:  # noqa: BLE001 - the plain file is gone then; the backup still holds the dump
+        log.warning("restore: the Enterprise database dump could not be kept (%s)", e)
+        return None
 
 
 def _finish_enterprise_and_services(
