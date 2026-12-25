@@ -1362,13 +1362,15 @@ def drop_kept(connect: bound_run.Connect, confirm: Callable[[str], bool]) -> str
     name is answered; None when there is none."""
     with dm.transition_lock():
         record = dm.read_mode().record
-        if record is None or record.mode != dm.ENTERPRISE_PG:
+        # on its files only a switch on asks for this: the marks alone then prove what is dropped (swap.drop_kept)
+        if record is None or record.mode not in (dm.ENTERPRISE_PG, *dm.FILE_MODES):
             raise Refused("mode", "the old database is dropped only once the Hub runs on the restored one")
-        name = f"{record.database_name}_before_restore"
+        live = conninfo.load_config().dbname if record.mode in dm.FILE_MODES else record.database_name
+        name = f"{live}_before_restore"
         with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
             if name not in swap.database_names(admin):
                 return None
             if confirm(name) is not True:
                 raise Refused("confirm", f"not confirmed: the database {name} is kept")
-            swap.drop_kept(admin, record.database_name)
+            swap.drop_kept(admin, live)
         return name

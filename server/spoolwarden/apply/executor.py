@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import contextlib
+import functools
 import ctypes.util
 import importlib
 import json
@@ -819,11 +820,13 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             server_ca.remove()
             _relay_emptied_packages(ex)      # before the cluster is made with their programs
             _remake_empty_certificate(ex)    # before the cluster is made: it uses the system's own certificate
+            ask = functools.partial(_refuse_over_a_restore, was_off) if current.mode in datastore_mode.FILE_MODES else None
             info, _changed = cluster.provision_local_cluster(
                 root=ex.root,
                 run=ex._run,
                 preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
                 preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters"),   # None: prep did not run, no drop
+                before_bootstrap=ask,
             )
             cluster.migrate_and_import_events(end_sessions=was_off, run_self_check=after_recompute is None,
                                               **migration)
@@ -864,6 +867,21 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         if translate_db_error(e) is None:
             raise
         raise database_failed(e) from e
+
+
+def _refuse_over_a_restore(was_off: bool) -> None:
+    """A switch on from the files stops before the database is changed when a database restore left something in it, or
+    when it cannot be asked. No hold is written: the Hub goes on with its files."""
+    from ..enterprise.store.restore import situation
+    why, command = situation.switch_on_stop()
+    if not why:
+        return
+    if was_off:    # saved as on, every page would ask a database that was not set up
+        modules.save_enterprise(False)
+        why += ". Enterprise is off again in the settings and the Hub goes on with its files"
+    fix = f"run `sudo spoolwarden {command}`" if command else "make PostgreSQL answer"
+    raise ApplyError(f"Enterprise was not switched on and nothing in its database was changed: {why}.",
+                     fix=f"{fix}, then switch Enterprise on again")
 
 
 def database_failed(e: Exception) -> ApplyError:

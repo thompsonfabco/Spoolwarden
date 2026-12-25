@@ -25,7 +25,7 @@ class Kept:
     size: str           # as PostgreSQL words it
     restored: str       # when the restore that kept it made the Hub's database
     epoch: int | None   # the kept row's database epoch; None for the empty database of an installation
-    live_epoch: int     # the Hub's own
+    live_epoch: int | None    # the Hub's own; None for a Hub on its files, whose rows are not compared
 
 
 def _plain(cutover) -> str:
@@ -72,11 +72,15 @@ def _kept_row(connect: bound_run.Connect, admin, name: str) -> tuple[str, int] |
 def facts(connect: bound_run.Connect, name: str) -> Kept:
     """Read and prove both databases. Refused unless `name` is what a finished restore of this installation kept."""
     record = dm.read_mode().record
-    if name != f"{record.database_name}_before_restore":     # never the live one
+    on_files = record.mode in dm.FILE_MODES
+    live = conninfo.load_config().dbname if on_files else record.database_name
+    if name != f"{live}_before_restore":     # never the live one
         raise _refuse(f"{name} is not the kept database")
-    live_epoch = _live(connect, record)
+    live_epoch = None if on_files else _live(connect, record)
     with contextlib.closing(connect(bound_run._ADMIN_DB, True)) as admin:
-        row = _kept_row(connect, admin, name)
+        if on_files and not swap.kept_by_restore(admin, live):
+            raise _refuse(f"the database {name} is not marked as kept by a finished restore of this Hub")
+        row = None if on_files else _kept_row(connect, admin, name)
         if row is not None and (_plain(row[0]) != _plain(record.cutover_id) or row[1] >= live_epoch):
             raise _refuse(f"the database {name} is not from before a restore of this Hub: it holds another "
                           "installation's binding or a newer one")
@@ -84,12 +88,13 @@ def facts(connect: bound_run.Connect, name: str) -> Kept:
         # the restore loaded the live database anew, so its first file dates from that restore
         restored = admin.execute(
             "SELECT to_char((pg_stat_file('base/' || oid || '/PG_VERSION')).modification, 'YYYY-MM-DD HH24:MI TZ') "
-            "FROM pg_database WHERE datname = %s", (record.database_name,)).fetchone()[0]
+            "FROM pg_database WHERE datname = %s", (live,)).fetchone()[0]
     return Kept(name, size, restored, None if row is None else row[1], live_epoch)
 
 
 def _lines(kept: Kept) -> list[str]:
-    held = ("the empty database of the installation the backup was restored onto" if kept.epoch is None else
+    held = ("what was there before that restore; this Hub runs on its files" if kept.live_epoch is None else
+            "the empty database of the installation the backup was restored onto" if kept.epoch is None else
             f"what the Hub held before that restore (database epoch {kept.epoch}; the Hub is at {kept.live_epoch})")
     return [f"Database {kept.name}, {kept.size}.",
             f"Kept by the restore of {kept.restored}: {held}.",

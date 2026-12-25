@@ -447,3 +447,25 @@ def database_trace(connect=None) -> str:
     if _open_marks(seen) or live not in names and names & {scratch, kept}:
         return "restore"
     return "kept" if kept in names else ""
+
+
+def switch_on_stop(connect=None) -> tuple[str, str]:
+    """For a switch on from the files: (why it stops, the command that settles it); ("", "") when nothing a restore left
+    is there. The command is "" when the server cannot be asked."""
+    from . import command
+
+    connect = connect or command.connect
+    trace = database_trace(connect)
+    if not trace:
+        return "", ""
+    if trace == UNKNOWN:
+        return "PostgreSQL could not be asked whether a database restore left something behind", ""
+    if trace == "restore":
+        words = decide_now(connect).words
+        word = ABANDON if ABANDON in words else words[0] if words else ""    # abandon: back to the Hub as it is
+        return ("its database holds what an unfinished database restore left",
+                f"restore --{word}" if word else "datastore verify")
+    with contextlib.closing(connect("postgres", True)) as admin:
+        proven = swap.kept_by_restore(admin, conninfo.load_config().dbname)
+    return ("a database kept from before a restore is still there",
+            "restore --drop-kept" if proven else "datastore verify")

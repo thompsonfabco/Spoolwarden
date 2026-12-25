@@ -1090,6 +1090,7 @@ def provision_local_cluster(
     socket_dir: Path | str = SOCKET_DIR,
     bootstrap_sql: Path = BOOTSTRAP_SQL,
     db_xml_path: Path | None = None,
+    before_bootstrap: Callable[[], None] | None = None,    # may stop a switch on; not asked of a cluster made now
 ) -> tuple[ClusterInfo, bool]:
     """Idempotent local cluster provisioning (§7.2 steps 1-6 + database.xml). Returns (ClusterInfo, changed)."""
     if run is None:
@@ -1163,6 +1164,8 @@ def provision_local_cluster(
     if info_after is None:
         raise ClusterError(f"cluster {major}/{CLUSTER_NAME} did not appear in pg_lsclusters after provisioning")
 
+    if before_bootstrap is not None and not initial:    # the cluster answers, and nothing in it is changed yet
+        before_bootstrap()
     run_bootstrap(info_after.port, socket_dir=socket_dir, bootstrap_sql=bootstrap_sql, run=run)
     if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
         changed = True
