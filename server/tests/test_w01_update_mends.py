@@ -7,9 +7,11 @@ import threading
 
 import pytest
 
+import test_w01_install_durable as durable
 from spoolwarden import datastore_mode, updates
 from test_updates import Runner, _cfg, env, key, srv  # noqa: F401  (fixtures)
 
+host = durable.host    # the fixture that skips where install.sh cannot run in a namespace
 POSIX = pytest.mark.skipif(os.name == "nt", reason="flock and Unix file modes")    # the Linux-only cases
 ROOT_READS_ALL = pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0,
                                     reason="root opens a file whatever its mode")    # needs an ordinary account
@@ -101,3 +103,40 @@ def test_an_update_during_a_features_apply_records_no_failure(env, srv, key, cap
     assert "was not installed" in capsys.readouterr().err
     assert updates.update(cfg, scheduled=scheduled, fetcher=srv.fetcher(), run=run, now=1e6) == 0    # tried again
     assert run.installed == ["spoolwarden-1.1.0"]
+
+
+# ---------------------------------------------------------------- C8: a good install by hand after a failed update
+
+@pytest.mark.parametrize(("mark", "cleared"), [("1", True), (None, False)])    # no mark: the updater's own install
+def test_an_install_by_hand_ends_the_record_of_a_failed_update(releases, monkeypatch, mark, cleared):
+    from spoolwarden import apply, config
+    from spoolwarden.cli import context
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context, "_plan_after_migration", lambda: (config.load(), []))
+    monkeypatch.setattr(apply, "execute", lambda *a, **k: None)
+    monkeypatch.setattr(apply, "finish", lambda *a, **k: None)
+    monkeypatch.setattr(context, "_remember_network_lkg", lambda: None)
+    for name in ("SPOOLWARDEN_HAND_INSTALL", "FK_HAND_INSTALL", "SPOOLWARDEN_REPAIR", "FK_REPAIR"):
+        monkeypatch.delenv(name, raising=False)
+    if mark:
+        monkeypatch.setenv("SPOOLWARDEN_HAND_INSTALL", mark)
+    updates._write_state(failed=updates.current_version())    # this version's update failed earlier
+    assert context._run_apply(pairing=False) == 0
+    assert updates.cut_short() is not cleared
+
+
+@POSIX
+@pytest.mark.parametrize(("where", "mark"), [("by hand", "1"), ("the updater's", "0")])
+def test_install_tells_its_setup_whether_a_person_runs_it(host, tmp_path, monkeypatch, where, mark):
+    opt = tmp_path / "kept"
+    run_in = opt / "releases" / ".work" if where == "the updater's" else tmp_path / "unpacked"
+    run_in.mkdir(parents=True)
+    python = durable.VENV_PYTHON.replace("'#!/bin/bash\\nexit 0\\n'",
+                                         "'#!/bin/bash\\necho \"- setup ${{SPOOLWARDEN_HAND_INSTALL:-0}} $*\""
+                                         " >> \"$TRACE\"\\n'")
+    assert python != durable.VENV_PYTHON
+    monkeypatch.setattr(durable, "VENV_PYTHON", python)
+    done, trace = durable._install(run_in, "old", SPOOLWARDEN_OPT=str(opt))
+    assert done.returncode == 0, done.stdout + done.stderr
+    setup = [command for _marker, command in trace if command.startswith("setup ") and "modules" in command]
+    assert setup and all(command.startswith(f"setup {mark} ") for command in setup), (trace, done.stdout)

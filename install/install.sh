@@ -777,6 +777,8 @@ FIRST_INSTALL=1
 [ "$FIRST_INSTALL" -eq 1 ] || export SPOOLWARDEN_UPDATE=1
 # no marker: this run mends a program left half in place, and its `modules apply` ends what the cut one left recorded
 [ -f "$OPT/.fk-installed" ] || export SPOOLWARDEN_REPAIR=1
+# not the updater's run (it unpacks under releases/.work): its `modules apply` ends an earlier failed update of this version
+case "$SELF_DIR/" in "$OPT_DIR"/releases/.work/*) ;; *) export SPOOLWARDEN_HAND_INSTALL=1 ;; esac
 [ "$MIGRATE" -ne 3 ] || migrate_before_install
 
 if [ -n "${RESTORE:-}" ]; then   # said before anything is set up or restored
