@@ -31,13 +31,13 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
-from . import moved_store, apply, backup, backup_io as bio, config, datastore_mode, demo, hostlayout, inventory_access, inventory_database, modules, steps, work_admission
+from . import moved_store, apply, backup, backup_io as bio, config, datastore_mode, demo, hostlayout, inventory_access, inventory_database, modules, spool_reuse, steps, work_admission
 from . import moonraker_takeover as takeover
 from .bridge import registry
 from .backup.archive import _spoolman_pin
 from .backup.policy import native_db
 from .inventory_backends import NATIVE_UNIT, NATIVE_URL
-from .inventory_database import import_inventory, verify_import
+from .inventory_database import import_inventory, start_above, verify_import
 
 SOURCE_URL = "http://127.0.0.1:7912"  # the Hub-managed local Spoolman, as 0.7.x installed it
 SOURCE_UNIT = "spoolman.service"  # that Spoolman's systemd unit
@@ -1281,6 +1281,9 @@ def build(snapshot: Snapshot, folder: Path, *, own: bool = False) -> Staged:
     with closing(sqlite3.connect(store)) as db:
         import_inventory(db, **rows)
         verify_import(db, **rows)
+        top = spool_reuse.highest_number()     # a deleted number that the Hub still names is not given out again
+        if top:
+            start_above(db, top)
     mod = _meta()
     mod.create(meta)
     with closing(mod.open_meta(meta, write=True)) as mdb:
