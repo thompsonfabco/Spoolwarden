@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -263,7 +262,7 @@ def _free_bytes() -> int:
     for place in (config.paths().backups, config.paths().state):
         while not bio.exists(place) and place != place.parent:
             place = place.parent
-        found.append(shutil.disk_usage(place).free)
+        found.append(bio.free_bytes(place))
     return min(found)
 
 

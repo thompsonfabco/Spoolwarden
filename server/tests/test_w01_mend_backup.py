@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import tarfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,7 +28,7 @@ def test_a_backup_that_does_not_fit_says_the_sizes_and_what_to_do(kit, monkeypat
     z = backup.create()
     for mod in (backup.policy, _verify_mod()):
         monkeypatch.setattr(mod, "MAX_TOTAL", 1)
-    monkeypatch.setattr(_verify_mod().shutil, "disk_usage", lambda _place: SimpleNamespace(free=0))
+    monkeypatch.setattr(backup_io, "free_bytes", lambda _folder: 0)
     with pytest.raises(backup.BackupError, match=r"unpacks to 0\.0 GiB and 0\.0 GiB is free\. Free more space"):
         backup.verify(z)
 

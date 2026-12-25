@@ -1611,6 +1611,11 @@ def enterprise_seal_dump(dump_path: Path) -> Path:
     return pg_restore.seal_dump_at_rest(dump_path)
 
 
+def free_bytes(folder: Path) -> int:
+    """Free bytes on the disk that holds `folder`."""
+    return shutil.disk_usage(folder).free
+
+
 def enterprise_dump_manifest_element(manifest) -> ET.Element:
     """Serialize a DumpManifest into an <enterprise-db> XML element for backup manifest.xml."""
     from .enterprise.store import restore as pg_restore
