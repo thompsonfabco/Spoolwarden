@@ -11,7 +11,7 @@ from spoolwarden import config, datastore_mode as dm
 from spoolwarden.enterprise.store import activation, conversion_recovery
 from spoolwarden.enterprise.store import conversion_import as ci
 from spoolwarden.enterprise.store.conversion_freeze import FreezeRefused
-from test_w01_t06_4 import connection  # noqa: F401 - fixture: the owner's connection
+from test_w01_t06_4 import connection, tree  # noqa: F401 - fixture: the owner's connection
 
 pytestmark = [pytest.mark.skipif(dm.windows(), reason="the Windows Hub has no mode record"),   # Linux only
               pytest.mark.datastore_record]                                                   # its own record
@@ -113,3 +113,14 @@ def test_the_boot_check_without_a_run_file(connection, run, found, frozen):
     assert dm.check_start(probe=lambda _: (found, ""))[0] == 0
     after = {True: dm.RECOVERY_REQUIRED, False: dm.LEGACY_SPLIT, None: dm.MIGRATING}[frozen]
     assert dm.read_mode().mode == after
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["running", "interrupted"])
+def test_no_setting_is_saved_while_the_move_is_unfinished(run, interrupted):
+    if interrupted:
+        with dm.record_lock():
+            dm.write_record(dm.transition(dm.read_mode().record, dm.RECOVERY_REQUIRED, reason="migration_interrupted"))
+    before = tree(config.paths().etc)
+    with pytest.raises(dm.DatastoreRefused):
+        config.save(json.loads(json.dumps(config.DEFAULTS)))
+    assert tree(config.paths().etc) == before

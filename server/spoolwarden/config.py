@@ -310,6 +310,16 @@ def _in_database() -> bool:
     return True
 
 
+def _refuse_during_move() -> None:
+    """No save while a move to PostgreSQL runs or stands unfinished: after its commit the database holds the settings,
+    so what the files took now would be told as saved and never used. The move itself saves no settings."""
+    from . import datastore_mode
+    state = datastore_mode.read_mode()
+    if state.mode == datastore_mode.MIGRATING or (state.mode == datastore_mode.RECOVERY_REQUIRED
+                                                  and state.reason == "migration_interrupted"):
+        datastore_mode.guard_store("S01", backend="postgresql")    # raises with the mode's reason and way on
+
+
 def _database_half_closed():
     """The mode state when the database half of split settings must not be opened (MIGRATING, RECOVERY_REQUIRED), else
     None. An installation whose files were never split has no such half."""
@@ -785,6 +795,7 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
     bootstrap keys only and the database the rest."""
     from .profiles import statexml
     xf = _xml_file()
+    _refuse_during_move()
     in_database = _in_database()
     with _save_lock(xf.parent):
         # The root-owned marker survives damage to both settings files during managed operation.
