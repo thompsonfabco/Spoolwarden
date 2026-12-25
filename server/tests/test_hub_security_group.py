@@ -90,7 +90,7 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "passphrase", "backup_password",
+    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -119,6 +119,28 @@ out.codes = codes;
         ["passphrase", {"passphrase": "twelve chars ok"}],
         ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"]}],
     ]
+
+
+def test_the_schedule_is_saved_and_web_push_asks_before_it_is_turned_on(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+setModule("updates", true);
+await redraw();
+out.rows = rows().filter((r) => r === "push" || r === "update_schedule");
+const sec = grp();
+sec.elements["web.push"].click();
+type(sec, "updates.schedule", "weekly");
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => $("dialog[open]"), "the question");
+out.asked = text($("dialog[open]"));
+out.early = calls.slice(before).filter((c) => c[0] === "general").length;
+[...document.querySelectorAll("dialog[open] button")].find((b) => text(b) === "__ON__").click();
+await until(() => calls.slice(before).some((c) => c[0] === "general"), "the save");
+out.saved = calls.slice(before).filter((c) => c[0] === "general").map((c) => c[1]);
+""".replace("__ON__", T("features_turn_on")))
+    assert page["rows"] == ["push", "update_schedule"]
+    assert T("settings_security_push_confirm_title") in page["asked"] and page["early"] == 0
+    assert page["saved"] == [{"web.push": True, "updates.schedule": "weekly"}]
 
 
 def test_a_short_or_mismatched_passphrase_sends_nothing(hub, tmp_path):

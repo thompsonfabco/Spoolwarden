@@ -40,7 +40,7 @@ include = ["spoolwarden*"]
 namespaces = false  # library_data/ is package data, not a namespace package
 
 [tool.setuptools.package-data]
-spoolwarden = ["web/static/*", "setup_static/*", "shared_static/*", "station/static/*", "_vendor/*.txt", "enterprise-requirements.txt", "enterprise/store/manifest.xml", "enterprise/store/schema.xml", "enterprise/store/bootstrap.sql", "enterprise/store/migrations/*.sql", "_vendor/segno-LICENSE", "_vendor/segno/py.typed", "_vendor/segno/*.pyi", "library_data/*.json", "library_data/schema/*.json", "bridge/*.xml", "bridge/klipper/*.xml", "demo/*.xml"]
+spoolwarden = ["web/static/*", "setup_static/*", "shared_static/*", "station/static/*", "_vendor/*.txt", "security_table.xml", "enterprise-requirements.txt", "enterprise/store/manifest.xml", "enterprise/store/schema.xml", "enterprise/store/bootstrap.sql", "enterprise/store/migrations/*.sql", "_vendor/segno-LICENSE", "_vendor/segno/py.typed", "_vendor/segno/*.pyi", "library_data/*.json", "library_data/schema/*.json", "bridge/*.xml", "bridge/klipper/*.xml", "demo/*.xml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -215,7 +215,7 @@ def _key(kind: str, check, expected: str, after: str, optional: bool = False, *,
     return SettingKey(kind, check, expected, after, optional, off_after, warn)
 
 
-KEYS: dict[str, SettingKey] = {       # every database key with no page or command of its own
+KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (web.push and updates.schedule also have a Hub row)
     "web.push": _key("bool", _is_bool, "on or off", RESTART_PUSH, off_after=RESTART_WEB, warn=True),
     "remote.hostname": _key("text", _hostname, "a host name", APPLY, True, warn=True),
     "remote.email": _key("text", _email, "an email address", APPLY, True, warn=True),

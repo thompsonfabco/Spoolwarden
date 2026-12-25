@@ -197,6 +197,12 @@ function secUpdates() {
     h("p", {}, h("a", { href: "#features/updates", textContent: SW.t("common_go_to_features") }))), "auto_updates");
 }
 
+function secSchedule(v) {
+  const names = { daily: SW.t("settings_security_update_schedule_daily"), weekly: SW.t("settings_security_update_schedule_weekly") };
+  return secRow(plainField({ name: "updates.schedule", type: "select", label: SW.t("settings_security_update_schedule_label"), hint: SW.t("settings_security_update_schedule_explain"), value: v["updates.schedule"] || "daily", optional: false,
+    options: Object.entries(names).map(([value, label]) => ({ value, label })) }), "update_schedule");
+}
+
 export function groupSecurity({ g, trust }) {
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
@@ -211,9 +217,12 @@ export function groupSecurity({ g, trust }) {
   if (g.web_on || g.remote_on) {
     body.push(heading("settings_security_web"));
     if (g.web_on) body.push(secRow(SW.check({ name: "web.printer_changes", label: SW.t("settings_security_public_changes_label"), desc: SW.t("settings_security_public_changes_explain"), checked: v["web.printer_changes"] === true }), "public_changes"));
+    if (g.web_on) body.push(secRow(SW.check({ name: "web.push", label: SW.t("settings_security_push_label"), desc: SW.t("settings_security_push_explain"), checked: v["web.push"] === true }), "push"));
     pass = secPassphrase(); body.push(pass.row);
   }
-  body.push(heading("settings_security_backups"), secBackup(), secUpdates(),
+  body.push(heading("settings_security_backups"), secBackup(), secUpdates());
+  if (S.modules && S.modules.some((m) => m.name === "updates" && m.on)) body.push(secSchedule(v));
+  body.push(
     h("details", { class: "settings__sec-always" }, h("summary", { textContent: SW.t("settings_security_always") }), h("p", { class: "muted", textContent: SW.t("settings_security_always_hint") }),
       h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, "data-row": k.replace(/^settings_security_/, ""), textContent: SW.t(k) })))));
   if (secEnterpriseOn()) body.push(secRow(h("p", { class: "settings__sec-line" }, h("span", { textContent: SW.t("settings_security_enterprise") }), " ", h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })), "enterprise"));
@@ -221,6 +230,8 @@ export function groupSecurity({ g, trust }) {
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
   o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs });
+  o.before = async (keys) => !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
+    || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
   wireGroup(el, "security", o);
   return el;
 }

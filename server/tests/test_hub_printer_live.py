@@ -261,6 +261,7 @@ def test_usage_is_open_and_its_undo_needs_the_code_and_a_klipper_entry_cannot_be
     assert post(stub.c, "usage/e1/undo").json() == {"entry": {"id": "e1", "undone": True}} and stub.seen == [("undo", "e1")]
     r = post(stub.c, "usage/k-5/undo")
     assert r.status_code == 409 and r.json()["code"] == "recorded_by_moonraker" and stub.seen == [("undo", "e1")]
+    assert r.json()["error"] == family.recorded_by_moonraker_text(config.load())
 
 
 def test_settling_an_entry_needs_the_code_and_a_clear_answer(stub, monkeypatch):
