@@ -463,8 +463,8 @@ def klipper_usage_rows() -> Iterator[Row]:
                   group="Printers", key=KLIPPER_USAGE_KEY)
     if waiting:
         yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
-                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice"),
-                  group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
+                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs go-on", command=address_texts.COMMAND),
+                  action="klipper_jobs_go_on", group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
     if refused:
         yield Row(FAIL, catalogue_text("check_klipper_refused", "{count} Klipper jobs were refused by the inventory and are not in the usage history", count=str(refused)),
                   catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job"),

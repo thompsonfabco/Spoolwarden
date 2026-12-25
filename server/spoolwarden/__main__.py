@@ -249,6 +249,8 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
     loop = watch.Loop(inventory=sm, watcher=watcher, rows=check_rows)
     from .profiles import builds
     loop.build_wake = builds.wake_pending
+    if klipper is not None:      # the demo's pretend family has no catch-up
+        loop.klipper_catch_up = lambda: getattr(klipper, "catch_up_waiting", lambda: None)()
     if ctx is not None:
         from .core.maintenance import MaintenanceLoop
 

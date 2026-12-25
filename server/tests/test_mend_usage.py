@@ -12,12 +12,13 @@ from starlette.testclient import TestClient
 
 import ni6_fakes
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import config, event_sink, inventory_migration, status, updates
+from spoolwarden import config, event_sink, inventory_migration, pairing, status, updates
 from spoolwarden.api import routes_inventory
 from spoolwarden.api.router import mount_routes
 from spoolwarden.bridge import registry, settlement, usage
 from spoolwarden.bridge.klipper import usage as kusage
 from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.cli import cmd_inventory, context
 from spoolwarden.inventory_client import InventoryError
 from test_ni6_console import env, fresh  # noqa: F401  (fixture)
 from test_updates import Runner, _cfg, key, srv  # noqa: F401  (fixtures)
@@ -56,7 +57,11 @@ def _round(monkeypatch, history):
 
 
 def _api():
-    return TestClient(Starlette(routes=mount_routes(routes_inventory.ROUTES)))
+    etc = config.paths().etc
+    etc.mkdir(parents=True, exist_ok=True)
+    pairing.make_cert("fkhost", [], etc)
+    auth = {"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)}
+    return TestClient(Starlette(routes=mount_routes(routes_inventory.ROUTES)), headers=auth)
 
 
 # ------------------------------------------------------------------------------------------------------------- D1
@@ -78,3 +83,54 @@ def test_an_open_or_repeated_deduction_is_not_reported_as_a_failed_write(env, mo
     assert failed.text.startswith("1 ") and "4 g" in rows["hub.failed-usage.0"].text and "hub.failed-usage.1" not in rows
     assert unconfirmed.text.startswith("1 ") and "3 g" in rows["hub.open-usage.0"].text
     assert "do not add" in unconfirmed.fix
+
+
+# ------------------------------------------------------------------------------------------------------------- C4
+
+def test_the_five_minute_round_records_a_waiting_printers_jobs(service, pg_role_conn, monkeypatch):  # noqa: F811
+    first, second = _job("7", START), _job("8", START + 100)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _leave_waiting(monkeypatch, second)
+    for _ in range(2):
+        _round(monkeypatch, History(first, second))
+    assert _rows_in_ledger(pg_role_conn, "8") == 1 and not kusage.is_waiting(PRINTER)
+    assert _left(service) == 100        # Moonraker took the filament off; recording takes nothing
+
+
+# ------------------------------------------------------------------------------------------------------------- D3
+
+@pytest.mark.parametrize("recorded_before", [True, False])
+def test_a_gap_is_passed_only_on_the_owners_word(service, pg_role_conn, monkeypatch, recorded_before):  # noqa: F811
+    if recorded_before:
+        first = _job("7", START)
+        kusage.record(PRINTER, first, None, client=History(first))
+    _leave_waiting(monkeypatch, _job("8", START + 100))
+    later = History(_job("30", START + 3000), _job("31", START + 3100))      # Moonraker dropped what came before
+    before = _rows_in_ledger(pg_role_conn)
+    _round(monkeypatch, later)
+    assert kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn) == before
+    assert [r.action for r in status.klipper_usage_rows()] == ["klipper_jobs_go_on"]
+    answer = _api().post("/api/inventory/klipper-jobs/go-on", json={})
+    assert answer.status_code == 200 and answer.json() == {"printers": 1}
+    for _ in range(2):
+        _round(monkeypatch, later)
+    assert _rows_in_ledger(pg_role_conn) == before + 2 and not kusage.is_waiting(PRINTER)
+    assert _left(service) == 100
+    _leave_waiting(monkeypatch, _job("40", START + 4000))       # the word was for that gap only
+    _round(monkeypatch, History(_job("50", START + 5000)))
+    assert kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn, "50") == 0
+
+
+def test_an_accepted_gap_with_an_empty_history_ends_the_waiting(service, pg_role_conn, monkeypatch):  # noqa: F811
+    _leave_waiting(monkeypatch, _job("8", START))
+    assert _api().post("/api/inventory/klipper-jobs/go-on", json={}).status_code == 200
+    _round(monkeypatch, History())
+    assert not kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn) == 0
+
+def test_the_command_line_accepts_the_gap_through_the_running_hub(service, monkeypatch, capsys):  # noqa: F811
+    _leave_waiting(monkeypatch, _job("8", START))
+    client = _api()
+    monkeypatch.setattr(context, "_server_api", lambda: SimpleNamespace(post=lambda path, body: client.post(path, json=body).json()))
+    monkeypatch.setattr(context, "_hub_audit", lambda what: None)
+    assert cmd_inventory.cmd_klipper_jobs_go_on() == 0
+    assert "Moonraker still holds" in capsys.readouterr().out

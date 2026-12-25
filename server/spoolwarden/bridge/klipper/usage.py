@@ -38,7 +38,8 @@ RETRY_S = 2.0  # seconds before the first resend; each later one waits longer, p
 CATCH_UP = 100  # jobs read from Moonraker's history in one catch-up
 _unsaved: dict[tuple[str, str], int] = {}  # ENTERPRISE_PG: counted jobs (printer, field) the Hub's table could not take yet
 _waiting: set[str] = set()  # ENTERPRISE_PG: printers this process knows to wait for a catch-up (the table keeps it too)
-_state_lock = threading.Lock()  # guards _unsaved and _waiting
+_state_lock = threading.Lock()  # guards _unsaved, _waiting and _turns
+_turns: dict[str, threading.RLock] = {}  # ENTERPRISE_PG: per printer, held while its jobs are sent: a job's end or a catch-up
 
 
 def _outcome(status: str) -> str:
@@ -333,6 +334,12 @@ def _spool(spool_id) -> dict | None:
     return found if isinstance(found, dict) else None
 
 
+def _turn(pid: str) -> threading.RLock:
+    """One sender at a time per printer: a job that ends during a catch-up waits for it, so it is not passed over."""
+    with _state_lock:
+        return _turns.setdefault(pid, threading.RLock())
+
+
 def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -> dict | None:
     """A job without an id is counted (the Checks row), never recorded under an invented one. A printer that waits for
     a catch-up takes its jobs up from the marker, in order, so the marker stays the last contiguous job."""
@@ -342,6 +349,12 @@ def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -
         log.warning("klipper usage %s: Moonraker's job has no id; it is not recorded (counted in Checks)", pid)
         return None
     spool_id = job_spool_id(job, spool_id)
+    with _turn(pid):
+        return _send_ended(pid, job, jid, spool_id, spool=spool, origin=origin, client=client)
+
+
+def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, client) -> dict | None:
+    """The send of a job that just ended, for a caller that holds the printer's turn."""
     if is_waiting(pid):
         catch_up(pid, client)
         return None
@@ -368,16 +381,36 @@ def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -
 
 
 def catch_up(pid: str, client) -> bool:
+    """`_catch_up` in the printer's turn."""
+    with _turn(pid):
+        return _catch_up(pid, client)
+
+
+def catch_up_if_waiting(pid: str, client) -> None:
+    """The 5-minute round's catch-up: nothing when the printer's jobs no longer wait once its turn has come."""
+    with _turn(pid):
+        if is_waiting(pid):
+            _catch_up(pid, client)
+
+
+def go_on() -> int:
+    """The owner accepts that Moonraker's history may no longer hold the last recorded job: each waiting printer records
+    what its history still holds, at the next 5-minute round. Nothing is taken off a spool. The waiting printers."""
+    return usage_state.accept_gap() if usage_ledger.active() else 0
+
+
+def _catch_up(pid: str, client) -> bool:
     """Record the printer's jobs from the ledger's marker on, oldest first. Only with verified overlap: the history read
     must hold the marker's own job, else a gap or a truncated history leaves the printer waiting, and the marker and
-    Moonraker's history as they are. A printer with no recorded job yet starts at the first job that was not recorded
+    Moonraker's history as they are, until the owner accepts the gap (`go_on`). A printer with no recorded job yet starts at the first job that was not recorded
     (kept when it began to wait), never at older history. A job the inventory refuses is counted and passed over; one
     whose request was kept goes out as it was kept. True when nothing waits any more."""
     if client is None:
         return False
     try:
         mark = usage_ledger.marker(pid)
-        start = (_kept_state(pid).get("start") or {}) if not mark else {}
+        kept = _kept_state(pid)
+        start = (kept.get("start") or {}) if not mark else {}
         if not mark and not start.get("job"):
             log.warning("klipper usage %s: no recorded job and no first missed job to start a catch-up from; waiting", pid)
             return False
@@ -387,17 +420,16 @@ def catch_up(pid: str, client) -> bool:
         log.warning("klipper usage %s: catch-up waits (%s)", pid, type(exc).__name__)
         return False
     ids = [str(j.get("job_id") or "") for j in jobs]
-    if mark:
-        if f"{KLIPPER_ENTRY}{ids[0] if ids else ''}" != mark["id"]:
-            log.warning("klipper usage %s: Moonraker's history does not reach back to the last recorded job; waiting", pid)
-            return False
+    read = len(jobs)
+    if mark and ids and f"{KLIPPER_ENTRY}{ids[0]}" == mark["id"]:
         jobs, ids = jobs[1:], ids[1:]
-    elif start["job"] not in ids:
-        log.warning("klipper usage %s: Moonraker's history does not hold the first missed job; waiting", pid)
-        return False
-    else:
+    elif not mark and start["job"] in ids:
         at = ids.index(start["job"])
         jobs, ids = jobs[at:], ids[at:]
+    elif not kept.get("accept"):
+        log.warning("klipper usage %s: Moonraker's history does not hold the %s; waiting", pid,
+                    "last recorded job" if mark else "first missed job")
+        return False
     for job, jid in zip(jobs, ids):
         if job.get("status") == "in_progress":
             break
@@ -417,8 +449,8 @@ def catch_up(pid: str, client) -> bool:
                 continue
             log.warning("klipper usage %s: catch-up stopped at job %s (%s)", pid, jid, type(exc).__name__)
             return False
-    if len(jobs) >= CATCH_UP - (1 if mark else 0):
-        return False        # more than one read: the next job end goes on from the new marker
+    if read >= CATCH_UP:
+        return False        # more than one read: the next round or job end goes on from the new marker
     _set_waiting(pid, False)
     return True
 
@@ -429,6 +461,19 @@ def is_waiting(pid: str) -> bool:
         if pid in _waiting:
             return True
     return bool(_kept_state(pid).get("waiting"))
+
+
+def waiting_printers() -> set[str]:
+    """The printers whose jobs wait for a catch-up, as this process knows them and as the Hub's table kept them."""
+    if not usage_ledger.active():
+        return set()
+    try:
+        kept = usage_state.klipper_counters()
+    except OSError:
+        kept = {}
+    with _state_lock:
+        found = set(_waiting)
+    return found | {pid for pid, body in kept.items() if body.get("waiting")}
 
 
 def counts() -> tuple[int, int, int]:

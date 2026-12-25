@@ -1,6 +1,6 @@
 """Inventory CLI commands (plan 5.2): `inventory import --pending`, `klipper-compat --pending`, `inventory old-data
 [remove]`, `inventory report`, `inventory fields ...`, `inventory set currency`, `inventory vendor edit`,
-`inventory delete`, `inventory not-sent [seen]` (D457), `inventory end-save`, and `demo start`.
+`inventory delete`, `inventory not-sent [seen]` (D457), `inventory klipper-jobs go-on`, `inventory end-save`, and `demo start`.
 
 The root commands run the pending request NI-5's helper jobs write (`inventory_migration.run_pending()`,
 `remove_old_data()`) and return their exit status; the others call the inventory service as the Hub's pages do.
@@ -192,6 +192,27 @@ def cmd_not_sent(seen: bool) -> int:
     return 0
 
 
+def cmd_klipper_jobs_go_on() -> int:
+    """`inventory klipper-jobs go-on`: the Checks button for Klipper jobs, through the running Hub."""
+    from .. import spools_cli
+    from ..station.page import catalogue_text
+    from ..web.slots import SlotError
+    api = context._server_api()
+    if api is None:
+        return spools_cli.down()
+    try:
+        answer = api.post("/api/inventory/klipper-jobs/go-on", {})
+    except SlotError as e:
+        return spools_cli.fail(e)
+    output.emit(answer)
+    if not answer["printers"]:
+        output.out(catalogue_text("check_klipper_none_waiting", "No Klipper jobs are waiting."))
+        return 0
+    context._hub_audit(f"Klipper jobs of {answer['printers']} printers: recording goes on past a gap in Moonraker's history")
+    output.result(catalogue_text("check_klipper_going_on", "The Hub records what Moonraker still holds within a few minutes. Jobs it no longer holds stay out of the usage history; check those spools' weights."))
+    return 0
+
+
 def cmd_report() -> int:
     """The newest import report."""
     from ..setup_console import inventory_state as inv
@@ -375,6 +396,9 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
                 handler=lambda _a, **_kw: cmd_not_sent(False)),
     CommandSpec(path=("inventory", "not-sent", "seen"), help="mark the changes never sent after a restore as seen",
                 handler=lambda _a, **_kw: cmd_not_sent(True)),
+    CommandSpec(path=("inventory", "klipper-jobs"), help="Klipper jobs that Checks names"),
+    CommandSpec(path=("inventory", "klipper-jobs", "go-on"), help="record the waiting jobs Moonraker still holds (root)",
+                requires_root=True, handler=lambda _a, **_kw: cmd_klipper_jobs_go_on()),
     CommandSpec(path=("inventory", "end-save"), help="end an unfinished Weigh Station save; the spool stays (root)",
                 args=(ArgSpec(("number",), {"help": "the number Checks gives the save"}),), requires_root=True,
                 handler=lambda a, **_kw: cmd_end_save(a.number)),

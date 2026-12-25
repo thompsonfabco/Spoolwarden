@@ -18,6 +18,7 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
                                          {code} (409 `in_use` with `used_by` while a record still refers to it)
     POST inventory/not-sent/seen {code}  D457: mark the changes kept before a restore, never sent, as seen; {marked: n}.
                                          The Checks row `hub.inventory-not-sent` offers it (status.not_sent_rows)
+    POST inventory/klipper-jobs/go-on {code}  waiting Klipper printers record what Moonraker still holds; {printers: n}
 The page's own client sends only GET and POST, so these are POSTs here; the Hub API's twins use PUT, PATCH and DELETE.
 The root jobs (import, "Remove old Spoolman data", the Klipper switch) are started through `POST job` (jobs.py).
 """
@@ -292,6 +293,14 @@ def routes(page) -> list[tuple]:
             page.audit(request, f"{count} inventory changes not sent after a restore marked as seen")
         return {"marked": count}
 
+    async def klipper_jobs_go_on(request, body):
+        from ..bridge.klipper import usage as klipper_usage
+        count = await anyio.to_thread.run_sync(klipper_usage.go_on)
+        page.overview_cache.clear()     # the Checks row is made anew
+        if count:
+            page.audit(request, f"Klipper jobs of {count} printers: recording goes on past a gap in Moonraker's history")
+        return {"printers": count}
+
     return [("/inventory/state", page.guard(read_state), "GET"),
             ("/inventory/restore-preview", page.guard(restore_preview), "GET"),
             ("/inventory/klipper", page.guard(klipper), "GET"),
@@ -306,4 +315,5 @@ def routes(page) -> list[tuple]:
             ("/inventory/vendors/{id:int}", page.guard(vendor_edit, write=True), "POST"),
             ("/inventory/filaments/{id:int}/delete", page.guard(deleter("filament"), write=True), "POST"),
             ("/inventory/vendors/{id:int}/delete", page.guard(deleter("vendor"), write=True), "POST"),
-            ("/inventory/not-sent/seen", page.guard(not_sent_seen, write=True), "POST")]
+            ("/inventory/not-sent/seen", page.guard(not_sent_seen, write=True), "POST"),
+            ("/inventory/klipper-jobs/go-on", page.guard(klipper_jobs_go_on, write=True), "POST")]

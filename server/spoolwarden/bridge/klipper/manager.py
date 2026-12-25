@@ -831,6 +831,14 @@ class KlipperFamily(LoadsMixin):
     def usage(self, pid: str, days: float) -> list[dict]:
         return kusage.entries(pid, days)
 
+    def catch_up_waiting(self) -> None:
+        """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its
+        next job end."""
+        for pid in sorted(kusage.waiting_printers()):
+            c = self._conn(pid)
+            if c is not None and c.state in ONLINE:
+                kusage.catch_up_if_waiting(pid, c.client)
+
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)
         if c is None:

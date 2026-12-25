@@ -208,5 +208,5 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'start PostgreSQL, then run the command again',
     'the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory not-sent seen',
     "the Hub's database did not answer; look again when it answers",
-    'they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice',
+    'they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs go-on',
 })

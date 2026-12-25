@@ -70,11 +70,20 @@ def set_waiting(cursor, printer: str, waiting: bool, start: dict | None = None) 
     cursor.execute("INSERT INTO ops.hub_usage_state (kind, printer, name, body) VALUES (%s, %s, '', %s)"
                    " ON CONFLICT (kind, printer, name) DO UPDATE SET updated_at = clock_timestamp(),"
                    " body = (jsonb_set(ops.hub_usage_state.body::jsonb, '{waiting}', to_jsonb(%s::boolean))"
-                   " - CASE WHEN %s THEN '' ELSE 'start' END"
+                   " - CASE WHEN %s THEN ARRAY[]::text[] ELSE ARRAY['start', 'accept'] END"
                    " || CASE WHEN %s AND NOT (ops.hub_usage_state.body::jsonb ? 'start') AND %s::jsonb IS NOT NULL"
                    " THEN jsonb_build_object('start', %s::jsonb) ELSE '{}'::jsonb END)::text",
                    (KLIPPER, printer, _text({"waiting": waiting, **({"start": start} if waiting and start else {})}),
                     waiting, waiting, waiting, _text(start) if start else None, _text(start) if start else None))
+
+
+def accept_gap(cursor) -> int:
+    """The owner's word, on each Klipper printer that waits: go on past a gap in its history (dropped once it waits no
+    more). The number of printers."""
+    cursor.execute("UPDATE ops.hub_usage_state SET updated_at = clock_timestamp(),"
+                   " body = (body::jsonb || jsonb_build_object('accept', true))::text"
+                   " WHERE kind = %s AND (body::jsonb ->> 'waiting')::boolean", (KLIPPER,))
+    return cursor.rowcount
 
 
 def replace_addresses(cursor, addresses: dict[str, str]) -> None:
