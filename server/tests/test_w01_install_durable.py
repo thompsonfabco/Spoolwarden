@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from spoolwarden import apply, envnames, hostlayout, release, safe_fs, status, updates
-from spoolwarden.apply import Action
+from spoolwarden.apply import Action, executor, packages
 
 ROOT = Path(__file__).resolve().parents[2]    # the checkout
 NAMESPACE = ["unshare", "--user", "--map-root-user", "--map-auto", "--mount"]    # root in a namespace of its own
@@ -165,6 +165,35 @@ def test_what_the_setup_puts_down_is_flushed_when_it_ends(tmp_path, monkeypatch,
     with pytest.raises(apply.ApplyError, match="No space left"):
         apply.execute([Action("daemon_reload")], run=order.append, resources=tmp_path, root=root)
     assert "fix: check df -h" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("disk_full", [False, True])
+def test_the_hubs_packages_are_on_the_disk_before_the_record_changes(tmp_path, monkeypatch, capsys, disk_full):
+    """The database client pip laid is written out after the last install (a second one here, after a repair) and
+    before the record changes; a disk that does not take it is told, and the switch goes on."""
+    for prefix in ("SPOOLWARDEN_", envnames.OLD_PREFIXES[1]):
+        monkeypatch.delenv(prefix + "NO_SYSTEMD", raising=False)
+    order: list = []    # installs, flushes and the record change, as they happen
+    root = tmp_path / "root"
+
+    def install(_ex):
+        order.append("pip")
+        if order.count("pip") == 1:
+            raise RuntimeError("a package cut in two")
+
+    def flush(folders):
+        order.append(list(folders))
+        if disk_full and list(folders) == [root / OPT.lstrip("/")]:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(executor, "_enterprise_deps", install)
+    monkeypatch.setattr(packages, "repair", lambda: ["psycopg"])
+    monkeypatch.setattr(executor, "_datastore_record", lambda ex, recompute: order.append("record"))
+    monkeypatch.setattr(safe_fs, "flush_filesystems", flush)
+    apply.execute([Action("enterprise_deps"), Action("datastore_recompute")], run=order.append,
+                  resources=tmp_path, root=root)
+    assert order[:4] == ["pip", "pip", [root / OPT.lstrip("/")], "record"], order
+    assert ("could not be written out to the disk" in capsys.readouterr().out) is disk_full
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a folder cannot be fsynced on Windows")
