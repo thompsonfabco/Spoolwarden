@@ -136,9 +136,9 @@ def test_a_changed_save_record_is_judged_again(home, monkeypatch):
 
 
 def test_the_folders_follow_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "one"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "one"))
     assert config.paths().state == tmp_path / "one" and config.paths() is config.paths()
-    monkeypatch.setenv("FK_STATE", str(tmp_path / "two"))
+    monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "two"))
     assert config.paths().state == tmp_path / "two"
     monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / "three"))
     assert config.paths().state == tmp_path / "three"
@@ -149,7 +149,7 @@ def test_a_seal_under_folders_set_later_is_found(home, tmp_path, monkeypatch):
     for name in ("first", "second"):
         store = tmp_path / name / "sub" / "file"
         store.parent.mkdir(parents=True)
-        monkeypatch.setenv("FK_STATE", str(tmp_path / name))
+        monkeypatch.setenv("SPOOLWARDEN_STATE", str(tmp_path / name))
         dm.guard_store("O14", store)
         dm.seal_path(store.parent).touch()
         with pytest.raises(dm.DatastoreRefused):
