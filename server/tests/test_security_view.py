@@ -22,7 +22,8 @@ from spoolwarden.web.slots import INTAKE_DEVICE
 MODULES = {"web": True, "remote": True, "updates": True}  # the features of the test Hub
 PASSPHRASE = "orange-otter-lantern"  # must never appear in an answer
 TRUSTED_NAME = "Office PC"  # a trusted computer's name, must never appear in an answer
-BUILT = ["trusted", "lan", "hosts", "public_changes", "passphrase", "push", "auto_updates", "update_schedule"]  # rows built
+BUILT = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns", "public_changes",
+         "passphrase", "passphrase_required", "login_tries", "connector_days", "push", "auto_updates", "update_schedule"]  # rows built
 
 
 @pytest.fixture(autouse=True)
@@ -65,8 +66,10 @@ def _enterprise(monkeypatch, *toggles):
 def test_every_built_row_carries_the_value_the_hub_uses(hub):
     _set_values(hub)
     assert list(_rows()) == BUILT
-    assert _values() == {"trusted": True, "lan": {"count": 1}, "hosts": {"count": 3}, "public_changes": True,
-                         "passphrase": {"set": True}, "push": True, "auto_updates": True, "update_schedule": "weekly"}
+    assert _values() == {"require_code": True, "code_tries": 5, "trusted": True, "trusted_days": 90, "lan": {"count": 1},
+                         "hosts": {"count": 3}, "private_only": True, "mdns": True, "public_changes": True,
+                         "passphrase": {"set": True}, "passphrase_required": True, "login_tries": 5, "connector_days": 60,
+                         "push": True, "auto_updates": True, "update_schedule": "weekly"}
     assert {r["state"] for r in _rows().values()} == {"ok"}
     assert _rows()["lan"] == {"id": "lan", "group": "reach", "kind": "list", "label": "settings_security_lan_label",
                               "explain": "settings_security_lan_explain", "state": "ok", "value": {"count": 1}}
@@ -81,10 +84,11 @@ def test_an_absent_key_shows_the_default():
 
 def test_rows_of_a_module_that_is_off_are_left_out():
     _save(modules={"remote": True})
-    assert list(_rows()) == ["trusted", "lan", "hosts", "passphrase", "auto_updates"]
+    at_home = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns"]
+    assert list(_rows()) == [*at_home, "passphrase", "auto_updates"]
     assert _rows()["auto_updates"]["value"] is False
     _save(modules={})
-    assert list(_rows()) == ["trusted", "lan", "hosts", "auto_updates"]
+    assert list(_rows()) == [*at_home, "auto_updates"]
 
 
 def test_a_value_the_hub_cannot_use_is_unknown_and_never_a_default(monkeypatch):
@@ -114,10 +118,10 @@ def test_unreadable_settings_leave_every_setting_unknown(monkeypatch):
 def test_a_row_built_later_comes_through(monkeypatch):
     built = []
     for row in security_view.table():
-        built.append({**row, "where": "hub"} if row["id"] in ("mdns", "code_tries") else row)
+        built.append({**row, "where": "hub"} if row["id"] == "device_idle_days" else row)
     monkeypatch.setattr(security_view, "table", lambda: tuple(built))
     rows = _rows()
-    assert rows["mdns"]["value"] is True and rows["code_tries"]["value"] == 5 and rows["code_tries"]["off"] == 0
+    assert rows["device_idle_days"]["value"] == 0 and rows["device_idle_days"]["off"] == 0
 
 
 def test_the_answer_holds_no_address_name_or_passphrase(hub):
@@ -194,7 +198,8 @@ def test_sign_in_governs_the_trusted_switch_until_break_glass(monkeypatch):
     _enterprise(monkeypatch, "multiuser_login")
     trusted = _rows()["trusted"]
     assert trusted["state"] == "governed" and trusted["governed_by"] == "enterprise" and "value" not in trusted
-    assert {i: r["state"] for i, r in _rows().items() if i != "trusted"} == dict.fromkeys(BUILT[1:], "ok")
+    governed = ("trusted", "trusted_days")
+    assert {i: r["state"] for i, r in _rows().items() if i not in governed} == dict.fromkeys([i for i in BUILT if i not in governed], "ok")
     monkeypatch.setattr(break_glass, "is_active", lambda: True)
     assert _rows()["trusted"]["state"] == "ok"
 
@@ -217,5 +222,5 @@ def test_a_helper_that_is_away_still_answers():
 
     helper_client.set_transport(away)
     r = _handler().get("/api/security")
-    first = r.json()["rows"][0]
-    assert r.status_code == 200 and (first["id"], first["state"]) == ("trusted", "unknown")
+    trusted = {x["id"]: x for x in r.json()["rows"]}["trusted"]
+    assert r.status_code == 200 and trusted["state"] == "unknown"

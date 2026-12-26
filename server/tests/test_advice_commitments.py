@@ -166,7 +166,7 @@ def test_a_stock_reader_sees_the_total_of_another_persons_job_and_nothing_else(u
 
 
 def test_the_migration_goes_up_and_down_over_the_schema_of_0_8_2_with_rows(pg_cluster, pg_template_db):
-    name = "0082_w01_production_commitments.sql"
+    name = "0083_w01_production_commitments.sql"
     up = (migrate.MIGRATIONS_DIR / name).read_text(encoding="utf-8")
     down = (migrate.MIGRATIONS_DIR.parent / "migrations_down" / name).read_text(encoding="utf-8")
     present = "SELECT to_regprocedure('ctx.production_commitments(text)') IS NOT NULL"

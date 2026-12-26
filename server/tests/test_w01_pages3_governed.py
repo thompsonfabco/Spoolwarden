@@ -10,7 +10,7 @@ from test_enterprise_c3_fixes import ADMIN_PW, CODE, ORIGIN, _make_page_and_clie
 from test_hub_enterprise_lock import PRELUDE, _start_enterprise_hub
 from test_hub_presets_ui import T, _drive
 
-GOVERNED = {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None, "governed": True}  # GET trust under the policy
+GOVERNED = {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None, "days": 90, "governed": True}  # GET trust under the policy
 
 
 def _admin():

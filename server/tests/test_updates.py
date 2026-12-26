@@ -727,7 +727,7 @@ def test_going_back_closes_the_hub_before_the_older_install_starts(env, srv, key
     run = Runner({"spoolwarden-1.0.0": lambda: seen.append(sorted(p.name for p in folder.iterdir())) or 0})
     assert updates.rollback(cfg, run=run) == 0
     assert seen == [["override.conf"]]
-    assert config.load()["security"] == {"private_only": False}      # the owner's choice stays
+    assert config.load()["security"]["private_only"] is False      # the owner's choice stays
 
 
 def test_going_back_installs_nothing_when_the_hub_cannot_be_closed(env, srv, key, systemd, unit_dir, monkeypatch, capsys):
