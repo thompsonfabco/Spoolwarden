@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 
+import psycopg
 import pytest
 from starlette.testclient import TestClient
 
@@ -297,10 +298,18 @@ def test_a_stored_write_is_not_reported_failed_when_the_identity_cannot_be_read(
             observe(lambda: {"id": 1})
 
 
-def test_the_time_of_a_list_of_5000_spools(both, capsys):
+_PAGE_STATEMENTS = 4      # most SQL statements one page of spools may send, however many spools or rows it has
+
+
+def test_the_time_of_a_list_of_5000_spools(both, capsys, monkeypatch):
     import time
 
     times = {}      # seconds for one page of each store
+    statements, execute = [], psycopg.Cursor.execute      # one entry for each SQL statement sent to PostgreSQL
+
+    def counted(cursor, *args, **kwargs):
+        statements.append(args[0])
+        return execute(cursor, *args, **kwargs)
     for name, provider in zip(("sqlite", "postgresql"), both):
         with provider.open() as repo:
             inventory = NativeInventory(repo, compat=True)      # a client's sort, by location
@@ -313,12 +322,15 @@ def test_the_time_of_a_list_of_5000_spools(both, capsys):
             with repo.write():
                 for number in range(5000):
                     repo.insert("spool", {"filament_id": number % 200 + 1, "payload": payload})
-            start = time.perf_counter()
-            page, total = inventory.page("spool", limit=50, sort="location:asc", filters={})
-            times[name] = time.perf_counter() - start
+            with monkeypatch.context() as patch:
+                patch.setattr(psycopg.Cursor, "execute", counted)
+                start = time.perf_counter()
+                page, total = inventory.page("spool", limit=50, sort="location:asc", filters={})
+                times[name] = time.perf_counter() - start
             assert (len(page), total) == (50, 5000)
     with capsys.disabled():
-        print(f"\npage of 50 of 5000 spools, seconds: {times}")
+        print(f"\npage of 50 of 5000 spools, seconds: {times}, PostgreSQL statements: {len(statements)}")
+    assert 0 < len(statements) <= _PAGE_STATEMENTS, statements
 
 
 def test_one_save_sent_twice_at_once_makes_one_spool(pg, monkeypatch):
