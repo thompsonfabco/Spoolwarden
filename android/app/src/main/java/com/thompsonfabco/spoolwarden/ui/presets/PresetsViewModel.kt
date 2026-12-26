@@ -206,6 +206,9 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
         loadUncovered()
     }
 
+    /** Reads the status again, for a screen that stays open: what the Hub or the sync PC reported since is shown. */
+    fun refreshStatus() = loadStatus()
+
     private fun loadStatus() {
         val request = ++statusRequest
         viewModelScope.launch {

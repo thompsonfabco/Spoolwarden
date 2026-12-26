@@ -31,6 +31,7 @@ import com.thompsonfabco.spoolwarden.net.PcFailure
 import com.thompsonfabco.spoolwarden.net.PcInfo
 import com.thompsonfabco.spoolwarden.net.PresetUpdates
 import com.thompsonfabco.spoolwarden.net.UpdatesInfo
+import com.thompsonfabco.spoolwarden.session.CONNECTION_POLL_MS
 import com.thompsonfabco.spoolwarden.ui.home.PresetUpdatesBackend
 import com.thompsonfabco.spoolwarden.ui.home.PresetUpdatesViewModel
 import com.thompsonfabco.spoolwarden.ui.SemanticsAudit
@@ -461,6 +462,15 @@ class PresetsScreenTest {
         show()
         val before = api.statusCalls
         pairing = Any()
+        rule.waitForIdle()
+        assertEquals(before + 1, api.statusCalls)
+    }
+
+    @Test fun theStatusIsReadAgainWhileTheScreenStaysOpen() {
+        show()
+        rule.waitForIdle()
+        val before = api.statusCalls
+        rule.mainClock.advanceTimeBy(CONNECTION_POLL_MS + 100)
         rule.waitForIdle()
         assertEquals(before + 1, api.statusCalls)
     }
