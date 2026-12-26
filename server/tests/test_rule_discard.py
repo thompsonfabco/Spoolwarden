@@ -325,7 +325,13 @@ def test_the_page_discards_by_keyboard_after_a_question(hub_app, tmp_path, monke
 
     running = _serve(initial, hub_app[1])
     arm = (f'localStorage.setItem("spoolwarden.language","{lang}");'
-           f'document.cookie="spoolwarden_lang={lang}; path=/";window.locale="{lang}";')
+           f'document.cookie="spoolwarden_lang={lang}; path=/";window.locale="{lang}";'
+           # forced order: the unlock dialog's close event, which moves the focus to the lock chip, is held until the script
+           # focuses the queue button (2 s at most), so a script that did not wait for it loses its key press to the chip
+           'addEventListener("close",(e)=>{if(!e.isTrusted||!e.target.querySelector("input[name=code]"))return;'
+           'e.stopImmediatePropagation();let done=false;const late=()=>{if(done)return;done=true;'
+           'e.target.dispatchEvent(new Event("close"));};addEventListener("focusin",(f)=>{'
+           'if(f.target.matches("[data-action=rule-queue]"))late();},true);setTimeout(late,2000);},true);')
     try:
         out = drive(running.url + "/setup", tmp_path, f"discard_{lang}", """
 location.hash="#settings/alerts";
