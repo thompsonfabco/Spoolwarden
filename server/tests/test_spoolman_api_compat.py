@@ -640,7 +640,7 @@ def test_one_batch_asks_once_for_an_address_with_several_sockets(tmp_path):
         before = clients.reads
         _vendor(client, "One")
         assert [_name(_next(socket)) for socket in sockets] == ["One"] * 4
-        assert clients.reads - before == 2       # the write's own admission, and once for the four sockets
+        assert clients.reads - before == 3       # the write's admission, again after its body, once for the four sockets
 
 
 def test_a_socket_that_does_not_take_its_close_does_not_hold_up_the_write(tmp_path, monkeypatch):

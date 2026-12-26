@@ -18,6 +18,7 @@ log = logging.getLogger("spoolwarden.security_view")  # says why a value could n
 TABLE = Path(__file__).with_name("security_table.xml")  # the shared definition of the rows, package data
 SETTING_KINDS = frozenset(("bool", "int", "choice", "list", "action"))  # the row kinds that hold a setting
 UPDATES_ROW = "auto_updates"  # the one link row that is given: it says whether automatic updates are on
+BUTTON_KEYS = frozenset(("op:setup_code_new",))  # actions that hold no setting: the answer leaves their rows out
 CONSOLE_PATH = "#settings/security"  # the Hub page screen where the settings are changed
 HELPER_WAIT = 5.0  # seconds the trusted switch is waited for
 _UNKNOWN = object()  # a value that could not be read
@@ -158,7 +159,7 @@ def rows() -> list[dict]:
     by_id = {r["id"]: r for r in table()}
     out = []
     for row in table():
-        if not _applies(row, on, by_id, cfg):
+        if row["key"] in BUTTON_KEYS or not _applies(row, on, by_id, cfg):
             continue
         item = {k: row.get(k) for k in ("id", "group", "kind", "label", "explain")}
         if "off" in row:

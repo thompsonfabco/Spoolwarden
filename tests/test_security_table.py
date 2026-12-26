@@ -8,6 +8,7 @@ not in the catalogue yet; the generated files write those as 0 (Kotlin) and null
 """
 import json
 import re
+import runpy
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -223,13 +224,15 @@ def test_the_app_rows_use_the_keys_the_app_uses():
 
 def test_a_catalogue_key_missing_from_en_json_is_written_as_zero_and_null():
     catalogue = json.loads(STRINGS.read_text(encoding="utf-8"))
-    unbuilt = [r for r in rows() if not r["where"] and r.get("label") and r["label"] not in catalogue]
-    assert unbuilt
+    build = runpy.run_path(str(BUILD))
+    label = "settings_security_not_built_label"    # every row of the table is built: the unbuilt one is made up here
+    row = {"id": "not_built", "key": "security.not_built", "kind": "bool", "group": "changes", "label": label, "where": ""}
+    assert label not in catalogue
+    js_row = build["generate_security_js"]([row], catalogue)
+    assert '"label": null' in js_row and label not in js_row
+    kt_row = build["generate_security_kt"]([row], catalogue)
+    assert "SecurityId.NotBuilt" in kt_row and "R.string." not in kt_row
     kt = (ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt").read_text(encoding="utf-8")
-    js = (ROOT / "server/spoolwarden/shared_static/security_table.js").read_text(encoding="utf-8")
-    for r in unbuilt:
-        assert f"R.string.{r['label']}" not in kt, r["id"]
-        assert f'"label": "{r["label"]}"' not in js, r["id"]
     used = set(re.findall(r"R\.string\.([a-z0-9_]+)", kt))
     assert used and used <= set(catalogue), sorted(used - set(catalogue))
 

@@ -22,7 +22,8 @@ from spoolwarden.web.slots import INTAKE_DEVICE
 MODULES = {"web": True, "remote": True, "updates": True}  # the features of the test Hub
 PASSPHRASE = "orange-otter-lantern"  # must never appear in an answer
 TRUSTED_NAME = "Office PC"  # a trusted computer's name, must never appear in an answer
-BUILT = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns", "public_changes",
+BUILT = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns", "device_idle_days",
+         "public_changes",
          "passphrase", "passphrase_required", "login_tries", "connector_days", "push", "auto_updates", "update_schedule"]  # rows built
 
 
@@ -67,7 +68,8 @@ def test_every_built_row_carries_the_value_the_hub_uses(hub):
     _set_values(hub)
     assert list(_rows()) == BUILT
     assert _values() == {"require_code": True, "code_tries": 5, "trusted": True, "trusted_days": 90, "lan": {"count": 1},
-                         "hosts": {"count": 3}, "private_only": True, "mdns": True, "public_changes": True,
+                         "hosts": {"count": 3}, "private_only": True, "mdns": True, "device_idle_days": 0,
+                         "public_changes": True,
                          "passphrase": {"set": True}, "passphrase_required": True, "login_tries": 5, "connector_days": 60,
                          "push": True, "auto_updates": True, "update_schedule": "weekly"}
     assert {r["state"] for r in _rows().values()} == {"ok"}
@@ -84,7 +86,7 @@ def test_an_absent_key_shows_the_default():
 
 def test_rows_of_a_module_that_is_off_are_left_out():
     _save(modules={"remote": True})
-    at_home = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns"]
+    at_home = ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns", "device_idle_days"]
     assert list(_rows()) == [*at_home, "passphrase", "auto_updates"]
     assert _rows()["auto_updates"]["value"] is False
     _save(modules={})
