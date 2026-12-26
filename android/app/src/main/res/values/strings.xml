@@ -52,6 +52,8 @@
     <string name="prod_status_unavailable">The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.</string>
     <!-- 1=pending 2=admitted 3=uncertain -->
     <string name="prod_drain_counts">Pending: %1$s, Admitted: %2$s, Uncertain: %3$s.</string>
+    <!-- 1=runs -->
+    <string name="prod_drain_runs">Open print runs, assigned plates included: %1$s.</string>
     <string name="prod_drain_end">End drain</string>
     <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
     <string name="prod_drain_end_running">Ending the drain…</string>

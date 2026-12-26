@@ -344,4 +344,6 @@ def validate_transition(before, after, *, from_helper: bool = False):
     except store.StoreError as exc:
         raise modules.DrainError("cannot verify the print management drain", "unknown") from exc
     if not cleared:
-        raise modules.DrainError("print management has unresolved work or an unconfirmed drain", "pending")
+        raise modules.DrainError(
+            "print management has unresolved work or an unconfirmed drain: finish or reconcile the open print runs under "
+            "Production, or run sudo spoolwarden print-management drain again, then retry", "pending")

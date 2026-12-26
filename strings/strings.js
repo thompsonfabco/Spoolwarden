@@ -47,6 +47,7 @@ window.SW_TEXT = Object.freeze({
   "prod_drain_hold": "Recovery hold active: pre-admission dispatch is blocked until the hold is cleared. Admitted and uncertain obligations remain visible until reconciled.",
   "prod_status_unavailable": "The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.",
   "prod_drain_counts": "Pending: {pending}, Admitted: {admitted}, Uncertain: {uncertain}.",
+  "prod_drain_runs": "Open print runs, assigned plates included: {runs}.",
   "prod_drain_end": "End drain",
   "prod_drain_end_how": "To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.",
   "prod_drain_end_running": "Ending the drain…",

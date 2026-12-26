@@ -46,6 +46,7 @@
   "prod_drain_hold": "Wiederherstellungssperre aktiv: Neue Aufnahmen sind blockiert, bis die Sperre aufgehoben ist. Zugelassene und unklare Verpflichtungen bleiben bis zum Abgleich sichtbar.",
   "prod_status_unavailable": "Der Produktionsstatus kann gerade nicht gelesen werden, daher ist der Entleerungszustand unbekannt. Er wird automatisch erneut gelesen.",
   "prod_drain_counts": "Ausstehend: {pending}, Zugelassen: {admitted}, Unklar: {uncertain}.",
+  "prod_drain_runs": "Offene Druckläufe, zugewiesene Platten eingeschlossen: {runs}.",
   "prod_drain_end": "Entleerung beenden",
   "prod_drain_end_how": "Um die Entleerung zu beenden, wählen Sie hier „Entleerung beenden“ oder führen Sie auf dem Hub aus: `sudo {command} print-management end-drain`. Die Auftragsannahme bleibt geschlossen, bis Sie sie öffnen.",
   "prod_drain_end_running": "Entleerung wird beendet…",
