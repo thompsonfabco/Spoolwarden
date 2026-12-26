@@ -1,7 +1,8 @@
 """Configuration item definitions, group metadata, and validation helpers."""
 from __future__ import annotations
 
-from .. import alerts, alerts_api, apply, voice_cli
+from .. import alerts, alerts_api, apply, security_view, voice_cli
+from .common import _cli_text
 
 _THEMES = (
     ("console", "Console (dense and technical)"),
@@ -19,7 +20,7 @@ _ENGINES = (
 _TIERS = (("auto", "Automatic"), ("cpu", "Processor (CPU)"), ("gpu", "Graphics card (GPU)"))
 _VOICES = (("auto", "Piper (natural; a 60-80 MB download)"), ("espeak", "espeak-ng (robotic; no download)"))
 FEATURES_ROW = 12
-_APPLY_KEYS = ("station.tts", "web.public_url", "station.url", "spoolman_url")
+_APPLY_KEYS = ("station.tts", "web.public_url", "station.url", "spoolman_url", "web.lan")  # keys whose save runs the apply step
 
 
 class _Item:
@@ -41,15 +42,26 @@ class _Item:
         keep_spaces=False,
         alert="",
         voice="",
+        security="",
     ):
         self.id, self.label, self.kind, self.key = id, label, kind, key
         self.choices, self.sep, self.low, self.high, self.words = choices, sep, low, high, words
         self.restarts, self.keep_spaces = restarts, keep_spaces
         self.alert = alert
         self.voice = voice
+        self.security = security    # the id of its row in security_table.xml, for an item of the Security group
 
 
-_ITEMS = {
+def _security(id, row, kind, key, **more) -> _Item:
+    """An item of the Security group, labelled as its row of the table."""
+    return _Item(id, _cli_text(security_view.row(row)["label"]), kind, key, security=row, **more)
+
+
+_SCHEDULES = tuple((v, _cli_text("settings_security_update_schedule_" + v))     # the choices of the update check
+                   for v in security_view.row("update_schedule")["choices"].split(","))
+
+
+_ITEMS = {  # every setting of the menu, by id
     i.id: i
     for i in (
         _Item("theme", "Theme for new devices", "choice", "appearance.theme", choices=_THEMES),
@@ -98,9 +110,13 @@ _ITEMS = {
             choices=tuple((mode, mode) for mode in apply.PAGE_FROM),
         ),
         _Item("station_allow", "Weigh Station allow-list", "list", "station.allow", sep=" "),
-        _Item("hosts", "Names for this page", "list", "setup.hosts", sep=" "),
-        _Item("changes", "Allow printer changes from the public address", "bool", "web.printer_changes"),
-        _Item("passphrase", "New passphrase", "secret", "web_passphrase"),
+        _security("trusted", "trusted", "bool", None),
+        _security("lan", "lan", "list", "web.lan", sep=" "),
+        _security("hosts", "hosts", "list", "setup.hosts", sep=" "),
+        _security("changes", "public_changes", "bool", "web.printer_changes"),
+        _security("passphrase", "passphrase", "secret", "web_passphrase"),
+        _security("push", "push", "bool", "web.push"),
+        _security("schedule", "update_schedule", "choice", "updates.schedule", choices=_SCHEDULES),
         _Item("voice", "Voice", "choice", "station.tts", choices=_VOICES),
         _Item("voice_speech", "Speak", "bool", None, voice="speech"),
         _Item(
@@ -127,7 +143,7 @@ _ITEMS = {
     )
 }
 
-_GROUPS = (
+_GROUPS = (  # the menu's groups, in the order of the list
     ("appearance", "Appearance"),
     ("general", "General"),
     ("storage", "Storage locations"),
@@ -135,19 +151,19 @@ _GROUPS = (
     ("reader", "Label Reader"),
     ("backups", "Backups and restore"),
     ("network", "Network and addresses"),
-    ("passphrase", "Web passphrase"),
+    ("security", "Security"),
     ("catalog", "Filament Catalog"),
     ("voice", "Weigh Station voice"),
 )
-_GROUP_ITEMS = {
+_GROUP_ITEMS = {  # the items of each group, in order
     "appearance": ("theme",),
     "general": ("name", "printer_edits"),      # (no inventory address row: the inventory is built into the Hub)
     "storage": ("storage",),
     "alerts": tuple("alert_" + k for k in alerts.KEYS) + ("alert_last", "alert_low", "alert_warn"),
     "reader": ("engine", "apikey", "model", "reads", "address", "tier", "keep", "share_corrections"),
     "backups": ("days",),
-    "network": ("public", "station", "hosts", "changes"),
-    "passphrase": ("passphrase",),
+    "network": ("public", "station"),
+    "security": ("trusted", "lan", "hosts", "changes", "passphrase", "push", "schedule"),     # in the table's order
     "catalog": (),
     "voice": ("voice", "voice_speech", "voice_speaker", "voice_speed", "voice_volume"),
 }
@@ -210,7 +226,7 @@ def _group_note(gid: str) -> str:
         "reader": "Reads a spool's label from a photo.",
         "backups": "One zip with everything the kit keeps.",
         "network": "How the Hub is reached.",
-        "passphrase": "Approves Claude's connector on the web access page.",
+        "security": "Who can reach and change the Hub.",
         "catalog": "Known filaments and their settings.",
         "voice": "The voice the Weigh Station speaks with.",
     }[gid]

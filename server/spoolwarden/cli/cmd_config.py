@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, setting_keys, storage, storage_api
 from ..spoolman import SpoolmanError
-from . import common, context
+from . import common, config_security, context
 from .common import GroupMissing, _Ended, _Sentence, _changes_word, _lower_first
 from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item
 from .config_menu import _ConfigMenu
@@ -19,7 +19,7 @@ from .registry import ArgSpec, CommandSpec
 
 _FILE_LIMIT = 1_000_000   # the most bytes `config set --file` reads
 _KEY_ALIASES = {"backups.keep_days": "backup.keep_days"}
-_SECRET_WHERE = {"apikey": "Label Reader", "passphrase": "Web passphrase"}
+_SECRET_WHERE = {"apikey": "Label Reader", "passphrase": "Security"}  # the menu group that sets each secret
 _OLD_STORAGE_KEYS = (
     "locations",
     "placement.pla_location",
@@ -94,7 +94,7 @@ def _menu_items(cfg: dict) -> list[tuple[str, list[_Item]]]:
         for iid in _GROUP_ITEMS[gid]:
             if iid == "spoolman" and not ("server" in on and "spoolman" not in on):
                 continue
-            if iid == "changes" and "web" not in on:
+            if not config_security.applies(_ITEMS[iid], on):
                 continue
             if gid == "reader" and iid in ("apikey", "model", "reads") and "ai_intake" not in on:
                 continue
@@ -154,6 +154,16 @@ def cmd_config_show(sm_factory=None) -> int:
                 rows.append({"label": it.label, "key": None, "value": value})
                 lines.append(f"  {it.label}{' ' * (label_width - len(it.label) + 2)}{menu.show(it, value)}")
                 continue
+            if it.security and it.kind != "secret":
+                value = menu.stored(it)
+                state = config_security.state(it, value, cfg)
+                shown = menu.show(it, value) or "not set" if state == "ok" else config_security.words(state)
+                if it.key:
+                    doc["values"].setdefault(it.key, value)
+                rows.append({"label": it.label, "key": it.key, "value": value if state == "ok" else None, "state": state})
+                gap = " " * (label_width - len(it.label) + 2)
+                lines += output.wrap(f"{it.label}{gap}{shown}", indent=2 + label_width + 2, first=2)
+                continue
             if it.kind == "secret":
                 is_set = menu.is_set(it)
                 doc["secrets"][it.key] = {"set": is_set}
@@ -181,6 +191,7 @@ def _set_keys() -> list[str]:
         it.key
         for it in _ITEMS.values()
         if it.kind not in ("secret", "storage") and not it.alert and not it.voice and it.id != "spoolman"
+        and it.key and it.key not in setting_keys.KEYS     # no key: no `config set`; the others are listed once, below
     ]
     return menu + list(setting_keys.KEYS) + [_KEEP_DAYS_KEY]
 
@@ -521,7 +532,8 @@ def cmd_config_get(key: str) -> int:
         if item is None:
             return rc
         cfg = config.load()
-        value = _ConfigMenu(cfg, None).stored(item)
+        # a Security key reads as stored, not with the default the menu shows for it
+        value = setting_keys.value_of(cfg, key) if item.security else _ConfigMenu(cfg, None).stored(item)
         if item.id == "keep" and value is None:
             from .. import intake_history
             value = intake_history.keep(cfg)

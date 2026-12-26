@@ -87,9 +87,14 @@ Enterprise policy**. It never shows an address, a name or a passphrase, and noth
 page** at its end leads to **Settings**, **Security**. The group is not shown at the public address. With Enterprise roles
 on, it needs a role that may see the system settings.
 
-At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
-and **Allow printer changes from the public address**; `sudo spoolwarden setup-code`, `sudo spoolwarden backup password`
-and `sudo spoolwarden features` cover the setup code, the backup password and the Features.
+At a Terminal on the Hub, `sudo spoolwarden config` has a **Security** group: **Trusted computers**, **Home network
+ranges**, **Names for this page**, **Allow printer changes from the public address** (with web access), **Web
+passphrase**, **Alerts to phones while the web app is closed** (with web access) and **How often to check for updates**
+(with automatic updates). It asks before a change that lowers protection, and before trusted computers are turned off.
+`spoolwarden config show` lists the same; without `sudo`, **Trusted computers** reads **Not known**. The same keys work
+with `sudo spoolwarden config set`, for example `web.lan`; trusted computers has no key. `sudo spoolwarden setup-code`,
+`sudo spoolwarden backup password`, `sudo spoolwarden inventory api-clients` and `sudo spoolwarden features` cover the
+setup code, the backup password, the API clients and the Features.
 
 ## Always on
 

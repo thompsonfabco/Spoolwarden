@@ -12,7 +12,7 @@ from pathlib import Path
 
 from defusedxml import ElementTree as SafeET
 
-from . import config, datastore_mode, modules
+from . import config, datastore_mode, modules, setting_keys
 
 log = logging.getLogger("spoolwarden.security_view")  # says why a value could not be read
 TABLE = Path(__file__).with_name("security_table.xml")  # the shared definition of the rows, package data
@@ -51,6 +51,29 @@ def _toggles(on) -> dict:
     from .setup_page import _public_policy, _toggles_from_public
     pub = _public_policy()     # None: the store is away and break glass is active
     return {} if pub is None else _toggles_from_public(pub)
+
+
+def row(rid: str) -> dict:
+    """The row of the table with this id."""
+    return next(r for r in table() if r["id"] == rid)
+
+
+def policy_toggles(on) -> dict | None:
+    """The Enterprise policy toggles that apply with the modules `on`; None when the policy cannot be read."""
+    toggles = _read("the Enterprise policy", lambda: _toggles(on))
+    return None if toggles is _UNKNOWN else toggles
+
+
+def known(row: dict, value) -> bool:
+    """Whether `value`, as stored under the key of `row` (None: not stored), can be read as that row's value."""
+    cfg: dict = {}
+    setting_keys.put(cfg, row["key"], value)
+    return _setting(row, cfg) is not _UNKNOWN
+
+
+def applies(row: dict, on) -> bool:
+    """Whether `row` is built and applies with the modules `on`."""
+    return _applies(row, on, {r["id"]: r for r in table()}, {})
 
 
 def _trust_enabled():

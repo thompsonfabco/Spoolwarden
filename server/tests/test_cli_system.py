@@ -67,7 +67,7 @@ def test_config_show_prints_every_group_in_the_menus_order_and_secrets_as_set_or
     rc, out, _ = run(capsys, ["config", "show"])
     assert rc == 0
     heads = ["Appearance", "General", "Storage locations", "Label Reader", "Backups and restore",
-             "Network and addresses", "Web passphrase"]       # the Catalog has no item to show
+             "Network and addresses", "Security"]       # the Catalog has no item to show
     at = [out.index(f"\n{h}\n") if h != heads[0] else out.index(h) for h in heads]
     assert at == sorted(at)
     assert re.search(r"^  Theme for new devices +Console$", out, re.M)
