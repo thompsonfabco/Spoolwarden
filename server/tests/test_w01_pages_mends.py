@@ -71,3 +71,14 @@ def test_save_while_another_task_holds_the_settings_keeps_the_menu_and_the_chang
     rc, out = _menu(monkeypatch, capsys, lambda: monkeypatch.setattr(config, "save_changes", held))
     assert "nothing was saved: the settings are held by another task" in out, out
     assert "Nothing saved." in out and rc == 5, out
+
+
+# ----- C15
+def test_a_busy_database_is_not_told_as_an_unreadable_certificate(app, monkeypatch):  # noqa: F811
+    def busy():
+        raise Unreachable("pool exhausted", reason="busy")
+
+    monkeypatch.setattr(station_requests, "pending", busy)
+    got = post(client(app), "stations/requests", {})
+    assert got.status_code == 503, got.text
+    assert "certificate" not in got.text and got.json()["code"] == "ent_db_unavailable", got.text
