@@ -680,3 +680,77 @@ def test_a_reused_number_the_owner_placed_in_the_slot_stays(printer, sm, fil, mo
     time.sleep(0.5)
     assert "CLEAR_ACTIVE_SPOOL" not in fake.gcode_log and loc_of(sm, s["id"]) == LOC
     assert "reused" not in fam.status(pid)
+
+
+def _asked_while_printing(moonraker, sm, fil, monkeypatch):
+    """A Happy Hare printer that prints, with a number on gate 0 that another spool had, and an old spool recorded there."""
+    old = spool(sm, fil, "Voron – G0")
+    new = spool(sm, fil, "Shelf 3")
+    _remembered(monkeypatch, new["id"])
+    moonraker.objects = json.loads((DATA / "happyhare" / "objects.json").read_text())["objects"]
+    moonraker.status = json.loads((DATA / "happyhare" / "status.json").read_text())
+    moonraker.status["mmu"]["gate_spool_id"] = [new["id"], -1, -1, -1]
+    pid = registry.add_klipper("Voron", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(sm, backoff=(0.1, 0.4))
+    fam.start()
+    assert fam.wait_settled(pid, 8) in ("connected", "unknown_model")
+    assert wait_for(lambda: fam.status(pid).get("reused"))
+    return fam, pid, old, new
+
+
+def _cleared(fake):
+    return [line for line in fake.gcode_log if "GATE=0" in line]
+
+
+def test_a_multi_tool_printer_is_not_commanded_while_printing_and_is_cleared_after(moonraker, sm, fil, monkeypatch):
+    fam, pid, old, new = _asked_while_printing(moonraker, sm, fil, monkeypatch)
+    try:
+        moonraker.push({"print_stats": {"print_duration": 5.0}})
+        time.sleep(0.5)
+        assert _cleared(moonraker) == []
+        moonraker.push({"print_stats": {"state": "complete"}})
+        assert wait_for(lambda: _cleared(moonraker))
+        moonraker.push({"mmu": {"gate_spool_id": [-1, -1, -1, -1]}})
+        assert loc_of(sm, new["id"]) == "Shelf 3"
+    finally:
+        fam.stop()
+
+
+def test_a_reused_number_placed_in_the_slot_during_the_print_is_not_cleared_after(moonraker, sm, fil, monkeypatch):
+    fam, pid, old, new = _asked_while_printing(moonraker, sm, fil, monkeypatch)
+    try:
+        sm.patch(f"spool/{new['id']}", {"location": "Voron – G0"})         # the owner: it is that spool
+        moonraker.push({"print_stats": {"state": "complete"}})
+        assert wait_for(lambda: "reused" not in fam.status(pid))
+        assert _cleared(moonraker) == []
+    finally:
+        fam.stop()
+
+
+def test_a_clear_the_printer_refused_is_sent_again(printer, sm, fil, monkeypatch):
+    fam, pid, fake = printer
+    monkeypatch.setattr(loads, "FOLLOW_BACKOFF", (0.2, 0.2))
+    s = spool(sm, fil, "Shelf 3")
+    _remembered(monkeypatch, s["id"])
+    fake.gcode_errors["CLEAR_ACTIVE_SPOOL"] = "Klipper is busy"
+    fake.set_spool(s["id"])
+    assert wait_for(lambda: "CLEAR_ACTIVE_SPOOL" in fake.gcode_log)
+    time.sleep(0.3)
+    assert fake.spool_id == s["id"]
+    fake.gcode_errors.clear()
+    fake.push({"print_stats": {"print_duration": 1.0}})
+    assert wait_for(lambda: fake.spool_id is None)
+    assert loc_of(sm, s["id"]) == "Shelf 3"
+
+
+def test_the_clear_of_a_number_that_was_not_taken_moves_nothing(printer, sm, fil, monkeypatch):
+    """The printer then shows no spool: that is the Hub's own clear, so the spool recorded in the slot stays."""
+    fam, pid, fake = printer
+    old = spool(sm, fil, LOC)
+    new = spool(sm, fil, "Shelf 3")
+    _remembered(monkeypatch, new["id"])
+    fake.set_spool(new["id"])
+    assert wait_for(lambda: "CLEAR_ACTIVE_SPOOL" in fake.gcode_log)
+    fake.push({"print_stats": {"print_duration": 1.0}})
+    time.sleep(0.5)
+    assert loc_of(sm, old["id"]) == LOC and loc_of(sm, new["id"]) == "Shelf 3"

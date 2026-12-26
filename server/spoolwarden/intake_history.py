@@ -418,7 +418,8 @@ def _new_record(rid: str, saved: list[dict], read_id: str | None, read: dict | N
                 device: str | None, tag: str | None, weight: float | None, save_key: str | None,
                 at: str | None) -> dict:
     """The record of a save; `read`: what was set aside for `read_id`, or None."""
-    return {"id": rid, "at": at or _now(), "source": source if source in SOURCES else "phone",
+    registered = {k: v for s in saved for k, v in (s.get("registered") or {}).items()}  # tells each spool from a later one
+    return {**({"registered": registered} if registered else {}),"id": rid, "at": at or _now(), "source": source if source in SOURCES else "phone",
             "device": (device or "")[:80], "state": "detected", "read_id": read_id if read else None,
             "read": ({"items": read.get("items") or [], "hint": read.get("hint") or "",
                       "engine": read.get("engine"),
@@ -948,7 +949,7 @@ def undo(sm, rid: str, revision) -> dict:
                 if e.status != 404:
                     raise
                 continue
-            if spool_reuse.added_after(spool, rec["at"]):
+            if spool_reuse.other_than_saved(rec, spool):
                 raise HistoryError(409, "spool_changed", f"spool {s} is not the spool of this entry: its number was "
                                                          "given to another spool since; nothing was changed")
 

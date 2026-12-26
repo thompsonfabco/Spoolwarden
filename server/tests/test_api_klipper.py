@@ -64,7 +64,7 @@ class FakeKlipper(FakeBambu):
             raise ValueError("scan at most a /24 (256 addresses)")
         return [{"id": "x", "host": "192.0.2.10", "port": 7125, "name": "x", "configured": False}]
 
-    def usage(self, pid, days):
+    def usage(self, pid, days, *, evidence=False):
         return [{"id": "k-1", "source": "moonraker", "can_undo": False}]
 
 

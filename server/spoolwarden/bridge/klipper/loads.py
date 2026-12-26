@@ -29,6 +29,7 @@ import threading
 import time
 
 from ... import datastore_mode, event_sink, inventory, profiles, spool_reuse
+from ...inventory_client import InventoryError
 from ...spoolman import SpoolmanError
 from .. import loading, registry, status as bstatus
 from ..connection import PrinterOffline
@@ -74,6 +75,7 @@ class LoadsMixin:
         self._follow_clock = time.monotonic
         self._follow_fail: dict[str, tuple[float, float]] = {}      # pid -> (retry not before, last pause)
         self._reused: dict[str, dict[str, int]] = {}        # pid -> {label: spool number} not taken: an earlier spool had it
+        self._uncleared: dict[str, dict[str, tuple[float, float]]] = {}     # pid -> {label: (retry not before, last pause)} of such a number still on the printer
         self._returned: dict[str, dict[str, int]] = {}      # pid -> {label: spool id} returned by hand, not to follow
         self._returned_lock = threading.Lock()      # guards `_returned`: follow mode walks it while a return adds to it
         self._follow_q: queue.Queue = queue.Queue()
@@ -93,6 +95,7 @@ class LoadsMixin:
         self._seen.clear()
         self._follow_fail.clear()
         self._reused.clear()
+        self._uncleared.clear()
         with self._returned_lock:
             self._returned.clear()
 
@@ -133,6 +136,7 @@ class LoadsMixin:
             for p in pending:
                 try:
                     self._follow_check(p)
+                    self._retry_clears(p)
                 except PrinterOffline:
                     log.info("klipper follow %s: the printer went offline; the reconcile at connect catches up", p)
                 except Exception as exc:  # noqa: BLE001 - Spoolman down etc.: the next update tries again
@@ -205,23 +209,51 @@ class LoadsMixin:
         if spool_id is None or self._reused.get(pid, {}).get(label) != spool_id:
             self._placed(spool_id)
             return
+        self._clear_reused(pid, label, spool_id)
+
+    def _retry_clears(self, pid: str) -> None:
+        """A number that was not taken and is still on the printer is cleared as soon as the printer allows it."""
+        c = self._conn(pid)
+        if c is None or c.state not in ("connected", "unknown_model") or not (c.sub and c.sub.connected):
+            return
+        for label, (not_before, _) in list(self._uncleared.get(pid, {}).items()):
+            if self._follow_clock() >= not_before:
+                self._clear_reused(pid, label, self._reused.get(pid, {}).get(label))
+
+    def _clear_reused(self, pid: str, label: str, spool_id) -> None:
+        """Clear the number `spool_id` in that slot on the printer, or note the slot for `_retry_clears`."""
         from ...plugins.print_management import control_gate
 
+        waiting = self._uncleared.setdefault(pid, {})
         try:
             with control_gate.acquire_printer(pid, "klipper_clear"), self._slot_lock(pid, label):
                 c, model, system, adapter, st, plabel = self._target(pid, label)
-                if self._current(pid).get(label) != spool_id:
+                if (spool_id is None or self._reused.get(pid, {}).get(label) != spool_id
+                        or self._current(pid).get(label) != spool_id):
+                    waiting.pop(label, None)
                     return
                 # a one-extruder printer only forgets a number; other systems are not commanded while printing
                 if adapter.name != "single" and (st.get("print_stats") or {}).get("state") == "printing":
+                    waiting[label] = (0.0, 0.0)         # looked at again at the next status
+                    return
+                if spool_id in [s.get("id") for s in loading.occupants(self.sm, self._location(pid, label))]:
+                    self._reused[pid].pop(label)        # placed here meanwhile: the owner chose it
+                    waiting.pop(label, None)
                     return
                 gcode = adapter.clear_gcode(plabel, model, system, self.hw(), st)
                 if gcode:
                     c.client.gcode(gcode)
                     self._seen.setdefault(pid, {})[label] = None
                     self._publish(pid)
-        except (control_gate.ControlBlocked, NotSupported, UnknownSlot, loading.NotFound, MoonrakerError, PrinterOffline) as e:
-            log.warning("klipper %s %s: cannot clear spool %s on the printer (%s)", pid, label, spool_id, e)
+                waiting.pop(label, None)
+        except (control_gate.ControlBlocked, NotSupported, UnknownSlot, loading.NotFound, MoonrakerError, PrinterOffline,
+                InventoryError) as e:
+            first, cap = FOLLOW_BACKOFF
+            last = waiting.get(label, (0.0, 0.0))[1]
+            pause = min(last * 2, cap) if last else first
+            waiting[label] = (self._follow_clock() + pause, pause)
+            log.warning("klipper %s %s: cannot clear spool %s on the printer (%s); trying again in %g s at the earliest",
+                        pid, label, spool_id, e, pause)
 
     def _placed(self, spool_id) -> None:
         """Follow mode put spool `spool_id` into a slot: every Auto and named wait for it ends, on every printer (D3).

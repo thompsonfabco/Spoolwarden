@@ -1734,7 +1734,7 @@ def test_the_import_docs_name_the_networks_the_unit_really_allows():
     assert "link-local and localhost addresses" not in page and "is not allowed" in page
 
 
-def test_a_move_starts_numbering_above_every_number_the_hub_still_names(native, tmp_path, monkeypatch):
+def test_a_move_starts_numbering_above_a_number_recently_added_names(native, tmp_path, monkeypatch):
     """A deleted highest number is still in Recently added: the new inventory does not give it out again."""
     from spoolwarden import intake_history
     record = {"at": "2020-01-01T00:00:00Z", "saved": [{"spool_ids": [57]}]}

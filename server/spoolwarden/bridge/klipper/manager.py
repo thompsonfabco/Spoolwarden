@@ -832,8 +832,8 @@ class KlipperFamily(LoadsMixin):
         return auto_slot.annotate(pid, out, adapter=adapter_name)
 
     # --- usage ---------------------------------------------------------------------------------------------------
-    def usage(self, pid: str, days: float) -> list[dict]:
-        return kusage.entries(pid, days)
+    def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
+        return kusage.entries(pid, days, evidence=evidence)
 
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)

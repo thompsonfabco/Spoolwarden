@@ -184,7 +184,9 @@ def with_spools(entries: list[dict], sm: Spoolman | InventoryProvider) -> list[d
     """Each usage entry with `spool`: the spool it was taken from (id, brand, name, material, colour, state), or None
     when it names none or Spoolman no longer has it (a spool id can be reused: `spool_id` stays the entry's own record).
     A Spoolman that cannot be read leaves `spool` None, so the log still lists. So does an entry taken off an earlier
-    spool of the same number."""
+    spool of the same number. Give it entries read with their evidence (`spool_registered` tells the spool); the answer
+    has none of it."""
+    from ..bridge.usage import EVIDENCE
     found: dict = {}
     spools: dict = {}       # id -> the spool as read, to tell an entry of an earlier spool
     down = False
@@ -199,7 +201,7 @@ def with_spools(entries: list[dict], sm: Spoolman | InventoryProvider) -> list[d
                 down = True
             found[sid] = None
     keys = ("id", "vendor", "name", "material", "color_hex", "state")
-    return [{**e, "spool": {k: found[e["spool_id"]][k] for k in keys}
+    return [{**{k: v for k, v in e.items() if k not in EVIDENCE}, "spool": {k: found[e["spool_id"]][k] for k in keys}
              if found.get(e.get("spool_id")) and not spool_reuse.other_spool(e, spools[e["spool_id"]]) else None}
             for e in entries]
 
