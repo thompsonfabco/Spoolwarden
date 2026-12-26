@@ -1164,6 +1164,9 @@ def _rbac_denied(user: dict, method: str, path: str) -> str | None:
     if req is None:
         return "unmapped"
     fn_key, need_level = req
+    if (user.get("type") == "device" and user.get("role") in ("device-web", "device-intake")
+            and (method, path) == ("GET", "/api/security")):
+        return None     # the web unit's read-only view; the web app asks the signed-in user for system.settings itself
     if user.get("type") == "device" and user.get("kind") == "cli" and path == "/api/import/spools":
         # `import spools` hands its file to the Hub. It adds spools and nothing else, which the command line may do
         fn_key = "spools.inventory"

@@ -209,11 +209,7 @@ def test_an_edit_during_maintenance_says_so(edit, real):
     method, path, body, field = EDITS[edit]
     with work_admission.lease(work_admission.inventory_lock(database), exclusive=True):
         refused = send(method, path, body)
-    if edit.startswith("phone"):     # the phone app gets a plain answer; the setup page shows the service's words
-        assert refused.status_code == 503 and refused.json()[field] == (
-            "The inventory is being maintained. Try again in a minute."), refused.text
-    else:
-        assert refused.status_code == 502 and refused.json()[field].endswith("Inventory maintenance is in progress")
+    assert refused.status_code == 503 and refused.json()[field] == BEING_MAINTAINED, refused.text  # phone and setup page alike
     assert send(method, path, body).status_code == 200
 
 
@@ -363,6 +359,7 @@ def test_the_action_of_a_mode_refusal_has_no_password():
 
 
 PAUSED = "Inventory maintenance is in progress"  # what the built-in service says while it refuses changes
+BEING_MAINTAINED = "The inventory is being maintained. Try again in a minute."  # the catalogue's words, on the setup page
 
 
 @pytest.mark.parametrize("surface", ["phone", "connector", "import"])
@@ -520,7 +517,7 @@ def test_a_spool_import_refused_at_the_first_write_says_why(built_in, app, tmp_p
         reply = client(app).post("/setup/api/import/spools?dry_run=0", content=SPOOLS_CSV.encode(),
                                  headers={**H, "X-Setup-Code": CODE})
         code, _, printed = _import("spools", SPOOLS_CSV, sm, tmp_path, monkeypatch, capsys)
-    assert reply.status_code == 502 and reply.json()["error"].endswith(PAUSED) and reply.json()["partial_spool_ids"] == []
+    assert reply.status_code == 503 and reply.json()["error"] == BEING_MAINTAINED and reply.json()["partial_spool_ids"] == []
     assert code == 1 and f"Error: {PAUSED}. No spool was added. Fix: run the same command again" in printed
     assert PAUSED not in caplog.text and len(sm.get("spool")) == 1
     assert _import("spools", SPOOLS_CSV, sm, tmp_path, monkeypatch, capsys)[0] == 0 and len(sm.get("spool")) == 6
@@ -676,7 +673,7 @@ def test_a_location_import_that_is_refused_says_why(built_in, locations, app, tm
     with maintenance(), caplog.at_level(logging.DEBUG):
         reply = client(app).post("/setup/api/import/locations?dry_run=0", content=rename.encode(),
                                  headers={**H, "X-Setup-Code": CODE})
-        assert reply.status_code == 502 and reply.json()["error"] == PAUSED
+        assert reply.status_code == 503 and reply.json()["error"] == BEING_MAINTAINED
         storage._file().write_bytes(before)                     # as if the page had not begun the rename
         code, _, printed = _import("locations", rename, sm, tmp_path, monkeypatch, capsys)
     assert code == 1 and f"Error: {PAUSED}. A rename of storage locations is not finished. Fix: Save the storage" in printed

@@ -392,7 +392,7 @@ venv_stays() {
 # without the index finds every package in it. The folder is removed on a pass, a failure and a kill.
 migrate_pip_probe() {
     local probe py
-    probe=$(mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
+    probe=$(mkdir -p "$OPT_DIR" && mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
     trap 'rm -rf "$probe"' EXIT
     trap 'exit 143' TERM HUP INT
     program_pins python3 "$probe/pins" || : > "$probe/pins"         # no pins: install_program says so and goes on

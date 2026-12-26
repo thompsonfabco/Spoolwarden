@@ -48,6 +48,7 @@ GENERAL = {  # general on purpose, with the reason; a trailing * stands for the 
     "hub.enterprise-db-locks": "the fix names the step",
     "hub.enterprise-db-roles": "the fix names the step",
     "hub.failed-usage": "the fix names the step",
+    "hub.open-usage": "the fix names the step",
     "hub.ignored-emergency-files": "the fix names the files",
     "hub.inventory-not-sent": "the fix names the step",
     "hub.inventory-unfinished": "the fix names the step",

@@ -71,7 +71,7 @@ class _Sink:
 
 def _loop(monkeypatch, sink, rows):
     loop = watch.Loop(sink, rows=rows, devices=lambda: [])
-    loop._check_devices = loop._check_humidity = loop._prune = lambda: None
+    loop._check_devices = loop._check_humidity = loop._prune = loop._expire_devices = lambda: None
     monkeypatch.setattr(watch, "check_disk", lambda *_a: None)
     return loop
 
