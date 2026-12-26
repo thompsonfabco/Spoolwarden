@@ -4717,6 +4717,7 @@
   "devices_settings_change": "{name}: с {from} на {to}",
   "devices_setting_number": "Введите число от {min} до {max}.",
   "devices_setting_number_any": "Введите число.",
+  "devices_setting_as_on_reader": "Как задано на считывателе",
   "settings_reader_cert_fp": "Отпечаток сертификата",
   "settings_reader_cert_changed": "Сертификат считывателя этикеток изменился.",
   "settings_reader_cert_old": "Старый отпечаток",

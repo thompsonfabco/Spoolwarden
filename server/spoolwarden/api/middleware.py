@@ -26,6 +26,7 @@ from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
 from ..core.constants import BodyLimit
 from ..core.hooks import DefaultAuthProvider, DefaultAuthorizationProvider, get_providers
+from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..intake import CapReached, PhotoError, ReadError, RefundRefused
 from ..inventory import AddFailed, NotCheckedOut, TagConflict
 from ..profiles.errors import ProfileError
@@ -341,6 +342,10 @@ def _to_response(e: Exception) -> JSONResponse:
     if isinstance(e, AddFailed):
         return _err(502, "spoolman_error", e.shown, partial_spool_ids=e.partial.spool_ids)
     if isinstance(e, SpoolmanError):
+        if e.unsure:        # a write was sent and no result came back: it may be stored, never a plain failure
+            from ..station.page import catalogue_text
+            return _err(500, UNCONFIRMED_CODE, catalogue_text("ent_db_unconfirmed",    # literals: the catalogue rule reads them here
+                        "The database did not confirm the change. It may have been stored: check before you try again."))
         if e.status is None:
             return _err(503, "spoolman_unreachable",
                         "The inventory does not answer; check the Hub's inventory service: sudo spoolwarden status")

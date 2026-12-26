@@ -421,12 +421,23 @@ class _ConfigMenu(_ConfigSaveMixin):
                             save="" if self.embedded else "save", leave="back", changes=len(self.staged), after=tuple(after))
         return sc, targets
 
+    def _drawn(self, draw, last):
+        """`draw()`, or the screen drawn last when the database does not answer: the waiting changes stay."""
+        try:
+            return draw()
+        except moved_store.Unreachable:
+            if last is None:
+                raise
+            (last[0] if isinstance(last, tuple) else last).changes = len(self.staged)
+            return last
+
     def run(self) -> int:
         from .printer_menu import _printers_screen
 
-        ui, show = self.ui, True
+        ui, show, screen = self.ui, True, None
         while True:
-            ev = ui.choose(self.main_screen(), show)
+            screen = self._drawn(self.main_screen, screen)
+            ev = ui.choose(screen, show)
             show = False
             if ev[0] == "eof":
                 raise _Ended
@@ -472,9 +483,10 @@ class _ConfigMenu(_ConfigSaveMixin):
             return
         if gid == "storage":
             return self.storage_editor().run()
-        show = True
+        show, drawn = True, None
         while True:
-            sc, targets = self.group_screen(gid)
+            drawn = self._drawn(lambda: self.group_screen(gid), drawn)
+            sc, targets = drawn
             if gid == "reader" and not ({"ai_intake", "local_intake"} & self.features_on()):
                 sc.rows, targets = sc.rows[-2:], targets[-2:]
             ev = ui.choose(sc, show)
