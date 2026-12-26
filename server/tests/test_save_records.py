@@ -173,7 +173,7 @@ def test_a_remove_during_a_store_leaves_no_stray_tag(monkeypatch):
 
 
 def _save_rows() -> dict:
-    return {r.key: r.state for r in status.save_rows()}
+    return {r.key: r.state for r in status.save_rows() if r.state != status.DETAIL}     # not the lines naming the files
 
 
 def test_one_look_guards_the_records_folder_once(monkeypatch):
