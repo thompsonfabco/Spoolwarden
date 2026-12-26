@@ -2379,7 +2379,7 @@ window.SW_TEXT = Object.freeze({
   "signin_expired": "This sign-in request expired. Start again from Claude.",
   "signin_heading": "Allow {name}?",
   "signin_hide": "Hide passphrase",
-  "signin_not_set": "No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.",
+  "signin_not_set": "No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Security, Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.",
   "signin_outside": "Sign-in is only available from the home network.",
   "signin_passphrase": "Passphrase",
   "signin_show": "Show passphrase",

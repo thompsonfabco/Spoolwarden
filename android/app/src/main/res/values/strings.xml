@@ -3083,7 +3083,7 @@
     <!-- 1=name -->
     <string name="signin_heading">Allow %1$s?</string>
     <string name="signin_hide">Hide passphrase</string>
-    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
+    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Security, Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
     <string name="signin_outside">Sign-in is only available from the home network.</string>
     <string name="signin_passphrase">Passphrase</string>
     <string name="signin_show">Show passphrase</string>

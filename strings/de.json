@@ -2549,7 +2549,7 @@
   "signin_expired": "Diese Anmeldeanfrage ist abgelaufen. Starte erneut über Claude.",
   "signin_heading": "{name} zulassen?",
   "signin_hide": "Passphrase ausblenden",
-  "signin_not_set": "Auf dem Hub ist noch keine Passphrase festgelegt. Lege eine auf der Hub-Seite unter Einstellungen > Web-Passphrase fest oder führe auf dem Hub `sudo {command} web passphrase` aus.",
+  "signin_not_set": "Auf dem Hub ist noch keine Passphrase festgelegt. Lege eine auf der Hub-Seite unter Einstellungen > Sicherheit, Web-Passphrase fest oder führe auf dem Hub `sudo {command} web passphrase` aus.",
   "signin_outside": "Die Anmeldung ist nur aus dem Heimnetzwerk möglich.",
   "signin_passphrase": "Passphrase",
   "signin_show": "Passphrase anzeigen",
