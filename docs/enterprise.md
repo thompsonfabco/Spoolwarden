@@ -283,8 +283,8 @@ roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHER
 | `sw_inventory_w` | yes | `spoolwarden-inventory` | Write role of the inventory service; on a converted Hub it writes the inventory records, before that there are none to write |
 
 Until you convert the Hub, the inventory service keeps its records in its own SQLite file; the two inventory roles only
-prepare the move. On a converted Hub (`ENTERPRISE_PG` in Checks) the records are in PostgreSQL, in the `inventory` schema,
-and the inventory service connects with both roles.
+prepare the move. On a converted Hub (Checks shows the database mode PostgreSQL) the records are in PostgreSQL, in the
+`inventory` schema, and the inventory service connects with both roles.
 
 The table `sw_meta.datastore_singleton` identifies a PostgreSQL dataset that a Hub has made its active database. It is empty
 on every Hub that has not made that move. Triggers refuse `DELETE` and `TRUNCATE` for every role, and a dump that holds a row
