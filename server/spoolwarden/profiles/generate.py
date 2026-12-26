@@ -705,7 +705,7 @@ class OrcaTarget:
 
 # the one problem of an Orca upload without any BBL preset (an older PC Sync beside a packed Orca Slicer); the same
 # words as the catalogue's presets_orca_no_bambu, by which the Hub page translates it
-ORCA_NO_BAMBU = "Slicer Sync sent no Bambu presets from Orca Slicer; update Slicer Sync"
+ORCA_NO_BAMBU = "Slicer Sync sent no Bambu presets from Orca Slicer; update Slicer Sync and check that Orca Slicer has a Bambu Lab printer"
 
 
 def _label(name: str) -> str:
