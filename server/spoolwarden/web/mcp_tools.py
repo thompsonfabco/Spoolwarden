@@ -133,7 +133,7 @@ class Tools:
                                              "spools": []})
             e["spools"].append({"spool_id": s["id"], "location": s.get("location"),
                                 "remaining_g": s.get("remaining_weight"), "sealed": sealed, "lot": s.get("lot_nr"),
-                                "tagged": bool(tags.stored(s))})
+                                "tagged": bool(tags.stored(s)), "emptied": bool(s.get("archived"))})
         res = sorted(out.values(), key=lambda e: (str(e["vendor"]).lower(), str(e["name"] or "").lower()))
         for e in res:
             e["spools"].sort(key=lambda s: s["spool_id"])
@@ -554,7 +554,7 @@ def register(mcp, tools: Tools) -> None:
     async def find_spools(query: Annotated[str, Field(description="words that must all appear in vendor/name/material, "
                                                       "or one spool number (10 or #10), emptied or not")] = "",
                           sealed_only: bool = False, location: str | None = None) -> str:
-        """Search Spoolman: matching filaments with their spools (id, location, remaining g, sealed, lot, tagged)."""
+        """Search Spoolman: matching filaments with their spools (id, location, remaining g, sealed, lot, tagged, emptied)."""
         return await call(tools.find_spools, query, sealed_only, location)
 
     @mcp.tool(annotations=write)

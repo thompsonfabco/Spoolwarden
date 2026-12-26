@@ -435,3 +435,4 @@ test_rule_dispatch.py
 test_rule_reasons.py
 test_rule_discard.py
 test_advice_commitments.py
+test_pages_as_they_are.py

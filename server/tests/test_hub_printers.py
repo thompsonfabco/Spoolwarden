@@ -817,6 +817,23 @@ return { width: document.documentElement.clientWidth, caption: box($(".code__cap
     assert page["scroll"] <= page["width"], page
 
 
+@pytest.mark.parametrize("answer, parts", [
+    ({"version": "0.9.0"}, ["printers-addon__bar", "code"]),                                     # a published number
+    ({"version": "0.8.2", "instead_of": "0.8.90"}, ["printers-addon__bar", "muted", "code"])])   # an unpublished one
+def test_the_klipper_add_on_block_holds_no_missing_line(klipper_tools, monkeypatch, tmp_path, answer, parts):
+    """The block's own child nodes: the browser writes a null handed to replaceChildren as the word."""
+    from spoolwarden import klipper_cli
+    monkeypatch.setattr(klipper_cli, "pack_info", lambda v, cfg: {**answer, "lines": ["sha256sum"]})
+    page = _drive(klipper_tools, tmp_path, PRE + UNLOCK + """
+location.hash = "#printers";
+await until(() => $(".printers-tools .btn"), "the cards");
+[...document.querySelectorAll(".printers-tools .btn")].find((b) => text(b) === "Show the commands").click();
+await until(() => $(".printers-addon .code__text"), "the commands");
+return { parts: [...$(".printers-addon").childNodes].map((n) => (n.nodeType === 1 ? n.className : n.textContent)) };
+""")
+    assert page["parts"] == parts, page
+
+
 # ---------------------------------------------------------------- phase 2: live view mounted in detailRegion, old link removed
 
 def test_ev4b_removes_external_live_view_links_while_preserving_add_and_csv(printers_hub, tmp_path):

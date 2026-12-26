@@ -61,7 +61,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .. import demo
-from .errors import Problem
+from .errors import Problem, UnknownSubscription
 from .slots import LABEL, SlotError
 
 log = logging.getLogger(__name__)
@@ -598,6 +598,8 @@ class PrintersApp:
             return await anyio.to_thread.run_sync(lambda: self.push_store.preferences(info, updates, person=person))
         except SlotError:
             raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
+        except UnknownSubscription as e:        # the same `code` as the Hub's, so the page can tell it apart
+            raise SlotError(str(e), code=e.code, http=400) from None
         except ValueError as e:
             raise Problem(str(e)) from None
 

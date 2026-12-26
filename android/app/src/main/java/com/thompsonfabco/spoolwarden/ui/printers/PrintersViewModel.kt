@@ -61,7 +61,11 @@ internal fun problemOf(e: ApiError): Problem = when (e.code) {
  * One slot of a printer as the list's swatch row draws it. A [waiting] slot has a spool assigned that has not loaded yet.
  * It shows the spool's colour when it is known, with the dashed ring.
  */
-data class SlotLook(val hex: String, val empty: Boolean, val waiting: Boolean = false) {
+data class SlotLook(
+    val hex: String, val empty: Boolean, val waiting: Boolean = false,
+    val unknown: Boolean = false, // the printer does not say whether anything is there
+    val unidentified: Boolean = false, // filament is there, and nothing says which
+) {
     /** True when the swatch is the dashed ring of a free slot: empty, and not a waiting one whose colour is known. */
     val drawnEmpty: Boolean get() = empty && !(waiting && swatchColor(hex) != null)
 }
@@ -213,7 +217,7 @@ class PrintersViewModel(
                 gate.withPermit {
                     try {
                         val slots = backend.printer(p.id).status?.ams.orEmpty().flatMap { it.slots }
-                        p.id to slots.map { SlotLook(it.colorHex.ifBlank { it.spool?.colorHex.orEmpty() }, PrinterHelp.slotEmpty(it), PrinterHelp.slotWaiting(it)) }
+                        p.id to slots.map { SlotLook(PrinterHelp.slotHex(it), PrinterHelp.slotEmpty(it) && !PrinterHelp.slotUnknown(it), PrinterHelp.slotWaiting(it), PrinterHelp.slotUnknown(it), PrinterHelp.slotUnidentified(it)) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: FingerprintMismatch) {

@@ -669,6 +669,8 @@ Station returns a spool too, when you scan its tag.
 - Loading a spool into a printer's slot checks it out (**Load into slot** on the Hub page, the same in the web app and
   the app (Android)). On a Klipper printer it also happens when the printer shows a new spool in a slot by itself (a tag
   tap, the touchscreen, a macro or a lane change): the Hub records it as if you had loaded it.
+- On a Klipper printer with one extruder, its slot reads empty or filled as its filament switch sensor says (**Filament
+  not identified** when no spool is recorded), and **Not known** without a switched-on sensor or when several disagree.
 - The home is the place the spool was in just before the load. A spool that came from no place is checked out as well,
   with **Home: not recorded**. A spool moved from one slot to another keeps the home and the time it already had.
 - It stays checked out until it is returned. **Unload slot** and **Clear slot** on the Hub page send it back the same

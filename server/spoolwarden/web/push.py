@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
 from .. import alert_delivery, config, datastore_mode, demo, events, moved_store
+from .errors import UnknownSubscription
 
 log = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ class Store:
             subs = self._load()
             sub = subs.get(info["endpoint"])
             if not sub or sub["info"]["keys"] != info["keys"]:
-                raise ValueError("Subscription is unavailable.")
+                raise UnknownSubscription("Subscription is unavailable.")
             state = sub.setdefault("delivery", {})
             if updates:
                 alert_delivery.change(state, updates, time.time())

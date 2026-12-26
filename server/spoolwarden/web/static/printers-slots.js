@@ -94,7 +94,7 @@ export function openLoad(ctx, sl, opener) {
 
   function pickTarget() {
     const entries = [...(autoOk() ? [{ value: "auto", label: t("auto_option") }] : []), ...slotsOf().map((x) => ({
-      value: x.label, label: [x.label, x.spool ? spoolTitle(x.spool) : x.type || t("common_empty")].join(" · "),
+      value: x.label, label: [x.label, x.spool ? spoolTitle(x.spool) : x.type || t(x.present === false ? "common_empty" : x.present === true || x.color_hex ? "printer_slot_unknown" : "slot_unknown")].join(" · "),
     }))];
     if (!entries.length) { where.hidden = true; return; }
     if (!entries.some((e) => e.value === target)) target = entries[0].value;

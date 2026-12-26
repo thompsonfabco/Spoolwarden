@@ -199,7 +199,16 @@ export function alertsPanel(addToHome) {
     const reg = await ownReg(), subscription = (await reg?.pushManager.getSubscription())?.toJSON();
     if (!subscription) return;
     const update = (body) => pj("push/preferences", { subscription, ...body });
-    const policy = await update({});
+    const mine = painted;
+    let policy;
+    try { policy = await update({}); } catch (e) {
+      // only the Hub's own "not known" turns the switch off; no answer or a failing Hub says nothing about it
+      if (e.data?.code !== "unknown_subscription") throw e;
+      if (mine !== painted) return;
+      slot.replaceChildren(makeToggle(false));
+      if (window.Notification?.permission !== "denied") setState("off", SW.t("settings_alerts_forgotten"));
+      return;
+    }
     policyBox.replaceChildren(SW_ALERTS.schedulePanel("alert_push_schedule", policy.schedule, (schedule) => update({ schedule })));
     for (const ref of policy.conditions) {
       const result = h("span", { role: "status" });
@@ -210,7 +219,9 @@ export function alertsPanel(addToHome) {
         } })), result));
     }
   }
+  let painted = 0;      // an answer about an earlier state of the switch changes nothing
   const paint = (on) => {
+    painted++;
     showPolicy(on).catch((e) => { policyBox.textContent = says(e); });
     if (!ok) setState("note", SW.t("settings_alerts_unsupported", { product: SW.t("app_name") }));
     else if (window.Notification && Notification.permission === "denied") setState("needs_look", SW.t("settings_alerts_blocked"));
@@ -221,8 +232,14 @@ export function alertsPanel(addToHome) {
     if ((await Notification.requestPermission()) !== "granted") { paint(false); throw said(new Error(SW.t("settings_alerts_blocked"))); }
     const reg = await navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE });
     await navigator.serviceWorker.ready;
-    const key = (await pj("push/key")).key;
-    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
+    const key = b64((await pj("push/key")).key);
+    const old = await reg.pushManager.getSubscription(), made = old?.options?.applicationServerKey;
+    // the browser refuses a second key while a subscription made with another one is still there
+    if (made && new Uint8Array(made).join() !== key.join()) {
+      await pj("push/unsubscribe", { endpoint: old.endpoint }).catch(() => {});
+      await old.unsubscribe();
+    }
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     await pj("push/subscribe", { subscription: sub.toJSON(), lang: window.SW_LANG ? window.SW_LANG.code() : undefined });
   }
   async function unsubscribe() {

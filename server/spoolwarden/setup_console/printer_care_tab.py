@@ -52,6 +52,7 @@ def printer_view(pid, decision, days, now):
 
 def routes(page):
     from ..setup_page import Refused
+    from .spools_tab import inventory_refusal
     async def route(request, body):
         if request.method == "GET":
             token = await _require_get_code(page, request)
@@ -80,6 +81,9 @@ def routes(page):
                 try:
                     catalog = inventory_provider(configured_client(config.load())).list_filaments()
                 except SpoolmanError as exc:
+                    refused = inventory_refusal(exc)
+                    if refused is not None:
+                        raise refused from None
                     raise Refused(502, "Inventory is unavailable.") from exc
                 return care.material_matrix(pid, catalog, offset)
             state = printer_view(pid, decision, days, now)

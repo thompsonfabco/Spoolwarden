@@ -7,6 +7,8 @@ import sys
 import pytest
 from pathlib import Path
 
+from spoolwarden import release
+
 ROOT = Path(__file__).resolve().parents[2]
 WF = ROOT / ".github" / "workflows"
 
@@ -171,6 +173,9 @@ def test_release_notes_are_written_for_the_current_version():
     text = _read(".github/workflows/release.yml")
     assert 'release-notes/v$version.md' in text and "body_path: release-notes/v${{ needs.version.outputs.version }}.md" in text
     version = _version("server/spoolwarden/__init__.py")
+    if release.unpublished(version):      # a build from unstable is never tagged: it has no notes of its own
+        assert not (ROOT / "release-notes" / f"v{version}.md").exists()
+        return
     notes = _read(f"release-notes/v{version}.md")
     assert re.match(rf"# (filament-kit|Spoolwarden) {re.escape(version)}$", notes.split(chr(10))[0]) and len(notes) > 200
 
@@ -183,7 +188,7 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.8.2"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.8.90"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)

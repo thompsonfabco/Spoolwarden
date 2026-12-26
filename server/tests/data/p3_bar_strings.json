@@ -625,7 +625,7 @@
  "updates.py::_restore": {
   "reason": "shell pipe in a printed command",
   "values": [
-   "curl -fsSL <get.sh url> | sudo bash -s -- --version "
+   "reinstall it by hand: curl -fsSL <get.sh url> | sudo bash -s -- --version "
   ]
  },
  "web/intake/state.py::_app_name": {

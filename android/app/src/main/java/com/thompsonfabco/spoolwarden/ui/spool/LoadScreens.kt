@@ -188,6 +188,8 @@ private const val SKELETON_ROWS = 3
 @Composable
 private fun slotLine(s: AmsSlot): String = listOfNotNull(
     if (PrinterHelp.slotWaiting(s)) stringResource(R.string.slot_waiting)
+    else if (PrinterHelp.slotUnknown(s)) stringResource(R.string.slot_unknown)
+    else if (PrinterHelp.slotUnidentified(s)) stringResource(R.string.printer_slot_unknown)
     else if (PrinterHelp.slotEmpty(s)) stringResource(R.string.common_empty) else s.type.ifBlank { null },
     s.spool?.name?.ifBlank { null }?.takeUnless { PrinterHelp.slotEmpty(s) },
     stringResource(R.string.spool_load_in_use).takeIf { s.active },
@@ -282,9 +284,9 @@ private fun SlotRow(slot: AmsSlot, units: List<AmsUnit>, enabled: Boolean, selec
     val colors = SpoolwardenTheme.colors
     val space = SpoolwardenTheme.space
     val waiting = PrinterHelp.slotWaiting(slot)
-    val hex = slot.colorHex.ifBlank { slot.spool?.colorHex }
+    val hex = PrinterHelp.slotHex(slot)
     // a waiting slot keeps its spool's colour when it is known, with the dashed ring
-    val empty = PrinterHelp.slotEmpty(slot) && !(waiting && swatchColor(hex) != null)
+    val empty = PrinterHelp.slotEmpty(slot) && !PrinterHelp.slotUnknown(slot) && !(waiting && swatchColor(hex) != null)
     Row(
         Modifier.fillMaxWidth().heightIn(min = SpoolwardenTheme.sizes.row).let {
             // with Automatic offered the rows sit in one list with it: a radio each, a tap goes on

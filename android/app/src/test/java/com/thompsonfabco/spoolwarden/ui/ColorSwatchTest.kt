@@ -48,9 +48,16 @@ class ColorSwatchTest {
 
     @Test fun aSlotIsEmptyWhenThePrinterSaysSoOrNothingIsKnownToBeInIt() {
         assertTrue(PrinterHelp.slotEmpty(slot(type = "", hex = "000000")))
-        assertTrue(PrinterHelp.slotEmpty(slot(type = "", hex = "", present = true)))
+        assertFalse(PrinterHelp.slotEmpty(slot(type = "", hex = "", present = true)))
         assertTrue(PrinterHelp.slotEmpty(slot(type = "PLA", hex = "FFFFFF", present = false)))
         assertTrue(PrinterHelp.slotEmpty(slot(type = "", hex = "", present = false, spool = SlotSpool(id = 7))))
+    }
+
+    @Test fun aSlotThePrinterSaysNothingAboutIsNotKnown() {
+        assertTrue(PrinterHelp.slotUnknown(slot(type = "", hex = "")))
+        assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", present = false)))
+        assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", present = true)))
+        assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", spool = SlotSpool(id = 7))))
     }
 
     @Test fun anInventorySpoolInASlotWithNoSettingIsLoaded() {

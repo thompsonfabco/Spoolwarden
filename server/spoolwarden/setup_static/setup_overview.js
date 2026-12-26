@@ -179,7 +179,7 @@ function metaLine(r, checkedAt) {
 function halfBanner(r) {
   const u = r.update;
   if (!(u.half_install && !r.job.running)) return null;
-  const b = SW.banner({ kind: "warn", title: SW.t("overview_half_title"), text: SW.t("overview_half_body"), inline: true });
+  const b = SW.banner({ kind: "warn", title: SW.t("overview_half_title"), text: SW.t(u.half_install_from_folder ? "overview_half_folder" : "overview_half_body"), inline: true });
   b.classList.add("overview__half");
   b.append(ovCode(u.half_install));
   return b;

@@ -19,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .. import moved_store
+from ..web.errors import UnknownSubscription
 from .middleware import _device_kind, _err, _json
 from .router import route
 
@@ -167,6 +168,8 @@ def _handler(work):
             return _err(403, "session_expired", EXPIRED)
         except _Unpaired:
             return _err(403, "forbidden", "this route is for the web unit only")
+        except UnknownSubscription as e:
+            return _err(400, e.code, str(e))
         except ValueError as e:
             return _err(400, "invalid", str(e))
         if out is None:

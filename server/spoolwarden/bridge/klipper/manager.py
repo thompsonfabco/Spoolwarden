@@ -182,8 +182,8 @@ class _Conn:
         with self.lock:
             spool = self.spool_id if changes != self.spool_changes else spool   # a tap since that read wins
             self.objects, self.detected, self.webcams, self.spool_id, self.lane_db = objs, d, cams, spool, lane_db
-            for gone in [o for o in self.status if o.startswith("gcode_macro ") and o not in objs]:
-                del self.status[gone]     # a macro this Klipper no longer has (a pack rolled back) must not look present
+            for gone in [o for o in self.status if o.startswith(("gcode_macro ", *SENSORS)) and o not in objs]:
+                del self.status[gone]     # a macro (a pack rolled back) or a sensor this Klipper no longer has
             self.spoolman_warning, self.spoolman_connected = warn, connected
             self.nozzle = nozzle
         # set before the websocket starts: a Klipper event arriving on it afterwards must win over this
@@ -654,7 +654,8 @@ class KlipperFamily(LoadsMixin):
         """What the event watcher reads (None for a printer with no connection): `state` (the connection's), `print`
         (print_stats.state), `job`, `percent`, `message` (print_stats.message, Klipper's own error text), `sensors`
         ({object: filament_detected} for the runout sensors that are switched on) and `slot` ({label, present} of the
-        filament system's active slot, None when it has none or does not say; left out when `slot` is False, which
+        filament system's active slot, None when it has none or does not say (always for one extruder, whose sensors
+        are in `sensors`); left out when `slot` is False, which
         saves reading the filament system on every temperature update)."""
         c = self._conn(pid)
         if c is None:
@@ -667,7 +668,7 @@ class KlipperFamily(LoadsMixin):
                    and v.get("enabled", True) is not False}
         active = None
         try:
-            units = self.slots(pid) if slot else []
+            units = self.slots(pid) if slot and self.model(pid)[2].name != "single" else []
         except datastore_mode.DatastoreRefused:
             raise
         except Exception:  # noqa: BLE001 - an odd status must not stop the watcher
@@ -767,8 +768,8 @@ class KlipperFamily(LoadsMixin):
         units = adapter.read(fresh, None, None, model, system, self.hw())
         if not sub.connected or sub.drops != drops:
             return None
-        if not any(slot.present is not None for unit in units for slot in unit.slots):
-            units = ()
+        if adapter.name == "single" or not any(slot.present is not None for unit in units for slot in unit.slots):
+            units = ()    # one extruder's sensor is for its slot's words only: no job decision rests on it
         return {"gcode_state": state, "updated": observed, "status_at": status_at, **marks,
                 "session": session, "temps": _temps(fresh),
                 "percent": progress * 100 if type(progress) in (int, float) and 0 <= progress <= 1 else None,

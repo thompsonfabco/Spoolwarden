@@ -280,6 +280,7 @@ async function showCommands(box, button) {
     copy.dataset.copy = text;
     addonOut.replaceChildren(E("div", "printers-addon__bar", E("span", "code__caption mono", { id: cap }, SW.t("printers_addon_caption", { version: r.version })),
       E("span", "result", { role: "status" }), copy),
+    ...(r.instead_of ? [E("p", "muted", SW.t("cli_klipper_add_on_release", { hub: r.instead_of, release: r.version }))] : []),
     E("div", "code", X("pre", { class: "code__text", tabindex: "0", "aria-labelledby": cap, text })));
   } catch (e) {
     addonOut.replaceChildren();

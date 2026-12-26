@@ -313,7 +313,7 @@ def firewall(cfg: dict) -> int:
         return output.FAILED
     except OSError as e:
         output.error(f"cannot read the remote files ({e})",
-                     f"run the install command again: {config.GET_COMMAND} (they live in "
+                     f"run the install command again: {config.INSTALL_AGAIN} (they live in "
                      "/opt/filament-kit/resources/remote)")
         return output.FAILED
     output.emit({"text": text})

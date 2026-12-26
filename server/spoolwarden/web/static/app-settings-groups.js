@@ -117,6 +117,8 @@ async function resendPush(code) {
   try {
     const reg = await navigator.serviceWorker.getRegistration(BASE), sub = reg && await reg.pushManager.getSubscription();
     if (!sub) return false;
+    // throws for a subscription the Hub does not know: only the switch subscribes a browser again
+    await api("printers/push/preferences", { method: "POST", body: { subscription: sub.toJSON() } });
     await api("printers/push/subscribe", { method: "POST", body: { subscription: sub.toJSON(), lang: code } });
     return true;
   } catch { return false; }

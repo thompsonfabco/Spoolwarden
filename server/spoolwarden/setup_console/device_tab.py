@@ -31,7 +31,7 @@ import urllib.parse
 import anyio
 from starlette.responses import Response
 
-from .. import __version__, config, demo, pairing, reader_config, reader_tokens, station_client
+from .. import __version__, config, demo, pairing, reader_config, reader_tokens, release, station_client, updates
 from ..station import panel_setup
 
 KINDS = ("phone", "pc", "station", "web", "reader", "home-assistant", "builtin")
@@ -74,7 +74,8 @@ def _reader_offer() -> str | None:
 
 
 def _offer(kind: str) -> str | None:
-    return {"station": __version__, "pc": __version__, "phone": _phone_offer(), "reader": _reader_offer()}.get(kind)
+    hub = updates.client_offer(__version__)
+    return {"station": hub, "pc": hub, "phone": _phone_offer(), "reader": _reader_offer()}.get(kind)
 
 
 def _advice(kind: str, version: str, newest: str) -> str:
@@ -101,6 +102,10 @@ def _judge_offer(kind: str | None, version, newest: str | None) -> dict:
     if have and newest and a is not None and b is not None and a < b:
         out["out_of_date"] = True
         out["advice"] = _advice(kind, have, newest)
+        if kind == "station" and release.unpublished(__version__):     # `newest` is not the Hub's version there
+            out["newest_release"] = True
+            out["advice"] = (f"Out of date ({have}; the newest release is {newest}). On that machine: "
+                             "sudo spoolwarden update")
     return out
 
 
