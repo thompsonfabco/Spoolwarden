@@ -181,8 +181,12 @@ export async function offerBackupPassword(opener, notes = []) {
     }
   } finally { document.removeEventListener("sw:restart", restarted); }
   if (set) return false;
-  // never on top of another dialog: the question waits for it to close
-  while (document.querySelector("dialog[open]")) await new Promise((done) => setTimeout(done, JOB_RESTART_SWITCH_MS));
+  // never on top of another dialog: the question waits for it to close, then reads again: the password may be set by then
+  while (document.querySelector("dialog[open]")) {
+    await new Promise((done) => setTimeout(done, JOB_RESTART_SWITCH_MS));
+    if (document.querySelector("dialog[open]")) continue;
+    try { if ((await api("backups/list", { code: theCode() })).password_set) return false; } catch (e) { /* no answer: still asked */ }
+  }
   if (!opener?.isConnected) opener = document.activeElement;
   const [one, two] = passwordFields(false);
   const saved = await SW.ask({ kind: "entry", opener, fields: [one, two], title: bkT("settings_backups_password_set"), confirm: bkT("settings_backups_password_set"),
