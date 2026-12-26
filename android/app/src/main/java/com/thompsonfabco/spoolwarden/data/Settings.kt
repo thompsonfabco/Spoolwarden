@@ -87,7 +87,8 @@ class Settings(private val store: DataStore<Preferences>) : SettingsStore {
         prefs[KEY]?.let { text ->
             runCatching { json.decodeFromString<ServerConfig>(ServerCipher.decrypt(text)) }
                 .onFailure { e ->
-                    Log.w(Settings::class.java.simpleName, e)
+                    // the kind of the error only: its message can quote the pairing it could not read
+                    Log.w(Settings::class.java.simpleName, "The stored pairing could not be read: ${e.javaClass.simpleName}")
                     _corruptServerConfig.value = true
                 }
                 .getOrNull()
@@ -105,6 +106,25 @@ class Settings(private val store: DataStore<Preferences>) : SettingsStore {
         _corruptServerConfig.value = false
         val encoded = json.encodeToString(ServerConfig.serializer(), config)
         store.edit { it[KEY] = ServerCipher.encrypt(encoded) }
+    }
+
+    /**
+     * Stores [change] of the stored pairing, only while it [matches], inside one edit (the store runs edits one at a
+     * time). False, and nothing written, when nothing is stored, it cannot be read or it is another pairing: what arrives
+     * after [clear] or after another pairing changes nothing.
+     */
+    suspend fun changeServer(matches: (ServerConfig) -> Boolean, change: (ServerConfig) -> ServerConfig): Boolean {
+        var changed = false
+        store.edit { prefs ->
+            val stored = prefs[KEY]?.let { text ->
+                runCatching { json.decodeFromString<ServerConfig>(ServerCipher.decrypt(text)) }.getOrNull()
+            }
+            changed = stored != null && matches(stored)
+            if (stored != null && changed) {
+                prefs[KEY] = ServerCipher.encrypt(json.encodeToString(ServerConfig.serializer(), change(stored)))
+            }
+        }
+        return changed
     }
 
     override suspend fun clear() {

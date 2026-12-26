@@ -56,11 +56,11 @@ app shows **The Hub's certificate has changed**, it lists the new fingerprint, w
 device may be answering at that address, and trusting it gives that device this phone's access. If the Hub no
 longer knows this phone, for example after a reinstall with `--purge`, the app asks you to pair again.
 
-**Check the fingerprint when pairing by address**, in **Settings**, is on by default. With it off, picking a Hub from
+**Check the fingerprint when pairing by address**, in **Settings**, **Security**, is on by default. With it off, picking a Hub from
 the list or typing its address goes straight to the 6-digit code and the app trusts the certificate the Hub presents. A scanned
 QR code is checked either way, and a certificate that changes after pairing still asks you first.
 
-**Settings**, **App updates** has two switches, both on by default: **Look for app updates by itself** and **Use GitHub
+**Settings**, **Security** also has two update switches, both on by default: **Look for app updates by itself** and **Use GitHub
 when the Hub can't answer**. What off means for each: [Security settings](security-settings.md#in-the-app-android).
 
 **Licences and third-party software**, at the bottom of **Settings**, shows the app's licence (GPL-3.0-or-later) and the

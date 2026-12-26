@@ -34,8 +34,13 @@ class GitHubUpdateSource(
 ) : UpdateSource {
     override val isGitHub: Boolean = true
 
-    @Volatile private var latestApkUrl: String? = null
-    @Volatile private var latestSha256: String? = null
+    /** The APK of the last check and the checksum it must have: one value, so a download never pairs two releases. */
+    private class Offer(
+        val apkUrl: String, // where the APK is fetched
+        val sha256: String, // its line in that release's SHA256SUMS
+    )
+
+    @Volatile private var latest: Offer? = null // replaced as a whole by each check
 
     override suspend fun info(): ServerInfo = withContext(Dispatchers.IO) {
         val url = "${apiBase.trimEnd('/')}/repos/$repo/releases/latest"
@@ -93,8 +98,7 @@ class GitHubUpdateSource(
         val sha256 = if (apkName != null && sums != null) fetchExpectedSha256(sums, apkName) else null
         val apkUrl = apkName?.let { apkUrls[it] }?.takeIf { sha256 != null }
 
-        latestApkUrl = apkUrl
-        latestSha256 = sha256
+        latest = if (apkUrl != null && sha256 != null) Offer(apkUrl, sha256) else null
 
         ServerInfo(
             name = "GitHub",
@@ -105,19 +109,16 @@ class GitHubUpdateSource(
     }
 
     override suspend fun downloadApk(to: File, onProgress: (Long, Long) -> Unit) {
-        val apkUrl = latestApkUrl ?: run {
+        val offer = latest ?: run {
             info()
-            latestApkUrl
+            latest
         } ?: throw ApiError(404, "not_found", "No APK with a SHA256SUMS line in latest GitHub release")
-
-        val expectedHash = latestSha256
-            ?: throw ApiError(404, "not_found", "No SHA256SUMS line for the APK in latest GitHub release")
         val part = File(to.parentFile, "${to.name}.part")
         try {
             withContext(Dispatchers.IO) {
                 to.parentFile?.mkdirs()
                 val request = Request.Builder()
-                    .url(apkUrl)
+                    .url(offer.apkUrl)
                     .header("User-Agent", "Spoolwarden-Android/${BuildConfig.VERSION_NAME}")
                     .get()
                     .build()
@@ -162,7 +163,7 @@ class GitHubUpdateSource(
                     throw ApiError(0, "offline", e.message ?: "Could not reach GitHub")
                 }
 
-                if (computedHash.lowercase(Locale.ROOT) != expectedHash.lowercase(Locale.ROOT)) {
+                if (computedHash.lowercase(Locale.ROOT) != offer.sha256.lowercase(Locale.ROOT)) {
                     throw ApiError(0, "damaged", "APK checksum mismatch")
                 }
 

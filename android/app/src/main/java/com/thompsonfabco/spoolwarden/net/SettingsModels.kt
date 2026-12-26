@@ -7,6 +7,7 @@
  * - Preset updates & lines ([PresetUpdate], [PresetUpdates], [AcceptedUpdates], [ProfileLine],
  *   [UncoveredFilament], [BuildRequested], [Proposal], [ParentList], [OrcaParentList]).
  * - Owner's local catalog entries ([LocalEntryResult], [LocalEntry], [LocalLibrary], [EntryProblem]).
+ * - The Hub's security settings ([HubSecurityRow], read by [SecurityWire]).
  *
  * How to add a DTO:
  * - Add `@Serializable` profile/sync/library DTOs here in `com.thompsonfabco.spoolwarden.net` using the lenient
@@ -23,6 +24,8 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
@@ -214,3 +217,31 @@ data class LocalLibrary(val entries: List<LocalEntry>, val materials: List<Strin
 
 /** One refused field of the catalog form: 400 `invalid_entry`, `problems: [{field, text}]`. */
 data class EntryProblem(val field: String, val text: String)
+
+/**
+ * One row of `GET api/security` as the Hub sent it. [value] and [off] stay raw JSON: what they must be depends on the
+ * row, and the page reads a value of another type as not known.
+ */
+data class HubSecurityRow(
+    val id: String, // the row's name in the Hub's security table
+    val kind: String, // `bool`, `int`, `choice`, `list`, `action` or `link`
+    val state: String, // `ok`, `unknown` or `governed`
+    val value: JsonElement? = null, // only with `ok`
+    val off: JsonElement? = null, // the number that means switched off
+)
+
+/** Reads the answer of `GET api/security`. */
+internal object SecurityWire {
+    /** The rows of [root], one that lacks a text name, kind or state left out; null when [root] holds no list of rows. */
+    fun rows(root: JsonElement): List<HubSecurityRow>? {
+        val list = (root as? JsonObject)?.get("rows") as? JsonArray ?: return null
+        return list.mapNotNull { element ->
+            val o = element as? JsonObject ?: return@mapNotNull null
+            fun text(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            HubSecurityRow(
+                text("id") ?: return@mapNotNull null, text("kind") ?: return@mapNotNull null,
+                text("state") ?: return@mapNotNull null, o["value"], o["off"],
+            )
+        }
+    }
+}

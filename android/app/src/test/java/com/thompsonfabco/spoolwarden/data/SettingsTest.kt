@@ -29,6 +29,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 class SettingsTest {
@@ -88,6 +89,32 @@ class SettingsTest {
         assertEquals(changed, s.server.first())
         s.clear()
         assertNull(s.server.first())
+    }
+
+    @Test fun aChangeIsStoredOnlyOverThePairingItIsAbout() = runBlocking {
+        val s = settings()
+        assertFalse("nothing stored", s.changeServer({ true }) { config })
+        assertNull(s.server.first())
+        s.save(config)
+        assertFalse("another pairing", s.changeServer({ it.token == "gone" }) { it.copy(token = "") })
+        assertEquals(config, s.server.first())
+        assertTrue(s.changeServer({ it.token == config.token }) { it.copy(token = "") })
+        assertEquals(config.copy(token = ""), s.server.first())
+    }
+
+    @Test fun anUnreadablePairingIsLoggedByItsKindOnlyAndNeverWrittenOver() = runBlocking {
+        val store = realStore()
+        val fingerprint = "cd".repeat(32)
+        val broken = """{"endpoints":["192.0.2.77"],"port":8443,"fingerprint":"$fingerprint","token":"tok-SECRET","name":"x",}"""
+        store.edit { it[stringPreferencesKey("server")] = broken }
+        val s = Settings(store)
+        ShadowLog.clear()
+        assertNull(s.server.first())
+        val lines = ShadowLog.getLogs().map { "${it.tag} ${it.msg} ${it.throwable?.stackTraceToString().orEmpty()}" }
+        assertTrue("the kind of the error: $lines", lines.any { it.startsWith("Settings ") && "JsonDecodingException" in it })
+        for (secret in listOf("tok-SECRET", "192.0.2.77", fingerprint)) assertTrue(secret, lines.none { secret in it })
+        assertFalse(s.changeServer({ true }) { config })
+        assertEquals(broken, store.data.first()[stringPreferencesKey("server")])
     }
 
     @Test fun theThemeIsNoneUntilChosenAndKeepsTheChoice() = runBlocking {

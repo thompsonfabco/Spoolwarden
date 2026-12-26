@@ -211,13 +211,16 @@ def test_the_hub_rows_are_the_rows_the_hub_page_marks():
 
 
 def test_the_app_rows_use_the_keys_the_app_uses():
+    # The app's Security page draws the app rows from the table (label and explanation are the row's own) and binds each.
     kotlin = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings"
-    used = (kotlin / "UpdatesSettings.kt").read_text(encoding="utf-8") + (kotlin / "HubSettings.kt").read_text(encoding="utf-8")         + (kotlin / "AppSecuritySettings.kt").read_text(encoding="utf-8")
-    for r in rows():
-        if "app" in r["where"].split():
-            for name in ("label", "explain", "warn"):
-                if r.get(name):
-                    assert f"R.string.{r[name]}" in used, (r["id"], r[name])
+    page = (kotlin / "SecuritySettings.kt").read_text(encoding="utf-8")
+    for drawn in ("SECURITY_TABLE.filter { it.app }", "stringResource(row.label)", "stringResource(row.explain)"):
+        assert drawn in page, drawn
+    app = [r for r in rows() if "app" in r["where"].split()]
+    assert app
+    for r in app:
+        name = "".join(part.capitalize() for part in r["id"].split("_"))
+        assert f"SecurityId.{name} ->" in page, r["id"]
 
 
 def test_a_catalogue_key_missing_from_en_json_is_written_as_zero_and_null():

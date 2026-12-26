@@ -179,6 +179,18 @@ internal fun AppPairingSyncEffects(
             if (!nav.currentDestination.inPairing()) pushPairing()
         }
     }
+    // a Forget that ended: whichever screen is showing now opens pairing, with nothing of the old Hub behind it
+    val forgets by app.forgets.collectAsStateWithLifecycle()
+    LaunchedEffect(forgets) {
+        if (forgets > app.handledForgets) {
+            app.handledForgets = forgets
+            nav.clearSavedStacks()
+            nav.navigate(PairGraph) {
+                popUpTo(nav.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
     if (inPairing) {
         runCatching { nav.getBackStackEntry<PairGraph>() }.getOrNull()?.let {
             PairRouteSync(nav, pairViewModel(it, app.settings), localNetworkGranted, notice, onPaired = { finishPairing(false) })
@@ -196,6 +208,7 @@ internal fun finishPairingNavigation(
     sameHub: Boolean,
 ) {
     app.router.clear()
+    app.clearForgetFailed()
     scope.launch {
         val saved = try { app.settings.server.first() } catch (_: java.io.IOException) { null }
         val hubNow = if (saved != null) hubIdentity(saved) else hubBefore
