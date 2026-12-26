@@ -1,5 +1,5 @@
-"""runtime-2 findings 2 and 3 on the real Hub page at 320 and 1280 px: the top bar during a restart the page asked for,
-and the backup password question after Enterprise when the Hub is not answering yet.
+"""runtime-2 findings 2, 3 and 9 on the real Hub page at 320 and 1280 px: the top bar during a restart the page asked for,
+the backup password question after Enterprise when the Hub is not answering yet, and the spacing of Production's tabs.
 Transport controls: the Hub's answers are put in by the test (the test Hub must not restart or turn Enterprise on)."""
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pytest
 
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import T, hub  # noqa: F401
-from w3c01c_lib import drive
+from w3c01c_lib import PROD_ARM, PROD_USER, drive
 
 WIDTHS = (320, 1280)  # phone and desktop, px
 
@@ -65,6 +65,20 @@ const ask = await maybe(() => $$("dialog[open]").find((d) => d.querySelector("in
 return { asked: !!ask, reads: calls("backups/list").length, told };
 """  # turns Enterprise on through the Features controls and waits for the question
 
+TABS_DRIVE = PROD_USER + """
+await pageUp();
+asUser({ "production.fleet.view": 1, "production.jobs.view": 1, "production.fleet.ready": 2 });
+location.hash = "#production?view=tasks";
+await until(() => $("[data-task-id]"), "the tasks view");
+const links = $$("nav.subnav a");
+const boxes = links.map((a) => a.getBoundingClientRect());
+return { count: links.length, styled: links.every((a) => a.classList.contains("subnav__link")),
+  padded: links.every((a) => parseFloat(getComputedStyle(a).paddingLeft) > 0),
+  apart: boxes.every((b, i) => !i || b.top >= boxes[i - 1].bottom || b.left >= boxes[i - 1].right),
+  wide: document.documentElement.scrollWidth - innerWidth };
+"""  # Production's tabs: their class, padding, that no two run together, and the page's overflow
+
+
 @pytest.mark.parametrize("width", WIDTHS)
 def test_a_restart_the_page_asked_for_is_not_a_hub_that_is_away(hub, tmp_path, width):
     out = drive(hub, tmp_path, f"w01_restart_{width}", RESTART_DRIVE, RESTART_ARM, width)
@@ -85,3 +99,10 @@ def test_a_hub_that_never_answers_ends_the_wait_and_keeps_the_note(hub, tmp_path
     arm = PASSWORD_ARM.replace("%REFUSALS%", "1000")
     out = drive(hub, tmp_path, "w01_password_late", PASSWORD_DRIVE.replace("%LATE%", "true"), arm)
     assert not out["asked"] and out["told"] and out["reads"] == 2, out
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_production_tabs_have_their_spacing(hub, tmp_path, width):
+    out = drive(hub, tmp_path, f"w01_tabs_{width}", TABS_DRIVE, PROD_ARM, width)
+    assert out["count"] > 1 and out["styled"] and out["padded"] and out["apart"], out
+    assert out["wide"] <= 0, out

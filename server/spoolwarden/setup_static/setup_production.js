@@ -72,7 +72,7 @@ function subnav(active, st) {
   const current = active === "job" || active === "command" ? "queue" : active;
   return h("nav", { class: "subnav", "aria-label": SW.t("prod_subnav") },
     tabs.map(([key, label, href]) => h("a", {
-      class: "subnav__tab",
+      class: "subnav__link subnav__tab",
       href,
       "aria-current": current === key ? "page" : null,
     }, label)));
