@@ -91,6 +91,7 @@ def publish(path, pages, tail, capacity, *, cursors=None, rollups=None, write_pr
     operational_state.write(path, snapshot)
     safe_fs.fsync_dir(path.parent)
     discard(path, evicted, committed=True)
+    return pages  # the page references that the new index names
 
 
 def discard(path, slots, *, committed=False):

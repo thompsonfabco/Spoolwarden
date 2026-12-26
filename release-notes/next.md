@@ -36,6 +36,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **Printers and printing.** Printer readings stay correctly aged when the Hub's clock is changed, sensor reports are accepted again after a clock correction, Orca progress starts at 0, current heater targets are shown, large print files get more time to be checked, and a forgotten printer's address no longer gets spools.
 - **Spools.** A spool is found by its number, also when it is empty. A tag reserved for a save is not taken by another action, and unclear results of imports and saves are said plainly.
 - **Android app.** Field drafts are kept, a weight save is safe when the reply is late or lost, and late preset replies are ignored.
+- **Sensor history.** The daily clean-up also works when a Hub without PostgreSQL has a full history with long location names. Before, it failed every five minutes and old readings stayed on the disk.
 - **Order history.** Order imports that run at the same time no longer lose orders. A damaged history is kept, the import names the file, and the page offers to replace it.
 - **Root commands.** The backup that runs as root copies the databases with the service account's rights, and webhook events from root commands are queued with those rights.
 - **Uninstall.** A purge that stopped can be finished, and the setup socket is removed.
