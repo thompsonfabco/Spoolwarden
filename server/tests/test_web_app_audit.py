@@ -2466,8 +2466,44 @@ def test_a_phone_from_0_5_moves_its_alerts_to_the_registration_of_the_app_path(s
     base = out["base"]
     assert out["own"]                                           # the lookup for alerts picks the registration whose scope is the path
     assert out["subscribed"] == ["printers/push/key ", "subscribe 3", 'printers/push/subscribe {"subscription":{"endpoint":"new"}}',
-                                 'printers/push/unsubscribe {"endpoint":"old"}', "unsub old", f"unregister {base}/"]
+                                 'printers/push/unsubscribe {"subscription":{"endpoint":"old"}}', "unsub old", f"unregister {base}/"]
     assert out["quiet"] == [f"unregister {base}/"] and out["none"] == []     # no alerts on: only the stale one goes
+
+
+# the page script: the first subscription the browser makes is refused
+TAKEN = r"""
+const log = [], base = BASE;
+let held = null, made = 0;
+const fakeSub = (ep) => ({ endpoint: ep, unsubscribe: async () => { log.push("unsub " + ep); held = null; }, toJSON: () => ({ endpoint: ep }) });
+const reg = { scope: location.origin + base, active: {}, pushManager: { getSubscription: async () => held, subscribe: async () => (held = fakeSub("s" + ++made)) } };
+const real = window.fetch;
+window.fetch = async (u, o) => {
+  if (!String(u).includes("/api/printers/push/")) return real(u, o);
+  const path = String(u).split("/push/")[1], body = (o && o.body) || "";
+  if (path !== "preferences") log.push((path + " " + body).trim());
+  const no = path === "subscribe" && body.includes('"s1"');
+  return new Response(JSON.stringify(no ? { error: "Subscription is unavailable." } : { key: "AQID", ok: true, schedule: {}, conditions: [] }),
+    { status: no ? 400 : 200, headers: { "Content-Type": "application/json" } });
+};
+Notification.requestPermission = async () => "granted";
+Object.defineProperty(Notification, "permission", { get: () => "granted" });
+navigator.serviceWorker.register = async () => reg;
+navigator.serviceWorker.getRegistrations = async () => [reg];
+Object.defineProperty(navigator.serviceWorker, "ready", { get: () => Promise.resolve(reg) });
+const panel = (await import(base + "/printers.js")).alertsPanel();
+document.body.append(panel);
+panel.querySelector("input[type=checkbox], [role=switch]").click();
+for (let i = 0; i < 100 && log.filter((x) => x.startsWith("subscribe")).length < 2; i++) await new Promise((r) => setTimeout(r, 50));
+await new Promise((r) => setTimeout(r, 300));
+return { log };
+"""
+
+
+@pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
+def test_a_refused_subscription_is_dropped_and_made_once_more(served_web, tmp_path):
+    out = _drive(served_web.url, tmp_path, TAKEN, 1280, "light")
+    assert [x.split(' {')[0] for x in out["log"]] == ["key", "subscribe", "unsub s1", "subscribe"]
+    assert '"s2"' in out["log"][-1]
 
 
 @pytest.mark.parametrize("width", [375, 768])

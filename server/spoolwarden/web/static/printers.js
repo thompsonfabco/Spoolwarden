@@ -222,12 +222,19 @@ export function alertsPanel(addToHome) {
     const reg = await navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE });
     await navigator.serviceWorker.ready;
     const key = (await pj("push/key")).key;
-    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
-    await pj("push/subscribe", { subscription: sub.toJSON(), lang: window.SW_LANG ? window.SW_LANG.code() : undefined });
+    const send = async () => {
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
+      await pj("push/subscribe", { subscription: sub.toJSON(), lang: window.SW_LANG ? window.SW_LANG.code() : undefined });
+    };
+    try { await send(); } catch (e) {
+      if (e.error !== "Subscription is unavailable.") throw e;
+      await (await reg.pushManager.getSubscription())?.unsubscribe();    // a new subscription has a new address
+      await send();
+    }
   }
   async function unsubscribe() {
     const reg = await ownReg(), sub = reg && (await reg.pushManager.getSubscription());
-    if (sub) { await pj("push/unsubscribe", { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    if (sub) { await pj("push/unsubscribe", { subscription: sub.toJSON() }); await sub.unsubscribe(); }
   }
   paint(false);
   if (!ok) return h("div", { class: "alerts" }, line, addToHome ? SW.btn(SW.t("nav_more_home_screen"), { run: addToHome, action: "home" }) : null);

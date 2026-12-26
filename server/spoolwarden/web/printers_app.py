@@ -584,7 +584,12 @@ class PrintersApp:
             raise Problem(str(e)) from None
         info["lang"] = b.get("lang")             # the phone's language, for the words of its alerts
         person = self._person(request)
-        await anyio.to_thread.run_sync(lambda: self.push_store.add(info, person=person))
+        try:
+            await anyio.to_thread.run_sync(lambda: self.push_store.add(info, person=person))
+        except SlotError:
+            raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
+        except ValueError as e:
+            raise Problem(str(e)) from None
         return {"ok": True}
 
     async def push_preferences(self, request: Request):
@@ -604,10 +609,13 @@ class PrintersApp:
     async def push_unsubscribe(self, request: Request):
         if (stop := self._in_demo()) is not None:
             return stop
-        ep = (await self._body(request)).get("endpoint")
-        if isinstance(ep, str):
-            person = self._person(request)
-            await anyio.to_thread.run_sync(lambda: self.push_store.remove(ep, person=person))
+        b = await self._body(request)
+        try:
+            info = self.push.check_subscription(b.get("subscription"))
+        except ValueError:
+            return {"ok": True}                 # an old cached page sends the endpoint alone: nothing is removed
+        person = self._person(request)
+        await anyio.to_thread.run_sync(lambda: self.push_store.unsubscribe(info, person=person))
         return {"ok": True}
 
     async def push_test(self, request: Request):

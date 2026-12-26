@@ -16,7 +16,7 @@ async function migrateAlerts() {
     const pad = "=".repeat((4 - (key.length % 4)) % 4), raw = atob((key + pad).replace(/-/g, "+").replace(/_/g, "/"));
     const fresh = await cur.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) });
     await api("printers/push/subscribe", { method: "POST", body: { subscription: fresh.toJSON() } });
-    await api("printers/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+    await api("printers/push/unsubscribe", { method: "POST", body: { subscription: sub.toJSON() } });
     await sub.unsubscribe();
   }
   await old.unregister();
