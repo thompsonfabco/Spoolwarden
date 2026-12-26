@@ -118,12 +118,12 @@ def test_unreadable_settings_leave_every_setting_unknown(monkeypatch):
 
 
 def test_a_row_built_later_comes_through(monkeypatch):
-    built = []
-    for row in security_view.table():
-        built.append({**row, "where": "hub"} if row["id"] == "device_idle_days" else row)
-    monkeypatch.setattr(security_view, "table", lambda: tuple(built))
+    later = {"id": "made_up", "key": "security.made_up", "kind": "int", "default": "0", "off": "0",  # no such setting
+             "group": "devices", "label": "l", "explain": "e", "where": "hub"}
+    built = (*security_view.table(), later)
+    monkeypatch.setattr(security_view, "table", lambda: built)
     rows = _rows()
-    assert rows["device_idle_days"]["value"] == 0 and rows["device_idle_days"]["off"] == 0
+    assert rows["made_up"]["value"] == 0 and rows["made_up"]["off"] == 0
 
 
 def test_the_answer_holds_no_address_name_or_passphrase(hub):
