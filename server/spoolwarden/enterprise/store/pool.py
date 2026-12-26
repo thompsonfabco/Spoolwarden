@@ -625,9 +625,11 @@ class _PooledConnector:
             pass
         except (RestorePendingError, RoleCheckError, SchemaIncompatibleError) as exc:
             self._refusal = exc    # the caller only times out: connection() tells it this
+            conn.close()    # psycopg_pool does not, and the error holds the connection in a loop only gc would free
             raise
         except Exception:
             self._refusal = None
+            conn.close()
             raise
         self._refusal = None
 
@@ -649,7 +651,8 @@ class _PooledConnector:
                     connector._refusal = (refused.connect_off(words, connector._cfg.roles[connector._role_key],
                                                               connector._cfg.dbname)
                                           or refused.login_off(words))
-                    raise
+                    # psycopg's error and its connect() frame hold each other, and the frame the unfinished connection
+                    raise exc.with_traceback(None)
 
         return Noting
 
@@ -671,6 +674,7 @@ class _PooledConnector:
         try:
             first = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
+            exc.with_traceback(None)    # lets go of an unfinished connection, as in Noting.connect
             refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
             if refusal is not None:
                 raise refusal from exc
@@ -941,6 +945,7 @@ class _OnDemandConnector:
         try:
             conn = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
+            exc.with_traceback(None)    # lets go of an unfinished connection, as in Noting.connect
             refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
             if refusal is not None:
                 raise refusal from exc
@@ -1162,6 +1167,7 @@ def ask_database(process: ProcessName) -> datetime | None:
         conn = psycopg.connect(conninfo.build_conninfo(cfg, role_key),
                                **conninfo.build_connect_kwargs(cfg, role_key))
     except Exception as exc:
+        exc.with_traceback(None)    # lets go of an unfinished connection, as in Noting.connect
         translated = translate_db_error(exc)
         if translated is not None:
             raise translated from exc
