@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import os
 import sys
 import types
 
@@ -170,11 +169,12 @@ def test_a_switch_the_enterprise_policy_decides_cannot_be_turned_on(monkeypatch,
 
 @pytest.mark.datastore_record
 @pytest.mark.parametrize("sign_in", [True, False], ids=["sign-in-on", "sign-in-off"])
-def test_roots_command_line_reads_the_policy_of_an_enterprise_database(sign_in, epg_root, monkeypatch, capsys, records):
+def test_roots_command_line_reads_the_policy_of_an_enterprise_database(sign_in, epg_root, tmp_path, monkeypatch, capsys,
+                                                                       records):
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     monkeypatch.setattr(moved_store, "_NAMED", "helper")      # what a process of user root is taken for
     monkeypatch.setattr(policy_store, "_is_root", lambda: True)
-    monkeypatch.setenv("SPOOLWARDEN_ETC", os.environ["FK_ETC"])     # the folder that holds the database's login
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc-ident"))     # the folder that holds the database's login
     config.save({**NATIVE, "modules": {**MODULES, "enterprise": True}})
     with epg_root.connect() as db:     # the filled database's storage list is a stand-in that `config show` refuses
         db.execute("DELETE FROM ops.storage_layout")
