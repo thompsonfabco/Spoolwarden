@@ -57,7 +57,7 @@ def test_install_names_what_it_puts_in_place_and_holds_the_update_lock_through_t
     # the releases folder is there on a Hub; the commands pip leaves say whether an install is seen as at work
     monkeypatch.setattr(durable, "PRIVATE", durable.PRIVATE.replace(
         "mkdir -p /run/systemd/system", f"mkdir -p {durable.OPT}/releases /run/systemd/system"))
-    ask = (f"'#!/bin/bash\\nflock -n -x {durable.OPT}/releases true && s=free || s=held\\n"
+    ask = (f"'#!/bin/bash\\nflock -n -x {durable.OPT}/releases/.lock true && s=free || s=held\\n"
            'echo "- $s setup ${{SPOOLWARDEN_REPAIR:-0}} $*" >> "$TRACE"\\n\'')
     python = durable.VENV_PYTHON.replace("'#!/bin/bash\\nexit 0\\n'", ask)
     assert python != durable.VENV_PYTHON
