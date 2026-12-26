@@ -1392,7 +1392,9 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
                 denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
                 if denied_ip is not None:
                     return denied_ip
-            elif caller["kind"] in _LEGACY_KINDS and scope != pairing.PC_SYNC_SCOPE:
+            # full rights only: not Home Assistant, not PC sync, and not a pairing that only removes itself
+            elif (caller["kind"] == "legacy" and scope != pairing.PC_SYNC_SCOPE
+                  and not (request.method == "DELETE" and path == "/api/pair")):
                 denied_ip = await run_in_threadpool(_unsigned_address_denied, request)
                 if denied_ip is not None:
                     return denied_ip

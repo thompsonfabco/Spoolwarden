@@ -121,6 +121,23 @@ def test_sign_in_off_scoped_pairings_and_an_empty_list_stay_open(sm):
     assert _ask(_phone(sm), "left_out", "GET", "/intake").status_code == 200
 
 
+@pytest.mark.parametrize("scope", [pairing.VIEWER_ROLE, pairing.HA_CONTROL_ROLE])
+def test_sign_in_off_home_assistant_is_not_held_by_the_list(sm, scope):
+    ha = _device("home assistant", scope=scope)
+    _policy(signin=False)
+    r = _ask(create_app(sm=sm), "left_out", "GET", "/api/spools", headers=ha)
+    assert r.status_code == 200, r.text[:200]
+
+
+def test_sign_in_off_a_left_out_pairing_may_still_remove_itself(sm):
+    device = _device("test phone")
+    _policy(signin=False)
+    api = create_app(sm=sm)
+    r = _ask(api, "left_out", "DELETE", "/api/pair", headers=device)
+    assert r.status_code == 200, r.text[:200]
+    assert _ask(api, "allowed", "GET", "/api/spools", headers=device).status_code == 401
+
+
 def test_sign_in_off_a_policy_that_cannot_be_read_refuses(sm, monkeypatch):
     device = _device("test phone")
     _policy(signin=False)
