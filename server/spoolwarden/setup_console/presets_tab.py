@@ -47,7 +47,9 @@ def _view() -> dict:
     attempt = st.get("last_attempt")
     if isinstance(attempt, dict) and attempt.get("error"):      # holds whatever the exception held, a path usually
         attempt = {**attempt, "error": redact.text(str(attempt["error"]), known)}
-    return {"on": True, **({"orca_guidance": True} if orca_guidance.needed(cfg) else {}), "lines": rows, "lines_error": lines_error, "build": st.get("build"),
+    from ..profiles.generate import ORCA_NO_BAMBU
+    no_bambu = {"orca_no_bambu": ORCA_NO_BAMBU} if ORCA_NO_BAMBU in (st.get("problems") or []) else {}
+    return {"on": True, **no_bambu, **({"orca_guidance": True} if orca_guidance.needed(cfg) else {}), "lines": rows, "lines_error": lines_error, "build": st.get("build"),
             "presets": st.get("presets"), "orca_presets": st.get("orca_presets"),
             "last_attempt": attempt, "installed": st.get("installed"), "pc": pc,
             # from the status's own times, which it words in local time; _status_view has made them ISO text

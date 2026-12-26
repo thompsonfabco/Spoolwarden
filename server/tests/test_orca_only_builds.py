@@ -162,6 +162,21 @@ def test_pc_sync_with_only_orca_slicer_installs_the_build(hub, tmp_path):
     assert "failure" not in builds.status()["pc"]
 
 
+def test_pc_sync_reads_a_packed_orca_slicer(hub, tmp_path):
+    """Orca Slicer 2.5 keeps BBL.opc and no unpacked folder: the Hub gets the same presets from it."""
+    system = {f"{n}.json": {"name": n, **cfg} for n, cfg in TGO.orca_bbl().items()}
+    pack = orca_fixture.vendor_opc(orca_fixture.as_presets(system))
+    orca = orca_fixture.make(tmp_path / "appdata", pack=pack, install=tmp_path / "pf" / "OrcaSlicer",
+                             opc=orca_fixture.opc_blob(orca_fixture.LIBRARY))
+    dirs = store.data_dirs(tmp_path / "local")
+    dirs.ensure()
+    sync.run_once(PcHub(), None, dirs, running=lambda: False, now=T_PC, orca=orca, orca_running=lambda: False)
+    built = builds.run_build(hub, now=TG.NOW)
+    assert built["ok"] is True, built
+    h2d = [r for r in _rows(built["stamp"], "orca") if r["printer"] == H2D]
+    assert h2d and all(r["parent"] in TGO.orca_bbl() for r in h2d), built["problems"]
+
+
 def _orca_off() -> None:
     """The Hub's default: neither kind of Orca Slicer preset is asked for."""
     config.save({"slicer_printers": [], "presets_orca": False})

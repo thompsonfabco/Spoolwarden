@@ -703,6 +703,11 @@ class OrcaTarget:
     live_fresh: bool = True     # False: `live` predates the installed build: never diffed, see _build_orca
 
 
+# the one problem of an Orca upload without any BBL preset (an older PC Sync beside a packed Orca Slicer); the same
+# words as the catalogue's presets_orca_no_bambu, by which the Hub page translates it
+ORCA_NO_BAMBU = "Slicer Sync sent no Bambu presets from Orca Slicer; update Slicer Sync"
+
+
 def _label(name: str) -> str:
     if name.startswith("Bambu Lab "):
         return name[len("Bambu Lab "):]
@@ -827,6 +832,8 @@ def _build_orca(t: OrcaTarget, *, groups: dict[str, list[dict]], ls: LineSet, li
             cache[name] = t.live.preset(name)
         return cache[name]
 
+    if active and any(p.bambu for p in t.printers) and not t.store.bbl.names():
+        problems.append(ORCA_NO_BAMBU)
     if active:
         out_tree = Path(out_dir) / ORCA
         out_tree.mkdir(parents=True, exist_ok=True)
@@ -876,8 +883,8 @@ def _build_orca_line(line: Line, fs: list[dict], ids: list[int], *, t: OrcaTarge
     unsafe: set[str] = set()
     for p in t.printers:
         if p.bambu:
-            if line.bambu_parent is None:
-                continue                                # reported by lines.problems
+            if line.bambu_parent is None or not store.bbl.names():
+                continue                                # reported by lines.problems, or by _build_orca
             listed = store.bbl.nozzles_for(line.bambu_parent, p.name)
             sizes = [n for n in listed if (n in p.nozzles if p.nozzles else n != "0.2")]
             if not listed:

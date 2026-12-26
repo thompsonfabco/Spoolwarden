@@ -1305,6 +1305,8 @@ spoolwarden config get slicer_printers
   ones. While the Hub makes no Orca Slicer presets (no Orca printers set up as above), Slicer Sync leaves Orca
   Slicer alone: it does not wait for it and sends nothing from it. `spoolwarden-sync status` on the PC shows the
   Orca folder it uses.
+- Orca Slicer 2.5 and later keeps its Bambu Lab presets in a packed file (`BBL.opc`). Slicer Sync 0.9.0 and later reads
+  it; update an older Slicer Sync, or the Hub makes no Orca Slicer presets for your Bambu Lab printers.
 - The same rules as for Bambu Studio apply: your edits in Orca Slicer are kept, and Slicer presets are deleted in Orca
   Slicer, never on disk.
 - `sudo spoolwarden presets status` shows the last build (its count is the Bambu Studio ones) and the

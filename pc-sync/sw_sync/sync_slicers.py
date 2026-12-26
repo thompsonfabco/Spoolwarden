@@ -7,7 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from . import installer, prusa, superslicer, zips
+from . import installer, orca_opc, prusa, superslicer, zips
 from .export_install import NativeAdapter
 from .store import win_long_path
 from .studio import OrcaFolders
@@ -179,8 +179,9 @@ def snapshot_preset_dir(adapter: SlicerAdapter, installed_root: Path) -> Path:
 
 
 def orca_system_fingerprint(orca: OrcaFolders) -> str:
-    """Stat fingerprint of every file `zips.orca_system(orca)` reads: `(rel_path, mtime_ns, size)`."""
-    h = hashlib.sha256()
+    """Stat fingerprint of every file `zips.orca_system(orca)` reads: `(rel_path, mtime_ns, size)`, and the
+    pack reader's number, so that a PC Sync that reads more packs again."""
+    h = hashlib.sha256(f"reader {orca_opc.READER}\n".encode("ascii"))
     entries: list[tuple[str, Path]] = [
         (f"BBL/filament/{rel}", p)
         for rel, p in zips.preset_files(orca.system_bbl)
@@ -188,6 +189,10 @@ def orca_system_fingerprint(orca: OrcaFolders) -> str:
     ]
     if orca.library_opc is not None:
         entries.append((f"{zips.LIBRARY_INDEX}:{orca.library_opc.name}", orca.library_opc))
+    if orca.system_opc is not None:
+        for path in (orca.system_opc, orca.system_opc.with_suffix(".json")):  # the .json says which form wins
+            if win_long_path(path).is_file():
+                entries.append((f"BBL{path.suffix}", path))
     for rel, path in sorted(entries, key=lambda t: t[0]):
         st = win_long_path(path).stat()
         h.update(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}\n".encode("utf-8"))
