@@ -1301,3 +1301,19 @@ await until(() => !$(".plive__autonotice").dataset.state, "offline notice cleare
     assert "Loaded Sunlu PETG Blue into A3." in page["chosenLine"]
     assert page["undoToast"] == "From error only."
     assert page["offlineDisabled"] == ["true", None]
+
+
+def test_an_open_stream_of_a_trusted_computer_ends_when_the_trust_ends(stub, monkeypatch):
+    assert stub.c.post("/setup/api/trust", json={"code": CODE}, headers={**H, **AGENT}).status_code == 200
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2)
+    end = time.monotonic() + 8                       # a stream nothing ends stops here, so the test fails and does not hang
+    stub.cam.src.alive = lambda: time.monotonic() < end
+    stub.cam.src.frame = lambda: (int(time.monotonic() * 10), b"jpeg")
+    revoke = threading.Timer(1.0, trusted.revoke_all)
+    revoke.start()
+    started = time.monotonic()
+    try:
+        r = _stream(stub, SERIAL)
+    finally:
+        revoke.cancel()
+    assert r.status_code == 200 and time.monotonic() - started < 5

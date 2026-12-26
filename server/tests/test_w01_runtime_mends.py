@@ -1,7 +1,9 @@
 """Small faults the runs on installed Hubs found: what a refusal, the watcher and a PC's output say."""
 from __future__ import annotations
 
+import asyncio
 import copy
+import io
 import re
 import shutil
 import subprocess
@@ -89,3 +91,41 @@ def test_the_alerts_panel_words_an_outage_without_calling_itself(tmp_path):
     (tmp_path / "said.js").write_text(SAID % (says, said), encoding="utf-8")
     run = subprocess.run([node, str(tmp_path / "said.js")], capture_output=True, encoding="utf-8", timeout=60)
     assert run.returncode == 0 and run.stdout.strip() == "away: down", run.stderr[-500:]
+
+
+@pytest.mark.parametrize("route", ["events_route", "mjpeg"])
+def test_the_phones_live_streams_end_with_the_sign_in(monkeypatch, route):
+    from types import SimpleNamespace
+
+    from spoolwarden.bridge import camera
+    from spoolwarden.web import printers_app
+
+    signed_in = [True]
+
+    async def connected():
+        return False
+
+    class Endless(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def read(self, size=-1):
+            return b"picture"
+
+    kit = SimpleNamespace(raw=lambda path: (200, "multipart", Endless()))
+    pa = printers_app.PrintersApp(SimpleNamespace(_session_user=lambda request: {"id": "u"} if signed_in[0] else None), kit)
+    pa.poll = 0.01
+    monkeypatch.setattr(pa, "snapshot", lambda serial: {})
+    monkeypatch.setattr(pa, "_serial", lambda request: "P1")
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.05)
+    request = SimpleNamespace(state=SimpleNamespace(user={"id": "u"}), is_disconnected=connected)
+
+    async def run():
+        body = (await getattr(pa, route)(request)).body_iterator
+
+        async def read():
+            async for _ in body:
+                signed_in[0] = False
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(read(), 5)
+    asyncio.run(run())
