@@ -15,6 +15,7 @@ import pytest
 
 from spoolwarden import (alerts_cli, cli, config, events, modules, moved_store, operational_state, output,
                          rule_execution, rule_journal)
+from spoolwarden.enterprise.store import conninfo
 from spoolwarden.enterprise.store.repos import production_automation
 from spoolwarden.plugins.print_management import assignment_rules
 from spoolwarden.setup_console import alerts_tab
@@ -267,10 +268,33 @@ def test_the_route_needs_the_code_and_works_on_a_file_queue(app):  # noqa: F811
     assert [(row["rule"], row["status"]) for row in listed] == [("r1", "denied")]
 
 
+def _database_xml(folder, monkeypatch, server):
+    """A database.xml of this Hub with these attributes on its <server>."""
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(folder))
+    path = conninfo.database_xml_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'<enterprise-database version="1"><server {server}/></enterprise-database>', encoding="utf-8")
+
+
 @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the Hub's account exists on Linux only")
-def test_root_writes_the_module_audit_under_the_hub_account(monkeypatch):
+def test_root_keeps_its_own_ids_for_a_remote_database(tmp_path, monkeypatch):
+    """The remote login's files are root's alone (etc/enterprise/db), so the Hub account could not connect."""
+    _database_xml(tmp_path, monkeypatch, 'mode="remote" host="pg.example" hostaddr="192.0.2.5" port="5432" dbname="sw" '
+                  'sslmode="verify-full" sslrootcert="/etc/ca.pem" auth="scram-sha-256"')
+    done = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "seteuid", lambda uid: done.append(("uid", uid)))
+    monkeypatch.setattr(os, "setegid", lambda gid: done.append(("gid", gid)))
+    with alerts_cli._hub_account():
+        assert done == []
+    assert done == []
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the Hub's account exists on Linux only")
+def test_root_writes_the_module_audit_under_the_hub_account(tmp_path, monkeypatch):
     import pwd
 
+    _database_xml(tmp_path, monkeypatch, 'mode="local"')
     done = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(os, "getegid", lambda: 0)

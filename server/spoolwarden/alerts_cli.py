@@ -118,9 +118,12 @@ def cmd_rule_queue() -> int:
 
 @contextlib.contextmanager
 def _hub_account():
-    """Root takes the Hub service's ids for a module's audit: the database takes it from the Hub's role only, and
-    peer authentication reads the effective ids when the connection is made."""
-    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+    """Root takes the Hub service's ids for a module's audit: a local database takes it from the Hub's role only, and
+    peer authentication reads the effective ids when the connection is made. A remote database's login files are
+    root's alone, so root keeps its ids there."""
+    from .enterprise.store import conninfo
+
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or conninfo.load_config().mode != "local":
         yield
         return
     import pwd
