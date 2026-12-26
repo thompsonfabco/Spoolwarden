@@ -283,7 +283,7 @@ private fun SlotRow(slot: AmsSlot, units: List<AmsUnit>, enabled: Boolean, selec
     val colors = SpoolwardenTheme.colors
     val space = SpoolwardenTheme.space
     val waiting = PrinterHelp.slotWaiting(slot)
-    val hex = slot.colorHex.ifBlank { slot.spool?.colorHex }
+    val hex = PrinterHelp.slotHex(slot)
     // a waiting slot keeps its spool's colour when it is known, with the dashed ring
     val empty = PrinterHelp.slotEmpty(slot) && !PrinterHelp.slotUnknown(slot) && !(waiting && swatchColor(hex) != null)
     Row(

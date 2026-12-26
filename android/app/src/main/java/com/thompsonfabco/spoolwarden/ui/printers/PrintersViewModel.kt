@@ -216,7 +216,7 @@ class PrintersViewModel(
                 gate.withPermit {
                     try {
                         val slots = backend.printer(p.id).status?.ams.orEmpty().flatMap { it.slots }
-                        p.id to slots.map { SlotLook(it.colorHex.ifBlank { it.spool?.colorHex.orEmpty() }, PrinterHelp.slotEmpty(it) && !PrinterHelp.slotUnknown(it), PrinterHelp.slotWaiting(it), PrinterHelp.slotUnknown(it)) }
+                        p.id to slots.map { SlotLook(PrinterHelp.slotHex(it), PrinterHelp.slotEmpty(it) && !PrinterHelp.slotUnknown(it), PrinterHelp.slotWaiting(it), PrinterHelp.slotUnknown(it)) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: FingerprintMismatch) {

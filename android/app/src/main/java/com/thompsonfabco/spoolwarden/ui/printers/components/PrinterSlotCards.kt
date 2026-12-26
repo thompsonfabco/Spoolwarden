@@ -96,7 +96,7 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(slot.label, Modifier.width(SpoolwardenTheme.sizes.slotLabel), style = SpoolwardenTheme.type.data)
-        ColorSwatch(slot.colorHex.ifBlank { spool?.colorHex }, empty = empty && !waiting && !PrinterHelp.slotUnknown(slot), waiting = waiting)
+        ColorSwatch(PrinterHelp.slotHex(slot), empty = empty && !waiting && !PrinterHelp.slotUnknown(slot), waiting = waiting)
         Column(Modifier.weight(1f)) {
             Text(headline, style = MaterialTheme.typography.bodyLarge)
             if (left != null) Text(left, color = colors.muted, style = SpoolwardenTheme.type.dataSmall)
