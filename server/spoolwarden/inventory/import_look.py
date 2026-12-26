@@ -315,6 +315,7 @@ def _events(side: Side) -> dict:
         side.notes["event ids"] = ids
         return {"events": {"count": len(ids), "last id": ids[-1] if ids else 0}}
     from ..enterprise.store import trail_word
+    from ..enterprise.store.conversion_import import REMOVAL
     from ..enterprise.store.repos import events as events_repo
 
     ids = side.notes.get("event ids")
@@ -331,6 +332,9 @@ def _events(side: Side) -> dict:
             raise LookFailed("events", "a waiting event has no id")
         held.add(staged)
     passed = trail_word.passed_over(side.connection)    # not taken at a switch on, and named so in the trail
+    run = side.connection.execute("SELECT domains->%s FROM sw_meta.migration_run WHERE run_id = %s",
+                                  (REMOVAL, side.run_id)).fetchone()
+    passed |= trail_word.passed_at_activation(run[0] if run else None)    # or named in it by the activation
     kept = [i for i in ids if i in held or i <= below or i in passed]
     return {"events": {"count": len(kept), "last id": kept[-1] if kept else 0}}
 

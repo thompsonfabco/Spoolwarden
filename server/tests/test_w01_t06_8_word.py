@@ -273,13 +273,17 @@ def test_a_start_the_database_already_lacked_is_an_older_versions(history, super
     assert re.search(rf"events \d+ to {ids[0]} \(\d+ ids\) are missing; an earlier version", _notes(history))
 
 
-def test_the_look_leaves_out_a_file_event_that_was_passed_over(history, superuser, tmp_path):
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "release"])
+def test_the_look_leaves_out_a_file_event_that_was_passed_over(history, superuser, tmp_path, recorded):
     history.off()
     history.on()
     history.off()
     history.filed()
     superuser.execute("UPDATE audit.chain_head SET last_id = last_id + 20000")
-    history.on()
+    with pytest.MonkeyPatch.context() as release:
+        if not recorded:    # a release's switch on passed the event over and wrote no record
+            release.setattr(event_import, "append_pruned", lambda *_a, **_kw: None)
+        history.on()
     history.off()
     history.filed()
     history.convert()
