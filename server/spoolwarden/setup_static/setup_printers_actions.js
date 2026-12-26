@@ -54,7 +54,7 @@ export function registerPrinterActionHooks(next) { Object.assign(hooks, next); }
 const FIX = { offline: "printers_fix_offline", wrong_code: "printers_fix_wrong_code", needs_developer_mode: "printers_fix_developer_mode",
   cert_changed: "printers_fix_cert_changed", unauthorized: "printers_fix_unauthorized", klippy_not_ready: "printers_fix_klippy" };
 export const hexOf = (s) => (/^[0-9A-Fa-f]{6}$/.test(s.color_hex || "") ? "#" + s.color_hex : "");
-export const slotName = (s) => (s.spool && s.spool.name) || s.type || "";
+export const slotName = (s) => (s.spool && s.spool.name) || s.type || (s.present === true ? SW.t("printer_slot_unknown") : "");
 // A printer that does not say what is in a slot (present unknown) is neither empty nor loaded, unless something is recorded there
 export const slotFilled = (s) => s.present === true || (s.present !== false && !!(s.spool || s.type || hexOf(s)));
 export const slotUnknown = (s) => s.present !== false && !slotFilled(s);

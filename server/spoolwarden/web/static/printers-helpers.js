@@ -57,7 +57,7 @@ export function modelText(p, metaFn) {
 }
 
 export const slotsOf = (s) => ((s && s.ams) || []).flatMap((u) => u.slots || []);
-export const loadedSlot = (sl) => sl.present !== false && !!(sl.spool || sl.type || HEX.test(sl.color_hex || ""));
+export const loadedSlot = (sl) => sl.present === true || (sl.present !== false && !!(sl.spool || sl.type || HEX.test(sl.color_hex || "")));
 // The printer does not say whether anything is there, and nothing is recorded: neither empty nor loaded
 export const unknownSlot = (sl) => sl.present !== true && sl.present !== false && !(sl.spool || sl.type || HEX.test(sl.color_hex || ""));
 export const hexOf = (sl) => (HEX.test(sl.color_hex || "") ? "#" + sl.color_hex.toUpperCase() : "");

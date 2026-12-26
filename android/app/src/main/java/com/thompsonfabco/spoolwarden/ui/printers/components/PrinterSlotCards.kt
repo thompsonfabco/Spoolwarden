@@ -82,6 +82,8 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
         stringResource(R.string.slot_waiting)
     } else if (PrinterHelp.slotUnknown(slot)) {
         stringResource(R.string.slot_unknown)
+    } else if (PrinterHelp.slotUnidentified(slot)) {
+        stringResource(R.string.printer_slot_unknown)
     } else if (empty) {
         stringResource(R.string.common_empty)
     } else {
@@ -186,6 +188,7 @@ private fun SlotSheetEmptyBody(
     Text(
         if (waiting) stringResource(R.string.printer_slot_waiting)
         else if (PrinterHelp.slotUnknown(slot)) stringResource(R.string.printer_slot_not_known)
+        else if (PrinterHelp.slotUnidentified(slot)) stringResource(R.string.printer_slot_unknown)
         else if (empty) stringResource(R.string.printer_slot_empty)
         else stringResource(R.string.printer_slot_unlinked, slot.type),
         style = MaterialTheme.typography.bodyMedium,

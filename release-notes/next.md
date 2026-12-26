@@ -35,6 +35,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **Updates and settings.** A cut-off install can be run again, a release older than the database allows is refused, and one saved setting no longer overwrites another. A refused or failed apply starts the web app again.
 - **Hub page and web app.** Pages no longer scroll sideways, navigation labels are shown in full, a language choice stays, and you return to your page after signing in. Job logs belong to the run on screen, and voice edits stay with their station.
 - **Printers and printing.** Printer readings stay correctly aged when the Hub's clock is changed, sensor reports are accepted again after a clock correction, Orca progress starts at 0, current heater targets are shown, large print files get more time to be checked, and a forgotten printer's address no longer gets spools.
+- **A Klipper printer with one extruder** shows its slot as filled or empty from its filament switch sensor, not as unknown.
 - **Spools.** A spool is found by its number, also when it is empty. A tag reserved for a save is not taken by another action, and unclear results of imports and saves are said plainly.
 - **Android app.** Field drafts are kept, a weight save is safe when the reply is late or lost, and late preset replies are ignored.
 - **Order history.** Order imports that run at the same time no longer lose orders. A damaged history is kept, the import names the file, and the page offers to replace it.
