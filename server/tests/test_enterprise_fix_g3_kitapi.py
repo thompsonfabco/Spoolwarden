@@ -202,6 +202,9 @@ def test_rbac_alone_checks_a_paired_phone_against_its_role(sm):
                                ("GET", "/api/storage", None)):
         r = c.request(method, path, headers=_h(dev), json=body)
         assert r.status_code not in (401, 403), (method, path, r.status_code, r.text)
+    # the Security settings need system.settings, which the phone's role does not hold
+    r = c.get("/api/security", headers=_h(dev))
+    assert r.status_code == 403 and "system.settings required" in r.text, (r.status_code, r.text)
     _assert_self_unpair(c, dev, other)
 
 
