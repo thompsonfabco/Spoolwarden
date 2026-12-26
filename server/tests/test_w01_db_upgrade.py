@@ -2,14 +2,14 @@
 says. No PostgreSQL: the commands and the database are stand-ins."""
 from __future__ import annotations
 
-import contextlib
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import config, datastore_mode, perms
+from spoolwarden import config, datastore_mode, hostlayout, perms
 from spoolwarden.apply import executor, systemd_units
 from spoolwarden.enterprise import db_cli
 from spoolwarden.enterprise import store as store_mod
@@ -29,6 +29,10 @@ class Upgrade:
         self.db_xml.parent.mkdir(parents=True)
         self.db_xml.write_text(DATABASE_XML, encoding="utf-8")
         self.steps: list[str] = []                              # what ran, in order
+        self.on_dump = lambda: None                             # what the pre-upgrade dump does to the record
+        self.answers: dict[str, str] = {}                       # stdout by a word the command holds
+        self.fails = ""                                         # the command that fails starts with this
+        self.on_command = lambda line: None                     # looks around while a command runs
         monkeypatch.setattr(config, "paths",
                             lambda: SimpleNamespace(etc=tmp / "etc", state=tmp / "state", web=tmp / "web"))
         monkeypatch.setattr(cluster, "cluster_info", lambda: cluster.ClusterInfo(
@@ -36,7 +40,8 @@ class Upgrade:
         for name in ("ensure_running", "reapply_config"):
             monkeypatch.setattr(cluster, name, lambda: None)
         monkeypatch.setattr(cluster, "check_config_drift", lambda: [])
-        monkeypatch.setattr(restore, "dump_to_file", lambda out, *, conn=None: out.write_bytes(b"PGDMP") and None)
+        monkeypatch.setattr(restore, "dump_to_file",
+                            lambda out, *, conn=None: (out.write_bytes(b"PGDMP"), self.on_dump())[1])
         monkeypatch.setattr(render, "apply_manifest", lambda conn: self.steps.append("apply_manifest"))
         monkeypatch.setattr(render, "check_rls_gate", lambda conn: None)
         monkeypatch.setattr(store_mod, "reset_for_tests", lambda: None)
@@ -45,15 +50,29 @@ class Upgrade:
         monkeypatch.setattr(admin_ops, "_emit_root_event", lambda kind, data, **kw: None)
 
     def command(self, cmd, **kw):
-        self.steps.append(" ".join(cmd))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        line = " ".join(cmd)
+        if "psql" in cmd:                                       # the database and the first words of what it is fed
+            sql = kw.get("input") or ""
+            verb = next((v for v in ("GRANT EXECUTE ON FUNCTION %s TO", "REVOKE EXECUTE ON FUNCTION %s FROM")
+                         if f"format('{v} PUBLIC'" in sql), None)
+            line = f"psql {cmd[cmd.index('-d') + 1]} " + ("bootstrap" if "CREATE ROLE" in sql else    # it revokes too
+                                                          verb.split()[0] if verb else sql.strip())
+        self.steps.append(line)
+        self.on_command(line)
+        out = next((v for k, v in self.answers.items() if k in line), "")
+        if "aclexplode" in line:                                # postgres was never bootstrapped: still open
+            out = "t\n" if line.startswith("psql postgres ") else "f\n"
+        if "datallowconn" in line:
+            out = "t|postgres\nt|spoolwarden\nf|spoolwarden_before_restore\n"
+        failed = bool(self.fails) and line.startswith(self.fails)
+        return SimpleNamespace(returncode=int(failed), stdout=out, stderr="it broke" if failed else "")
 
-    def run(self):
+    def run(self, **kw):
         conn = SimpleNamespace(commit=lambda: None, rollback=lambda: None, close=lambda: None)
+        kw.setdefault("list_clusters_fn", lambda: [{"major": 16, "name": "spoolwarden", "port": 5433,
+                                                    "status": "online"}])
         return admin_ops.db_upgrade(target_major=18, backups_dir=self.tmp / "backups", database_xml=self.db_xml,
-                                    run=self.command, installed_majors_fn=lambda: [16, 18], owner_conn=conn,
-                                    list_clusters_fn=lambda: [{"major": 16, "name": "spoolwarden", "port": 5433,
-                                                               "status": "online"}])
+                                    run=self.command, installed_majors_fn=lambda: [16, 18], owner_conn=conn, **kw)
 
     def at(self, start: str) -> int:
         return next(i for i, s in enumerate(self.steps) if s.startswith(start))
@@ -72,15 +91,123 @@ def _converted(monkeypatch, mode: str) -> datastore_mode.Record:
     return record
 
 
-def test_an_upgrade_binds_the_record_to_the_new_cluster(upgrade, monkeypatch):
-    record = _converted(monkeypatch, datastore_mode.ENTERPRISE_PG)
+def _bind(monkeypatch, upgrade) -> list[tuple]:
+    """bind_above as a stand-in; returns what it was called with."""
     bound: list[tuple] = []
-    monkeypatch.setattr(datastore_mode, "transition_lock", contextlib.nullcontext)
     monkeypatch.setattr(datastore_rebind, "bind_above",
                         lambda name, expected: bound.append((name, expected)) or upgrade.steps.append("bind"))
+    return bound
+
+
+def _dump_changes(upgrade, monkeypatch, record: datastore_mode.Record, **fields) -> datastore_mode.Record:
+    """The pre-upgrade dump leaves `record` with `fields` changed, as the real one raises its epoch."""
+    later = replace(record, **fields)
+    upgrade.on_dump = lambda: monkeypatch.setattr(datastore_mode, "read_mode",
+                                                  lambda path=None: datastore_mode._state_of(later))
+    return later
+
+
+def test_an_upgrade_binds_the_record_to_the_new_cluster(upgrade, monkeypatch):
+    record = _converted(monkeypatch, datastore_mode.ENTERPRISE_PG)
+    later = _dump_changes(upgrade, monkeypatch, record, epoch=record.epoch + 2)
+    bound = _bind(monkeypatch, upgrade)
     upgrade.run()
-    assert bound == [("spoolwarden", record)]
+    assert bound == [("spoolwarden", later)]
     assert upgrade.at("pg_upgradecluster") < upgrade.at("bind") < upgrade.at("health")
+
+
+def test_an_upgrade_binds_nothing_when_more_than_the_epoch_changed(upgrade, monkeypatch):
+    record = _converted(monkeypatch, datastore_mode.ENTERPRISE_PG)
+    _dump_changes(upgrade, monkeypatch, record, epoch=record.epoch + 2, generation=record.generation + 1)
+    bound = _bind(monkeypatch, upgrade)
+    with pytest.raises(admin_ops.AdminOpError, match="changed during the upgrade"):
+        upgrade.run()
+    assert not bound
+
+
+def test_the_old_cluster_gives_the_emit_right_back_and_the_new_one_takes_it(upgrade):
+    upgrade.run()
+    ran = upgrade.steps
+    moved = upgrade.at("pg_upgradecluster")
+    granted = [s for s in ran[:moved] if s.endswith(" GRANT")]
+    assert granted == ["psql spoolwarden GRANT", "psql spoolwarden_before_restore GRANT"]
+    assert upgrade.at('psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS true') < moved
+    assert upgrade.at('psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS false') < moved
+    assert moved < upgrade.at("psql postgres bootstrap") < upgrade.at("apply_manifest")
+    assert not any(s.endswith(" REVOKE") for s in ran)
+
+
+def test_a_failed_pg_upgradecluster_takes_the_emit_right_again(upgrade):
+    upgrade.fails = "pg_upgradecluster"
+    with pytest.raises(admin_ops.AdminOpError, match="it broke"):
+        upgrade.run()
+    moved = upgrade.at("pg_upgradecluster")
+    assert [s for s in upgrade.steps[moved:] if s.endswith(" REVOKE")] == [
+        "psql spoolwarden REVOKE", "psql spoolwarden_before_restore REVOKE"]
+
+
+def test_a_busy_transition_lock_stops_the_upgrade_before_anything(upgrade, monkeypatch):
+    _converted(monkeypatch, datastore_mode.ENTERPRISE_PG)
+    _bind(monkeypatch, upgrade)
+    held = datastore_mode.take_transition_lock()
+    try:
+        with pytest.raises(datastore_mode.TransitionBusy):
+            upgrade.run()
+    finally:
+        held.release()
+    assert not any(s.startswith(("systemctl stop", "pg_upgradecluster")) for s in upgrade.steps)
+
+
+def test_the_transition_lock_is_held_over_the_upgrade_and_free_for_the_units(upgrade, monkeypatch):
+    _converted(monkeypatch, datastore_mode.ENTERPRISE_PG)
+    _bind(monkeypatch, upgrade)
+    free: dict[str, bool] = {}
+
+    def look(line):
+        if line.startswith(("pg_upgradecluster", stop, start)):
+            try:
+                datastore_mode.take_transition_lock().release()
+                free[line] = True
+            except datastore_mode.TransitionBusy:
+                free[line] = False
+
+    stop, start = f"systemctl stop {hostlayout.HUB_UNIT}", f"systemctl start {hostlayout.HUB_UNIT}"
+    upgrade.on_command = look
+    upgrade.run()
+    assert free == {stop: False, "pg_upgradecluster -v 18 16 spoolwarden": False, start: True}
+
+
+def _stopped_short(upgrade, monkeypatch, identifier: str):
+    """A Hub whose upgrade died after pg_upgradecluster: database.xml names 18, the record the cluster 16."""
+    record = _converted(monkeypatch, datastore_mode.ENTERPRISE_PG)
+    monkeypatch.setattr(cluster, "cluster_info", lambda: cluster.ClusterInfo(
+        18, "spoolwarden", Path("/run/spoolwarden-db"), 5433, Path("/var/lib/postgresql/18/spoolwarden"), True, True))
+    upgrade.answers["pg_controldata"] = f"pg_control version number: 1300\nDatabase system identifier:  {identifier}\n"
+    clusters = [{"major": major, "name": "spoolwarden", "port": port, "status": "online",
+                 "data_dir": f"/var/lib/postgresql/{major}/spoolwarden"} for major, port in ((16, 5434), (18, 5433))]
+    return record, lambda: upgrade.run(list_clusters_fn=lambda: clusters)
+
+
+def test_a_rerun_finishes_an_upgrade_that_stopped_before_the_bind(upgrade, monkeypatch):
+    record, rerun = _stopped_short(upgrade, monkeypatch, "1111")
+    bound = _bind(monkeypatch, upgrade)
+    result = rerun()
+    assert (result.old_major, result.new_major, result.dump_path) == (16, 18, None)
+    assert bound == [("spoolwarden", record)]
+    assert not any(s.startswith("pg_upgradecluster") for s in upgrade.steps)
+    assert (upgrade.at("psql postgres bootstrap") < upgrade.at("bind")
+            < upgrade.at("systemctl disable postgresql@16-spoolwarden")
+            < upgrade.at("systemctl stop postgresql@16-spoolwarden")
+            < upgrade.at(f"systemctl start {hostlayout.HUB_UNIT}"))
+
+
+def test_a_kept_old_cluster_that_the_record_does_not_name_is_not_an_unfinished_upgrade(upgrade, monkeypatch):
+    _, rerun = _stopped_short(upgrade, monkeypatch, "2222")
+    bound = _bind(monkeypatch, upgrade)
+    with pytest.raises(admin_ops.AdminOpError, match="already on PostgreSQL 18"):
+        rerun()
+    assert not bound
+    assert not any(s.startswith("systemctl") for s in upgrade.steps)
 
 
 def test_an_upgrade_stops_before_anything_when_the_record_is_not_in_force(upgrade, monkeypatch):
