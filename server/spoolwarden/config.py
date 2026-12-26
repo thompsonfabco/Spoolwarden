@@ -851,3 +851,5 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
                 _keep_start_copy(xf.parent, _merge(split_bootstrap(DEFAULTS)[1], moved))     # a default is what the start needs too
         finally:
             _invalidate_load_cache()
+            from .event_kinds import forget_contributed_kinds
+            forget_contributed_kinds()      # a module may have been turned on or off, installed or removed

@@ -11,6 +11,7 @@ its `base`, plus ":<subject id>" when the kind is `keyed` (print-paused:<printer
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import re
 
 SEVERITIES = ("info", "ok", "warn", "bad")
@@ -231,14 +232,30 @@ def is_security(name: str) -> bool:
     return name in SECURITY_KINDS or name.startswith(SECURITY_PREFIXES)
 
 
+_plugins_as_of = object()  # replaced by forget_contributed_kinds
+
+
 def contributed_kinds() -> dict[str, Kind]:
     """Installed trusted schema contributions, including disabled modules for historical reads.
 
     Only namespaced momentary operational events are accepted here. Security events,
-    built-in kinds and condition transitions remain centrally governed.
+    built-in kinds and condition transitions remain centrally governed. The plugin folder
+    is read once and again after `forget_contributed_kinds`.
     """
-    from .core.plugins import discover_plugins
+    from .core import plugins
 
+    return dict(_contributed(plugins.discover_plugins, _plugins_as_of))
+
+
+def forget_contributed_kinds() -> None:
+    """Read the plugins again at the next question: they were loaded, turned on or off, installed or removed."""
+    global _plugins_as_of
+    _plugins_as_of = object()     # a scan already running keeps its answer under the old one
+
+
+@functools.lru_cache(maxsize=1)
+def _contributed(discover_plugins, as_of) -> dict[str, Kind]:
+    """`contributed_kinds` from the plugins `discover_plugins` finds; another finder or `as_of` is another answer."""
     out: dict[str, Kind] = {}
     for owner, plugin in sorted(discover_plugins(include_entry_points=False).items()):
         if not plugin.trusted:

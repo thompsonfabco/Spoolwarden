@@ -371,11 +371,13 @@ def tidy(now: float | None = None) -> None:
 
 def _judged(key: str) -> tuple[str, dict | None]:
     """("damaged", "newer" or "", the record) of one save. Of a record only what `problems` needs is given: the record
-    itself when its save waits for a person, else None. A file that stays as it was is not parsed again."""
+    itself when its save waits for a person, else None. A file that stays as it was is not parsed again. The caller has
+    guarded the records' folder."""
     signature = path = None
     if not _db() and not is_kept(key):
         path = _path(key)
-        datastore_mode.guard_store(STORE, path, read=True)
+        if datastore_mode.is_sealed(path):      # a seal on this one record, which the folder's guard does not see
+            datastore_mode.guard_store(STORE, path, read=True)
         signature = safe_fs.settled_signature(path)
         hit = _verdicts.get(path)
         if hit is not None and hit[0] == signature:
@@ -403,7 +405,11 @@ def problems() -> tuple[list[Path], list[Path], int, list[dict]]:
              else [folder() / n for n in _names(ASIDE_FILE)])
     found = {"damaged": aside, "newer": [], "": []}
     waiting = []
+    guarded = _db()     # rows of the database have no folder
     for key in keys():
+        if not guarded and not is_kept(key):
+            datastore_mode.guard_store(STORE, folder(), read=True)     # once for all the records of this look
+            guarded = True
         state, rec = _judged(key)
         found[state].append(_where(key))
         if rec is not None:
