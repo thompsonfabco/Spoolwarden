@@ -10,7 +10,7 @@ from test_sync import PRESET, STAMP, T0
 from test_sync_receipts import NEXT, Hub, _change, _names, _new_presets, _offer, _read, _refused_install
 
 from sw_sync import __main__ as cli
-from sw_sync import client, config_gui, store, sync, sync_io, treehash
+from sw_sync import client, config_gui, installer, store, sync, sync_io, treehash
 
 DAY = 24 * 3600        # seconds in one day
 B = "Acme PETG @BBL H2D"  # a Bambu Studio preset that only the Hub's build brings
@@ -299,3 +299,62 @@ def test_the_updated_hub_that_still_refuses_pauses(env):  # noqa: F811
     assert _names(c, "refused") and not _uploaded(c)
     assert [row["old_hub"] for row in _held(dirs)] == [False]
     assert sync_io.paused_trees(sync_io.load_state(dirs)) == {"orca"}
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_an_install_resumed_on_an_older_hub_pauses_nothing(env, monkeypatch, both):  # noqa: F811
+    folders, orca, dirs = env
+    c = Hub(*_offer(folders, orca, base={}, orca_tree=_new_presets()), refuse=("orca", "base"))
+    del c.st["installed_trees"]
+    f = folders if both else None
+
+    def stop(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(installer, "_replace_installed", stop)
+        with pytest.raises(KeyboardInterrupt):
+            _run(c, f, orca, dirs)
+    _run(c, f, orca, dirs, now=T0 + 60)
+    assert _held(dirs) and all(row["old_hub"] for row in _held(dirs))
+    assert not sync_io.paused_trees(sync_io.load_state(dirs))
+
+
+@pytest.mark.parametrize("old_hub, goes", [(True, "Uploads go on."), (False, "Uploads stay paused.")])
+def test_the_words_for_a_refused_report_of_an_older_hub(env, tmp_path, monkeypatch, capsys, old_hub, goes):  # noqa: F811
+    _, _, dirs = env
+    store.save_config(dirs, {"host": "hub.local", "port": 8710, "fp": "0" * 64, "device": "dev1"})
+    sync_io.save_state(dirs, {"held_reports": [_row(old_hub=old_hub)]})
+
+    cli.cmd_status(dirs, tmp_path / "appdata")
+    out = capsys.readouterr().out
+    assert ("Uploads paused:" in out) is not old_hub and ("after its update" in out) is old_hub
+
+    monkeypatch.setattr(cli, "cmd_run", lambda *_a, **_kw: 0)        # the run does not get to the report
+    assert cli.cmd_retry_report(dirs, None) == 1
+    assert f"was not sent this time; the next run sends it. {goes}" in capsys.readouterr().out
+
+    def refused(*_a, **_kw):
+        sync_io.save_state(dirs, {"held_reports": [_row(old_hub=old_hub)]})
+        return 0
+
+    monkeypatch.setattr(cli, "cmd_run", refused)
+    assert cli.cmd_retry_report(dirs, None) == 1
+    said = "takes the install report after its update" if old_hub else "refused the install report again (400 bad)"
+    out = capsys.readouterr().out
+    assert said in out and goes in out
+
+    monkeypatch.setattr(cli, "_ask", lambda _prompt: "n")
+    assert cli.cmd_dismiss_report(dirs) == 1
+    assert f"Not dismissed. {goes}" in capsys.readouterr().out
+
+    done = []
+    window = SimpleNamespace(
+        busy=False, controller=SimpleNamespace(dirs=dirs, appdata=None, layout=None),
+        root=SimpleNamespace(after=lambda _ms, call, *args: call(*args)),
+        set_busy=lambda *_a: None, _on_report_done=done.append,
+    )
+    monkeypatch.setattr(config_gui, "_cli", lambda: SimpleNamespace(cmd_retry_report=lambda *_a, **_kw: 1))
+    monkeypatch.setattr(config_gui.threading, "Thread", lambda target, **_kw: SimpleNamespace(start=target))
+    config_gui.ConfigWindow.on_retry_report(window)
+    assert done == ["Not accepted yet. Uploads go on." if old_hub else "Not accepted. Uploads stay paused."]
