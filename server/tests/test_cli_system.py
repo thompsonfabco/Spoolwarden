@@ -929,3 +929,22 @@ def test_printer_load_auto_calls_auto_slot_route(capsys, monkeypatch):
     assert rc == 0
     assert seen[0] == ("/api/printers/P1/slots/auto/load", {"spool_id": 42, "dry_run": True})
     assert seen[1] == ("/api/printers/P1/slots/auto/load", {"spool_id": 42, "dry_run": False})
+
+
+def test_the_self_call_loads_no_ca_store_and_says_when_the_hub_is_down(monkeypatch):
+    import socket
+    import ssl
+
+    from spoolwarden.cli import context
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]           # nothing listens there once it is closed
+    seen = []
+    real = context.urllib.request.urlopen
+    monkeypatch.setattr(context.urllib.request, "urlopen",
+                        lambda url, **kw: seen.append(kw["context"]) or real(url, **kw))
+    for name in ("load_default_certs", "set_default_verify_paths", "load_verify_locations"):
+        monkeypatch.setattr(ssl.SSLContext, name, lambda *a, **k: pytest.fail("a CA store is loaded"), raising=True)
+    assert context._api_answers(port) == (False, f"https://127.0.0.1:{port}/api/info")
+    assert seen[0].verify_mode == ssl.CERT_NONE and not seen[0].check_hostname
