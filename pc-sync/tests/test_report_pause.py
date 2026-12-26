@@ -257,3 +257,41 @@ def test_an_edit_already_asked_for_in_the_paused_slicer_is_not_said_to_be_on_the
     words = _uploaded_run_words(env, c, T0 + 120 + sync.REQUEST_RETRY)
     assert _uploaded(c) == ["system"]
     assert PAUSED_ORCA_WORDS in words
+
+
+def _refused_by_older_hub(env):  # noqa: F811
+    """As _refused_install, by a Hub like 0.8.2: its state has no install record per slicer."""
+    folders, orca, dirs = env
+    (orca.user_filament / f"{N}.json").unlink()
+    state, data = _offer(folders, orca, base={}, orca_tree=_new_presets())
+    c = Hub(state, data, refuse=("orca",))
+    del c.st["installed_trees"]
+    assert _run(c, None, orca, dirs) == "installed"
+    _change(orca, N, nozzle_temperature=["233"])
+    c.calls.clear()
+    return c, orca, dirs
+
+
+def test_a_report_an_older_hub_refuses_pauses_nothing(env, tmp_path, capsys):  # noqa: F811
+    c, orca, dirs = _refused_by_older_hub(env)
+    _run(c, None, orca, dirs, now=T0 + 60)
+    assert "orca_live" in _uploaded(c)
+    assert [row["old_hub"] for row in _held(dirs)] == [True]
+    assert not sync_io.paused_trees(sync_io.load_state(dirs))
+    log = (dirs.base / "sync.log").read_text(encoding="utf-8")
+    assert "older than this Slicer Sync" in log and "are paused" not in log
+    store.save_config(dirs, {"host": "hub.local", "port": 8710, "fp": "0" * 64, "device": "dev1"})
+    cli.cmd_status(dirs, tmp_path / "appdata")
+    out = capsys.readouterr().out
+    assert "Uploads paused:" not in out
+    for words in ("Install report:", "after its update", STAMP, "dismiss-report"):
+        assert words in out
+
+
+def test_the_updated_hub_that_still_refuses_pauses(env):  # noqa: F811
+    c, orca, dirs = _refused_by_older_hub(env)
+    c.st["installed_trees"] = {"base": None, "orca": None}       # the Hub was updated
+    _run(c, None, orca, dirs, now=T0 + 60)
+    assert _names(c, "refused") and not _uploaded(c)
+    assert [row["old_hub"] for row in _held(dirs)] == [False]
+    assert sync_io.paused_trees(sync_io.load_state(dirs)) == {"orca"}

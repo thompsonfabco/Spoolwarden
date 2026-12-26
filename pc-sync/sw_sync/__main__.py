@@ -435,14 +435,18 @@ def cmd_retry_report(dirs: store.AppDirs, appdata: Path | None,
         echo("Another sync run is in progress; try again in a moment.")
         return 1
     cmd_run(dirs, appdata, quiet, layout)
-    left = sync_io.held_reports(sync_io.load_state(dirs))
+    st = sync_io.load_state(dirs)
+    left = sync_io.held_reports(st)
+    stay = "Uploads stay paused." if sync_io.paused_trees(st) else "Uploads go on."
     if not left:
         echo("No refused install report is waiting any more; uploads go on.")
         return 0
-    if any("tried" in row for row in left):
-        echo(f"The Hub refused the install report again ({left[-1].get('error')}). Uploads stay paused.")
+    if not any("tried" in row for row in left):
+        echo(f"The install report was not sent this time; the next run sends it. {stay}")
+    elif all(row.get("old_hub") for row in left):
+        echo(f"The Hub is older than this Slicer Sync and takes the install report after its update. {stay}")
     else:
-        echo("The install report was not sent this time; the next run sends it. Uploads stay paused.")
+        echo(f"The Hub refused the install report again ({left[-1].get('error')}). {stay}")
     return 1
 
 
@@ -457,7 +461,8 @@ def cmd_dismiss_report(dirs: store.AppDirs, yes: bool = False, *, shown: list[di
         _out(f"Now {sync.paused_words(rows)}.")
         if _ask("Dismiss? The Slicer presets stay installed, the Hub keeps no record of that install, and uploads go on. "
                 "[y/N]").lower() not in ("y", "yes"):
-            _out("Not dismissed. Uploads stay paused.")
+            paused = any(not row.get("old_hub") for row in rows)
+            _out("Not dismissed. " + ("Uploads stay paused." if paused else "Uploads go on."))
             return 1
     try:
         with store.single_instance(dirs):
@@ -686,7 +691,8 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         if isinstance(rec, dict):
             _out(f"Upload refused:  the Hub refused the {kind} upload: {rec.get('error')}. It is tried again later.")
     if cfg.get("role") != "secondary" and sync_io.held_reports(st):
-        _out(f"Uploads paused:  {sync.paused_words(sync_io.held_reports(st))}")
+        label = "Uploads paused:  " if sync_io.paused_trees(st) else "Install report:  "
+        _out(f"{label}{sync.paused_words(sync_io.held_reports(st))}")
     for tree, rec in (installer.read_record(dirs) or {"edits": {}})["edits"].items():
         doubt = rec.get("unproven") or {}
         if doubt:

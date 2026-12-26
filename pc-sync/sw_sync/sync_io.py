@@ -143,8 +143,9 @@ def set_held_reports(st: dict, rows: list[dict]) -> None:
 
 
 def paused_trees(st: dict) -> set[str]:
-    """The trees whose uploads a refused install report pauses (D64)."""
-    return {tree for row in held_reports(st) for tree in row["trees"]}
+    """The trees whose uploads a refused install report pauses (D64). One refused by an older Hub pauses nothing: it
+    is taken after the Hub's update."""
+    return {tree for row in held_reports(st) if not row.get("old_hub") for tree in row["trees"]}
 
 
 def dismiss_reports(st: dict, shown: list[dict]) -> None:

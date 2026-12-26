@@ -77,15 +77,30 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
 
 
 def paused_words(rows: list[dict]) -> str:
-    """What the refused install reports `rows` pause, why, and the two ways out (the log, `status`, the window)."""
-    apps = " and ".join(app for tree, app in (("base", BAMBU), ("orca", ORCA))
-                        if any(tree in row["trees"] for row in rows))
-    stamps = sorted({row["stamp"] for row in rows}, key=sync_diff.stamp_key)
-    return (f"uploads of your {apps} presets are paused, because the Hub refused the install report of "
-            f"build{'' if len(stamps) == 1 else 's'} {', '.join(stamps)} ({rows[-1].get('error')}). The Slicer presets "
+    """What the refused install reports `rows` pause, why, and the two ways out (the log, `status`, the window). One
+    refused by an older Hub pauses nothing, and is said to wait for the Hub's update."""
+    def named(some: list[dict]) -> str:
+        stamps = sorted({row["stamp"] for row in some}, key=sync_diff.stamp_key)
+        return f"build{'' if len(stamps) == 1 else 's'} {', '.join(stamps)}"
+
+    held = [row for row in rows if not row.get("old_hub")]
+    older = [row for row in rows if row.get("old_hub")]
+    words = []
+    if held:
+        apps = " and ".join(app for tree, app in (("base", BAMBU), ("orca", ORCA))
+                            if any(tree in row["trees"] for row in held))
+        words.append(
+            f"uploads of your {apps} presets are paused, because the Hub refused the install report of "
+            f"{named(held)} ({held[-1].get('error')}). The Slicer presets "
             "stay installed and newer builds still arrive. To send the report again: spoolwarden-sync retry-report (if the "
             "Hub is older than this Slicer Sync, update it first). To give the report up and upload again: "
             "spoolwarden-sync dismiss-report")
+    if older:
+        words.append(
+            f"the Hub is older than this Slicer Sync and takes the install report of {named(older)} after its update "
+            f"({older[-1].get('error')}). It is sent again by itself. To give the report up: "
+            "spoolwarden-sync dismiss-report")
+    return ". Also, ".join(words)
 
 
 def _shown(name: str) -> str:
@@ -977,6 +992,7 @@ class Run:
         if self._orca_wanted(server) and self.orca_running():
             return self.finish("studio_running", "Orca Slicer is open; trying again next run", ORCA)
 
+        self.old_hub = "installed_trees" not in server      # before a resumed install reports
         marker = sync_io.read_valid_marker_or_clear(self.d)
         if marker is not None:
             done = self.resume(marker)
@@ -984,7 +1000,6 @@ class Run:
                 return done
             server = self.server = self._state()
 
-        self.old_hub = "installed_trees" not in server
         taken = self._retry_held()
         pending = self.st.get("report")
         if pending:
