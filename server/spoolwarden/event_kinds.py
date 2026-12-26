@@ -232,6 +232,9 @@ def is_security(name: str) -> bool:
     return name in SECURITY_KINDS or name.startswith(SECURITY_PREFIXES)
 
 
+_plugins_as_of = object()  # replaced by forget_contributed_kinds
+
+
 def contributed_kinds() -> dict[str, Kind]:
     """Installed trusted schema contributions, including disabled modules for historical reads.
 
@@ -241,17 +244,18 @@ def contributed_kinds() -> dict[str, Kind]:
     """
     from .core import plugins
 
-    return dict(_contributed(plugins.discover_plugins))
+    return dict(_contributed(plugins.discover_plugins, _plugins_as_of))
 
 
 def forget_contributed_kinds() -> None:
     """Read the plugins again at the next question: they were loaded, turned on or off, installed or removed."""
-    _contributed.cache_clear()
+    global _plugins_as_of
+    _plugins_as_of = object()     # a scan already running keeps its answer under the old one
 
 
 @functools.lru_cache(maxsize=1)
-def _contributed(discover_plugins) -> dict[str, Kind]:
-    """`contributed_kinds` from the plugins `discover_plugins` finds; another finder is another answer."""
+def _contributed(discover_plugins, as_of) -> dict[str, Kind]:
+    """`contributed_kinds` from the plugins `discover_plugins` finds; another finder or `as_of` is another answer."""
     out: dict[str, Kind] = {}
     for owner, plugin in sorted(discover_plugins(include_entry_points=False).items()):
         if not plugin.trusted:

@@ -61,6 +61,24 @@ def test_the_names_are_kept_until_plugins_change(monkeypatch):
     assert events.get(spec.name) is None and len(scans) == 2
 
 
+def test_a_scan_running_while_plugins_change_is_not_kept(monkeypatch):
+    spec = events.Kind("extension.extra.sample", ("info",))
+    found = {"extra": SimpleNamespace(trusted=True, event_specs=(spec,))}
+    scans = []
+
+    def scan(**kw):
+        seen = dict(found)
+        scans.append(1)
+        if len(scans) == 1:      # the plugin is removed while the first scan runs
+            found.clear()
+            events.forget_contributed_kinds()
+        return seen
+
+    monkeypatch.setattr(plugins, "discover_plugins", scan)
+    assert events.get(spec.name) is spec
+    assert events.get(spec.name) is None and len(scans) == 2
+
+
 def test_a_plugin_turned_on_and_off_or_loaded_is_read_again(monkeypatch):
     from spoolwarden import config
     from spoolwarden.core.hooks import CoreProviderRegistry
