@@ -463,6 +463,7 @@ type(sec, "again", "remote only phrase");
 const before = calls.length;
 $("#set-security [type=submit]").click();
 await until(() => calls.some((c) => c[0] === "passphrase"), "the passphrase save");
+await sleep(300);
 out.calls = calls.slice(before).filter((c) => c[0] !== "backups/list");
 out.codes = codes;
 """)
