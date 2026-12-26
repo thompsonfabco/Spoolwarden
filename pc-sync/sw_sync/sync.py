@@ -76,6 +76,11 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
             sync_io.save_state(dirs, st)
 
 
+def other_pc_words(why: str) -> str:
+    """The words for a Hub that takes its sync from another PC."""
+    return f"another PC is the sync PC for this server ({why}); unpair it on the server ('sudo spoolwarden unpair <id>') to sync from this one"
+
+
 def paused_words(rows: list[dict]) -> str:
     """What the refused install reports `rows` pause, why, and the two ways out (the log, `status`, the window). One
     refused by an older Hub pauses nothing, and is said to wait for the Hub's update."""
@@ -1377,7 +1382,7 @@ class Run:
         return self._waiting_outcome()
 
     def _other_pc(self, why: str) -> str:
-        return self.finish("other_pc", f"another PC is the sync PC for this server ({why}); unpair it on the server ('sudo spoolwarden unpair <id>') to sync from this one")
+        return self.finish("other_pc", other_pc_words(why))
 
 
 def watch_on_close(
