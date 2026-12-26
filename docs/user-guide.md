@@ -234,6 +234,23 @@ most once an hour): `sudo spoolwarden status` and `sudo spoolwarden presets stat
 Bambu Studio to close since <date>", and so does the preset status in the app and Claude's connector. It is
 shown only for the PC that is paired as the Slicer Sync PC, and clears at the first sync after Studio closes.
 
+### When uploads are paused
+
+After an install, Slicer Sync tells the Hub which build is now in your Slicer. If the Hub refuses that report for good,
+Slicer Sync **pauses the uploads of that Slicer** (Bambu Studio or Orca Slicer), because the Hub does not know what your
+Slicer presets were made from. They stay installed, newer builds still arrive, and the other Slicer goes on as before.
+A Hub that is away, busy or answering with a server error pauses nothing: the report is sent again later.
+
+`spoolwarden-sync status` shows `Uploads paused:` with the Slicer, the build and the Hub's answer, and so does the
+Slicer Sync settings window. The report is kept until you choose:
+
+* **Send it again:** `spoolwarden-sync retry-report`, or **Send Report Again** in the settings window. Do this after the
+  cause is gone, for example after you updated the Hub. Slicer Sync also tries by itself, with a longer wait each time, up to a day.
+* **Give it up:** `spoolwarden-sync dismiss-report`, or **Dismiss Report**. The Slicer presets stay installed, the Hub keeps no
+  record of that install, and uploads go on with the next run. Add `-y` to skip the question.
+
+A report of a newer install that the Hub accepts ends the pause too.
+
 ### Undo an update, unpair, or remove Slicer Sync
 
 **Undo an installed update.** Before Slicer Sync writes Slicer presets, it copies your Bambu Studio filament folder to

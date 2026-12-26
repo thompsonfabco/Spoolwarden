@@ -142,6 +142,29 @@ def set_held_reports(st: dict, rows: list[dict]) -> None:
         st.pop("held_reports", None)
 
 
+def paused_trees(st: dict) -> set[str]:
+    """The trees whose uploads a refused install report pauses (D64)."""
+    return {tree for row in held_reports(st) for tree in row["trees"]}
+
+
+def dismiss_reports(st: dict, shown: list[dict]) -> None:
+    """Give up the refused reports `shown`, on the user's word: which build is in which slicer is kept, and the
+    uploads they paused are owed."""
+    def name(row: dict) -> tuple:
+        return row["stamp"], row["trees"], row.get("install_id")
+
+    names, left = [name(row) for row in shown], []
+    for row in held_reports(st):
+        if name(row) not in names:
+            left.append(row)
+            continue
+        forget_report(st, row)
+        for tree, owed in (("base", "live_owed"), ("orca", "orca_live_owed")):
+            if tree in row["trees"]:
+                st[owed] = True
+    set_held_reports(st, left)
+
+
 def unknown_installs(st: dict) -> list[dict]:
     """Installs on this PC that the Hub does not know: the refused reports, and those no longer sent (one row per
     tree, the newest build: {stamp, trees, written})."""
@@ -164,7 +187,7 @@ def unknown_stamps(st: dict) -> dict[str, str]:
 
 
 def forget_report(st: dict, report: dict) -> None:
-    """A refused report is not sent any more: keep only which build is in which slicer, and what was written."""
+    """A report that is not sent any more (dismissed, or its build is gone): keep only which build is in which slicer, and what was written."""
     rows = {row["trees"][0]: row for row in _unsent_installs(st)}
     for tree in report["trees"]:
         old, names = rows.get(tree), set((report.get("written") or {}).get(tree) or [])

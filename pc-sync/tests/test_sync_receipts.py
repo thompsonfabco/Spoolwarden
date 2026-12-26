@@ -88,14 +88,14 @@ def test_the_client_sends_an_id_only_when_there_is_one(monkeypatch):
 
 # ---------- a report the Hub refuses ----------
 
-def test_a_refused_report_stops_neither_uploads_nor_the_next_build(env):  # noqa: F811
+def test_a_refused_report_stops_its_uploads_but_not_the_next_build(env):  # noqa: F811
     folders, orca, dirs = env
     state, data = _offer(folders, orca, base={}, orca_tree=_new_presets())
     c = Hub(state, data, refuse=("orca",))
     assert _run(c, None, orca, dirs) == "installed"
     held = sync_io.held_reports(sync_io.load_state(dirs))
     assert [(r["stamp"], r["trees"], r["written"]) for r in held] == [(STAMP, ["orca"], {"orca": [NEW]})]
-    assert ("upload", "orca_live", None, STAMP) in c.calls      # the Hub must not read that build's values as edits
+    assert not _names(c, "upload")                              # D64: that slicer's uploads are paused
     assert ("heartbeat", "error_server") in c.calls and cli._exit_code(dirs, "installed") == 1
     assert cli._exit_code(dirs, "installed", "secondary") == 0
     # still refused: the same build is not installed again, the report keeps its ID, the Hub hears it once an hour
@@ -177,15 +177,6 @@ def test_updates_of_a_held_report_are_written_once(env):  # noqa: F811
     assert not _names(c, "build") and len(sync_io.held_reports(sync_io.load_state(dirs))) == 1
 
 
-def test_only_the_newest_held_reports_are_kept(env):  # noqa: F811
-    folders, orca, dirs = env
-    r = sync.Run(Hub(_state(folders, orca), refuse=("base",)), folders, dirs, lambda: False, None, T0, None, orca)
-    stamps = [f"20261102-0100{n:02d}" for n in range(sync.MAX_HELD_REPORTS + 2)]
-    for stamp in stamps:
-        r.report(stamp, ["base"], {"base": []}, stamp)
-    assert [row["stamp"] for row in sync_io.held_reports(sync_io.load_state(dirs))] == stamps[2:]
-
-
 def test_status_names_a_held_report(env, tmp_path, capsys):  # noqa: F811
     _, _, dirs = env
     store.save_config(dirs, {"host": "hub.local", "port": 8710, "fp": "0" * 64, "device": "dev1"})
@@ -193,7 +184,7 @@ def test_status_names_a_held_report(env, tmp_path, capsys):  # noqa: F811
                                                 "error": "server said 400"}]})
     cli.cmd_status(dirs, tmp_path / "appdata")
     out = capsys.readouterr().out
-    assert "Report refused:" in out and STAMP in out and "server said 400" in out
+    assert "Uploads paused:" in out and STAMP in out and "server said 400" in out
 
 
 def test_another_bambu_folder_forgets_the_held_bambu_part(env):  # noqa: F811
@@ -301,17 +292,13 @@ def test_an_edit_in_a_slicer_the_hub_knows_still_asks_for_a_build(env):  # noqa:
     assert json.loads(preset.read_text(encoding="utf-8"))["nozzle_temperature"] == ["233"]
 
 
-def test_a_report_refused_for_long_is_dropped_and_nothing_depends_on_it(env):  # noqa: F811
+def test_a_report_refused_for_long_is_kept_until_dismissed_and_then_nothing_depends_on_it(env):  # noqa: F811
     c, orca, dirs = _refused_install(env)
     c.st["accepted_updates"] = {"stamp": STAMP, "base": [], "orca": [NEW]}      # written by that install
-    c.calls.clear()
-    hour = 0
-    while sync_io.held_reports(sync_io.load_state(dirs)):
-        hour += 6
-        assert hour <= 24 * (sync.HELD_REPORT_DAYS + 2)
-        assert _run(c, None, orca, dirs, now=T0 + 3600 * hour) in ("up_to_date", "uploaded")
-    assert hour >= 24 * sync.HELD_REPORT_DAYS and len(_names(c, "refused")) < 2 * sync.HELD_REPORT_DAYS
-    assert "is not sent any more" in (dirs.base / "sync.log").read_text(encoding="utf-8")
+    hour = 24 * 40
+    assert _run(c, None, orca, dirs, now=T0 + 3600 * hour) == "up_to_date"
+    assert sync_io.held_reports(sync_io.load_state(dirs))
+    assert cli.cmd_dismiss_report(dirs, yes=True) == 0
     assert cli._exit_code(dirs, "up_to_date") == 0
     # the same build is not installed again, its updates are not written again, an edit does not stop the next build
     _change(orca, NEW, nozzle_temperature=["233"])
