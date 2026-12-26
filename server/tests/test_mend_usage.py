@@ -396,3 +396,99 @@ def test_the_job_that_ends_after_the_owners_word_with_no_job_to_start_from_is_re
     job = _job("1", START)
     assert kusage.record(PRINTER, job, None, client=History(job))["id"] == "k-1"
     assert _rows_in_ledger(pg_role_conn, "1") == 1 and not kusage.is_waiting(PRINTER)
+
+
+# ------------------------------------------------------------- the Hub's table cannot be read at the look after a start
+
+CLEARED = "history was cleared; a job that ended while the Hub was away may be missing"  # the look's log line
+
+
+def test_an_outage_wait_stays_when_the_database_stops_during_the_look(service, pg_cluster, pg_role_conn,  # noqa: F811
+                                                                      monkeypatch, caplog):
+    first = _job("7", START)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _leave_waiting(monkeypatch, _job("8", START + 100))
+    _hub_restarts()
+    later, marker = History(_job("30", START + 3000)), usage_ledger.marker
+
+    def then_stops(pid):        # the look reads the last recorded job, and the database stops before the table is read
+        found = marker(pid)
+        monkeypatch.setattr(usage_ledger, "marker", marker)
+        pg_cluster.stop()
+        return found
+
+    monkeypatch.setattr(usage_ledger, "marker", then_stops)
+    try:
+        _round(monkeypatch, later)
+    finally:
+        pg_cluster.start()
+    _round(monkeypatch, later)
+    assert kusage.is_waiting(PRINTER) and CLEARED not in caplog.text
+    assert kusage.go_on() == 1
+    _round(monkeypatch, later)
+    assert _rows_in_ledger(pg_role_conn, "30") == 1 and not kusage.is_waiting(PRINTER)
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_cleared_history_is_judged_only_once_the_table_was_read(service, pg_role_conn, monkeypatch,  # noqa: F811
+                                                                  caplog, kept):
+    first = _job("7", START)
+    kusage.record(PRINTER, first, None, client=History(first))
+    if kept:
+        usage_state.set_waiting(PRINTER, True)
+    _hub_restarts()
+    later = History(_job("30", START + 3000))
+    with monkeypatch.context() as blind:
+        blind.setattr(usage_state, "klipper_counters", lambda: (_ for _ in ()).throw(OSError("away")))
+        _round(monkeypatch, later)
+        assert kusage.is_waiting(PRINTER) and CLEARED not in caplog.text
+    _round(monkeypatch, later)
+    assert kusage.is_waiting(PRINTER) is kept and caplog.text.count(CLEARED) == (0 if kept else 1)
+
+
+# ------------------------------------------------------------------- what becomes of a wait that the look after a start made
+
+def _recorded_then_restarted():
+    first = _job("7", START)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _hub_restarts()
+    return first
+
+
+def _stays_after_the_history_is_cleared(monkeypatch, pg_role_conn):
+    _round(monkeypatch, History(_job("30", START + 3000)))
+    assert kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn, "30") == 0
+
+
+def test_an_outage_wait_after_the_looks_own_was_settled_stays(service, pg_role_conn, monkeypatch):  # noqa: F811
+    first = _recorded_then_restarted()
+    _round(monkeypatch, History(first))
+    assert not kusage.is_waiting(PRINTER)
+    _leave_waiting(monkeypatch, _job("8", START + 100))
+    _stays_after_the_history_is_cleared(monkeypatch, pg_role_conn)
+
+
+def test_a_job_that_ends_while_the_history_cannot_be_read_keeps_its_wait(service, pg_role_conn,  # noqa: F811
+                                                                         monkeypatch):
+    _recorded_then_restarted()
+    assert kusage.record(PRINTER, _job("8", START + 100), None, client=Unreachable()) is None
+    _hub_restarts()
+    _stays_after_the_history_is_cleared(monkeypatch, pg_role_conn)
+
+
+def test_a_missed_job_the_round_cannot_send_keeps_its_wait(service, pg_role_conn, monkeypatch):  # noqa: F811
+    first = _recorded_then_restarted()
+    with monkeypatch.context() as away:
+        away.setattr(kusage, "_send", lambda pid, entry: (_ for _ in ()).throw(InventoryError("away", status=503)))
+        _round(monkeypatch, History(first, _job("8", START + 100)))
+    _hub_restarts()
+    _stays_after_the_history_is_cleared(monkeypatch, pg_role_conn)
+
+
+def test_a_forgotten_printers_look_does_not_end_a_later_wait(service, pg_role_conn, monkeypatch):  # noqa: F811
+    _recorded_then_restarted()
+    _round(monkeypatch, Unreachable())      # the look made the printer wait
+    assert kusage.is_waiting(PRINTER)
+    kusage.forget(PRINTER)
+    usage_state.set_waiting(PRINTER, True)      # a wait kept since
+    _stays_after_the_history_is_cleared(monkeypatch, pg_role_conn)

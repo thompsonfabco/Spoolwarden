@@ -39,7 +39,7 @@ CATCH_UP = 100  # jobs read from Moonraker's history in one catch-up
 _unsaved: dict[tuple[str, str], int] = {}  # ENTERPRISE_PG: counted jobs (printer, field) the Hub's table could not take yet
 _waiting: set[str] = set()  # ENTERPRISE_PG: printers this process knows to wait for a catch-up (the table keeps it too)
 _unkept: dict[str, dict | None] = {}  # ENTERPRISE_PG: waiting the table could not take yet: printer -> first missed job
-_looked: set[str] = set()  # ENTERPRISE_PG: printers whose recorded job was looked for since this process started
+_looked: set[str] = set()  # ENTERPRISE_PG: printers the look after a start is done for (with a recorded job: the Hub's table was read)
 _from_look: set[str] = set()  # ENTERPRISE_PG: waiting only because of that look; held in this process, not in the table
 _state_lock = threading.Lock()  # guards _unsaved, _waiting, _unkept, _looked, _from_look and _turns
 _turns: dict[str, threading.RLock] = {}  # ENTERPRISE_PG: per printer, held while its jobs are sent: a job's end or a catch-up
@@ -357,7 +357,8 @@ def keep_waiting() -> None:
 def _look_after_start(pid: str) -> None:
     """Once after a start, a printer with a recorded job waits for a catch-up: what an earlier process held only in
     memory (a job that ended while the database was away) is lost, and the printer's history still has it. A wait that
-    only this look made is not written to the table: a history that was cleared meanwhile ends it (`_catch_up`)."""
+    only this look made is not written to the table: a history that was cleared meanwhile ends it (`_catch_up`). It is
+    the look's only once the table was read and holds no kept wait; until then the printer waits and is looked at again."""
     if pid in _looked or not usage_ledger.active():
         return
     try:
@@ -365,12 +366,21 @@ def _look_after_start(pid: str) -> None:
     except Exception as exc:  # noqa: BLE001 - the inventory is away: looked for again the next time
         log.warning("klipper usage %s: its last recorded job cannot be read yet (%s)", pid, type(exc).__name__)
         return
-    waits = bool(mark) and not is_waiting(pid)     # a wait that was kept stays what it is
+    kept = {}     # the printer's row in the Hub's table; None while it cannot be read
+    if mark:
+        try:
+            kept = usage_state.klipper_counters().get(pid) or {}
+        except OSError as exc:
+            log.warning("klipper usage %s: its kept wait cannot be read yet (%s)", pid, type(exc).__name__)
+            kept = None
     with _state_lock:
-        if waits:
+        if kept and kept.get("waiting"):
+            _from_look.discard(pid)     # a wait that was kept stays what it is
+        elif mark and pid not in _waiting:
             _waiting.add(pid)
             _from_look.add(pid)
-        _looked.add(pid)
+        if kept is not None:
+            _looked.add(pid)
 
 
 def _kept_state(pid: str) -> dict:
@@ -504,7 +514,7 @@ def _catch_up(pid: str, client, ended: tuple | None = None) -> bool | None:
     elif not mark and at is not None:
         jobs, ids = jobs[at:], ids[at:]
     elif not kept.get("accept"):
-        if mark and at is None and pid in _from_look:
+        if mark and at is None and pid in _from_look and pid in _looked:     # looked: the table holds no kept wait
             log.warning("klipper usage %s: history was cleared; a job that ended while the Hub was away may be missing",
                         pid)
             _set_waiting(pid, False)
