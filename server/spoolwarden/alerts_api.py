@@ -363,6 +363,24 @@ MESSAGES = {
     "cli_low_last": "Last one",
     "cli_low_none": "No spools are running low (at or under {grams} g).",
     "cli_low_change": "Change the limit: sudo {command} alerts set running-low <grams>",
+    # why a planned rule action was denied or did not finish (rule_journal.REASONS)
+    "settings_rule_reason_rule_changed": "The rule was changed, switched off or removed.",
+    "settings_rule_reason_event_gone": "The event behind it was changed or is no longer kept.",
+    "settings_rule_reason_too_old": "The event was too old to act on.",
+    "settings_rule_reason_not_allowed": "The action was not allowed.",
+    "settings_rule_reason_owner_missing": "The rule's action or trigger is no longer there.",
+    "settings_rule_reason_restored": "It was still waiting when a backup was restored.",
+    "settings_rule_reason_failed": "Not finished. The action may have run and is not run again.",
+    # removing a claimed or denied rule action by hand (rule_execution.discard)
+    "settings_rule_discard_ask_claimed": "Event {event}, rule {rule}: the action may already have run. Discarding removes the entry only; it does not undo the action and does not run it again.",
+    "settings_rule_discard_ask_denied": "Event {event}, rule {rule}: the action was denied and did not run. Discarding removes the entry; the action is not run.",
+    "settings_rule_discard_waiting": "This entry is still waiting to run and cannot be discarded.",
+    "settings_rule_discard_running": "The action may still be running, try again later.",
+    "settings_rule_discard_busy": "The rule queue is in use, try again later.",
+    "settings_rule_discard_unrecorded": "The entry stays: discarding it could not be recorded.",
+    "cli_rule_discard_missing": "There is no such entry in the rule queue.",
+    "cli_rule_discard_file": "On this Hub only the setup page can discard an entry: Settings > Alerts > Inspect rule queue.",
+    "cli_rule_discarded": "Discarded the entry for event {event}, rule {rule}.",
 }
 
 
@@ -380,6 +398,16 @@ _DB_REFUSED = {
     "slots": "event_enterprise_db_refused_slots",
     "closed": "event_enterprise_db_refused_closed",
     "other": "event_enterprise_db_refused_other",
+}
+
+# the status of a rule queue entry -> the question before it is discarded
+DISCARD_QUESTIONS = {"claimed": "settings_rule_discard_ask_claimed", "denied": "settings_rule_discard_ask_denied"}
+# the outcome of a discard -> why the entry is still there
+DISCARD_REFUSALS = {
+    "waiting": "settings_rule_discard_waiting",
+    "running": "settings_rule_discard_running",
+    "busy": "settings_rule_discard_busy",
+    "unrecorded": "settings_rule_discard_unrecorded",
 }
 
 

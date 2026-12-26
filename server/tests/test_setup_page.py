@@ -145,6 +145,7 @@ WRITES = [
     ("settings", {"key": "station.url", "value": "http://station.example.com:5003"}), ("apply", {}),
     ("printers", {"ip": "192.0.2.40", "access_code": "12345678", "serial": SERIAL}),
     (f"printers/{SERIAL}/code", {"access_code": "87654321"}), (f"printers/{SERIAL}/forget", {}),
+    ("alerts/rules/discard", {"rule": "failure", "event_id": 1}),
 ]
 
 

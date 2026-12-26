@@ -5380,6 +5380,27 @@
     <string name="settings_rule_pending">Pending</string>
     <string name="settings_rule_claimed">Claimed</string>
     <string name="settings_rule_denied">Denied</string>
+    <string name="settings_rule_reason_rule_changed">The rule was changed, switched off or removed.</string>
+    <string name="settings_rule_reason_event_gone">The event behind it was changed or is no longer kept.</string>
+    <string name="settings_rule_reason_too_old">The event was too old to act on.</string>
+    <string name="settings_rule_reason_not_allowed">The action was not allowed.</string>
+    <string name="settings_rule_reason_owner_missing">The rule\'s action or trigger is no longer there.</string>
+    <string name="settings_rule_reason_restored">It was still waiting when a backup was restored.</string>
+    <string name="settings_rule_reason_failed">Not finished. The action may have run and is not run again.</string>
+    <string name="settings_rule_discard">Discard</string>
+    <string name="settings_rule_discard_title">Discard this entry?</string>
+    <!-- 1=event 2=rule -->
+    <string name="settings_rule_discard_ask_claimed">Event %1$s, rule %2$s: the action may already have run. Discarding removes the entry only; it does not undo the action and does not run it again.</string>
+    <!-- 1=event 2=rule -->
+    <string name="settings_rule_discard_ask_denied">Event %1$s, rule %2$s: the action was denied and did not run. Discarding removes the entry; the action is not run.</string>
+    <string name="settings_rule_discard_waiting">This entry is still waiting to run and cannot be discarded.</string>
+    <string name="settings_rule_discard_running">The action may still be running, try again later.</string>
+    <string name="settings_rule_discard_busy">The rule queue is in use, try again later.</string>
+    <string name="settings_rule_discard_unrecorded">The entry stays: discarding it could not be recorded.</string>
+    <string name="cli_rule_discard_missing">There is no such entry in the rule queue.</string>
+    <string name="cli_rule_discard_file">On this Hub only the setup page can discard an entry: Settings > Alerts > Inspect rule queue.</string>
+    <!-- 1=event 2=rule -->
+    <string name="cli_rule_discarded">Discarded the entry for event %1$s, rule %2$s.</string>
     <string name="settings_alerts_recent">Recent alerts</string>
     <string name="settings_alerts_phone_hint">Android shows a small permanent notification while Spoolwarden watches the Hub.</string>
     <string name="alerts_watching_title">Watching the Hub for alerts</string>

@@ -217,7 +217,7 @@ COLUMNS = {
     "ops.price_currency": "authority_sha256 currency",
     "ops.drill_result": "singleton ok at duration_s failures_in_a_row reason removed_by_never_wider",
     "ops.rule_cursor": "singleton event_id",
-    "ops.rule_intent": "rule event_id action arguments status definition seq event_digest",
+    "ops.rule_intent": "rule event_id action arguments status definition seq event_digest reason",
     "ops.digest_schedule": "user_ref cadence quiet since period start_date inbox_ref",
     "ops.maintenance_attempt": "task_key revision attempted_at",
     "ops.assurance_setting": "singleton enabled",

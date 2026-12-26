@@ -71,7 +71,7 @@ A compatible backend must use the same authoritative inventory service as the co
 
 The Hub worker owns both files; other processes must not write them. Telemetry snapshots retain up to 10,000 recent samples for 30 days by default. This is bounded low-rate history, not a high-frequency database. Humidity history is opt-in, sourced from the existing station and Bambu pollers, and kept in the demo state namespace when demo is active. New external ingestion routes must authenticate the device and authorize its metric/source pair before writing.
 
-Operational rules are validated from the optional operational_rules config list. A journal begins at the current stored event cursor, reads bounded batches without audit visibility, refuses gaps or rewound cursors, and persists pending intents. No action is executed automatically. The owning module can call execute_one only with current authorization, audit and dispatch callbacks. Claims are persisted before execution; uncertain claims are not retried. A full journal stops planning rather than silently dropping intents. Restore and reconciliation procedures must be completed before enabling automated privileged execution.
+Operational rules are validated from the optional operational_rules config list. A journal begins at the current stored event cursor, reads bounded batches without audit visibility, refuses gaps or rewound cursors, and persists pending intents. The Hub's 5-minute round plans intents and then dispatches them, oldest first and at most 100 in a round, through the owning module's executor with its current authorization and audit callbacks. An intent whose event is an hour old or older is denied. So is one whose rule was switched off, changed or removed, or whose capability is not configured. While a capability drains or its database does not answer, the intent stays pending. A failed action ends that round's dispatch. Claims are persisted before execution; uncertain claims are not retried. The newest 200 denied entries are kept; pending and claimed entries are never dropped, and a full journal stops planning rather than silently dropping intents. A database restore denies the pending entries, keeps the claimed and denied ones and starts planning at the restored event head.
 
 ## Printer and hardware provider integration
 
@@ -168,6 +168,26 @@ The recovery test terminates a writer after new pages are written but before the
 The first built-in alert rule covers failed slicer preset exports. A Hub administrator can turn on **Preset export failed** under **Settings → Alerts**. The Hub service presents the existing failure event as one alert naming the affected slicer. It uses the event ID for delivery and shows only the export target. The rule starts switched off and applies to the Hub feed. It requires no printer credentials or inventory write access.
 
 Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.
+
+A denied entry, and a claimed one that did not finish, carries a reason. `--json` holds the code, the page and the table hold its words:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `rule_changed` | The rule was changed, switched off or removed after the event. | Nothing. Later events follow the rule as it is now. |
+| `event_gone` | The event was changed or is no longer kept. | Nothing. Act by hand if it still matters. |
+| `too_old` | The event was an hour old or more when the action could be taken up. | Check why the Hub or the module was away, then act by hand if needed. |
+| `not_allowed` | The module that owns the action refused it. | Check the module's profile and settings. |
+| `owner_missing` | The rule's action or trigger is no longer there, for example because its module is switched off. Other rules go on. | Switch the module on again, or remove the rule. |
+| `restored` | The action was pending when a backup was restored. | Nothing. A restore never runs it. |
+| `failed` | The action was claimed, and it or its record did not finish. | Check the affected resource. It is not run again. |
+
+A claimed entry without a code means the Hub stopped in the middle: treat it like `failed`. Entries from an earlier version have no code.
+
+A claimed entry stays, and takes one of the 1000 places, until a person removes it. Check the affected resource first: the action may have run. Then use **Discard** in the queue on the setup page, or `sudo spoolwarden alerts rules discard EVENT RULE` (it asks; `--yes` answers). Denied entries can be discarded the same way; pending ones cannot. Discarding neither undoes nor repeats an action.
+
+The module that owns the action records the removal; when it cannot, the entry stays. The command refuses a claimed entry without a code while its event is less than an hour old, because the Hub may still be running it. It needs the queue in PostgreSQL; where the queue is a file, use the setup page.
+
+To leave the "rule event history gap" or "rule journal full" state, save an empty list of rules, wait one round (five minutes), then save the rules again. Events from before that are not planned, and claimed entries stay in the queue.
 
 In the Hub, open Settings → Alerts and select **Inspect rule queue** with the settings unlocked. The page reads the same journal as the watcher. A whole-Hub restore keeps historical receipts in the source archive and starts the live queue at the restored event head. Check old claimed actions against the affected resource before taking further action.
 

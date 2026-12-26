@@ -6,21 +6,27 @@ before a side effect; interrupted claims are never retried automatically.
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import asdict
 import hashlib
 import json
 import re
 import threading
 
-from . import config, datastore_mode, demo, events, moved_store, operational_state, rules
+from . import config, datastore_mode, demo, event_kinds, events, moved_store, operational_state, rules
 from .enterprise.store.repos import forms
 
 FILE = "operational-rules.json"
 MAX_PENDING = 1000
 BATCH = 100
+KEEP_DENIED = 200  # denied intents kept as evidence; older ones are dropped
 _CURSOR = forms.Records("ops.rule_cursor", ("singleton",))  # one row: the last event the rules saw
 _INTENTS = forms.Records("ops.rule_intent", ("rule", "event_id"), json_columns=("arguments",))  # pending intents
-_FIELDS = ("rule", "event_id", "action", "arguments", "status", "definition", "event_digest")  # an intent's columns
+_FIELDS = ("rule", "event_id", "action", "arguments", "status", "definition", "event_digest",
+           "reason")  # an intent's columns
+# Why an intent was denied, or claimed and not finished. A claimed one without a code: the Hub stopped in between.
+REASONS = frozenset(("rule_changed", "event_gone", "too_old", "not_allowed", "owner_missing", "restored", "failed"))
+_RULE_FIELDS = frozenset(("key", "trigger", "conditions", "action", "arguments", "enabled"))  # of one saved rule
 
 
 def _fingerprint(rule):
@@ -35,6 +41,50 @@ def _event_fingerprint(event):
     raw = json.dumps({key: event.get(key) for key in fields}, sort_keys=True, allow_nan=False,
                      separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def reason_of(value):
+    """`value` when it is a known reason code, else None."""
+    return value if isinstance(value, str) and value in REASONS else None
+
+
+def _owner_missing(item, actions):
+    """Whether a saved rule, well formed otherwise, names an action or a trigger that is no longer there."""
+    if (not isinstance(item, dict) or set(item) - _RULE_FIELDS
+            or not all(isinstance(item.get(name), str) for name in ("key", "trigger", "action"))
+            or not rules._KEY.fullmatch(item["key"])):
+        return False
+    kind = event_kinds.get(item["trigger"])
+    return item["action"] not in actions.keys() or kind is None or not kind.emitted
+
+
+def _split(raw, actions):
+    """The saved rules without those whose owner is gone, and the keys of those. What else is wrong stays in."""
+    if not isinstance(raw, list) or len(raw) > 256:
+        return raw, frozenset()
+    kept, gone = [], set()
+    for item in raw:
+        if not _owner_missing(item, actions):
+            kept.append(item)
+        elif item["key"] in gone:
+            raise ValueError("invalid or duplicate rule identifier")
+        else:
+            gone.add(item["key"])
+    if any(isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"] in gone for item in kept):
+        raise ValueError("invalid or duplicate rule identifier")
+    return kept, frozenset(gone)
+
+
+def _trim(pending):
+    """`pending` without its oldest denied rows beyond KEEP_DENIED; pending and claimed rows all stay."""
+    excess = sum(row["status"] == "denied" for row in pending) - KEEP_DENIED
+    kept = []
+    for row in pending:
+        if excess > 0 and row["status"] == "denied":
+            excess -= 1
+        else:
+            kept.append(row)
+    return kept
 
 
 class RuleJournal:
@@ -80,14 +130,18 @@ class RuleJournal:
             return
         with moved_store.write() as tx:
             _CURSOR.put(tx, {"singleton": True, "event_id": state["cursor"]})
-            stored = {(row["rule"], row["event_id"]): row["status"] for row in _INTENTS.rows(tx)}
+            stored = {(row["rule"], row["event_id"]): (row["status"], row["reason"]) for row in _INTENTS.rows(tx)}
             for row in state["pending"]:
                 identity = (row["rule"], row["event_id"])
-                status = stored.pop(identity, None)
-                if status is None:
-                    _INTENTS.add(tx, {key: row.get(key) for key in _FIELDS})
-                elif status != row["status"]:
-                    _INTENTS.change(tx, {"rule": identity[0], "event_id": identity[1]}, {"status": row["status"]})
+                before = stored.pop(identity, None)
+                now = (row["status"], row.get("reason"))
+                if before is None:
+                    # A new intent is pending. A claimed or denied one that is gone was discarded since it was read.
+                    if row["status"] == "pending":
+                        _INTENTS.add(tx, {key: row.get(key) for key in _FIELDS})
+                elif before != now:
+                    _INTENTS.change(tx, {"rule": identity[0], "event_id": identity[1]},
+                                    {"status": now[0], "reason": now[1]})
             for rule, event_id in stored:
                 _INTENTS.delete(tx, {"rule": rule, "event_id": event_id})
 
@@ -134,9 +188,11 @@ class RuleJournal:
         return state
 
     def _rules(self):
+        """The action registry and the rules that can be decoded; a rule whose owner is gone is left out."""
         cfg = self.config_loader()
         actions = rules.configured_registry(cfg)
-        return actions, rules.decode_rules(cfg.get("operational_rules", []), actions)
+        kept, _gone = _split(cfg.get("operational_rules", []), actions)
+        return actions, rules.decode_rules(kept, actions)
 
     def poll(self):
         # Never execute or persist demo events in a real operational journal.
@@ -164,7 +220,7 @@ class RuleJournal:
             next_cursor = result["next"]
             if type(next_cursor) is not int or not cursor <= next_cursor <= store.last_id():
                 raise ValueError("invalid rule event cursor")
-            pending = state["pending"]
+            pending = _trim(state["pending"])
             additions = []
             fingerprints = {rule.key: _fingerprint(rule) for rule in configured}
             seen = {(row["rule"], row["event_id"]) for row in pending}
@@ -190,7 +246,8 @@ class RuleJournal:
         with self._lock:
             state = self._load(self._path(), self._store().last_id)
             return {"available": True, "cursor": state["cursor"],
-                    "pending": [{key: row[key] for key in ("rule", "action", "event_id", "status")}
+                    "pending": [{**{key: row[key] for key in ("rule", "action", "event_id", "status")},
+                                 **({"reason": row["reason"]} if reason_of(row.get("reason")) else {})}
                                 for row in state["pending"]]}
 
     def reconcile(self, rule, event_id, *, authorize, audit):
@@ -200,25 +257,59 @@ class RuleJournal:
         confirming this operation. The caller provides current authorization
         and durable audit acknowledgement. No API or CLI is granted by this.
         """
+        return self.settle(rule, event_id, authorize=authorize, audit=audit) == "discarded"
+
+    def settle(self, rule, event_id, *, authorize, audit):
+        """`reconcile`, saying what happened: "discarded", or why nothing was removed: "missing" (no such row),
+        "waiting" (still pending), "busy" (demo, or a dispatch holds the journal) or "unrecorded" (no authorization
+        or no audit)."""
         if demo.is_on() or not self._dispatch_lock.acquire(blocking=False):
-            return False
+            return "busy"
         try:
             with self._lock:
                 path, store = self._path(), self._store()
                 state = self._load(path, store.last_id())
-                entry = next((row for row in state["pending"] if row["rule"] == rule
-                              and row["event_id"] == event_id), None)
-                if entry is None or entry["status"] not in ("claimed", "denied"):
-                    return False
-                intent = rules.Intent(entry["rule"], entry["action"],
-                                      tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+                entry, intent, refusal = self._settleable(state, rule, event_id)
+                if refusal:
+                    return refusal
                 if authorize(intent) is not True or audit(intent, "discarded") is not True:
-                    return False
+                    return "unrecorded"
                 state["pending"].remove(entry)
                 self._save(path, state)
-                return True
+                return "discarded"
         finally:
             self._dispatch_lock.release()
+
+    def discard_stored(self, rule, event_id, *, running, audit):
+        """`settle` for a second process, with the queue in the database: it deletes only this row and never writes
+        the queue or the cursor, which the Hub goes on writing. A claimed row without a reason code whose event
+        `running` calls recent is refused as "running": the Hub may be in the middle of it."""
+        if demo.is_on():
+            return "busy"
+        state = self._load(self._path(), self._store().last_id)
+        entry, intent, refusal = self._settleable(state, rule, event_id)
+        if refusal:
+            return refusal
+        if entry["status"] == "claimed" and not entry.get("reason") and running(intent.event_id):
+            return "running"
+        if audit(intent, "discarded") is not True:
+            return "unrecorded"
+        with moved_store.write() as tx:
+            deleted = _INTENTS.delete(tx, {"rule": rule, "event_id": event_id, "status": entry["status"]})
+        return "discarded" if deleted else "missing"
+
+    @staticmethod
+    def _settleable(state, rule, event_id):
+        """The row and its intent when a person may remove it, else the word for why not."""
+        entry = next((row for row in state["pending"] if row["rule"] == rule
+                      and row["event_id"] == event_id), None)
+        if entry is None:
+            return None, None, "missing"
+        if entry["status"] not in ("claimed", "denied"):
+            return None, None, "waiting"
+        intent = rules.Intent(entry["rule"], entry["action"],
+                              tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+        return entry, intent, None
 
     def execute_one(self, *, authorize, execute, audit):
         if not self._dispatch_lock.acquire(blocking=False):
@@ -229,13 +320,27 @@ class RuleJournal:
             self._dispatch_lock.release()
 
     def _still_matches(self, entry, intent):
+        """None while the intent's rule and event are what they were when it was planned, else the reason code."""
         actions, configured = self._rules()
         rule = next((r for r in configured if r.enabled and r.key == intent.rule), None)
-        if rule is None or entry.get("definition") != _fingerprint(rule):
-            return False
+        if rule is None:
+            gone = _split(self.config_loader().get("operational_rules", []), actions)[1]
+            return "owner_missing" if intent.rule in gone or intent.action not in actions.keys() else "rule_changed"
+        if entry.get("definition") != _fingerprint(rule):
+            return "rule_changed"
         event = self._store().get(intent.event_id)
-        return (isinstance(event, dict) and entry.get("event_digest") == _event_fingerprint(event)
-                and intent in rules.matching((rule,), actions, event))
+        if not isinstance(event, dict) or entry.get("event_digest") != _event_fingerprint(event):
+            return "event_gone"
+        return None if intent in rules.matching((rule,), actions, event) else "rule_changed"
+
+    def _mark_failed(self, path, store, intent):
+        """Record that a claimed intent did not finish."""
+        with self._lock:
+            state = self._load(path, store.last_id())
+            for row in state["pending"]:
+                if row["rule"] == intent.rule and row["event_id"] == intent.event_id:
+                    row["reason"] = "failed"
+            self._save(path, state)
 
     def _execute_one(self, *, authorize, execute, audit):
         """Explicit caller-provided current authorization, dispatch and audit.
@@ -255,28 +360,45 @@ class RuleJournal:
                 return False
             intent = rules.Intent(entry["rule"], entry["action"],
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
-            permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
+            reason = "not_allowed" if demo.is_on() else self._still_matches(entry, intent)
+            if reason is None:
+                # True permits; a reason code says why not, anything else is a plain refusal.
+                answer = authorize(intent)
+                if answer is not True:
+                    reason = reason_of(answer) or "not_allowed"
+            permitted = reason is None
             entry["status"] = "claimed" if permitted else "denied"
+            entry.pop("reason", None)
+            if not permitted:
+                entry["reason"] = reason
+                state["pending"] = _trim(state["pending"])
             self._save(path, state)
         if not permitted:
             audit(intent, "denied")
             return False
-        # Audit before dispatch; a failure leaves a durable ambiguous claim.
-        audit(intent, "claimed")
-        # The audit write may block while the operator disables the rule or restores the event store.
-        if demo.is_on() or not self._still_matches(entry, intent):
-            audit(intent, "uncertain")
-            return False
-        self._guard(path)
         try:
-            execute(intent)
+            # Audit before dispatch; a failure leaves a durable ambiguous claim.
+            audit(intent, "claimed")
+            # The audit write may block while the operator disables the rule or restores the event store.
+            if demo.is_on() or self._still_matches(entry, intent) is not None:
+                self._mark_failed(path, store, intent)
+                audit(intent, "uncertain")
+                return False
+            self._guard(path)
+            try:
+                execute(intent)
+            except Exception:
+                audit(intent, "uncertain")
+                raise
+            audit(intent, "completed")
+            with self._lock:
+                state = self._load(path, store.last_id())
+                state["pending"] = [row for row in state["pending"]
+                                    if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
+                self._save(path, state)
         except Exception:
-            audit(intent, "uncertain")
+            # Only the code is kept, never the exception's text. A mark that cannot be saved leaves no code.
+            with contextlib.suppress(Exception):
+                self._mark_failed(path, store, intent)
             raise
-        audit(intent, "completed")
-        with self._lock:
-            state = self._load(path, store.last_id())
-            state["pending"] = [row for row in state["pending"]
-                                if not (row["rule"] == intent.rule and row["event_id"] == intent.event_id)]
-            self._save(path, state)
         return True
