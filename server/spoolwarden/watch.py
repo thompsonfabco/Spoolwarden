@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid5
 
-from . import alerts, config, database_ask, datastore_mode, elapsed, event_sink, iso_time, safe_fs
+from . import alerts, config, database_ask, datastore_mode, elapsed, event_sink, iso_time, rule_execution, safe_fs
 from .profiles import statexml
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
@@ -866,6 +866,7 @@ class Loop:
                  ("hardware", self._check_hardware),
                  ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
+                 ("rule actions", lambda: rule_execution.dispatch(self.rule_journal) if self.rule_journal else None),
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
         with database_ask.once() as asked:
             database_ask.ask()

@@ -303,6 +303,9 @@ def build_request_recompute_executor():
     def _authorize(intent, caller) -> bool:
         if not isinstance(caller, dict) or not caller.get("id"):
             return False
+        if service.capability_configured("assignment") is False:
+            return False
+        service.require_capability("assignment")  # draining, busy or no database: its ModuleError means "wait"
         args = dict(intent.arguments)
         scope = args.get("scope")
         return isinstance(scope, str) and bool(scope.strip())
@@ -315,11 +318,11 @@ def build_request_recompute_executor():
             expected_epoch=args.get("expected_epoch"),
             expected_digest=args.get("expected_digest"),
         )
-        if result.get("outcome") in ("stale_epoch", "stale_digest", "denied"):
+        if result.get("outcome") not in ("ok", "duplicate"):
             raise ValueError(f"recompute rejected: {result['outcome']}")
 
     def _audit(intent, status: str, caller: dict) -> bool:
-        if not caller.get("id") or status not in ("claimed", "executed", "denied"):
+        if not caller.get("id") or status not in ("claimed", "completed", "uncertain", "denied", "discarded"):
             return False
         args = dict(getattr(intent, "arguments", ()) or ())
         scope = str(args.get("scope") or "").strip()

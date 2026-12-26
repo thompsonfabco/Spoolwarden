@@ -2,15 +2,23 @@
 
 The owning feature supplies the resource checks, action implementation and a
 durable audit writer. The caller must supply its ordinary permission check.
-This contract is not a scheduled dispatcher or an HTTP authorization bypass.
+The Hub's 5-minute round dispatches planned intents through `dispatch`; this
+contract is not an HTTP authorization bypass.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from collections.abc import Callable
+from datetime import datetime, timezone
+import logging
 
-from . import demo, rules
+from . import demo, iso_time, rules
 from .core.registry import ContributionRegistry
+
+MAX_AGE = 3600.0  # seconds: an intent whose event is this old, or this far in the future, is denied, not run
+MAX_PER_ROUND = 100  # intents one round takes up
+_CALLER = {"id": "rule_execution", "active": True}  # the round's fixed service caller; it is no signed-in person
+log = logging.getLogger(__name__)  # one line for each dispatched action, never its arguments
 
 
 @dataclass(frozen=True)
@@ -78,3 +86,60 @@ def execute_one(journal, cfg, caller, *, permission):
     if not executors.keys():
         return False
     return journal.execute_one(authorize=authorize, execute=execute, audit=audit)
+
+
+def _recent(journal, event_id):
+    """The age limit: whether the intent's event can be read and is less than MAX_AGE away from now."""
+    event = journal._store().get(event_id)
+    at = iso_time.parse_utc(event.get("at")) if isinstance(event, dict) else None
+    return at is not None and abs((datetime.now(timezone.utc) - at).total_seconds()) < MAX_AGE
+
+
+def dispatch(journal):
+    """Take up the planned intents, oldest first; the number of actions completed.
+
+    A check that raises ModuleError before the claim leaves the row pending for a later round. Any other failure
+    ends this round's dispatch and reaches the caller; a claimed row is never taken up again.
+    """
+    from .modules import ModuleError
+
+    if demo.is_on():
+        return 0
+    view = journal.overview()
+    if view.get("available") is not True:
+        return 0
+    rows = [row for row in view["pending"] if row["status"] == "pending"]
+    if not rows:
+        return 0
+    cfg, done = journal.config_loader(), 0
+    checks = []  # one entry for each permission check of the current row: the second one follows the claim
+
+    def permission(_caller, intent):
+        checks.append(intent.event_id)
+        return _recent(journal, intent.event_id)
+
+    for row in rows[:MAX_PER_ROUND]:
+        line = "rule %s, action %s, event %s: %s"  # the log line of one action
+        what = (row["rule"], row["action"], row["event_id"])
+        checks.clear()
+        try:
+            ran = execute_one(journal, cfg, dict(_CALLER), permission=permission)
+        except ModuleError:
+            if len(checks) > 1:
+                log.info(line, *what, "failed")
+                raise
+            log.info(line, *what, "waiting")
+            break
+        except Exception:
+            log.info(line, *what, "failed")
+            raise
+        outcome = "completed"
+        if not ran:
+            status = next((r["status"] for r in journal.overview()["pending"]
+                           if (r["rule"], r["event_id"]) == (row["rule"], row["event_id"])), None)
+            if status == "pending":
+                break  # nothing could take it up: no executor, or another dispatch holds the journal
+            outcome = "denied" if status == "denied" else "uncertain"
+        log.info(line, *what, outcome)
+        done += ran
+    return done

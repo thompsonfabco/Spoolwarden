@@ -18,6 +18,7 @@ from .enterprise.store.repos import forms
 FILE = "operational-rules.json"
 MAX_PENDING = 1000
 BATCH = 100
+KEEP_DENIED = 200  # denied intents kept as evidence; older ones are dropped
 _CURSOR = forms.Records("ops.rule_cursor", ("singleton",))  # one row: the last event the rules saw
 _INTENTS = forms.Records("ops.rule_intent", ("rule", "event_id"), json_columns=("arguments",))  # pending intents
 _FIELDS = ("rule", "event_id", "action", "arguments", "status", "definition", "event_digest")  # an intent's columns
@@ -35,6 +36,18 @@ def _event_fingerprint(event):
     raw = json.dumps({key: event.get(key) for key in fields}, sort_keys=True, allow_nan=False,
                      separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _trim(pending):
+    """`pending` without its oldest denied rows beyond KEEP_DENIED; pending and claimed rows all stay."""
+    excess = sum(row["status"] == "denied" for row in pending) - KEEP_DENIED
+    kept = []
+    for row in pending:
+        if excess > 0 and row["status"] == "denied":
+            excess -= 1
+        else:
+            kept.append(row)
+    return kept
 
 
 class RuleJournal:
@@ -164,7 +177,7 @@ class RuleJournal:
             next_cursor = result["next"]
             if type(next_cursor) is not int or not cursor <= next_cursor <= store.last_id():
                 raise ValueError("invalid rule event cursor")
-            pending = state["pending"]
+            pending = _trim(state["pending"])
             additions = []
             fingerprints = {rule.key: _fingerprint(rule) for rule in configured}
             seen = {(row["rule"], row["event_id"]) for row in pending}
@@ -257,6 +270,8 @@ class RuleJournal:
                                   tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
             permitted = not demo.is_on() and self._still_matches(entry, intent) and authorize(intent) is True
             entry["status"] = "claimed" if permitted else "denied"
+            if not permitted:
+                state["pending"] = _trim(state["pending"])
             self._save(path, state)
         if not permitted:
             audit(intent, "denied")
