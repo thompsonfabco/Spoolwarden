@@ -926,7 +926,7 @@ def _device_kind(device: str | None, scope: str | None) -> str:
         return "station"
     if scope in (pairing.VIEWER_ROLE, pairing.HA_CONTROL_ROLE):
         return "ha"
-    name = next((d.get("name") for d in pairing.devices() if d.get("id") == device), None) if device else None
+    name = pairing.device_name(device) if device else None
     if scope == "web":
         return "intake" if name == INTAKE_DEVICE else "web"
     if name == CLI_DEVICE:
@@ -1652,10 +1652,13 @@ def _authed(handler):
 
     @functools.wraps(handler)
     async def wrapper(request: Request):
-        if (request.scope["path"] == STATUS_PATH and request.method in ("GET", "HEAD")
-                and request.headers.get("authorization", "").lower().startswith("bearer ")):
-            return await _status_answer(request, sign_in)
-        return await sign_in(request)
+        if request.method not in ("GET", "HEAD"):
+            return await sign_in(request)
+        with pairing.one_request():
+            if (request.scope["path"] == STATUS_PATH
+                    and request.headers.get("authorization", "").lower().startswith("bearer ")):
+                return await _status_answer(request, sign_in)
+            return await sign_in(request)
 
     return _handle(wrapper)
 

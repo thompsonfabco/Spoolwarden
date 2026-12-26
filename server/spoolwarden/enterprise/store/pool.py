@@ -21,6 +21,7 @@ from defusedxml import DefusedXmlException
 
 from ... import database_ask
 from ... import datastore_mode as dm
+from ... import moved_store
 from . import conninfo, refused
 from .datastore_identity import check_binding
 from .conninfo import DatabaseConfig, PROCESS_ROLE_MAP
@@ -597,13 +598,15 @@ class _PooledConnector:
         """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
         `restore_state.restore_pending`, whose row (kept by an abandoned disaster restore without the host file)
         closes the store as the start-up self-check does. Noted here, raised by `connection()`: a raising check only
-        makes the pool try other connections until it times out."""
+        makes the pool try other connections until it times out. In ENTERPRISE_PG the same statement reads the database's
+        name, its cluster and the cutover row, kept on the connection for `check_binding`."""
         conn.sw_answer_within = CHECK_WITHIN
+        conn.sw_binding = None
         prev = conn.autocommit
         if not prev:
             conn.autocommit = True
         try:
-            row = conn.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1").fetchone()
+            row, conn.sw_binding = _checkout_rows(conn)
         finally:
             if not prev:
                 try:
@@ -742,6 +745,7 @@ class _PooledConnector:
         if self._closed or pool is None:
             raise StoreUnavailable("connection pool is closed", reason="pool_closed")
         _check_before_connect()
+        moved_store.release_shared()    # an idle shared read would hold one connection while this waits for another
         self._checkout.pending = None
         held = False  # whether this caller got a connection
         try:
@@ -816,6 +820,55 @@ class _PooledConnector:
 def used_up() -> bool:
     """Callers of this process hold every connection of one of its pools: the next one waits."""
     return any(c._taken >= c._spec.max_size for c in list(_POOLED) if not c._closed)
+
+
+def _checkout_rows(conn: Any) -> tuple[Any, tuple | None]:
+    """(the restore_pending row or None, ((database name, cluster identifier or None), cutover rows) or None when they
+    were not read). Not read outside ENTERPRISE_PG, nor when the statement cannot name them: `check_binding` then asks
+    itself and says why. A role that may not call pg_control_system() is remembered on the connection, and its
+    statement asks only whether it may by now."""
+    if dm.read_mode().mode == dm.ENTERPRISE_PG:
+        closed = getattr(conn, "sw_cluster_closed", False) is True
+        for without_cluster in ((True,) if closed else (False, True)):
+            try:
+                # One round trip for all, in one of two literal statements: they differ in the cluster column only, which
+                # for a role refused pg_control_system() asks whether it may call it by now. Both tables are named first:
+                # a trace or a log keeps the start of a statement
+                if without_cluster:
+                    cur = conn.execute(
+                        "WITH p AS (TABLE restore_state.restore_pending), s AS (TABLE sw_meta.datastore_singleton) "
+                        "SELECT p.found, p.restore_id, p.step, s.singleton_id, s.cutover_id, s.generation, s.epoch, "
+                        "pg_catalog.current_database(), pg_catalog.has_function_privilege("
+                        "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE') "
+                        "FROM (VALUES (1)) AS one(x) "
+                        "LEFT JOIN (SELECT true AS found, restore_id, step FROM p LIMIT 1) AS p ON true "
+                        "LEFT JOIN (SELECT singleton_id, cutover_id, generation, epoch FROM s LIMIT 2) AS s ON true")
+                else:
+                    cur = conn.execute(
+                        "WITH p AS (TABLE restore_state.restore_pending), s AS (TABLE sw_meta.datastore_singleton) "
+                        "SELECT p.found, p.restore_id, p.step, s.singleton_id, s.cutover_id, s.generation, s.epoch, "
+                        "pg_catalog.current_database(), "
+                        "(SELECT system_identifier::text FROM pg_catalog.pg_control_system()) "
+                        "FROM (VALUES (1)) AS one(x) "
+                        "LEFT JOIN (SELECT true AS found, restore_id, step FROM p LIMIT 1) AS p ON true "
+                        "LEFT JOIN (SELECT singleton_id, cutover_id, generation, epoch FROM s LIMIT 2) AS s ON true")
+                found = cur.fetchall()
+            except Exception as exc:
+                code = getattr(exc, "sqlstate", None)
+                if code not in ("42P01", "3F000", "42501", "42703"):
+                    raise
+                if code != "42501":
+                    break
+                continue
+            first = found[0]  # (pending?, restore_id, step, singleton_id, cutover_id, generation, epoch, database, cluster)
+            pending = (first[1], first[2]) if first[0] else None
+            conn.sw_cluster_closed = without_cluster
+            if without_cluster and first[8]:    # granted since: `check_binding` asks, the next statement reads it
+                conn.sw_cluster_closed = False
+                return pending, None
+            identity = (first[7], None if without_cluster else first[8])
+            return pending, (identity, [tuple(r[3:7]) for r in found if r[3] is not None])
+    return conn.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1").fetchone(), None
 
 
 class _OnDemandConnector:
