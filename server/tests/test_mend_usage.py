@@ -5,6 +5,8 @@ names the deductions that wait for an answer (B14)."""
 from __future__ import annotations
 
 import contextlib
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -21,11 +23,12 @@ from spoolwarden.bridge.klipper import usage as kusage
 from spoolwarden.bridge.klipper.manager import KlipperFamily
 from spoolwarden.cli import cmd_inventory, context
 from spoolwarden.inventory_client import InventoryError
+from spoolwarden.inventory_identity import ObservedSpool
 from test_ni6_console import env, fresh  # noqa: F401  (fixture)
 from test_updates import Runner, _cfg, key, srv  # noqa: F401  (fixtures)
 from test_updates import env as update_env  # noqa: F401  (fixture)
 from test_w01_t03_4 import pg  # noqa: F401  (fixture)
-from test_w01_t03_6 import History, _count, _job, _left, _plan, service  # noqa: F401  (fixture)
+from test_w01_t03_6 import DATASET, History, _count, _job, _left, _plan, service  # noqa: F401  (fixture)
 
 PRINTER = "ender"       # a Klipper printer of the Hub
 START = 1_800_000_000   # when its first job began, unix seconds
@@ -214,7 +217,6 @@ def test_a_new_job_with_the_markers_number_is_not_the_marker(service, pg_role_co
 
 
 def test_a_job_number_given_again_is_another_job_in_files_mode():
-    import time
     now = time.time()
     old, new = _job("1", now - 5000), _job("1", now - 1000)
     for job in (old, new, new, old):
@@ -273,7 +275,7 @@ def _end_while_stopped(monkeypatch, cluster, job):
 
 def _hub_restarts():
     """What a stop of the Hub loses: all this process knew of the printers' jobs."""
-    for held in (kusage._unsaved, kusage._waiting, kusage._unkept, kusage._looked):
+    for held in (kusage._unsaved, kusage._waiting, kusage._unkept, kusage._looked, kusage._from_look):
         held.clear()
 
 
@@ -332,3 +334,65 @@ def test_the_owners_word_ends_a_waiting_with_no_job_to_start_from(service, pg_ro
     assert kusage.go_on() == 1
     _round(monkeypatch, History(_job("1", START)))
     assert not kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn) == 0        # older history is not taken
+
+
+# ------------------------------------------------------------------- the settings or the history are not what they were
+
+@pytest.mark.parametrize("recorded_before", [True, False])
+def test_a_job_on_a_listed_spool_is_recorded_after_the_database_was_stopped(service, pg_cluster, pg_role_conn,  # noqa: F811
+                                                                            monkeypatch, recorded_before):
+    first, second, third = _job("7", START), _job("8", START + 100), _job("9", START + 200)
+    if recorded_before:
+        kusage.record(PRINTER, first, None, client=History(first))
+    monkeypatch.setattr(kusage.registry, "load", REAL_LOAD)
+    history = History(second)
+    history.history_last = lambda: history.jobs[-1]
+    history.server_config = lambda: {}
+    family = KlipperFamily(None)
+    family._conns[PRINTER] = SimpleNamespace(client=history, state="connected", lock=threading.Lock(), spool_id=1,
+                                             p=SimpleNamespace(host="192.0.2.7"))
+    family._spools = (time.monotonic(), [ObservedSpool({"id": 1}, DATASET)])      # the list as cached before
+    with _database_stopped(pg_cluster):
+        family._record_job_safe(PRINTER)
+        assert kusage.is_waiting(PRINTER)
+    history.jobs = ([first] if recorded_before else []) + [second]
+    _round(monkeypatch, history)
+    history.jobs.append(third)
+    family._spools = (time.monotonic(), family._spools[1])
+    family._record_job_safe(PRINTER)
+    assert _rows_in_ledger(pg_role_conn, "8") == 1 and _rows_in_ledger(pg_role_conn, "9") == 1
+    assert not kusage.is_waiting(PRINTER) and _left(service) == 100
+
+
+@pytest.mark.parametrize("then", ["a job ends", "the round"])
+def test_a_history_cleared_before_a_start_does_not_hold_up_the_next_job(service, pg_role_conn, monkeypatch,  # noqa: F811
+                                                                        caplog, then):
+    first, second = _job("7", START), _job("1", START + 5000)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _hub_restarts()
+    if then == "the round":
+        _round(monkeypatch, History())
+        assert not kusage.is_waiting(PRINTER)
+    assert kusage.record(PRINTER, second, 1, client=History(second))["id"] == "k-1"
+    assert _rows_in_ledger(pg_role_conn, "1") == 1 and not kusage.is_waiting(PRINTER)
+    assert caplog.text.count("history was cleared; a job that ended while the Hub was away may be missing") == 1
+
+
+def test_a_missed_job_that_cannot_be_sent_keeps_its_wait(service, pg_role_conn, monkeypatch):  # noqa: F811
+    first, second = _job("7", START), _job("8", START + 100)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _hub_restarts()
+    with monkeypatch.context() as away:
+        away.setattr(kusage, "_send", lambda pid, entry: (_ for _ in ()).throw(InventoryError("away", status=503)))
+        assert kusage.record(PRINTER, second, None, client=History(first, second)) is None
+    _hub_restarts()
+    _round(monkeypatch, History(_job("30", START + 3000)))      # cleared after an outage made it wait: that wait stays
+    assert kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn, "30") == 0
+
+
+def test_the_job_that_ends_after_the_owners_word_with_no_job_to_start_from_is_recorded(service, pg_role_conn):  # noqa: F811
+    usage_state.set_waiting(PRINTER, True)
+    assert kusage.go_on() == 1
+    job = _job("1", START)
+    assert kusage.record(PRINTER, job, None, client=History(job))["id"] == "k-1"
+    assert _rows_in_ledger(pg_role_conn, "1") == 1 and not kusage.is_waiting(PRINTER)

@@ -80,6 +80,7 @@ def service(pg, moved_pg, tmp_path, monkeypatch, inventory_api):  # noqa: F811
     kusage._waiting.clear()
     kusage._unkept.clear()
     kusage._looked.clear()
+    kusage._from_look.clear()
 
 
 def _left(bridge, spool=1):

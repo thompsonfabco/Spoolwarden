@@ -40,7 +40,8 @@ _unsaved: dict[tuple[str, str], int] = {}  # ENTERPRISE_PG: counted jobs (printe
 _waiting: set[str] = set()  # ENTERPRISE_PG: printers this process knows to wait for a catch-up (the table keeps it too)
 _unkept: dict[str, dict | None] = {}  # ENTERPRISE_PG: waiting the table could not take yet: printer -> first missed job
 _looked: set[str] = set()  # ENTERPRISE_PG: printers whose recorded job was looked for since this process started
-_state_lock = threading.Lock()  # guards _unsaved, _waiting, _unkept, _looked and _turns
+_from_look: set[str] = set()  # ENTERPRISE_PG: waiting only because of that look; held in this process, not in the table
+_state_lock = threading.Lock()  # guards _unsaved, _waiting, _unkept, _looked, _from_look and _turns
 _turns: dict[str, threading.RLock] = {}  # ENTERPRISE_PG: per printer, held while its jobs are sent: a job's end or a catch-up
 
 
@@ -329,6 +330,7 @@ def _count(pid: str, field: str) -> None:
 def _set_waiting(pid: str, waiting: bool, start: dict | None = None) -> None:
     with _state_lock:
         (_waiting.add if waiting else _waiting.discard)(pid)
+        _from_look.discard(pid)
         start = (_unkept.get(pid) or start) if waiting else None     # the first missed job stays the first
     try:
         usage_state.set_waiting(pid, waiting, start)
@@ -354,7 +356,8 @@ def keep_waiting() -> None:
 
 def _look_after_start(pid: str) -> None:
     """Once after a start, a printer with a recorded job waits for a catch-up: what an earlier process held only in
-    memory (a job that ended while the database was away) is lost, and the printer's history still has it."""
+    memory (a job that ended while the database was away) is lost, and the printer's history still has it. A wait that
+    only this look made is not written to the table: a history that was cleared meanwhile ends it (`_catch_up`)."""
     if pid in _looked or not usage_ledger.active():
         return
     try:
@@ -362,9 +365,11 @@ def _look_after_start(pid: str) -> None:
     except Exception as exc:  # noqa: BLE001 - the inventory is away: looked for again the next time
         log.warning("klipper usage %s: its last recorded job cannot be read yet (%s)", pid, type(exc).__name__)
         return
-    if mark:
-        _set_waiting(pid, True)
+    waits = bool(mark) and not is_waiting(pid)     # a wait that was kept stays what it is
     with _state_lock:
+        if waits:
+            _waiting.add(pid)
+            _from_look.add(pid)
         _looked.add(pid)
 
 
@@ -414,8 +419,11 @@ def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, clien
     """The send of a job that just ended, for a caller that holds the printer's turn."""
     _look_after_start(pid)
     if is_waiting(pid):
-        catch_up(pid, client, ended=(job, spool_id, spool, origin))
-        return None
+        done = catch_up(pid, client, ended=(job, spool_id, spool, origin))
+        if done is not None:
+            if not done and pid in _from_look:
+                _set_waiting(pid, True)     # this job is missed now, not only guessed at: the wait is kept
+            return None
     for attempt in range(RETRIES):
         try:
             entry = _entry(pid, job, spool_id, spool=spool, origin=origin)     # reads the registry: the database too
@@ -438,7 +446,7 @@ def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, clien
     return entry
 
 
-def catch_up(pid: str, client, *, ended: tuple | None = None) -> bool:
+def catch_up(pid: str, client, *, ended: tuple | None = None) -> bool | None:
     """`_catch_up` in the printer's turn."""
     with _turn(pid):
         return _catch_up(pid, client, ended)
@@ -461,13 +469,14 @@ def go_on() -> int:
     return usage_state.accept_gap()
 
 
-def _catch_up(pid: str, client, ended: tuple | None = None) -> bool:
+def _catch_up(pid: str, client, ended: tuple | None = None) -> bool | None:
     """Record the printer's jobs from the ledger's marker on, oldest first. Only with verified overlap: the history read
     must hold the marker's own job, else a gap or a truncated history leaves the printer waiting, and the marker and
     Moonraker's history as they are, until the owner accepts the gap (`go_on`). A printer with no recorded job yet starts at the first job that was not recorded
     (kept when it began to wait), never at older history. A job the inventory refuses is counted and passed over; one
     whose request was kept goes out as it was kept. `ended` is (job, spool id, spool, origin) of the job that just
-    ended, recorded with what the Hub knows of it. True when nothing waits any more."""
+    ended, recorded with what the Hub knows of it. True when nothing waits any more; None when nothing waits and `ended`
+    is still to be sent."""
     if client is None:
         return False
     try:
@@ -477,7 +486,7 @@ def _catch_up(pid: str, client, ended: tuple | None = None) -> bool:
         if not mark and not start.get("job"):
             if kept.get("accept"):      # nothing says where the missed jobs begin, and older history is not taken
                 _set_waiting(pid, False)
-                return True
+                return None if ended else True
             log.warning("klipper usage %s: no recorded job and no first missed job to start a catch-up from; waiting", pid)
             return False
         first = mark.get("started") or mark.get("ended") if mark else start.get("started")
@@ -495,6 +504,11 @@ def _catch_up(pid: str, client, ended: tuple | None = None) -> bool:
     elif not mark and at is not None:
         jobs, ids = jobs[at:], ids[at:]
     elif not kept.get("accept"):
+        if mark and at is None and pid in _from_look:
+            log.warning("klipper usage %s: history was cleared; a job that ended while the Hub was away may be missing",
+                        pid)
+            _set_waiting(pid, False)
+            return None if ended else True
         log.warning("klipper usage %s: Moonraker's history does not hold the %s; waiting", pid,
                     "last recorded job" if mark else "first missed job")
         return False
@@ -519,6 +533,8 @@ def _catch_up(pid: str, client, ended: tuple | None = None) -> bool:
                 log.warning("klipper usage %s: catch-up: job %s refused (%s); counted in Checks", pid, jid, exc)
                 continue
             log.warning("klipper usage %s: catch-up stopped at job %s (%s)", pid, jid, type(exc).__name__)
+            if pid in _from_look:
+                _set_waiting(pid, True)     # a missed job that could not be sent: the wait is kept
             return False
     if read >= CATCH_UP:
         return False        # more than one read: the next round or job end goes on from the new marker
@@ -551,6 +567,7 @@ def forget(pid: str) -> None:
     table (the command line) leaves that to the Hub's 5-minute round."""
     with _state_lock:
         _waiting.discard(pid)
+        _from_look.discard(pid)
         _unkept.pop(pid, None)
         for key in [k for k in _unsaved if k[0] == pid]:
             del _unsaved[key]

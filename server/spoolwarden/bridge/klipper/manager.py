@@ -879,7 +879,7 @@ class KlipperFamily(LoadsMixin):
         if origin:
             try:
                 report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
-            except MoonrakerError:
+            except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
                 report = {}
             if report.get("match") != "same":
                 origin = {}
