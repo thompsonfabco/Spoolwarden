@@ -170,3 +170,40 @@ def test_a_remove_during_a_store_leaves_no_stray_tag(monkeypatch):
     records.store(_record())
     other.join(5)
     assert not other.is_alive() and list(records.folder().iterdir()) == []
+
+
+def _save_rows() -> dict:
+    return {r.key: r.state for r in status.save_rows()}
+
+
+def test_one_look_guards_the_records_folder_once(monkeypatch):
+    for key in (KEY, OTHER, "c" * 64):
+        records.store(_record(key))
+        os.utime(records._path(key), (1, 1))
+    guard, guarded = records.datastore_mode.guard_store, []
+    monkeypatch.setattr(records.datastore_mode, "guard_store",
+                        lambda code, path=None, **kw: guarded.append(path) or guard(code, path, **kw))
+    records.problems()          # every file is new to it: it is read, with the read's own guard
+    guarded.clear()
+    monkeypatch.setattr(records.safe_fs, "settled_signature", lambda path: ("same",))
+    records.problems()
+    guarded.clear()
+    assert records.problems() == ([], [], 0, [])
+    assert guarded == [records.folder()]
+
+
+def test_a_damaged_and_a_sealed_record_are_still_reported():
+    records.store(_record())
+    records.store(_record(OTHER))
+    records.problems()
+    records._path(KEY).write_bytes(b"torn")
+    assert _save_rows() == {"hub.saves-damaged": status.FAIL}
+    seal = records.datastore_mode.seal_path(records._path(OTHER))
+    seal.write_text("cut-1", encoding="utf-8")
+    with pytest.raises(records.datastore_mode.DatastoreRefused):
+        records.problems()
+    assert _save_rows() == {"hub.saves": status.FAIL}
+    seal.unlink()
+    records.datastore_mode.seal_path(records.folder()).write_text("cut-1", encoding="utf-8")
+    with pytest.raises(records.datastore_mode.DatastoreRefused):
+        records.problems()
