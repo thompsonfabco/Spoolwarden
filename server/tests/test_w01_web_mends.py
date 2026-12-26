@@ -1,4 +1,5 @@
-"""Full-review mends of the web unit that need no database: a 503 from the Hub on a connector route (C6)."""
+"""Full-review mends of the web unit that need no database: a 503 (C6) or a 403 (B9) from the Hub on a connector
+route."""
 from __future__ import annotations
 
 import pytest
@@ -37,3 +38,32 @@ def test_a_hub_503_reaches_the_connector_with_its_words(env, kit, monkeypatch, p
         response = client.post("/" + path, **request_args)
     assert response.status_code == 503, response.text
     assert response.json() == {"error": "ent_db_unavailable", "message": WORDS}
+
+
+NO_RIGHT = "permission denied: devices.alerts required"    # what the Hub's 403 starts with
+
+
+class _NoRight:
+    """The web unit's role on the Hub lacks the right the connector's sign-ins need."""
+
+    def post(self, path, body):
+        raise SlotError(NO_RIGHT, code="forbidden", http=403)
+
+
+@pytest.mark.parametrize("path,request_args", [
+    ("mcp", {"headers": {"Authorization": "Bearer t", "Accept": "application/json, text/event-stream"}, "json": {}}),
+    ("token", {"data": {"grant_type": "refresh_token", "refresh_token": "r", "client_id": "c"}}),
+    ("register", {"json": {"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]}}),
+    ("revoke", {"data": {"token": "t", "client_id": "c"}}),
+    ("authorize", {"data": {"client_id": "c", "response_type": "code", "code_challenge": "x" * 43,
+                            "code_challenge_method": "S256"}}),
+])
+def test_a_hub_403_reaches_the_connector_with_its_words(env, kit, monkeypatch, path, request_args):
+    monkeypatch.setattr(auth.moved_store, "in_database", lambda code: code == "C29")
+    store = auth.Store(web_app.oauth_file(), kit=_NoRight())
+    app = web_app.build_app(config.load(), sm=InventoryClient("http://127.0.0.1:9"), store=store,
+                            lockout=auth.Lockout(), kit_api=kit)
+    with TestClient(app, base_url=ORIGIN, client=HOME, raise_server_exceptions=False) as client:
+        response = client.post("/" + path, **request_args)
+    assert response.status_code == 403, response.text
+    assert response.json() == {"error": "forbidden", "message": NO_RIGHT}

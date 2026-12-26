@@ -1333,6 +1333,24 @@ async def _check_custom_authz(caller: dict | None, *, denied_status: int | None 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
+_web_right_warned: list[float | None] = [None]  # when the Hub last warned that the web unit's role lacks a right
+
+
+def _web_right_cure(right: str) -> str:
+    """What to do when the web unit's role lacks `right`; a Hub warning, at most one per REFUSAL_EVENT_GAP."""
+    from ..station.page import catalogue_text
+
+    cure = catalogue_text(
+        "ent_web_unit_right_missing",
+        "Set the web unit's role back to device-web on the Hub: sudo {command} enterprise devices --role web=device-web",
+    )
+    now = time.monotonic()
+    if _web_right_warned[0] is None or now - _web_right_warned[0] >= REFUSAL_EVENT_GAP:
+        _web_right_warned[0] = now
+        log.warning("the web unit is refused because its role lacks the right %s. %s", right, cure)
+    return cure
+
+
 async def _handle_device_auth(request: Request, fn, device: str, scope: str, path: str):
     try:
         denied_scope = await _check_device_scope(request, device, scope, path)
@@ -1362,7 +1380,10 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
             self_unpair = request.method == "DELETE" and path == "/api/pair" and denied == "devices.paired"
             if denied is not None and not self_unpair:
                 await run_in_threadpool(_emit_auth_denied, path, request.method, denied, {"type": "device", "id": device})
-                return _err(403, "forbidden", f"permission denied: {denied} required")
+                message = f"permission denied: {denied} required"
+                if denied == "devices.alerts" and caller.get("kind") == "web":
+                    message = f"{message}. {await run_in_threadpool(_web_right_cure, denied)}"
+                return _err(403, "forbidden", message)
             request.state.rbac_caller = caller
             request.state.principal = dev_principal
     except Exception as exc:
