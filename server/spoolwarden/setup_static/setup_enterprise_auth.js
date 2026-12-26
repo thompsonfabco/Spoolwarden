@@ -24,7 +24,7 @@ export function entAuthErrorText(err) {
   if (code === "ent_db_unavailable") {
     const busy = ["pool_exhausted", "conflict"].includes(err?.data?.reason);
     if (busy) return SW.t("ent_db_busy");
-    return dbAwayText(err.data?.message) || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
+    return (err.data?.message && dbAwayText(err.data.message)) || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
   }
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
   if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");

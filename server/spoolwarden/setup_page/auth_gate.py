@@ -129,7 +129,7 @@ def db_unavailable_reply(request: Request, *, page: bool = False, exc: BaseExcep
     if page and "text/html" in (request.headers.get("accept") or "").lower():
         return HTMLResponse(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title>{COME_BACK}</head>"
+            f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title>{COME_BACK}</head>"
             f"<body><main><p>{html.escape(db_unavailable_page_text(exc, request))}</p></main></body></html>",
             503,
             headers={**HEADERS, **db_unavailable_headers(exc)},

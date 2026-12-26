@@ -516,7 +516,7 @@ class PrintersApp:
 
         async def holds() -> bool:
             nonlocal asked
-            if getattr(request.state, "user", None) is None or time.monotonic() - asked < camera.STILL_SECONDS:
+            if getattr(getattr(request, "state", None), "user", None) is None or time.monotonic() - asked < camera.STILL_SECONDS:
                 return True
             asked = time.monotonic()
             return await camera._still_holds(lambda: self.intake._session_user(request) is not None)

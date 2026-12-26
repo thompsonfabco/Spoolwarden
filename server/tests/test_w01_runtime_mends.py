@@ -11,15 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import config, modules, watch
+from spoolwarden import modules, watch
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 from spoolwarden.plugins.print_management import service
 
 
 def test_a_refusal_for_open_work_names_the_next_step(monkeypatch):
-    before = config.load()
-    before["modules"].update(server=True, enterprise=True, print_management=True)
-    before.setdefault("print_management", {})["draining"] = True
+    before = {"modules": {"server": True, "enterprise": True, "print_management": True},
+              "print_management": {"draining": True}}
     after = copy.deepcopy(before)
     after["modules"]["print_management"] = False
     monkeypatch.setattr(service, "_store_reader", lambda: type("R", (), {"production_drain_clear": lambda self: False})())
@@ -72,7 +71,6 @@ def test_an_outage_page_comes_back_by_itself():
 STATIC = Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static"  # the phone web app's scripts
 SAID = r"""
 const SW = { HubError: class extends Error {}, t: (k) => k };
-const unconfirmed = () => false;
 const entDbBannerText = (m) => "away: " + m;
 %s
 %s

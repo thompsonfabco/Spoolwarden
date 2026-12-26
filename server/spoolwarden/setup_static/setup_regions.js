@@ -107,7 +107,7 @@ function enterpriseReadText({ status, data }) {
   } else if (status === 503 && data.code === "ent_db_unavailable") {
     if (data.reason === "pool_exhausted" || data.reason === "conflict") return SW.t("ent_db_busy");
     reason = SW.t("ent_db_unavailable_banner");
-    const said = dbAwayText(data.message);
+    const said = data.message ? dbAwayText(data.message) : "";
     if (said.startsWith(reason)) return said;
   } else {
     return null;
