@@ -47,3 +47,33 @@ def test_extension_schema_fits_enterprise_catalogue(monkeypatch):
     install(monkeypatch, events.Kind("extension.extra.sample", ("info",), ("x" * 42,)))
     with pytest.raises(ValueError):
         events.contributed_kinds()
+
+
+def test_the_names_are_kept_until_plugins_change(monkeypatch):
+    spec = events.Kind("extension.extra.sample", ("info",))
+    found = {"extra": SimpleNamespace(trusted=True, event_specs=(spec,))}
+    scans = []
+    monkeypatch.setattr(plugins, "discover_plugins", lambda **kw: scans.append(1) or dict(found))
+    assert events.get(spec.name) is spec and spec.name in events.catalogue_names() and len(scans) == 1
+    found.clear()                                       # removed
+    assert events.get(spec.name) is spec
+    events.forget_contributed_kinds()
+    assert events.get(spec.name) is None and len(scans) == 2
+
+
+def test_a_plugin_turned_on_and_off_or_loaded_is_read_again(monkeypatch):
+    from spoolwarden import config
+    from spoolwarden.core.hooks import CoreProviderRegistry
+
+    real, scans = plugins.discover_plugins, []
+    monkeypatch.setattr(plugins, "discover_plugins", lambda **kw: scans.append(1) or real(**kw))
+    names = events.contributed_kinds()
+    for turned_on in (True, False):
+        cfg = config.load()
+        cfg["modules"] = {**(cfg.get("modules") or {}), "orders": turned_on}
+        config.save(cfg)
+        before = len(scans)
+        assert events.contributed_kinds() == names and len(scans) > before
+    plugins.activate_plugins({}, (), CoreProviderRegistry())
+    before = len(scans)
+    assert events.contributed_kinds() == names and len(scans) == before + 1
