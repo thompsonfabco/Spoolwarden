@@ -170,7 +170,10 @@ function loadGroup(id, o = {}) {
       }
       if (def[4] === "alerts") data.al = setSeen.al = await loadAlerts();
       if (def[4] === "security") { data.g = setSeen.g = await readGeneral(o.fresh); try { data.trust = setSeen.tr = await api("trust"); } catch { data.trust = setSeen.tr = null; } }
-      if (o.quiet && (isDirtyForm(wrap) || wrap._hold || !wrap.isConnected)) { paintList(); return; }
+      if (o.quiet && (isDirtyForm(wrap) || wrap._hold || !wrap.isConnected)) {
+        if (id === "security" && wrap.isConnected) await wrap.querySelector('[data-row="backup_password"]')?.refresh();
+        paintList(); return;
+      }
       // A second, unchanged Storage submit can finish before the first save's readback.
       // The state changes synchronously, before the live region receives its text.
       const unchanged = id === "storage" && o.result && wrap.querySelector('#set-storage > .group__foot .result[data-state="neutral"]');

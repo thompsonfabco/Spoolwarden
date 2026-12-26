@@ -60,6 +60,7 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (path === "settings/general" && body && body.values) { const r = coded(path, body); if (r.err) return r.err; calls.push(["general", r.rest.values]); return jsonResp(200, { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }); }
   if (path === "backups/password") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password", r.rest]); plan.password = true; return jsonResp(200, {}); }
+  if (path === "backups/password/remove") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password/remove"]); plan.password = false; return jsonResp(200, {}); }
   if (path === "passphrase") { const r = coded(path, body); if (r.err) return r.err; calls.push(["passphrase", r.rest]); return jsonResp(200, {}); }
   return realFetch(input, init);
 };
@@ -267,6 +268,41 @@ out.after = { read: line().dataset.read, text: text($(".settings__sec-line", lin
     assert page["before"] == "off"
     assert page["after"] == {"read": "on", "text": T("settings_security_backup_password_label") + " " + T("settings_security_backup_on"), "set": 1,
                              "sent": [{"password": "a long backup password"}], "coded": [True]}      # the write carried the unlock code
+
+
+def test_with_unsaved_edits_the_backup_line_follows_the_password_and_the_edit_the_focus_and_the_mark_stay(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const line = () => $('#set-security [data-row="backup_password"]');
+const lan = () => grp().elements["web.lan"];
+const mark = () => !$('.subnav__link[data-id="security"] .subnav__dirty').hidden;
+const seen = () => ({ read: line().dataset.read, text: text($(".settings__sec-line", line())), value: lan().value, mark: mark() });
+type(grp(), "web.lan", "10.9.0.0/16");
+const field = lan();
+const form = await until(() => $("#set-backups-password"), "the backup password form");
+type(form, "backup_password", "a long backup password");
+type(form, "backup_password_again", "a long backup password");
+form.requestSubmit();
+await until(() => line().dataset.read === "on", "the security line to follow the new password");
+out.set = seen();
+(await until(() => $('[data-action="remove-backup-password"]'), "the Remove button")).click();
+(await until(() => $('dialog[open] [data-action="confirm"]'), "the question")).click();
+await until(() => line().dataset.read === "off", "the security line to follow the removal");
+out.removed = seen();
+lan().focus();
+plan.password = true;
+await loadGroup("security", { quiet: true });
+out.focus = { kept: document.activeElement === field, same: lan() === field, read: line().dataset.read };
+SW.setLock("locked");
+await loadGroup("security", { quiet: true });
+await until(() => line().dataset.read === "locked", "the locked line");
+out.locked = seen();
+""")
+    label = T("settings_security_backup_password_label") + " "
+    kept = {"value": "10.9.0.0/16", "mark": True}
+    assert page["set"] == {"read": "on", "text": label + T("settings_security_backup_on"), **kept}
+    assert page["removed"] == {"read": "off", "text": label + T("settings_security_backup_off"), **kept}
+    assert page["focus"] == {"kept": True, "same": True, "read": "on"}
+    assert page["locked"] == {"read": "locked", "text": label + T("settings_security_backup_locked"), **kept}
 
 
 @pytest.mark.parametrize("stored", [True, False])

@@ -190,14 +190,17 @@ function secBackup() {
     h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_backup_password_label") }), " ", state),
     h("p", { class: "muted", textContent: SW.t("settings_security_backup_password_explain") }),
     h("p", {}, h("a", { href: "#settings/backups", textContent: SW.t("storage_use_where_backups") }))), "backup_password");
-  devWhenOpen(line, async (open) => {
+  const read = async (open) => {
     if (!open) { state.replaceChildren(h("span", { class: "muted", textContent: SW.t("settings_security_backup_locked") })); line.dataset.read = "locked"; return; }
     let r = null;
     try { r = await api("backups/list", { code: theCode() }); } catch (e) { if (e.locked) throw e; }
     state.replaceChildren(r ? SW.status(r.password_set ? "ok" : "needs_look", { small: true, text: SW.t(r.password_set ? "settings_security_backup_on" : "settings_security_backup_off") })
       : h("span", { class: "muted", textContent: SW.t("settings_security_backup_unknown") }));
     line.dataset.read = r ? (r.password_set ? "on" : "off") : "error";
-  });
+  };
+  devWhenOpen(line, read);
+  // for a group that keeps its unsaved edits and so is not drawn again: this line alone is read again
+  line.refresh = () => read(SW.lock.state !== "locked").catch((e) => { if (!e.locked) throw e; SW.setLock("locked"); });
   return line;
 }
 
