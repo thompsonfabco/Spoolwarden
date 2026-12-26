@@ -86,12 +86,12 @@ OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no ne
 request_refusals: ContextVar[list[datastore_mode.DatastoreRefused] | None] = ContextVar("oauth_refusals", default=None)
 
 
-request_silences: ContextVar[list[slots.SlotError] | None] = ContextVar("oauth_silences", default=None)  # no Hub answer
+request_silences: ContextVar[list[slots.SlotError] | None] = ContextVar("oauth_silences", default=None)  # no Hub answer, a 503 or a 403
 
 
 def _note_silence(exc: slots.SlotError) -> None:
     silences = request_silences.get()
-    if exc.code == "hub_unreachable" and silences is not None and not silences:
+    if (exc.code == "hub_unreachable" or exc.http in (403, 503)) and silences is not None and not silences:
         silences.append(exc)
 
 

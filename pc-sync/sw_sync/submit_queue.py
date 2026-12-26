@@ -20,6 +20,7 @@ LATER_CODES = ("inspection_too_large",)  # among FILE_REFUSED's statuses, the co
 NAME_CODES = ("invalid_declaration",)  # refusals about the file's name: another name may send the same content
 WATCH_RETRY_SECONDS = 60.0  # wait after the first failed try of a file; each further one waits twice as long
 WATCH_RETRY_MAX_SECONDS = 3600.0  # longest wait between two tries of a file
+ONCE_ROUND_SECONDS = 0.6  # pause between the two rounds of `watch --once`: longer than a file takes to settle
 WATCH_GIVE_UP_TRIES = 30  # after this many failed tries in a row (about a day of trying) a content is left
 UNASKED_SECONDS = 86400.0  # an upload nobody asked for this long is cancelled and forgotten
 TOUCH_SECONDS = 600.0  # how stale an upload's "asked" time gets before it is written again
@@ -342,7 +343,9 @@ def process_item(
             if resp.get("job_id"):
                 r.job_id = client.hub_text(resp["job_id"])
 
-        return submit_store.update_record(dirs, queue_id, _mark_submitted, now=now)
+        sent = submit_store.update_record(dirs, queue_id, _mark_submitted, now=now)
+        submit_store.drop_copy(dirs, sent)
+        return sent
 
     except submit_store.AlreadySending as exc:
         words = f"busy: {exc}"
@@ -386,7 +389,9 @@ def retry_all(
 ) -> list[submit_store.SubmitRecord]:
     """Retry all pending or uploaded items without replacing original contexts or keys."""
     out: list[submit_store.SubmitRecord] = []
-    for rec in submit_store.list_records(dirs):
+    records = submit_store.list_records(dirs)
+    submit_store.drop_sent_copies(dirs, records)
+    for rec in records:
         if rec.status in ("pending", "uploaded"):
             out.append(process_item(dirs, sc, rec.queue_id, now=now))
     return out
@@ -419,6 +424,17 @@ def reconcile(
     return results
 
 
+def _users_file(dirs: submit_store.SubmitDirs, rec: submit_store.SubmitRecord) -> str:
+    """The file an item was made from. An older version's new-order recorded the queue's copy of the item before."""
+    path = rec.artifact_path
+    while Path(path).parent == dirs.staged_dir:
+        before = submit_store.get_record(dirs, Path(path).name.partition("_")[0])
+        if before is None or before.artifact_path == path:
+            break
+        path = before.artifact_path
+    return path
+
+
 def new_order(
     dirs: submit_store.SubmitDirs,
     sc: submit_client.SubmitClient,
@@ -433,9 +449,12 @@ def new_order(
     old = submit_store.get_record(dirs, queue_id)
     if old is None:
         raise KeyError(f"unknown queue_id {queue_id}")
-    staged = Path(old.staged_path)
-    if not win_long_path(staged).is_file():
-        raise FileNotFoundError(f"staged artifact missing for {queue_id}")
+    staged, own = Path(old.staged_path), _users_file(dirs, old)
+    if not win_long_path(staged).is_file():  # deleted once sent: the file it was made from does, if unchanged
+        staged = Path(own)
+        if not win_long_path(staged).is_file() or submit_store.sha256_file(staged)[0] != old.artifact_sha256:
+            raise FileNotFoundError(f"the queue no longer keeps {old.filename}, and {own} is gone or "
+                                    "changed; send the file with 'spoolwarden-sync submit FILE'")
 
     p_id, pr_id = _destination_args(old.destination, destination_kind=old.destination_kind)
     artifact_id = old.artifact_id
@@ -446,13 +465,7 @@ def new_order(
     ctx_resp = sc.create_admission_context(artifact_id, project_id=old.project_id, pool_id=p_id, printer_id=pr_id)
     context_id, epoch, key, issued_at = _extract_context_fields(ctx_resp, now=now)
 
-    submit_store.update_record(
-        dirs,
-        queue_id,
-        lambda r: setattr(r, "status", "superseded"),
-        now=now,
-    )
-    return submit_store.stage_submission(
+    new = submit_store.stage_submission(
         dirs,
         staged,
         artifact_sha256=old.artifact_sha256,
@@ -466,7 +479,24 @@ def new_order(
         destination_kind=old.destination_kind,
         artifact_id=artifact_id,
         now=now,
+        artifact_path=own,
+        replaces=queue_id,
     )
+    submit_store.drop_copy(dirs, old)
+    return new
+
+
+def remove(dirs: submit_store.SubmitDirs, queue_id: str) -> submit_store.SubmitRecord:
+    """Take an item out of the queue unless it was sent. The row stays, so a watch does not order it again."""
+    def _mark_removed(r: submit_store.SubmitRecord) -> None:
+        if r.status not in ("submitted", "superseded"):
+            r.status = "superseded"
+            r.last_error = "removed"
+
+    rec = submit_store.update_record(dirs, queue_id, _mark_removed)
+    if rec.status == "superseded" and rec.artifact_id:  # the copy goes only once the Hub has the content
+        submit_store.drop_copy(dirs, rec)
+    return rec
 
 
 def _cancel(dirs: submit_store.SubmitDirs, sc: submit_client.SubmitClient, account: str, sha256: str, project: str,
@@ -575,6 +605,7 @@ def watch_folder(
     told: set[str] = set()  # contents whose waiting line is said
     bad_names: set[tuple[str, str]] = set()  # (file name, content) the Hub refused for the name
     troubles: set[str] = set()  # queue-file and folder troubles already said
+    hashes: dict[Path, tuple[tuple[int, ...], str]] = {}  # path -> (size, times and file number; its sha256)
     next_tidy = quiet_until = 0.0  # when unasked uploads are next looked at; when work starts again after trouble
 
     def question() -> dict | None:
@@ -587,9 +618,28 @@ def watch_folder(
     def release(sha_hex: str) -> None:
         submit_store.patch_upload(dirs, sc.account_key(), sha_hex, project_id, refused="", folder="")
 
+    def held_back(name: str) -> str:
+        """Why a new version of a queued file is not queued, and what ends that."""
+        older = next((r for r in submit_store.list_records(dirs) if r.status not in ("submitted", "superseded")
+                      and r.filename == name and r.destination == dest), None)
+        if older is None:  # sent or removed since the look
+            return "this new version is queued at the next look"
+        remove_it = f"'spoolwarden-sync submit-queue remove {older.queue_id}'"
+        if older.status in ("failed", "reconciliation_required"):
+            return (f"this new version is not queued: the older one in the queue was not taken and is not sent again. "
+                    f"Remove it with {remove_it}")
+        return (f"this new version waits until the one already queued is sent ('spoolwarden-sync submit-queue retry') "
+                f"or removed ({remove_it})")
+
     def attempt(entry: Path, sha_hex: str, held: dict | None, asked: set[str]) -> None:
         """Queue one file."""
         def queue() -> submit_store.SubmitRecord:
+            if not confirm:  # a name that is held back is answered without reading the file again
+                existing, reason = _find_duplicate_or_conflict(
+                    submit_store.list_records(dirs), filename=entry.name, artifact_sha256=sha_hex,
+                    project_id=project_id, destination=dest)
+                if existing is None and reason is not None:
+                    raise ConfirmationRequired(reason)
             return enqueue(dirs, sc, entry, project_id=project_id, destination=destination, pool_id=pool_id,
                            printer_id=printer_id, confirm=confirm, watching=True, looked_at=sha_hex,
                            folder=os.path.realpath(watch_dir))
@@ -602,10 +652,9 @@ def watch_folder(
                     raise
                 record = queue()
         except ConfirmationRequired as exc:
-            if sha_hex not in told:
-                told.add(sha_hex)
-                why = ("this new version waits until the one already queued is sent"
-                       if str(exc).startswith("staged file") else client.hub_text(exc))
+            why = held_back(entry.name) if str(exc).startswith("staged file") else client.hub_text(exc)
+            if f"{sha_hex} {why}" not in told:  # said again when the older item's fate changes
+                told.add(f"{sha_hex} {why}")
                 say(f"{entry.name}: {why}.")
             raise
         except submit_store.AlreadySending as exc:
@@ -666,6 +715,15 @@ def watch_folder(
             return False
         return (now_mono - prev[2]) >= settle_seconds
 
+    def content(entry: Path) -> str:
+        """The file's sha256, read again only when its size, its times or the file behind the name differ."""
+        st = win_long_path(entry).stat()
+        sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        kept = hashes.get(entry)
+        if kept is None or kept[0] != sig:
+            kept = hashes[entry] = (sig, submit_store.sha256_file(entry)[0])
+        return kept[1]
+
     def look() -> None:
         """One round over the folder."""
         nonlocal next_tidy
@@ -673,7 +731,9 @@ def watch_folder(
         if entries is None:
             return
         submit_store.drop_used_uploads(dirs)
-        enqueued.update(r.artifact_sha256 for r in submit_store.list_records(dirs))
+        records = submit_store.list_records(dirs)
+        submit_store.drop_sent_copies(dirs, records)
+        enqueued.update(r.artifact_sha256 for r in records)
         files: list[tuple[Path, str]] = []  # what can be read now, with its content
         settling = False  # a file is still being written: what it asks for is not known yet
         for entry in entries:
@@ -686,7 +746,7 @@ def watch_folder(
                 if not settled(entry):
                     settling = True
                     continue
-                sha_hex = submit_store.sha256_file(entry)[0]
+                sha_hex = content(entry)
                 if (entry.name, sha_hex) not in bad_names:
                     files.append((entry, sha_hex))
             except OSError:  # held by another program, or just removed: it holds nobody back
@@ -716,6 +776,7 @@ def watch_folder(
             try:
                 attempt(entry, sha_hex, held, present)
             except FileChanged:  # written between that look and the send
+                hashes.pop(entry, None)
                 settling = True
                 continue
             except ConfirmationRequired:

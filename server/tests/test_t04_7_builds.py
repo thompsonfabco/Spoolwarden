@@ -127,3 +127,41 @@ def test_damaged_build_file_is_not_served(moved_pg, tmp_path):
 def test_unreachable_database_never_reads_as_empty(moved_unreachable, read):
     with pytest.raises(moved_store.Unreachable):
         read()
+
+
+def test_copy_of_a_removed_build_is_dropped_when_another_is_copied(moved_pg, tmp_path):
+    manifest = make_build(tmp_path / "b")
+    builds._store_build(STAMP, tmp_path / "b", manifest)
+    old = builds._pg_build(STAMP)
+    assert old.is_dir()
+    with moved_store.write() as tx:     # pruned by another process: the row goes, this process's copy stays
+        builds._BUILD.delete(tx, {"stamp": STAMP})
+    later = "20260103-030405"  # the build that replaces it
+    builds._store_build(later, tmp_path / "b", {**manifest, "stamp": later})
+    assert builds._pg_build(later).is_dir()
+    assert not old.exists() and old not in builds._copied
+
+
+def test_copy_the_builder_made_of_the_live_folder_survives_the_copy_of_a_build(moved_pg, monkeypatch):
+    monkeypatch.setattr(library, "load", lambda: tb.TG.make_lib())
+    registry.upsert(registry.Printer("S1", "H2D", "O1D", "10.0.0.5", "", True))
+    tb.pair("a")
+    sm = tb.FakeSm(tb.SUNLU)
+    tb.synced(sm)
+    first = builds.run_build(sm, now=tb.TG.NOW)["stamp"]
+    builds.record_installed(first, "a")
+    tb.tick()
+    name = tb.TG.sunlu(tb.TG.H2D, "0.4")  # the preset edited in the slicer
+    files = tb.tree_files(builds._build_folder(first) / "base")  # the installed build, as the PC holds it
+    cfg = json.loads(files[f"{name}.json"])
+    flow = ["0.91"] * len(cfg["filament_flow_ratio"])  # the edited value
+    files[f"{name}.json"] = json.dumps({**cfg, "filament_flow_ratio": flow}).encode("utf-8")
+    builds.store_upload("live", io.BytesIO(tb.zip_of({f"base/{n}": data for n, data in files.items()})), device_id="a", user_id="1")
+    tb.tick()
+    monkeypatch.setattr(builds, "_copy_root", None)  # the build unit is a new process each time
+    builds._copied.clear()
+
+    result = builds.run_build(sm, now=tb.TG.NOW + 1)
+
+    assert result["ok"] is True, result
+    assert builds.manifest(result["stamp"])["inapp"][name] == {"filament_flow_ratio": flow}

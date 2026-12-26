@@ -16,7 +16,6 @@ chmod 700 "$DEST"
 KEEP=$("$PYTHON" -I -m spoolwarden.backup keep-days 2>/dev/null) || KEEP=
 case "$KEEP" in *[!0-9]*) KEEP= ;; esac
 
-work=$(mktemp -d)
 failed_reported=0
 on_err() {
     if [ "$failed_reported" -eq 0 ]; then
@@ -25,11 +24,12 @@ on_err() {
     fi
 }
 trap 'on_err' ERR
-trap 'rm -rf "$work"' EXIT
 
 base="$DEST/$(date +%F).tar.gz"
 tmp=$(mktemp "$DEST/.nightly-XXXXXXXX.tar.gz.tmp")
-trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
+trap 'rm -f -- "$tmp" "$tmp.enc"' EXIT
+# The run works in a folder of its own inside $DEST, never in /tmp (small, or in memory); the next backup removes
+# that folder when a run was killed.
 # One walk writes the archive (spoolwarden/backup.py nightly-tar, the walk its zip uses), never a list of names that
 # find makes and tar reads later: the inventory database by an online copy, opened by descriptor and refused when it is
 # a link or another user's file (F-101); every folder entered below its parent without following a link; a file read
@@ -39,7 +39,7 @@ trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
 # key, which is in no backup: `enterprise key-export` moves it, I14); ACLs and extended attributes kept as GNU
 # tar's --acls --xattrs keep them (the web unit's grants, spoolwarden/web_access.py).
 # Epoch warnings apply only to Enterprise dumps, which always require encryption.
-"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$work" "$base.enc"
+"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$DEST" "$base.enc"
 
 rc=0
 "$PYTHON" -I -m spoolwarden.backup encrypt "$tmp" "$tmp.enc" || rc=$?

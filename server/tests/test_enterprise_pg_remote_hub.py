@@ -306,7 +306,9 @@ def test_an_event_that_waited_is_released_under_the_backup_role_of_this_hub(monk
     monkeypatch.setattr(activation, "_decode", lambda value: {"stored_at": datetime(2026, 1, 2, tzinfo=timezone.utc)})
     monkeypatch.setattr(event_import, "_ensure_event_month_partition", lambda cur, when, role: granted.append(role))
     cur = MagicMock()
-    cur.fetchall.side_effect = [[("audit.event", "{}")], []]    # the waiting row, then the table's json columns
+    waiting = cur.connection.cursor.return_value.__enter__.return_value    # the cursor the server holds
+    waiting.__iter__.return_value = [("audit.event", "{}")]                # the waiting row
+    cur.fetchall.return_value = []                                         # the table's json columns
     cur.fetchone.side_effect = [("corp_backup",), (None,)]      # ops.process_role for "backup", no removal record
     activation._release_waiting(cur, "run")
     assert granted == ["corp_backup"]

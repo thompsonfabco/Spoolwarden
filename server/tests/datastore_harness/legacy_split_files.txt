@@ -429,3 +429,4 @@ test_w01_migrate_off.py
 test_w01_same_words_3.py
 test_telemetry_clock_back_pg.py
 test_w01_request_reads_pg.py
+test_w01_pages_mends.py

@@ -485,6 +485,8 @@ def run_migrations(
         with conn.cursor() as cur:
             cur.execute("SET LOCAL lock_timeout = '10s'")
             cur.execute("SET LOCAL statement_timeout = 0")
+            # the dump before the migrations runs in this transaction and may take longer than the owner's idle limit
+            cur.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
 
             cur.execute("SELECT to_regclass('ops.schema_state') IS NOT NULL")
             state_exists = bool(cur.fetchone()[0])

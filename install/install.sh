@@ -777,6 +777,8 @@ FIRST_INSTALL=1
 [ "$FIRST_INSTALL" -eq 1 ] || export SPOOLWARDEN_UPDATE=1
 # no marker: this run mends a program left half in place, and its `modules apply` ends what the cut one left recorded
 [ -f "$OPT/.fk-installed" ] || export SPOOLWARDEN_REPAIR=1
+# not the updater's run (it unpacks under releases/.work): its `modules apply` ends an earlier failed update of this version
+case "$SELF_DIR/" in "$OPT_DIR"/releases/.work/*) ;; *) export SPOOLWARDEN_HAND_INSTALL=1 ;; esac
 [ "$MIGRATE" -ne 3 ] || migrate_before_install
 
 if [ -n "${RESTORE:-}" ]; then   # said before anything is set up or restored
@@ -1276,7 +1278,10 @@ PY_OWNER
     # `status` asks this lock whether an install is at work (updates.under_way): it is inherited through to the end of
     # `modules apply`, whatever started this run, and dropped by the kernel when the run dies.
     local running    # the descriptor holding that shared lock
-    if [ -d "$OPT/releases" ] && exec {running}<"$OPT/releases"; then flock -s -w 10 "$running" || true; fi
+    # a root-only file: no other account can hold its lock and keep `status` or an update waiting
+    if [ -d "$OPT/releases" ] && (umask 077; : >>"$OPT/releases/.lock") && exec {running}<"$OPT/releases/.lock"; then
+        flock -s -w 10 "$running" || true
+    fi
     exec {snapshot}<<< "$INSTALL_CODE"
     exec /usr/bin/python3 -I -S -c "$owner" "$0" "$snapshot" "$AUTHORITY_DIR" "$ETC" "$@"
     exit 1

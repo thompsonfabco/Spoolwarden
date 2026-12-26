@@ -592,9 +592,9 @@ def _apply_saved(*, pairing: bool) -> int:
     with contextlib.suppress(OSError, ValueError, ImportError):
         from .. import updates
 
-        # the run that mended a half-written program ends what the cut one left recorded: `status` is clean. An updater's
-        # own install finds the program whole and keeps its record (D-B1)
-        if envnames.env_for_old("FK_REPAIR") == "1" and updates.cut_short():
+        # the run that mended a half-written program, or an install by hand (get.sh) of the version whose update failed,
+        # ends what that one left recorded: `status` is clean. An updater's own install keeps its record (D-B1)
+        if "1" in (envnames.env_for_old("FK_REPAIR"), envnames.env_for_old("FK_HAND_INSTALL")) and updates.cut_short():
             updates._write_state(failed=None, last_ok_at=time.time())
     return 0
 

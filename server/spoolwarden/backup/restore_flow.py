@@ -694,6 +694,26 @@ def _recovery_locations(here):
     return " ".join(str(path.with_name(path.name + OLD)) for path in here.values())
 
 
+def _leftover_advice(here) -> str:
+    """Why the folders an earlier restore left stop this one, with the commands that move them out of the way; "" when
+    none is there. Nothing is removed for the person: they may hold the only copy of the earlier data."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    moves = []  # one shell command for each folder that is there
+    for target in here.values():
+        old = target.with_name(target.name + OLD)
+        for left in (old, old.with_name(old.name + ".retiring"), target.with_name(target.name + NEW)):
+            if bio.lstat(left) is None:
+                continue
+            # a folder the Hub uses that is missing gets its earlier one back
+            dest = target if left == old and bio.lstat(target) is None else f"{left}.kept-{stamp}"
+            moves.append(f"\n  sudo mv {left} {dest}")
+    if not moves:
+        return ""
+    return ("folders of an earlier restore are still here, so no restore can start. Nothing was changed. Keep them for "
+            "recovery: they may hold the only copy of the data from before that restore, so move them and do not delete "
+            "them. Run these commands, then restore again:" + "".join(moves))
+
+
 def _swap_in_archive(
     work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
     run: Callable[[list[str]], int], out, fault: str | None = None, *, slots,
@@ -814,7 +834,8 @@ def _swap_in_archive(
 
 def _keep_enterprise_dump(dump: Path) -> Path | None:
     """The backup's Enterprise database dump copied into the root-only backups folder (it is in the restore's scratch,
-    which is removed when the restore ends); its path, or None when it could not be copied."""
+    which is removed when the restore ends) and sealed with the backup password when one is set; the path of the file
+    that holds it, or None when it could not be kept."""
     kept = backups_dir() / f"enterprise-restore-{time.strftime('%Y%m%d-%H%M%S')}.dump"
     try:
         bio.make_dirs(kept.parent, 0o700)
@@ -836,7 +857,11 @@ def _keep_enterprise_dump(dump: Path) -> Path | None:
                 bio.close(fd)
     except OSError as e:
         log.warning("restore: the manifest of the kept Enterprise database dump could not be kept (%s)", e)
-    return kept
+    try:
+        return bio.enterprise_seal_dump(kept)      # nothing removes this file later, so it must not stay plain
+    except Exception as e:  # noqa: BLE001 - the plain file is gone then; the backup still holds the dump
+        log.warning("restore: the Enterprise database dump could not be kept (%s)", e)
+        return None
 
 
 def _finish_enterprise_and_services(
@@ -956,9 +981,10 @@ def restore(
         try:
             slots = _restore_slots(here, m, locks)
         except (BackupError, OSError):
-            out("error: unresolved or unverified restore folders. Keep the current data and earlier folders "
+            out("error: " + (_leftover_advice(here) or (
+                "unresolved or unverified restore folders. Keep the current data and earlier folders "
                 "for recovery. Check these locations and their staging and retirement siblings: "
-                + _recovery_locations(here))
+                + _recovery_locations(here))))
             return 1
         if _has_data():
             step("Keeping what is here now as a backup")
