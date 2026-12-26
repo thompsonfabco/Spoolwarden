@@ -21,7 +21,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, database_ask, datastore_mode, datastore_status, pg_release
+from .... import config, database_ask, datastore_mode, datastore_status, moved_store, pg_release
 from .. import audit_spool, break_glass
 from ..types import DrillResult
 
@@ -165,7 +165,7 @@ def _read_ops_note_float(store: Any, name: str) -> float | None:
     try:
         from ..repos import ops as ops_repo
         proc = _default_process()
-        ctx_cm = store.read.helper() if proc == "helper" else store.read.task("status")
+        ctx_cm = store.read.helper() if proc == "helper" else moved_store.task_read(store, "status")
         with ctx_cm as tx:
             row = ops_repo.note_get(tx, name)
         if row is not None:
@@ -245,7 +245,7 @@ def _lock_limit_safe(store: Any) -> tuple[int, int] | None:
     from ..restore import locks
 
     try:
-        ctx_cm = store.read.helper() if _default_process() == "helper" else store.read.task("status")
+        ctx_cm = store.read.helper() if _default_process() == "helper" else moved_store.task_read(store, "status")
         with ctx_cm as tx:
             return locks.lock_limit(tx.cur)
     except datastore_mode.DatastoreRefused:
@@ -349,12 +349,13 @@ def _collect_health_snapshot() -> dict[str, Any]:
 
         if connected:
             _clear_unreachable()
-            if disk_percent is None:
-                disk_percent = _read_ops_note_float(store, "db_disk_percent")
-            if bloat_percent is None:
-                bloat_percent = _read_ops_note_float(store, "db_bloat_percent")
+            with moved_store.shared():    # the two notes and the lock limit
+                if disk_percent is None:
+                    disk_percent = _read_ops_note_float(store, "db_disk_percent")
+                if bloat_percent is None:
+                    bloat_percent = _read_ops_note_float(store, "db_bloat_percent")
+                lock_limit = _lock_limit_safe(store)
             roles_missing = _missing_optional_roles(store, db_cfg)
-            lock_limit = _lock_limit_safe(store)
             refusal = _login_role_refused(store, db_cfg)
             if refusal is not None:
                 role_failed, role_why = refusal.check, str(refusal)

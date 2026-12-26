@@ -586,10 +586,11 @@ def _current_checks() -> list[dict]:
     from .. import redact, status
 
     try:
-        cfg = config.load()
-        known = redact.known_values(cfg)
-        with status.kept_unit_answers():
-            rows = status.collect(cfg)
+        with config.asked_once():
+            cfg = config.load()
+            known = redact.known_values(cfg)
+            with status.kept_unit_answers():
+                rows = status.collect(cfg)
         return [
             {"key": r.key, "group": r.group, "text": redact.text(r.text, known), "state": "ok" if r.state == status.OK else "look"}
             for r in rows

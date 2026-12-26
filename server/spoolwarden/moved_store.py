@@ -71,11 +71,12 @@ def _own_read(name: str) -> Iterator[Any]:
 class _Shared:
     """The one read transaction of a `shared` block, opened by its first read."""
 
-    __slots__ = ("process", "cm", "tx", "busy")
+    __slots__ = ("process", "task", "cm", "tx", "busy")
 
     def __init__(self, process: str) -> None:
         self.process = process    # the process name whose read role it runs under
-        self.cm: Any = None       # the open `_own_read`, None while nothing is held
+        self.task = ""            # the task context of the held transaction, "" for a plain read
+        self.cm: Any = None       # the open read, None while nothing is held
         self.tx: Any = None       # its transaction
         self.busy = False         # a `read` block is using it now
 
@@ -96,7 +97,7 @@ _SHARED: contextvars.ContextVar[_Shared | None] = contextvars.ContextVar("moved_
 
 @contextlib.contextmanager
 def shared(process: str | None = None) -> Iterator[None]:
-    """The `read` calls made inside use one read transaction. For a block that only reads and does not wait on anything
+    """The `read` calls made inside use one read transaction, and so do `task_read` calls of one task in a row. For a block that only reads and does not wait on anything
     but the database. A write never joins it, and any other checkout first ends it (`release_shared`). READ
     COMMITTED: each statement still sees what was committed before it."""
     name = _process(process)
@@ -139,19 +140,49 @@ def read(process: str | None = None) -> Iterator[Any]:
         with _own_read(name) as tx:
             yield tx
         return
-    if held.cm is not None and _cut(held.tx):
+    with _joined(held, "", lambda: _own_read(name)) as tx:
+        yield tx
+
+
+@contextlib.contextmanager
+def task_read(st: Any, task: str, **how: Any) -> Iterator[Any]:
+    """`st.read.task(task)`, or inside a `shared` block the transaction it holds for that task. `how`: its arguments."""
+    held = _SHARED.get()
+    if held is None or held.busy or held.process != _process(None):
+        with st.read.task(task, **how) as tx:
+            yield tx
+        return
+    if "consistency" in how:
+        how["consistency"] = "fresh"    # the held transaction also answers the reads that ask for this
+    with _joined(held, task, lambda: st.read.task(task, **how)) as tx:
+        yield tx
+
+
+@contextlib.contextmanager
+def _joined(held: _Shared, task: str, opened: Any) -> Iterator[Any]:
+    """The held transaction when it is of this task and alive, else a new one from `opened`, which is then held."""
+    if held.cm is not None and (held.task != task or _cut(held.tx)):
         held.end()    # nothing to lose in a read: the next lines take a live connection
     if held.cm is None:
-        cm = _own_read(name)
+        cm = opened()
         tx = cm.__enter__()
-        held.cm, held.tx = cm, tx
+        held.task, held.cm, held.tx = task, cm, tx
     held.busy = True
     try:
         yield held.tx
     except BaseException as exc:
         held.end(exc)    # no later read sees an aborted transaction
+    else:
+        if _failed(held.tx):    # an error caught inside the block: the next read must not inherit it
+            held.end()
     finally:
         held.busy = False
+
+
+def _failed(tx: Any) -> bool:
+    """Whether a statement of `tx` failed, so that it takes no other."""
+    info = getattr(tx.cur.connection, "info", None)
+    return getattr(getattr(info, "transaction_status", None), "name", None) == "INERROR"
 
 
 class _Open:

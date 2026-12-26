@@ -140,7 +140,8 @@ def load_policy(*, tx: Any = None, apply_break_glass: bool = True, allow_empty: 
             with store.get("helper").read.helper() as rtx:
                 rec = policy_repo.current(rtx)
         else:
-            with store.get("service").read.task("status") as rtx:
+            from ... import moved_store
+            with moved_store.task_read(store.get("service"), "status") as rtx:
                 rec = policy_repo.current(rtx)
 
     if rec is None or not rec.document.strip():

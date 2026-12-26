@@ -981,8 +981,9 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         if split.ok and split.mode == datastore_mode.LEGACY_SPLIT:
             yield Row(INFO, "part of this Hub's data is in its own files, the rest in PostgreSQL",
                       "run: sudo spoolwarden datastore migrate", group="Hub", key="datastore.split")
-        yield from _marked(storage_rows(api_up), settings=True)
-        yield from _marked(alerts_rows(cfg), settings=True)
+        with moved_store.shared():    # the storage list and the alert settings
+            found = [*_marked(storage_rows(api_up), settings=True), *_marked(alerts_rows(cfg), settings=True)]
+        yield from found
         yield from _marked(siem_rows(cfg), settings=True)
     if "enterprise" in on or _converted():
         yield from _marked(enterprise_db_rows(cfg, master_key) if master_key else enterprise_db_rows(cfg),
@@ -1021,30 +1022,41 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                                 key="devices.out-of-date")
         except datastore_mode.DatastoreRefused as exc:
             yield _refusal_row(exc, "devices.out-of-date", "Devices")
-        try:
-            reads = cli._reads_today()
-        except moved_store.Unreachable:
-            yield _unread_row("Reads used today", "label-reader.reads-today", "Label Reader")
-        except Exception as exc:
-            if (refused := datastore_mode.refusal_from(exc)) is None:
-                raise
-            yield _refusal_row(refused, "label-reader.reads-today", "Label Reader")
-        else:
-            yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
-                      key="label-reader.reads-today")
-        yield from _marked(save_rows())
-    yield from _marked(rename_rows())
+    if "server" in on:
+        with moved_store.shared():    # the reads used and the saves
+            found = [*_reads_rows(cfg), *_marked(save_rows())]
+        yield from found
+    with moved_store.shared():    # its own: the check's first read must really ask the database
+        found = [*_marked(rename_rows())]
+    yield from found
     yield from _marked(damaged_rows())
     if "printers" in on:
         yield from _marked(hardware_rows(), settings=True)
-        yield from _marked(settlement_rows(), settings=True)
-        yield from _marked(klipper_usage_rows(), settings=True)
+        with moved_store.shared():
+            found = [*_marked(settlement_rows(), settings=True), *_marked(klipper_usage_rows(), settings=True)]
+        yield from found
     if "presets" in on:
         yield from _marked(profile_rows(), settings=True)
     elif "library" in on:
         yield from _marked(_library_safe(), settings=True)
     if waiting:
         yield from waiting_rows()
+
+
+def _reads_rows(cfg: dict) -> Iterator[Row]:
+    """The reads the label reader used today."""
+    from . import cli
+    try:
+        reads = cli._reads_today()
+    except moved_store.Unreachable:
+        yield _unread_row("Reads used today", "label-reader.reads-today", "Label Reader")
+    except Exception as exc:
+        if (refused := datastore_mode.refusal_from(exc)) is None:
+            raise
+        yield _refusal_row(refused, "label-reader.reads-today", "Label Reader")
+    else:
+        yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
+                  key="label-reader.reads-today")
 
 
 def waiting_rows() -> Iterator[Row]:
@@ -1123,6 +1135,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
                   group="Hub", key="hub.old-data")     # a note, not a failure: nothing is wrong until the owner decides (plan 5.3)
         yield Row(DETAIL, f"to list them: {address_texts.COMMAND} inventory old-data; to remove them: sudo {address_texts.COMMAND} inventory old-data remove",
                   group="Hub", key="hub.old-data.detail")
+    with moved_store.shared():    # what is left to write: one read transaction
+        unwritten = [*_unwritten_rows(inv)]
+    yield from unwritten
+
+
+def _unwritten_rows(inv) -> Iterator[Row]:
+    """The usage reports the inventory does not have or has not confirmed, then the changes and station saves not sent."""
     failed = inv.failed_usage()
     if failed:
         yield Row(FAIL, catalogue_text("check_failed_usage", "{count} usage reports could not be written to the inventory", count=str(len(failed))),
@@ -1309,7 +1328,8 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     from . import alerts_api
     try:
         from .enterprise import siem
-        st = siem.status()
+        with moved_store.shared():    # the policy, the position and the newest event
+            st = siem.status()
     except moved_store.Unreachable:
         yield _unread_row("SIEM forwarding", "hub.siem-forwarding", "Hub")
         return
@@ -1454,7 +1474,8 @@ def backup_rows() -> Iterator[Row]:
     from .backup.restore_flow import UPLOAD_REFUSED
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
-        found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"])["events"]
+        with moved_store.shared():
+            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"])["events"]
         ours = [e for e in found      # a refused upload is not a backup of this Hub that failed
                 if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)]
         done = [e for e in ours if e["kind"] == "backup.finished"]

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from . import events
+from . import events, moved_store
 from .alerts_api import say
 
 # the conditions the history follows: a check row, a printer offline, a device down, storage low; each
@@ -75,8 +75,9 @@ def health_view(days: int = 7, *, store=None, now: datetime | None = None,
 
     st = store if store is not None else events.store()
     if isinstance(st, events.PgEventStore):
-        all_evs = st.all_events(kinds=HEALTH_KINDS)
-        first_evs = st.read(since=0, limit=1).get("events") or []
+        with moved_store.shared():    # the history and its first event: one read transaction
+            all_evs = st.all_events(kinds=HEALTH_KINDS)
+            first_evs = st.all_events(rows=1)    # not `read`: that also asks the newest and oldest id
         since = first_evs[0]["at"] if first_evs else (all_evs[0]["at"] if all_evs else None)
     else:
         all_evs = st.all_events()

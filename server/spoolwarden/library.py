@@ -828,7 +828,9 @@ def load() -> Library:
     """The library as it is now. The parsed index and slug tables are kept while the files behind them stay as they
     were (one adds, one preset lookup and one parent search each call this, and the index is up to 8 MiB)."""
     global _load_cache
-    key = _load_key()
+    from . import moved_store   # lazily, see _in_database
+    with moved_store.shared():    # the pointer and the owner's entries
+        key = _load_key()
     cached = _load_cache
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -1892,6 +1894,8 @@ def skipped_text() -> str | None:
 
 
 def status() -> dict:
+    from . import moved_store   # lazily, see _in_database
     lib = load()
-    return {"version": lib.version, "source": lib.source, "local": lib.local_count,
-            "url": display_url(configured_url()), "last_check": last_check(), "skipped": skipped_text()}
+    with moved_store.shared():
+        return {"version": lib.version, "source": lib.source, "local": lib.local_count,
+                "url": display_url(configured_url()), "last_check": last_check(), "skipped": skipped_text()}
