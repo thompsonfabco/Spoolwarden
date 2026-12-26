@@ -22,6 +22,7 @@ import com.thompsonfabco.spoolwarden.ui.app.route
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsActions
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsFacts
 import com.thompsonfabco.spoolwarden.ui.settings.HubPage
+import com.thompsonfabco.spoolwarden.ui.settings.HubSecuritySource
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsActions
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsFacts
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsGroup
@@ -101,6 +102,7 @@ private fun buildSettingsActions(env: NavGraphEnv): SettingsActions = SettingsAc
     setupUrl = { HubPage.url(env.app.session.baseUrl()) },
     onOpenHubGlance = env.openHubGlance,
     onOpenSecurity = { env.nav.navigate(SettingsGroup.Security.route()) { launchSingleTop = true } },
+    hubSecurity = HubSecuritySource(env.app.session.api, env.app.session.connection, env.app.router::report),
     update = UpdateActions(
         install = { env.app.updater.install() },
         cancel = { env.app.updater.cancel() },

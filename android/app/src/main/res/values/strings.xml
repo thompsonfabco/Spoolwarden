@@ -805,6 +805,11 @@
     <!-- 1=app_version -->
     <string name="settings_updates_unchecked">App %1$s</string>
     <string name="settings_app_security_this_phone">This phone</string>
+    <string name="settings_app_security_on_hub">On the Hub</string>
+    <string name="settings_app_security_hub_names">Other names for the Hub page</string>
+    <string name="settings_app_security_hub_unreachable">The Hub cannot be reached or refuses requests now.</string>
+    <string name="settings_app_security_hub_not_told">The Hub does not tell these settings to this phone. Look on the Hub page.</string>
+    <string name="settings_app_security_hub_unreadable">The Hub\'s answer could not be read.</string>
     <string name="settings_app_security_update_check">Look for app updates by itself</string>
     <string name="settings_app_security_update_check_help">The app checks when it starts, when it reaches the Hub again and once a day; off, it checks only when you tap Check for updates.</string>
     <string name="settings_app_security_update_github">Use GitHub when the Hub can\'t answer</string>
@@ -2318,6 +2323,7 @@
     <string name="settings_security_devices_see">See paired devices</string>
     <string name="settings_security_enterprise">Sign-in, roles, MFA, certificates and audit are set in the Enterprise tab.</string>
     <string name="settings_security_enterprise_open">Open Enterprise</string>
+    <string name="settings_security_governed">Set by Enterprise policy</string>
     <string name="settings_security_hosts_explain">Other names this page answers to, separated by spaces. The Hub\'s own names and addresses, and a local name that points at this Hub, always work. Empty: only those.</string>
     <string name="settings_security_hosts_label">Names for this page</string>
     <string name="settings_security_lan_explain">Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.</string>

@@ -77,6 +77,10 @@ three; it opens with or without a paired Hub. **Hub connection** and **App updat
   Off: it looks only when you tap **Check for updates**.
 - **Use GitHub when the Hub can't answer** (on). Off: the app gets updates only from your Hub and never contacts GitHub.
 
+Under **On the Hub** the same page shows the paired Hub's settings as they are now, read-only; nothing of it is stored on
+the phone. The rows go while the Hub cannot be reached or refuses, and an older Hub or one that does not tell this phone
+gets one line instead. They are changed on the Hub page: **Open the Hub page** opens it at **Security**.
+
 ## In the web app and at the Terminal
 
 The web app has no **Security** group yet. At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**

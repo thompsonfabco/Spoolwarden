@@ -1,0 +1,15 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | $it#settings/security | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | (?<=[a-z])(?=[A-Z]) | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | action | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | bool | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | choice | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | count | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | daily | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | governed | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | int | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | link | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | list | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | ok | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | set | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | unknown | route, field or wire value of GET api/security (W01-SEC), not a text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/HubSecurity.kt | weekly | route, field or wire value of GET api/security (W01-SEC), not a text

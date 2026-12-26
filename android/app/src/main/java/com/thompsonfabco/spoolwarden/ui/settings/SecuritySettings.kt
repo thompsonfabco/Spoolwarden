@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.ui.settings
 
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,7 +26,8 @@ import kotlinx.coroutines.launch
 /**
  * Settings > Security: this phone's switches, one for each row of [SECURITY_TABLE] the app holds, with the table's words.
  * The fingerprint check is stored as "skip", so it comes from the caller and asks before it is switched off; the two
- * update switches are read from and written to [prefs], which the updater reads at its next check.
+ * update switches are read from and written to [prefs], which the updater reads at its next check. [hubPart] is what
+ * stands below them: the Hub's settings ([HubSecuritySection]).
  */
 @Composable
 internal fun SecuritySettings(
@@ -33,6 +35,7 @@ internal fun SecuritySettings(
     onSkipFingerprintCheck: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     prefs: AppSecurityPrefs = LocalContext.current.let { context -> remember(context) { AppSecurityPrefs.create(context) } },
+    hubPart: @Composable ColumnScope.() -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val check by prefs.updateCheck.collectAsStateWithLifecycle(initialValue = AppSecurityPrefs.DEFAULT_UPDATE_CHECK)
@@ -54,6 +57,7 @@ internal fun SecuritySettings(
                 else -> Unit // SecuritySettingsTest fails for an app row that has no switch here
             }
         }
+        hubPart()
     }
     if (confirmSkip) {
         val warn = SECURITY_TABLE.first { it.id == SecurityId.AppFingerprint }.warn
