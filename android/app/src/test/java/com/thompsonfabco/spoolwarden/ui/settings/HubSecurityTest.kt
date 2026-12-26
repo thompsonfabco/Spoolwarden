@@ -262,6 +262,21 @@ class HubSecurityTest {
         rule.waitUntil(5_000) { runBlocking { !prefs.updateCheck.first() } }
     }
 
+    @Test fun whileTheHubIsStillLookedForThePageSaysCheckingAndShowsNoRow() {
+        connection.value = Connection.Checking
+        page()
+        onlyTheLine(R.string.common_checking)
+        assertEquals(0, hub.asked)
+        connection.value = Connection.Online("hub")
+        waitFor(trusted)
+        connection.value = Connection.Checking
+        onlyTheLine(R.string.common_checking)
+        connection.value = Connection.Offline
+        onlyTheLine(unreachable)
+        connection.value = Connection.Checking
+        onlyTheLine(R.string.common_checking)
+    }
+
     @Test fun rowsGoWhenTheHubIsLostAndAreReadAnewWhenItIsReached() {
         page()
         waitFor(trusted)

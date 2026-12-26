@@ -177,8 +177,9 @@ internal fun HubSecuritySection(source: HubSecuritySource?, paired: Boolean, set
         val scope = rememberCoroutineScope()
         val model = remember(api) { HubSecurityModel(scope, { api }, source.onProblem) } // another Hub: nothing carried over
         val online = connection is Connection.Online
-        LifecycleResumeEffect(model, online) {
-            if (online) model.refresh() else model.lost()
+        val checking = connection is Connection.Checking // not yet known: no rows, and not called unreachable
+        LifecycleResumeEffect(model, online, checking) {
+            if (online) model.refresh() else if (checking) model.clear() else model.lost()
             onPauseOrDispose { model.clear() }
         }
         val read by model.state.collectAsStateWithLifecycle()
