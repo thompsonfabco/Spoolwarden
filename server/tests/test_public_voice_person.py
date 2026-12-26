@@ -95,6 +95,22 @@ def test_at_home_too_the_group_is_not_shown_without_the_right(voice, hub, role):
     assert shown.status_code == 200 and shown.json()["may_change"] is False, shown.text
 
 
+def test_a_session_that_ends_after_the_pages_check_is_asked_to_sign_in(voice, connection, monkeypatch):  # noqa: F811
+    page, _url, stub = voice
+    _roles_on(multiuser_login=True, rbac=True)
+    visitor = page.visitor(_person("administrator"))
+    real = IntakeApp._person
+
+    def ended(self, request):
+        connection.execute("DELETE FROM auth.session")
+        return real(self, request)
+
+    monkeypatch.setattr(IntakeApp, "_person", ended)
+    r = _send(visitor, *WRITES[0])
+    assert r.status_code == 401 and r.json()["code"] == "session_expired", r.text
+    assert _writes(stub) == 0
+
+
 def test_roles_without_a_sign_in_are_refused_as_before(voice):
     page, _url, stub = voice
     _roles_on(rbac=True)

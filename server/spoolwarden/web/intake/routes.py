@@ -22,6 +22,7 @@ from .state import (
     RAW_LABEL_CAP,
     RAW_STRINGS_CAP,
     STATIC,
+    SessionEnded,
     _ids,
     _text,
 )
@@ -563,7 +564,10 @@ class IntakeRoutesMixin:
         b = await self._body(request)
         person = None
         if self.origin is not None and path.startswith(self.VOICE_API):   # voice is judged by the signed-in person
-            person = await anyio.to_thread.run_sync(self._person, request)
+            try:
+                person = await anyio.to_thread.run_sync(self._person, request)
+            except SessionEnded:    # it ended after the page's own check
+                return self._session_expired_json()
 
         def forward():
             if person is None:
