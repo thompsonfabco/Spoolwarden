@@ -46,3 +46,27 @@ def test_a_refused_save_or_preview_of_the_print_files_is_shown(hub, tmp_path):  
     out = drive(hub, tmp_path, "print_files_refused", REFUSED, REFUSED_ARM)
     assert "The number was not kept." in out["save"], out
     assert "No preview now." in out["preview"] and not out["dialog"], out
+
+
+# ----- B16
+FIFTY_MORE = r"""
+await pageUp();
+const real=await api("spools?offset=0&limit=50"), like=real.spools[0];
+const all=Array.from({length:60},(_,i)=>({...like,id:i+1,state:"in_stock"}));
+window.__fake["GET /setup/api/spools"]=c=>{const q=new URL(c.url,location.origin).searchParams;
+  const o=Number(q.get("offset"))||0,n=Number(q.get("limit"))||50;
+  return {json:{...real,spools:all.slice(o,o+n),total:60,offset:o,has_more:o+n<60}};};
+window.__fake["GET /setup/api/spools/55"]=()=>({json:{authority:real.authority,spool:all[54]}});
+location.hash="#spools/55";
+const more=await until(()=>btnIn(document.body,T("spools_show_more")),"Show more");
+const first=$(".spools-shown").textContent;
+more.click();
+await until(()=>$(".spools-shown").textContent!==first,"the next page");
+$(".spools-shown").scrollIntoView();
+return {shown:$(".spools-shown").textContent,want:T("spools_shown",{shown:60,total:60})};
+"""  # page script: sixty spools, the page opened on the 55th, then Show more
+
+
+def test_show_more_leaves_no_spool_out_on_a_page_opened_past_the_first_fifty(hub, tmp_path):  # noqa: F811
+    out = drive(hub, tmp_path, "spools_past_fifty", FIFTY_MORE)
+    assert out["shown"] == out["want"], out

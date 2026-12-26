@@ -91,7 +91,7 @@ const spCsvItem = (set, key) => ({ label: tx(key), icon: "download", action: `do
   run: () => needCode(async () => { try { await spDownloadCsv("export/" + encodeURIComponent(set) + ".csv", set + ".csv"); } catch (e) { if (e.locked) throw e; SW.toast(tx("spools_csv_failed", { reason: hubText(e.message) }), "bad"); } }) });
 
 // Current list query, selection authority, pagination and rendered stock.
-const st = { q: "", filter: "", sort: "id_asc", filamentId: null, authority: null, listAuthority: null, rows: [], extra: 0, total: 0, more: false, url: null, ready: false, filters: null, checked: null, reorder: null };
+const st = { q: "", filter: "", sort: "id_asc", filamentId: null, authority: null, listAuthority: null, rows: [], extra: 0, next: 0, total: 0, more: false, url: null, ready: false, filters: null, checked: null, reorder: null };
 const wanted = new Set(), chosen = new Set(), views = new Map();
 let lastPick = null, box = null, parts = null, seq = 0, storage = null;
 const queryOf = (offset) => `spools?${new URLSearchParams({ ...(st.q ? { q: st.q } : {}), ...(st.filter ? { filter: st.filter } : {}), ...(st.sort === "id_desc" ? { sort: st.sort } : {}), ...(st.filamentId ? { filament_id: st.filamentId, authority: st.authority } : {}), offset, limit: PAGE })}`;
@@ -434,7 +434,7 @@ async function reload() {
     const at = addressId();
     const [r, one] = await Promise.all([api(queryOf(0)), at != null ? api(`spools/${at}`).catch(() => null) : null]);
     if (mine !== seq) return;
-    Object.assign(st, { reorder: null, listAuthority: r.authority, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
+    Object.assign(st, { reorder: null, listAuthority: r.authority, next: r.offset + r.spools.length, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
     spAddressed(r, one);
     spPaintChips(); spCount(); chosen.clear(); lastPick = null; paint();
     Object.assign(parts.list.dataset, { renderedQuery, renderedFilter });
@@ -446,12 +446,12 @@ async function more(button) {
   SW.busy(button, tx("common_working"));
   const mine = seq;
   try {
-    const r = await api(queryOf(st.rows.length - st.extra));
+    const r = await api(queryOf(st.next));
     if (mine !== seq) return;
     if (r.authority !== st.listAuthority) return reload();
     const known = new Set(st.rows.map((v) => v.id));
     st.rows.push(...r.spools.filter((v) => !known.has(v.id)));
-    Object.assign(st, { total: r.total + st.extra, more: r.has_more });
+    Object.assign(st, { next: r.offset + r.spools.length, total: r.total + st.extra, more: r.has_more });
     const tableEl = parts.list.querySelector(".coll--spools");
     if (tableEl) for (const v of r.spools) if (!known.has(v.id)) tableEl.append(item(v));
     if (tableEl) SW.collection(tableEl, { name: SECTION, total: st.total, first: 0 });
@@ -493,7 +493,7 @@ function region() {
       const at = addressId();
       const [r, one] = await Promise.all([api(queryOf(0)), at != null ? api(`spools/${at}`).catch(() => null) : null]);
       if (mine !== seq) return;
-      Object.assign(st, { listAuthority: r.authority, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
+      Object.assign(st, { listAuthority: r.authority, next: r.offset + r.spools.length, rows: r.spools, total: r.total, more: r.has_more, url: r.spoolman_url || null, ready: true, filters: r.filters || null });
       spAddressed(r, one);
       if (at != null) wanted.add(at);
       // Initial ready state includes the checked-out count when supported.
