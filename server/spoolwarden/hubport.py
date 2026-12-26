@@ -330,7 +330,7 @@ def _put_back(before: dict, port: int, kept: dict, ex, base) -> None:
     for dest, data in kept.items():
         path = base / dest.lstrip("/")
         try:
-            if data is None:
+            if data is None or (dest == apply.systemd_units.AVAHI_FILE and not apply.systemd_units.mdns_on(before)):
                 path.unlink(missing_ok=True)
             else:
                 path.write_bytes(data)

@@ -38,6 +38,15 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   computer you are using is refused, and the list cannot be empty or allow everyone.
 - **Names for this page.** Other names under which the Hub page may be opened. The Hub's own names and addresses always
   work.
+- **Private addresses only.** On (the default), the Hub exchanges data only with your home network and the AI service.
+  Off, the Hub may send to and receive from any address: any address your router lets through can reach the Hub's
+  sign-in and pairing. The Hub page and the web app stay limited to the home network ranges. While Enterprise is on this
+  stays on. Going back to an older version closes the Hub first and keeps your choice for the next update. Set it on the
+  Hub page, or with `sudo spoolwarden config set security.private_only off` (or `on`) and then
+  `sudo spoolwarden features apply`.
+- **Announce the Hub on the home network.** On (the default), the apps find the Hub by themselves. Off, they no longer
+  do: scan the QR code or type the Hub's address. The Hub's `.local` name goes on working. Set it on the Hub page, or
+  with `sudo spoolwarden config set security.mdns off` (or `on`) and then `sudo spoolwarden features apply`.
 - **API clients** (set under **Settings**, **Inventory**, not on this page). Port 7912 is the Klipper and Spoolman-compatible API port.
   It has no sign-in, so it answers only the Klipper printers you registered and the tools you list here, by address or private network inside your home network, each with a name. These tools send no
   credentials, so this address list is the access control. A tool's role is **Read only** (it reads the inventory and
@@ -112,7 +121,9 @@ These rows are kept on that phone only and need no setup code.
 
 The web app has no **Security** group yet. At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
 and **Allow printer changes from the public address**; `sudo spoolwarden setup-code`, `sudo spoolwarden backup password`
-and `sudo spoolwarden features` cover the setup code, the backup password and the Features.
+and `sudo spoolwarden features` cover the setup code, the backup password and the Features. `sudo spoolwarden config set security.mdns off` (or `on`),
+followed by `sudo spoolwarden features apply`, switches the network announcement; `security.private_only` is set the
+same way.
 
 ## Always on
 

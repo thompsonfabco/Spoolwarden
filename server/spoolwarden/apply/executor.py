@@ -67,6 +67,7 @@ from .systemd_units import (
     run_checked,
     write_avahi,
     write_hub_dropin,
+    write_hub_open_dropin,
 )
 
 SNAKEOIL = ("/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key")    # the system's certificate
@@ -394,6 +395,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
     port = int(config.load()["port"])
     pkg = sys.modules.get(__package__) if __package__ else None
     (getattr(pkg, "write_hub_dropin", None) or write_hub_dropin)(ex, port)
+    (getattr(pkg, "write_hub_open_dropin", None) or write_hub_open_dropin)(ex)
     (getattr(pkg, "write_avahi", None) or write_avahi)(ex, port)
 
 

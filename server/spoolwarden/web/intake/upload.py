@@ -9,7 +9,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from ... import config, intake, inventory, modules, save_identity, storage_api, tagsources
+from ... import config, http_body, intake, inventory, modules, save_identity, storage_api, tagsources
 from ...inventory import save_replay, save_request
 from ...inventory_port import inventory_provider
 from ...inventory_identity import ObservedSpool, observation
@@ -112,6 +112,7 @@ class IntakeUploadMixin:
     async def read(self, request: Request):
         if not {"ai_intake", "local_intake"} & modules.enabled(self.tools.cfg()):
             raise Problem("Label reading is off on this Hub")
+        request._body = await http_body.read_bytes(request, intake.MAX_UPLOAD_BYTES)
         async with request.form(max_files=intake.MAX_PHOTOS, max_fields=10) as form:
             photos = []
             for i, f in enumerate(form.getlist("photos")):

@@ -13,9 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import cli, config, helper, intake, library, local_intake_install, modules, remote, setting_keys, status
+from spoolwarden import cli, config, helper, hostaddr, intake, library, local_intake_install, modules, remote, setting_keys, status
 from spoolwarden import rule_execution, rules, security_limits, tagsources, updates, watch
 from spoolwarden.api import context as api_context
+from spoolwarden.apply import systemd_units
 from spoolwarden.bridge import mapping, slottest
 from spoolwarden.cli import cmd_config, context
 from spoolwarden.plugins.print_management import control_gate, service
@@ -33,6 +34,8 @@ SAMPLES = {
     "security.passphrase_required": ("off", False, "maybe"),
     "security.login_tries": ("0", 0, "21"),
     "security.connector_days": ("30", 30, "0"),
+    "security.private_only": ("off", False, "maybe"),
+    "security.mdns": ("off", False, "maybe"),
     "remote.hostname": ("hub.example.com", "hub.example.com", "Not A Host"),
     "remote.email": ("owner@example.com", "owner@example.com", "owner"),
     "remote.acme_window": ("03:30 Europe/Berlin", "03:30 Europe/Berlin", "25:00"),
@@ -323,6 +326,7 @@ def test_source_and_exposure_keys_warn(capsys):
     for key in setting_keys.KEYS:
         assert setting_keys.KEYS[key].warn == (key == "web.push" or key.startswith(("remote.", "updates.", "local_intake."))
                                                and key != "updates.schedule"), key
+        assert setting_keys.KEYS[key].warn_off == (key == "security.private_only"), key     # turning it off opens
     for typed in ("../..", "a/..", "./b"):
         assert "a repository" in _refused(capsys, "updates.repo", typed)
 
@@ -398,6 +402,8 @@ PROBES = {
     "security.passphrase_required": lambda h: security_limits.passphrase_required(),
     "security.login_tries": lambda h: security_limits.login_tries(),
     "security.connector_days": lambda h: security_limits.connector_days(),
+    "security.private_only": lambda h: hostaddr.hub_open(config.load()),
+    "security.mdns": lambda h: systemd_units.mdns_on(config.load()),
     "remote.hostname": _remote("hostname"),
     "remote.email": _remote("email"),
     "remote.acme_window": _remote("window"),

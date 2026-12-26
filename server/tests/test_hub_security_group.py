@@ -94,8 +94,8 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push",
-                            "passphrase_required", "login_tries", "connector_days", "passphrase", "backup_password",
+    assert page["rows"] == ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns", "devices_link", "public_changes",
+                            "push", "passphrase_required", "login_tries", "connector_days", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -124,6 +124,59 @@ out.codes = codes;
         ["passphrase", {"passphrase": "twelve chars ok"}],
         ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"]}],
     ]
+
+
+def test_the_announcement_shows_on_while_unsaved_and_is_saved_with_an_apply(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const box = grp().elements["security.mdns"];
+out.was = box.checked;
+out.effect = box.dataset.effect;
+box.click();
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => calls.slice(before).some((c) => c[0] === "general"), "the save");
+out.saved = calls.slice(before).filter((c) => c[0] === "general").map((c) => c[1]);
+""")
+    assert page["was"] is True and page["effect"] == "applies"
+    assert page["saved"] == [{"security.mdns": False}]
+
+
+def test_turning_private_only_off_asks_once_also_together_with_web_push(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+const box = sec.elements["security.private_only"];
+out.was = box.checked;
+out.effect = box.dataset.effect;
+box.click();
+sec.elements["web.push"].click();
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => $("dialog[open]"), "the question");
+out.asked = text($("dialog[open]"));
+out.early = calls.slice(before).filter((c) => c[0] === "general").length;
+[...document.querySelectorAll("dialog[open] button")].find((b) => text(b) === "__SAVE__").click();
+await until(() => calls.slice(before).filter((c) => c[0] === "general").length === 2, "the two saves");
+await sleep(200);
+out.again = !!$("dialog[open]");
+out.saved = calls.slice(before).filter((c) => c[0] === "general").map((c) => c[1]);
+""".replace("__SAVE__", T("settings_security_save")))
+    assert page["was"] is True and page["effect"] == "applies" and page["early"] == 0 and page["again"] is False
+    assert T("settings_security_private_only_confirm_title") in page["asked"]
+    assert T("settings_security_private_only_warn") in page["asked"] and T("settings_security_push_explain") in page["asked"]
+    assert sorted(page["saved"], key=str) == [{"security.private_only": False}, {"web.push": True}]     # one per effect
+
+
+def test_with_enterprise_on_private_only_is_shown_on_and_cannot_be_changed(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+setModule("enterprise", true);
+await redraw();
+const box = grp().elements["security.private_only"];
+out.checked = box.checked;
+out.disabled = box.disabled;
+out.text = text($('#set-security [data-row="private_only"]'));
+""")
+    assert page["checked"] is True and page["disabled"] is True
+    assert T("settings_security_private_only_enterprise") in page["text"]
 
 
 def test_the_schedule_is_saved_and_web_push_asks_before_it_is_turned_on(hub, tmp_path):

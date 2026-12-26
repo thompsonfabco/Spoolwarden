@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 
-from spoolwarden import config, lan, logging_cfg, modules
+from spoolwarden import config, hostaddr, lan, logging_cfg, modules
 from spoolwarden.setting_changes import setting_changes
 from spoolwarden.core.plugins import AccessRule, OpSpec
 
@@ -190,6 +190,8 @@ GENERAL = {
     "setup.hosts": (_hosts, None),
     "web.printer_changes": (_bool, None),
     "web.lan": (lambda v: _cidrs(v, allow_empty=False), "apply"),
+    "security.private_only": (_bool, "apply"),   # the apply writes or removes the Hub's any-address drop-in
+    "security.mdns": (_bool, "apply"),           # the apply writes or removes the network advert
     "intake.reader": (_reader, None),
     "local_intake.url": (_reader_url, None),
     "local_intake.tier": (_reader_tier, None),
@@ -242,6 +244,12 @@ def general_value(cfg: dict, key: str):
     for part in key.split("."):
         cur = cur.get(part) if isinstance(cur, dict) else None
     return cur
+
+
+def _open_refusal(cfg: dict, value) -> str | None:
+    if value is False and hostaddr.enterprise_holds(cfg):
+        return "cannot be turned off while Enterprise is on"
+    return None
 
 
 def _share_refusal(cfg: dict, value) -> str | None:
@@ -325,6 +333,8 @@ def _general(req: dict) -> dict:
             raise Refused(400, f"{key} {why}", field="value")
         if why := _require_code_refusal(key, value):
             raise Refused(400, f"{key} {why}", field="value")
+        if key == "security.private_only" and (why := _open_refusal(cfg, value)):
+            raise Refused(400, f"{key} {why}", field="value")
         before = general_value(cfg, key)
         _set_nested(cfg, key, value)
         if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
@@ -376,6 +386,9 @@ def _general_group(req: dict) -> dict:
         if why := _require_code_refusal("security.require_code", checked.get("security.require_code")):
             errors = {"security.require_code": f"security.require_code {why}"}
             raise Refused(400, f"nothing was changed: {errors['security.require_code']}", errors=errors)
+        if why := _open_refusal(cfg, checked.get("security.private_only")):
+            errors = {"security.private_only": f"security.private_only {why}"}
+            raise Refused(400, f"nothing was changed: {errors['security.private_only']}", errors=errors)
         before = {key: general_value(cfg, key) for key in checked}
         for key, value in checked.items():
             _set_nested(cfg, key, value)

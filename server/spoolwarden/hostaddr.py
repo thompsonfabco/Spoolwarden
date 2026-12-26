@@ -98,11 +98,32 @@ def _network_of(addr) -> str:
     return str(ipaddress.ip_network(f"{addr}/{24 if addr.version == 4 else 64}", strict=False))
 
 
+def enterprise_holds(cfg: dict) -> bool:
+    """Whether Enterprise is on, as the apply plan decides it for its egress list: the module, or the database mode."""
+    from . import datastore_mode, modules
+    return "enterprise" in modules.enabled(cfg) or datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+
+
+def hub_open(cfg: dict) -> bool:
+    """Whether the Hub's unit is to allow any address: a saved false `security.private_only`, and Enterprise off."""
+    block = cfg.get("security")
+    return isinstance(block, dict) and block.get("private_only") is False and not enterprise_holds(cfg)
+
+
+def _saved_open() -> bool:
+    """`hub_open` of the saved settings; closed when they cannot be read."""
+    from . import config
+    try:
+        return hub_open(config.load())
+    except Exception:  # noqa: BLE001 - a note beside an address; an unread setting means closed
+        return False
+
+
 def reach_note(host: str, answer=None) -> str | None:
     """The note for an address the unit doesn't reach: `host` itself when it is one, else the first of the `answer` it
-    resolved to. None when it is reachable, or when the answer carries no address to judge."""
+    resolved to. None when it is reachable, when the answer carries no address to judge, or while the Hub is open."""
     found = [ipaddress.ip_address(host)] if is_literal(host) else _literals(answer)
-    if not found or any(reachable(a) for a in found):
+    if not found or any(reachable(a) for a in found) or _saved_open():
         return None
     where = host if is_literal(host) else f"{host} ({found[0]})"
     return UNREACHABLE.format(where=where, net=_network_of(found[0]))

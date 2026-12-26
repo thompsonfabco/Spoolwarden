@@ -36,7 +36,7 @@ LINK_TARGETS = {"backups", "features", "devices", "enterprise"}
 # Keys the setup helper's GENERAL table does not know yet: the helper is an Enterprise-touched file, so its entries wait for
 # the merge (LATER). A key listed here that the helper has learned fails, so the list shrinks to nothing.
 PENDING_HELPER_KEYS = {
-    "security.device_idle_days", "security.private_only", "security.mdns",
+    "security.device_idle_days",
 }
 
 

@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from spoolwarden import apply, cli, config, modules, release, update_preflight, updates
+from spoolwarden import apply, cli, config, hostlayout, modules, release, update_preflight, updates
 from spoolwarden.profiles import statexml
 from step_lines import sentences
 from test_release import FakeRelease, make_tarball
@@ -712,6 +712,30 @@ def _updated_to_1_1_0(env, srv, monkeypatch):
     monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
     _ship(env, *NEWER_UNITS)
     return cfg
+
+
+def test_going_back_closes_the_hub_before_the_older_install_starts(env, srv, key, systemd, unit_dir, monkeypatch):
+    """`security.private_only` off: 0.8.2 does not know the drop-in, so it goes before that version does."""
+    cfg = _updated_to_1_1_0(env, srv, monkeypatch)
+    folder = unit_dir / f"{hostlayout.HUB_UNIT}.d"
+    folder.mkdir()
+    (folder / "15-any-address.conf").write_text("[Service]\nIPAddressAllow=any\n")
+    (folder / "override.conf").write_text("[Service]\n")
+    cfg["security"] = {"private_only": False}
+    config.save(cfg)
+    seen = []
+    run = Runner({"spoolwarden-1.0.0": lambda: seen.append(sorted(p.name for p in folder.iterdir())) or 0})
+    assert updates.rollback(cfg, run=run) == 0
+    assert seen == [["override.conf"]]
+    assert config.load()["security"] == {"private_only": False}      # the owner's choice stays
+
+
+def test_going_back_installs_nothing_when_the_hub_cannot_be_closed(env, srv, key, systemd, unit_dir, monkeypatch, capsys):
+    cfg = _updated_to_1_1_0(env, srv, monkeypatch)
+    (unit_dir / f"{hostlayout.HUB_UNIT}.d" / "15-any-address.conf").mkdir(parents=True)      # cannot be unlinked
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 1
+    assert run.installed == [] and "15-any-address.conf" in capsys.readouterr().err
 
 
 def test_rollback_removes_the_units_only_the_newer_version_ships(env, srv, key, systemd, unit_dir, monkeypatch, capsys):

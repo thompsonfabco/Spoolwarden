@@ -269,8 +269,11 @@ function secNumber(v, key, label, explain, min, max) {
   return plainField({ name: key, type: "number", mono: true, label: SW.t(label), value: String(v[key] == null ? "" : v[key]), hint: SW.t(explain), attrs: { min, max, inputmode: "numeric" } });
 }
 
+const secApplies = (el) => { el._control.dataset.effect = "applies"; return el; };     // a switch the apply job puts into effect
+
 export function groupSecurity({ g, trust }) {
   const off = !g.code_by_policy && g.values["security.require_code"] === false, unused = [secUnused(off), secUnused(off), secUnused(off)];
+  const held = !!g.private_only_held || secEnterpriseOn();     // Enterprise keeps "private addresses only" on
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
     secRow(secRequireCode(g, unused), "require_code"),
@@ -284,6 +287,8 @@ export function groupSecurity({ g, trust }) {
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
+    secRow(secApplies(SW.check({ name: "security.private_only", label: SW.t("settings_security_private_only_label"), desc: held ? `${SW.t("settings_security_private_only_explain")} ${SW.t("settings_security_private_only_enterprise")}` : SW.t("settings_security_private_only_explain"), checked: held || v["security.private_only"] !== false, disabled: held })), "private_only"),
+    secRow(secApplies(SW.check({ name: "security.mdns", label: SW.t("settings_security_mdns_label"), desc: SW.t("settings_security_mdns_explain"), checked: v["security.mdns"] !== false })), "mdns"),
     heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"),
   ];
   let pass = null;
@@ -321,8 +326,14 @@ export function groupSecurity({ g, trust }) {
       && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_passphrase_required_confirm_title"), text: SW.t("settings_security_passphrase_required_warn"), confirm: SW.t("common_turn_off") }))) return false;
     if (keys.includes("security.login_tries") && secWhole(el.elements["security.login_tries"].value) === 0      // no limit on guesses
       && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_login_tries_confirm_title"), text: SW.t("settings_security_login_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
-    return !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
-      || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
+    // turning alerts on, or "private addresses only" off, lowers protection: one question for both
+    const push = keys.includes("web.push") && el.elements["web.push"].checked;
+    const open = keys.includes("security.private_only") && !el.elements["security.private_only"].checked;
+    if (!push && !open) return true;
+    const q = !open ? { title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }
+      : { title: SW.t("settings_security_private_only_confirm_title"), text: SW.t("settings_security_private_only_warn"), confirm: SW.t("common_turn_off") };
+    if (open && push) Object.assign(q, { text: `${q.text} ${SW.t("settings_security_push_label")}: ${SW.t("settings_security_push_explain")}`, confirm: SW.t("settings_security_save") });
+    return !!(await SW.ask({ kind: "confirm", ...q }));
   };
   wireGroup(el, "security", o);
   return el;

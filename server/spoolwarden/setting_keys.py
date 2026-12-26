@@ -57,6 +57,7 @@ class SettingKey:
     off_after: str = ""                    # the sentence after turning it off, when it differs from `after`
     warn: bool = False                     # the value points at a program source or opens the Hub outwards
     off_warning: str = ""                  # the warning printed when it is turned off
+    warn_off: bool = False                 # it is turning the key off that opens the Hub outwards
 
 
 def _need(ok: bool, expected: str) -> None:
@@ -66,6 +67,13 @@ def _need(ok: bool, expected: str) -> None:
 
 def _is_bool(value, _cfg) -> None:
     _need(type(value) is bool, "on or off")
+
+
+def _private_only(value, cfg) -> None:
+    from . import hostaddr
+    _is_bool(value, cfg)
+    if value is False and hostaddr.enterprise_holds(cfg):
+        raise Refused("it cannot be turned off while Enterprise is on.")
 
 
 def _text(expected: str, ok: Callable[[str], bool]) -> Callable[[object, dict], None]:
@@ -247,12 +255,14 @@ _REPOSITORY = _text("a repository, owner/name", lambda v: bool(_REPO.fullmatch(v
 
 
 def _key(kind: str, check, expected: str, after: str, optional: bool = False, *, off_after: str = "",
-         warn: bool = False, off_warning: str = "") -> SettingKey:
-    return SettingKey(kind, check, expected, after, optional, off_after, warn, off_warning)
+         warn: bool = False, off_warning: str = "", warn_off: bool = False) -> SettingKey:
+    return SettingKey(kind, check, expected, after, optional, off_after, warn, off_warning, warn_off)
 
 
 KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (some also have a Hub row)
     "web.push": _key("bool", _is_bool, "on or off", RESTART_PUSH, off_after=RESTART_WEB, warn=True),
+    "security.private_only": _key("bool", _private_only, "on or off", APPLY, warn_off=True),
+    "security.mdns": _key("bool", _is_bool, "on or off", APPLY),
     "remote.hostname": _key("text", _hostname, "a host name", APPLY, True, warn=True),
     "remote.email": _key("text", _email, "an email address", APPLY, True, warn=True),
     "remote.acme_window": _key("text", _acme_window, "a time, HH:MM", APPLY, True, warn=True),

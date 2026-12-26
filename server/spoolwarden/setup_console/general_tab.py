@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, datastore_mode, demo, getting_started, helper, hubport, lan, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, security_limits, share_corrections
+from .. import config, datastore_mode, demo, getting_started, helper, hostaddr, hubport, lan, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, security_limits, share_corrections
 from . import voice_tab
 from .texts import say
 
@@ -64,6 +64,7 @@ def _view() -> dict:
             "local_intake_installed": local_intake_install.installed(),
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "port": int(cfg.get("port") or hubport.FALLBACK_PORT),
+            "private_only_held": hostaddr.enterprise_holds(cfg),     # Enterprise keeps "private addresses only" on
             "native_inventory": cfg.get("inventory_backend") == "native",
             "intake_history": history}
 

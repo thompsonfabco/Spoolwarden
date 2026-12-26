@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import anyio
 import pytest
 from starlette.applications import Starlette
@@ -11,9 +12,10 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from spoolwarden import api, http_body, pairing, reader_api, reader_tokens, setup_page
+from spoolwarden import api, config, http_body, pairing, reader_api, reader_tokens, setup_page
+from spoolwarden import intake as label_intake
 from spoolwarden.setup_console import voice_tab
-from spoolwarden.web import intake
+from spoolwarden.web import app as web_app, auth, intake
 
 
 @pytest.fixture
@@ -30,7 +32,8 @@ class FakeSpoolman:
         return []
 
 
-def _asgi_call(app, method: str, path: str, *, cap: int, chunk_size: int = 4096, headers: dict[str, str] | None = None, body: bytes | None = None):
+def _asgi_call(app, method: str, path: str, *, cap: int, chunk_size: int = 4096, headers: dict[str, str] | None = None, body: bytes | None = None,
+               start: bytes = b'{"code":"123456","pad":"', client: str = "127.0.0.1", handed: list[int] | None = None, as_json: bool = True):
     """Invoke a Starlette ASGI app directly with a chunked receive() that fails if consumed past cap + one chunk."""
     raw_headers = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in (headers or {}).items()]
     scope = {
@@ -43,7 +46,7 @@ def _asgi_call(app, method: str, path: str, *, cap: int, chunk_size: int = 4096,
         "raw_path": path.encode("ascii"),
         "query_string": b"",
         "headers": raw_headers,
-        "client": ("127.0.0.1", 12345),
+        "client": (client, 12345),
         "server": ("testserver", 80),
     }
     if body is not None:
@@ -64,13 +67,17 @@ def _asgi_call(app, method: str, path: str, *, cap: int, chunk_size: int = 4096,
         if chunks is not None:
             chunk = chunks[idx]
             idx += 1
+            if handed is not None:
+                handed.append(len(chunk))
             more = idx < len(chunks)
             if not more:
                 done = True
             return {"type": "http.request", "body": chunk, "more_body": more}
         if sent_total == 0:
-            chunk = b'{"code":"123456","pad":"'
+            chunk = start
             sent_total += len(chunk)
+            if handed is not None:
+                handed.append(len(chunk))
             return {"type": "http.request", "body": chunk, "more_body": True}
         limit = cap + chunk_size
         if sent_total <= cap:
@@ -92,7 +99,8 @@ def _asgi_call(app, method: str, path: str, *, cap: int, chunk_size: int = 4096,
         await app(scope, receive, send)
 
     anyio.run(run)
-    return status_out, json.loads(body_out.decode("utf-8"))
+    text = body_out.decode("utf-8")
+    return status_out, json.loads(text) if as_json else text
 
 
 def test_http_body_stream_stops_at_cap_and_allows_under_cap():
@@ -178,3 +186,109 @@ def test_a_body_over_the_cap_with_a_stop_given_raises_body_too_large():
 
     with pytest.raises(http_body.BodyTooLarge):    # itself, not wrapped in a group
         asyncio.run(run())
+
+
+UPLOAD_CAP = 8 * 3 * 1024 * 1024 + 256 * 1024    # a whole photo form: 8 photos of 3 MiB and the fields
+BOUNDARY = "fkbound"    # the multipart boundary of the made-up photo forms
+
+
+def _photo_part(data: bytes) -> bytes:
+    return (f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="photos"; filename="p.jpg"\r\n'
+            "Content-Type: image/jpeg\r\n\r\n").encode("ascii") + data
+
+
+@pytest.fixture(params=["hub", "web_unit"])
+def label_read(request, env, monkeypatch):
+    """(app, origin headers, charged reads, reads made) of the phone web app's label read, as each service serves it."""
+    pytest.importorskip("mcp")
+    config.save({"modules": {"web": True, "ai_intake": True},
+                 "web": {"public_url": "https://testserver/filament", "lan": ["192.168.1.0/24"]}})
+    charged, reads = [], []
+
+    def read_labels(sm, images, *args, charge, **kwargs):
+        charge()
+        reads.append([len(i) for i in images])
+        return {"items": []}
+
+    monkeypatch.setattr(label_intake, "read_labels", read_labels)
+    monkeypatch.setattr(label_intake, "read_context", lambda *args, **kwargs: {})
+    monkeypatch.setattr(intake.IntakeApp, "_make_cap_charge", lambda self: lambda: charged.append(1))
+    if request.param == "hub":
+        monkeypatch.setattr(setup_page, "host_ok", lambda *args: True)
+        app = api.create_app(object())    # no inventory is asked: the read itself is stood in for
+    else:
+        app = web_app.build_app(sm=object(), kit_api=object(), claude=object())
+    headers = {"host": "testserver", "origin": "https://testserver",
+               "content-type": f"multipart/form-data; boundary={BOUNDARY}"}
+    return app, headers, charged, reads
+
+
+@pytest.mark.parametrize("length", [str(UPLOAD_CAP + 1), None, "100"], ids=["declared_over", "no_length", "false_length"])
+def test_label_read_stops_a_photo_form_over_the_limit(label_read, length):
+    app, headers, charged, reads = label_read
+    if length is not None:
+        headers = {**headers, "content-length": length}
+    status, reply = _asgi_call(app, "POST", "/intake/api/read", cap=UPLOAD_CAP, chunk_size=65536, headers=headers,
+                               start=_photo_part(b"\xff\xd8\xff\xe0"))
+    assert status == 413
+    assert reply == {"error": "too_large", "message": "Request too large."}
+    assert charged == [] and reads == []
+
+
+def test_label_read_takes_eight_photos_of_three_mib(label_read):
+    app, headers, charged, reads = label_read
+    photo = b"\xff\xd8\xff" + bytes(3 * 1024 * 1024 - 3)
+    body = b"\r\n".join([_photo_part(photo)] * 8)
+    body += f'\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name="hint"\r\n\r\n{"h" * 500}\r\n--{BOUNDARY}--\r\n'.encode("ascii")
+    status, reply = _asgi_call(app, "POST", "/intake/api/read", cap=UPLOAD_CAP, chunk_size=65536, body=body,
+                               headers={**headers, "content-length": str(len(body))})
+    assert status == 200, reply
+    assert reads == [[len(photo)] * 8] and charged == [1]
+
+
+SIGN_IN_ORIGIN = "https://mcp.example.test"    # the origin of the sign-in page under test
+SIGN_IN_PASS = "correct horse battery"    # its passphrase
+
+
+@pytest.fixture
+def sign_in(env):
+    """(app, a pending sign-in's id, the lockout) of the connector's /login page."""
+    pytest.importorskip("mcp")
+    passfile = env / "etc" / "web_passphrase"
+    passfile.write_text(auth.hash_passphrase(SIGN_IN_PASS) + "\n", encoding="utf-8")
+    store, lockout = auth.Store(env / "state" / "oauth.xml"), auth.Lockout()
+    store.pending["r1"] = {"t": time.time(), "client_id": "c1", "client_name": "Claude", "params": {
+        "scopes": ["filament"], "code_challenge": "x", "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+        "redirect_uri_provided_explicitly": True}}
+    routes = auth.login_routes(store, SIGN_IN_ORIGIN + "/filament", passfile, lan_cidrs=["192.168.1.0/24"],
+                               lockout=lockout)
+    return Starlette(routes=routes), "r1", lockout
+
+
+@pytest.mark.parametrize("length", [str(http_body.DEFAULT_JSON_CAP + 1), None, "100"],
+                         ids=["declared_over", "no_length", "false_length"])
+def test_sign_in_stops_a_form_over_the_limit(sign_in, length):
+    app, rid, lockout = sign_in
+    headers = {"origin": SIGN_IN_ORIGIN, "content-type": "application/x-www-form-urlencoded"}
+    if length is not None:
+        headers["content-length"] = length
+    for _ in range(auth.LOCK_MAX + 1):    # none of them counts as a wrong passphrase
+        status, page = _asgi_call(app, "POST", "/login", cap=http_body.DEFAULT_JSON_CAP, headers=headers,
+                                  start=f"req={rid}&passphrase=".encode("ascii"), as_json=False)
+        assert status == 413 and "Request too large." in page
+    form = f"req={rid}&passphrase={SIGN_IN_PASS.replace(' ', '+')}".encode("ascii")
+    status, _ = _asgi_call(app, "POST", "/login", cap=http_body.DEFAULT_JSON_CAP, body=form, as_json=False,
+                           headers={"origin": SIGN_IN_ORIGIN, "content-type": "application/x-www-form-urlencoded"})
+    assert status == 302    # the pending sign-in stayed usable
+
+
+@pytest.mark.parametrize(("client", "origin"), [("203.0.113.9", SIGN_IN_ORIGIN), ("127.0.0.1", "https://evil.example")],
+                         ids=["away", "other_origin"])
+def test_sign_in_refuses_a_stranger_before_reading_the_body(sign_in, client, origin):
+    app, rid, _ = sign_in
+    handed: list[int] = []
+    status, _ = _asgi_call(app, "POST", "/login", cap=http_body.DEFAULT_JSON_CAP, client=client, handed=handed,
+                           headers={"origin": origin, "content-type": "application/x-www-form-urlencoded",
+                                    "content-length": str(http_body.DEFAULT_JSON_CAP + 1)},
+                           start=f"req={rid}&passphrase=".encode("ascii"), as_json=False)
+    assert status == 403 and handed == []

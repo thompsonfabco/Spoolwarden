@@ -180,6 +180,7 @@ Keys kept in the database:
 | `security`, `trusted` | Wrong setup codes allowed, the connector sign-in's limits, and the days a computer stays trusted. |
 | `inventory_printer_edits` | Whether printers may change inventory through the listener. |
 | `backup`, `updates`, `telemetry`, `operational_rules`, `print_management`, `setup` | Settings of those parts. |
+| `security` | Security settings, such as the network announcement. |
 
 A key not named here is kept in the database.
 
@@ -195,7 +196,7 @@ way):
 | `intake.model` | not used; the label model is `model` |
 | `web.lan` | the Hub page, Settings > Security |
 | `print_management.draining` | `spoolwarden print-management drain` and `print-management end-drain` (`config get` shows it) |
-| `web.push`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
+| `web.push`, `security.private_only`, `security.mdns`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
 
 Rules:
 
