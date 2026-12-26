@@ -1,5 +1,5 @@
 // Enterprise sign-in, step-up authentication, MFA challenge, passkey enrolment, and password change.
-import { h, api, S, say } from "./setup_core.js";
+import { h, api, S, say, dbAwayText } from "./setup_core.js";
 import { fmtDate } from "./setup_tabs.js";
 import { sbox } from "./setup_settings_ui.js";
 import { destroy, entryField } from "./setup_form_kit.js";
@@ -24,7 +24,7 @@ export function entAuthErrorText(err) {
   if (code === "ent_db_unavailable") {
     const busy = ["pool_exhausted", "conflict"].includes(err?.data?.reason);
     if (busy) return SW.t("ent_db_busy");
-    return err.data?.message || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
+    return dbAwayText(err.data?.message) || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
   }
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
   if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");

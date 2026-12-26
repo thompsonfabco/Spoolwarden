@@ -34,3 +34,20 @@ def test_the_watcher_says_once_that_the_database_is_away(caplog):
     assert said == ["watcher: production ingest paused (unreachable): the database cannot be reached",
                     "watcher: production ingest resumed"]
     assert not any(r.exc_info for r in caplog.records)
+
+
+@pytest.mark.parametrize("cookies, accept, banner, hint", [
+    ({"spoolwarden_lang": "de"}, "en", "Die Enterprise-Datenbank", "Root-Terminal"),
+    ({}, "ru-RU,ru;q=0.9", "База данных", "терминал"),
+    ({}, "en-US", "Enterprise database is unavailable.", "root terminal"),
+])
+def test_an_outage_page_speaks_the_browsers_language(monkeypatch, cookies, accept, banner, hint):
+    from types import SimpleNamespace
+
+    from spoolwarden import enterprise
+    from spoolwarden.setup_page import auth_gate
+
+    monkeypatch.setattr(enterprise, "auth_enabled", lambda: True)
+    request = SimpleNamespace(cookies=cookies, headers={"accept-language": accept})
+    said = auth_gate.db_unavailable_page_text(None, request)
+    assert banner in said and hint in said and "enterprise create-admin <username>" in said and "{command}" not in said

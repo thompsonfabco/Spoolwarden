@@ -226,6 +226,18 @@ export const hubText = (m) => {
   return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? "" : ".") : s;
 };
 
+const DB_AWAY_EN = "Enterprise database is unavailable. Sign-in and changes are paused until it returns.";  // the server's
+const DB_HINT_EN = "Emergency access requires a root terminal on the Hub.";  // how the server's recovery sentences begin
+
+// The server answers an outage in English: say its two known sentences in the page's language. Other text is kept.
+export function dbAwayText(message) {
+  let text = typeof message === "string" ? message.trim() : "";
+  if (!text.startsWith(DB_AWAY_EN)) return text;
+  text = text.slice(DB_AWAY_EN.length).trim();
+  if (text.startsWith(DB_HINT_EN)) text = SW.t("ent_db_recovery_hint");
+  return [SW.t("ent_db_unavailable_banner"), text].filter(Boolean).join(" ");
+}
+
 export const switchedOff = (section) => SW.empty({
   shape: "s-hollow",
   title: SW.t(section + "_off_title"),

@@ -1,5 +1,5 @@
 // Region rendering, async read tracking, and focus/input preservation across redraws.
-import { h, hubText } from "./setup_core.js";
+import { h, hubText, dbAwayText } from "./setup_core.js";
 
 const SW = globalThis.SW;
 
@@ -107,8 +107,8 @@ function enterpriseReadText({ status, data }) {
   } else if (status === 503 && data.code === "ent_db_unavailable") {
     if (data.reason === "pool_exhausted" || data.reason === "conflict") return SW.t("ent_db_busy");
     reason = SW.t("ent_db_unavailable_banner");
-    // This exact message is the middleware fallback, not a site-specific detail.
-    if (data.message === "Enterprise database is unavailable. Sign-in and changes are paused until it returns.") return reason;
+    const said = dbAwayText(data.message);
+    if (said.startsWith(reason)) return said;
   } else {
     return null;
   }
@@ -119,7 +119,7 @@ function enterpriseReadText({ status, data }) {
 }
 
 export function readFailed(el, key, e, retry) {
-  const text = key === "enterprise_error" ? enterpriseReadText(e) : null;
+  const text = key === "enterprise_error" || e.data?.code === "ent_db_unavailable" ? enterpriseReadText(e) : null;
   fill(el, SW.errorState({
     title: SW.t(key, { reason: "" }).trim(),
     text: text ?? hubText(e.message),

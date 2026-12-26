@@ -955,13 +955,13 @@ class SetupPage:
                 stopped = datastore_status.stopped_move(fields["reason"])
                 if stopped:
                     fields["message"], fields["action"] = stopped
-                hint = "" if fields["reason"] == "migrating" and not stopped else _root_recovery_hint()    # a running move: wait
+                hint = "" if fields["reason"] == "migrating" and not stopped else _root_recovery_hint(request)    # a running move: wait
                 text = f"{fields['message']} {fields['action']}{hint}"
                 held = datastore_mode.read_mode().mode
                 return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"},
                                     mode=catalogue_text("datastore_mode_" + held.lower(), held))
             if _is_store_unavailable(exc):
-                return refused_page(db_unavailable_page_text(exc), 503, "ent_db_unavailable")
+                return refused_page(db_unavailable_page_text(exc, request), 503, "ent_db_unavailable")
             raise
         plugin_css, plugin_scripts = plugin_asset_urls()
         return render_page_html(cfg, self.shared, lang, plugin_css=plugin_css, plugin_scripts=plugin_scripts)

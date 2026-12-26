@@ -6153,6 +6153,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_bloat": "Enterprise database has {percent}% dead tuples",
   "ent_db_check_bloat_fix": "Run database maintenance: sudo spoolwarden enterprise db maintain",
   "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+  "ent_db_recovery_hint": "Emergency access requires a root terminal on the Hub. At its keyboard or over SSH, run sudo spoolwarden datastore verify. Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.",
   "ent_db_busy": "Enterprise database is busy. Try again.",
   "ent_web_unit_right_missing": "Set the web unit's role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web",
   "inventory_maintenance": "The inventory is being maintained. Try again in a minute.",

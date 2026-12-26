@@ -10,7 +10,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from .. import config, datastore_mode, demo, modules, setup_code, trusted
+from .. import config, datastore_mode, demo, languages, modules, setup_code, trusted
 from ..enterprise import policy, rbac, sessions
 from .proxy import Refused, _load_admin_allowlist
 from .shell_html import HEADERS
@@ -32,7 +32,15 @@ def current_setup_code_grant() -> str:
     return _SETUP_CODE_GRANT.get()
 
 
-def _root_recovery_hint() -> str:
+def _outage_words(request: Request | None):
+    """(key, English) -> the sentence in the browser's language; English without a request."""
+    from ..station.page import catalogue_text
+    if request is None:
+        return catalogue_text
+    return lambda key, english: languages.request_text(request, key, english)
+
+
+def _root_recovery_hint(request: Request | None = None) -> str:
     """Keep the network refusal separate from the command the owner can run on the Hub."""
     from .. import datastore_mode, enterprise
     if datastore_mode.switch_on_refusal():    # nothing to recover: the switch-on's own sentence names what to do
@@ -43,23 +51,25 @@ def _root_recovery_hint() -> str:
     except (OSError, ValueError, AttributeError):
         # A settings error must not mask the original storage refusal.
         return ""
-    return (" Emergency access requires a root terminal on the Hub. "
-            "At its keyboard or over SSH, run sudo spoolwarden datastore verify. "
-            "Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> "
-            "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
+    return " " + _outage_words(request)(
+        "ent_db_recovery_hint",
+        "Emergency access requires a root terminal on the Hub. "
+        "At its keyboard or over SSH, run sudo {command} datastore verify. "
+        "Once the database is available, recover access with sudo {command} enterprise reset-password <username> "
+        "or, if no administrator exists, sudo {command} enterprise create-admin <username>.")
 
 
-def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False) -> str:
+def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False,
+                           request: Request | None = None) -> str:
     if datastore_mode.switch_on_refusal():
         return datastore_mode.db_unavailable_text("")
-    from ..station.page import catalogue_text
     if rights or exc is not None and _rights_refused(exc):
         from ..enterprise.store import refused
         return refused.sign_in_words()
-    return catalogue_text(
+    return _outage_words(request)(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    ) + _root_recovery_hint()
+    ) + _root_recovery_hint(request)
 
 
 def _rights_refused(exc: BaseException) -> bool:
@@ -78,9 +88,8 @@ def _busy_reason(exc: BaseException | None) -> str | None:
     return busy_reason(exc) if exc is not None else None
 
 
-def _db_busy_banner() -> str:
-    from ..station.page import catalogue_text
-    return catalogue_text("ent_db_busy", "Enterprise database is busy. Try again.")
+def _db_busy_banner(request: Request | None = None) -> str:
+    return _outage_words(request)("ent_db_busy", "Enterprise database is busy. Try again.")
 
 
 def db_unavailable_headers(exc: BaseException | None = None) -> dict[str, str]:
@@ -88,11 +97,11 @@ def db_unavailable_headers(exc: BaseException | None = None) -> dict[str, str]:
     return {**DB_UNAVAILABLE_HEADERS, "Retry-After": "2"} if _busy_reason(exc) else DB_UNAVAILABLE_HEADERS
 
 
-def db_unavailable_page_text(exc: BaseException | None = None) -> str:
+def db_unavailable_page_text(exc: BaseException | None = None, request: Request | None = None) -> str:
     """The banner as a page shows it: with the reason and the action when the Hub settings are lost too."""
     if _busy_reason(exc):
-        return _db_busy_banner()
-    return datastore_mode.db_unavailable_text(_db_unavailable_banner(exc))
+        return _db_busy_banner(request)
+    return datastore_mode.db_unavailable_text(_db_unavailable_banner(exc, request=request))
 
 
 def db_unavailable_body(exc: BaseException | None = None) -> dict[str, str]:
@@ -121,7 +130,7 @@ def db_unavailable_reply(request: Request, *, page: bool = False, exc: BaseExcep
         return HTMLResponse(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title></head>"
-            f"<body><main><p>{html.escape(db_unavailable_page_text(exc))}</p></main></body></html>",
+            f"<body><main><p>{html.escape(db_unavailable_page_text(exc, request))}</p></main></body></html>",
             503,
             headers={**HEADERS, **db_unavailable_headers(exc)},
         )
