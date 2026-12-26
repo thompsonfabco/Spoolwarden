@@ -176,6 +176,15 @@ def _policy_decides(cfg: dict) -> bool:
         raise
 
 
+def _require_code(value, cfg) -> None:
+    """With Enterprise on the setup code is not turned off, as on the page: the policy decides, and a value saved now
+    would count once Enterprise is removed."""
+    from . import enterprise, modules
+    _is_bool(value, cfg)
+    if value is False and enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg)):
+        raise Refused("is set by Enterprise policy")
+
+
 def _keep_days(value, cfg) -> None:
     from . import config
     if _policy_decides(cfg):
@@ -269,7 +278,7 @@ KEYS: dict[str, SettingKey] = {       # every database key with no command of it
     "operational_rules": _key("json", _operational_rules, "a list of rules, as JSON", NOW),
     "print_management.profile": _key("text", _print_management("profile"), "a profile name", NOW),
     "print_management.extensions": _key("json", _print_management("extensions"), "a list, as JSON", NOW),
-    "security.require_code": _key("bool", _is_bool, "on or off", NOW, off_warning=CODE_OFF_WARNING),
+    "security.require_code": _key("bool", _require_code, "on or off", NOW, off_warning=CODE_OFF_WARNING),
     "security.code_tries": _key("int", _code_tries, "a whole number", NOW),
     "trusted.days": _key("int", _trusted_days, "a whole number of days", NOW),
     "security.passphrase_required": _key("bool", _is_bool, "on or off", NOW),

@@ -7,7 +7,7 @@ import pytest
 
 from spoolwarden import config, datastore_mode, security_limits, setup_code, trusted
 from spoolwarden.cli import cmd_config, cmd_core, context
-from spoolwarden.helper import access as helper_access, protocol as helper_protocol
+from spoolwarden.helper import access as helper_access, ops_storage, protocol as helper_protocol
 from test_setup_page import AWAY, BASE, CODE, H, client, env, helper, make, manager, post  # noqa: F401
 
 KEY = "security.require_code"                  # the switch
@@ -178,3 +178,27 @@ def test_where_the_database_mode_forces_enterprise_a_stored_off_does_not_count(e
     monkeypatch.setattr(datastore_mode, "enterprise_auth_forced", lambda: True)
     with pytest.raises(helper_protocol.Refused):
         helper_access._access({"op": "backup_now", "client": "192.0.2.20"})
+
+
+@pytest.mark.parametrize("forced", [False, True])     # Enterprise by its module flag, or forced by the database mode
+def test_config_set_does_not_turn_the_code_off_with_enterprise_on(env, monkeypatch, capsys, forced):
+    monkeypatch.setattr(context, "_is_root", lambda: True)
+    if forced:
+        monkeypatch.setattr(datastore_mode, "enterprise_auth_forced", lambda: True)
+    else:
+        cfg = config.load()
+        cfg["modules"]["enterprise"] = True
+        config.save(cfg)
+    assert cmd_config.cmd_config_set(KEY, "off") != 0
+    out = capsys.readouterr()
+    assert "is set by Enterprise policy" in out.err and "without signing in" not in out.out
+    assert _saved_switch() is True
+
+
+@pytest.mark.parametrize("op,req", [("_general", {"key": KEY, "value": False}),
+                                    ("_general_group", {"values": {KEY: False}})])
+def test_the_helper_does_not_turn_the_code_off_with_enterprise_on(env, monkeypatch, op, req):
+    monkeypatch.setattr(ops_storage, "_is_enterprise_request", lambda: True)
+    with pytest.raises(helper_protocol.Refused, match="is set by Enterprise policy"):
+        getattr(ops_storage, op)(req)
+    assert _saved_switch() is True
