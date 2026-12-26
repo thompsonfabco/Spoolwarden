@@ -520,8 +520,14 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             return None
 
         def trusted_now() -> bool:
-            return bool(page.helper({"op": "trust_status", "token": token}).get("trusted"))
-        return trusted_now if await anyio.to_thread.run_sync(trusted_now) else None
+            r = page.helper({"op": "trust_status", "token": token})
+            if not r.get("ok") and int(r.get("status") or 500) >= 500:
+                raise camera.Unanswered
+            return bool(r.get("trusted"))
+        try:
+            return trusted_now if await anyio.to_thread.run_sync(trusted_now) else None
+        except camera.Unanswered:
+            return None
 
     def stream_of(path: str, serial: str, request: Request, still=None):
         """The camera module's own handler for `path`, called with the path's parameters as the kit route has them."""

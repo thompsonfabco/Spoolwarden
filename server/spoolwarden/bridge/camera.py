@@ -1045,10 +1045,18 @@ class _ViewerStream(StreamingResponse):
                 await run_in_threadpool(self._on_close)
 
 
+class Unanswered(Exception):
+    """Raised by a stream's `still` check when nothing could say whether its opener may still see it."""
+
+
 async def _still_holds(still: Callable[[], bool]) -> bool:
-    """`still()` asked in a thread; an error counts as no."""
+    """`still()` asked in a thread. A check nothing answered (the database or the setup helper away) ends nothing and is
+    asked again at the next turn; any other error counts as no."""
+    from ..enterprise.store.errors import StoreUnavailable, TransactionConflict
     try:
         return bool(await run_in_threadpool(still))
+    except (Unanswered, StoreUnavailable, TransactionConflict):
+        return True
     except Exception as exc:  # noqa: BLE001
         log.warning("camera: an open stream ends, its sign-in could not be checked (%s)", type(exc).__name__)
         return False

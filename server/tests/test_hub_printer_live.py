@@ -1318,3 +1318,28 @@ def test_an_open_stream_of_a_trusted_computer_ends_when_the_trust_ends(stub, mon
     finally:
         revoke.cancel()
     assert r.status_code == 200 and time.monotonic() - started < 5
+
+
+def test_an_open_stream_of_a_trusted_computer_outlasts_a_helper_that_does_not_answer(stub, monkeypatch):
+    assert stub.c.post("/setup/api/trust", json={"code": CODE}, headers={**H, **AGENT}).status_code == 200
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2)
+    end = time.monotonic() + 8
+    stub.cam.src.alive = lambda: time.monotonic() < end
+    stub.cam.src.frame = lambda: (int(time.monotonic() * 10), b"jpeg")
+    real, asked = stub.page.helper, []
+
+    def helper(req):
+        if req.get("op") == "trust_status":
+            asked.append(1)
+            if 2 <= len(asked) <= 4:                 # the opening check is answered; the three after it are not
+                return {"ok": False, "status": 503, "error": "the setup helper did not answer"}
+        return real(req)
+    monkeypatch.setattr(stub.page, "helper", helper)
+    revoke = threading.Timer(1.6, trusted.revoke_all)
+    revoke.start()
+    started = time.monotonic()
+    try:
+        r = _stream(stub, SERIAL)
+    finally:
+        revoke.cancel()
+    assert r.status_code == 200 and 1.5 < time.monotonic() - started < 6 and len(asked) > 4

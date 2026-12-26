@@ -127,3 +127,50 @@ def test_the_phones_live_streams_end_with_the_sign_in(monkeypatch, route):
                 await asyncio.sleep(0.01)
         await asyncio.wait_for(read(), 5)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("route", ["events_route", "mjpeg"])
+def test_the_phones_live_streams_outlast_a_check_nothing_answers(monkeypatch, route):
+    from types import SimpleNamespace
+
+    from spoolwarden.bridge import camera
+    from spoolwarden.web import printers_app
+
+    away = StoreUnavailable("no database", reason="unreachable")
+    answers = [away, away, away, {"id": "u"}, None]  # what each check finds: the database away, back, then signed out
+    asked = []
+
+    def session_user(request):
+        asked.append(1)
+        answer = answers[min(len(asked), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def connected():
+        return False
+
+    class Endless(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def read(self, size=-1):
+            return b"picture"
+
+    kit = SimpleNamespace(raw=lambda path: (200, "multipart", Endless()))
+    pa = printers_app.PrintersApp(SimpleNamespace(_session_user=session_user), kit)
+    pa.poll = 0.01
+    monkeypatch.setattr(pa, "snapshot", lambda serial: {})
+    monkeypatch.setattr(pa, "_serial", lambda request: "P1")
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.05)
+    request = SimpleNamespace(state=SimpleNamespace(user={"id": "u"}), is_disconnected=connected)
+
+    async def run():
+        body = (await getattr(pa, route)(request)).body_iterator
+
+        async def read():
+            async for _ in body:
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(read(), 5)
+    asyncio.run(run())
+    assert len(asked) == len(answers)
