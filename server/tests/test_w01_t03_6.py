@@ -78,6 +78,8 @@ def service(pg, moved_pg, tmp_path, monkeypatch, inventory_api):  # noqa: F811
             moved_store.name_process(before)
     kusage._unsaved.clear()
     kusage._waiting.clear()
+    kusage._unkept.clear()
+    kusage._looked.clear()
 
 
 def _left(bridge, spool=1):

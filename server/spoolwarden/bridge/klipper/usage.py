@@ -38,7 +38,9 @@ RETRY_S = 2.0  # seconds before the first resend; each later one waits longer, p
 CATCH_UP = 100  # jobs read from Moonraker's history in one catch-up
 _unsaved: dict[tuple[str, str], int] = {}  # ENTERPRISE_PG: counted jobs (printer, field) the Hub's table could not take yet
 _waiting: set[str] = set()  # ENTERPRISE_PG: printers this process knows to wait for a catch-up (the table keeps it too)
-_state_lock = threading.Lock()  # guards _unsaved, _waiting and _turns
+_unkept: dict[str, dict | None] = {}  # ENTERPRISE_PG: waiting the table could not take yet: printer -> first missed job
+_looked: set[str] = set()  # ENTERPRISE_PG: printers whose recorded job was looked for since this process started
+_state_lock = threading.Lock()  # guards _unsaved, _waiting, _unkept, _looked and _turns
 _turns: dict[str, threading.RLock] = {}  # ENTERPRISE_PG: per printer, held while its jobs are sent: a job's end or a catch-up
 
 
@@ -327,10 +329,43 @@ def _count(pid: str, field: str) -> None:
 def _set_waiting(pid: str, waiting: bool, start: dict | None = None) -> None:
     with _state_lock:
         (_waiting.add if waiting else _waiting.discard)(pid)
+        start = (_unkept.get(pid) or start) if waiting else None     # the first missed job stays the first
     try:
         usage_state.set_waiting(pid, waiting, start)
     except OSError as exc:
         log.warning("klipper usage %s: whether its jobs wait cannot be kept (%s)", pid, exc)
+        if waiting:     # held here until `keep_waiting` can write it
+            with _state_lock:
+                _unkept[pid] = start
+        return
+    with _state_lock:
+        _unkept.pop(pid, None)
+
+
+def keep_waiting() -> None:
+    """Write the waiting the Hub's table could not take when it began (the database was away)."""
+    with _state_lock:
+        held = list(_unkept)
+    for pid in held:
+        with _turn(pid):
+            if pid in _unkept:
+                _set_waiting(pid, True)
+
+
+def _look_after_start(pid: str) -> None:
+    """Once after a start, a printer with a recorded job waits for a catch-up: what an earlier process held only in
+    memory (a job that ended while the database was away) is lost, and the printer's history still has it."""
+    if pid in _looked or not usage_ledger.active():
+        return
+    try:
+        mark = usage_ledger.marker(pid)
+    except Exception as exc:  # noqa: BLE001 - the inventory is away: looked for again the next time
+        log.warning("klipper usage %s: its last recorded job cannot be read yet (%s)", pid, type(exc).__name__)
+        return
+    if mark:
+        _set_waiting(pid, True)
+    with _state_lock:
+        _looked.add(pid)
 
 
 def _kept_state(pid: str) -> dict:
@@ -377,12 +412,13 @@ def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -
 
 def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, client) -> dict | None:
     """The send of a job that just ended, for a caller that holds the printer's turn."""
+    _look_after_start(pid)
     if is_waiting(pid):
-        catch_up(pid, client)
+        catch_up(pid, client, ended=(job, spool_id, spool, origin))
         return None
-    entry = _entry(pid, job, spool_id, spool=spool, origin=origin)
     for attempt in range(RETRIES):
         try:
+            entry = _entry(pid, job, spool_id, spool=spool, origin=origin)     # reads the registry: the database too
             _send(pid, _number_anew(pid, entry))
             break
         except Exception as exc:  # noqa: BLE001 - refused or away: tried again, then taken up from the marker
@@ -402,15 +438,16 @@ def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, clien
     return entry
 
 
-def catch_up(pid: str, client) -> bool:
+def catch_up(pid: str, client, *, ended: tuple | None = None) -> bool:
     """`_catch_up` in the printer's turn."""
     with _turn(pid):
-        return _catch_up(pid, client)
+        return _catch_up(pid, client, ended)
 
 
 def catch_up_if_waiting(pid: str, client) -> None:
     """The 5-minute round's catch-up: nothing when the printer's jobs no longer wait once its turn has come."""
     with _turn(pid):
+        _look_after_start(pid)
         if is_waiting(pid):
             _catch_up(pid, client)
 
@@ -418,22 +455,29 @@ def catch_up_if_waiting(pid: str, client) -> None:
 def go_on() -> int:
     """The owner accepts that Moonraker's history may no longer hold the last recorded job: each waiting printer records
     what its history still holds, at the next 5-minute round. Nothing is taken off a spool. The waiting printers."""
-    return usage_state.accept_gap() if usage_ledger.active() else 0
+    if not usage_ledger.active():
+        return 0
+    keep_waiting()      # one that waits only in memory is taken too
+    return usage_state.accept_gap()
 
 
-def _catch_up(pid: str, client) -> bool:
+def _catch_up(pid: str, client, ended: tuple | None = None) -> bool:
     """Record the printer's jobs from the ledger's marker on, oldest first. Only with verified overlap: the history read
     must hold the marker's own job, else a gap or a truncated history leaves the printer waiting, and the marker and
     Moonraker's history as they are, until the owner accepts the gap (`go_on`). A printer with no recorded job yet starts at the first job that was not recorded
     (kept when it began to wait), never at older history. A job the inventory refuses is counted and passed over; one
-    whose request was kept goes out as it was kept. True when nothing waits any more."""
+    whose request was kept goes out as it was kept. `ended` is (job, spool id, spool, origin) of the job that just
+    ended, recorded with what the Hub knows of it. True when nothing waits any more."""
     if client is None:
         return False
     try:
         mark = usage_ledger.marker(pid)
         kept = _kept_state(pid)
-        start = (kept.get("start") or {}) if not mark else {}
+        start = (kept.get("start") or _unkept.get(pid) or {}) if not mark else {}
         if not mark and not start.get("job"):
+            if kept.get("accept"):      # nothing says where the missed jobs begin, and older history is not taken
+                _set_waiting(pid, False)
+                return True
             log.warning("klipper usage %s: no recorded job and no first missed job to start a catch-up from; waiting", pid)
             return False
         first = mark.get("started") or mark.get("ended") if mark else start.get("started")
@@ -460,9 +504,12 @@ def _catch_up(pid: str, client) -> bool:
         if not jid:
             _count(pid, "unidentified")
             continue
-        spool_id = job_spool_id(job, None)
+        spool_id, spool, origin = job_spool_id(job, None), None, None
+        if ended and jid == str(ended[0].get("job_id")) and not _restarted(
+                _num(ended[0].get("start_time")), _num(job.get("start_time"))):
+            _, spool_id, spool, origin = ended
         try:
-            _send(pid, _number_anew(pid, _entry(pid, job, spool_id, spool=_spool(spool_id), origin=None)))
+            _send(pid, _number_anew(pid, _entry(pid, job, spool_id, spool=spool or _spool(spool_id), origin=origin)))
         except Exception as exc:  # noqa: BLE001 - stops here; the marker is the last job that was recorded
             if _recorded_already(exc):
                 continue
@@ -504,6 +551,7 @@ def forget(pid: str) -> None:
     table (the command line) leaves that to the Hub's 5-minute round."""
     with _state_lock:
         _waiting.discard(pid)
+        _unkept.pop(pid, None)
         for key in [k for k in _unsaved if k[0] == pid]:
             del _unsaved[key]
     if not usage_ledger.active():

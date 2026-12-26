@@ -4,6 +4,7 @@ marked as seen and go with their printer (C5), a job number Moonraker gives agai
 names the deductions that wait for an answer (B14)."""
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import config, event_sink, inventory_migration, pairing, status, updates
 from spoolwarden.api import routes_inventory
 from spoolwarden.api.router import mount_routes
-from spoolwarden.bridge import registry, settlement, usage
+from spoolwarden.bridge import registry, settlement, usage, usage_ledger, usage_state
 from spoolwarden.bridge.klipper import usage as kusage
 from spoolwarden.bridge.klipper.manager import KlipperFamily
 from spoolwarden.cli import cmd_inventory, context
@@ -28,6 +29,7 @@ from test_w01_t03_6 import History, _count, _job, _left, _plan, service  # noqa:
 
 PRINTER = "ender"       # a Klipper printer of the Hub
 START = 1_800_000_000   # when its first job began, unix seconds
+REAL_LOAD = registry.load  # the registry as the Hub reads it (the `service` fixture puts an empty one in its place)
 
 
 def _rows_in_ledger(pg_role_conn, job=None):
@@ -248,3 +250,85 @@ def test_the_release_notes_say_what_going_back_hides():
 
     text = (Path(__file__).parents[2] / "release-notes" / "next.md").read_text(encoding="utf-8")
     assert "wait for your answer" in text.split("## Going back")[1].split("\n## ")[0]
+
+
+# ------------------------------------------------------------------------------------------- D3: the database is stopped
+
+@contextlib.contextmanager
+def _database_stopped(cluster):
+    """The whole database server is away: the ledger and the Hub's own table cannot be read or written."""
+    cluster.stop()
+    try:
+        yield
+    finally:
+        cluster.start()
+
+
+def _end_while_stopped(monkeypatch, cluster, job):
+    monkeypatch.setattr(kusage.registry, "load", REAL_LOAD)
+    with _database_stopped(cluster):
+        assert kusage.record(PRINTER, job, 1, client=History(job)) is None
+        assert kusage.is_waiting(PRINTER)
+
+
+def _hub_restarts():
+    """What a stop of the Hub loses: all this process knew of the printers' jobs."""
+    for held in (kusage._unsaved, kusage._waiting, kusage._unkept, kusage._looked):
+        held.clear()
+
+
+class Unreachable:
+    """A printer whose history cannot be read now."""
+
+    def history_since(self, since, limit=100):
+        raise OSError("away")
+
+
+def test_go_on_takes_a_printer_that_waits_only_in_memory(service, pg_cluster, pg_role_conn, monkeypatch):  # noqa: F811
+    first = _job("7", START)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _end_while_stopped(monkeypatch, pg_cluster, _job("8", START + 100))
+    assert kusage.go_on() == 1      # before any round: nothing has written the waiting yet
+    _round(monkeypatch, History(_job("30", START + 3000)))      # Moonraker no longer holds jobs 7 and 8
+    assert _rows_in_ledger(pg_role_conn, "30") == 1 and not kusage.is_waiting(PRINTER)
+
+
+def test_a_first_job_missed_while_the_database_was_stopped_is_recorded(service, pg_cluster, pg_role_conn,  # noqa: F811
+                                                                       monkeypatch):
+    first, second = _job("8", START), _job("9", START + 100)
+    _end_while_stopped(monkeypatch, pg_cluster, first)
+    _round(monkeypatch, History(first, second))
+    assert _rows_in_ledger(pg_role_conn, "8") == 1 and _rows_in_ledger(pg_role_conn, "9") == 1
+    assert not kusage.is_waiting(PRINTER) and _left(service) == 100
+
+
+def test_the_round_writes_the_waiting_so_a_restart_keeps_it(service, pg_cluster, pg_role_conn, monkeypatch):  # noqa: F811
+    first = _job("8", START)
+    _end_while_stopped(monkeypatch, pg_cluster, first)
+    _round(monkeypatch, Unreachable())
+    assert usage_state.klipper_counters()[PRINTER]["start"]["job"] == "8"
+    _hub_restarts()
+    _round(monkeypatch, History(first))
+    assert _rows_in_ledger(pg_role_conn, "8") == 1
+
+
+@pytest.mark.parametrize("then", ["a job ends", "the round"])
+def test_a_job_missed_before_a_restart_is_recorded(service, pg_cluster, pg_role_conn, monkeypatch, then):  # noqa: F811
+    first, second, third = _job("7", START), _job("8", START + 100), _job("9", START + 200)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _end_while_stopped(monkeypatch, pg_cluster, second)
+    _hub_restarts()
+    if then == "a job ends":
+        kusage.record(PRINTER, third, 1, client=History(first, second, third))
+        assert usage_ledger.find("k-9")[0]["spool_id"] == 1       # the spool the Hub knew for it, not lost
+    else:
+        _round(monkeypatch, History(first, second))
+    assert _rows_in_ledger(pg_role_conn, "8") == 1 and not kusage.is_waiting(PRINTER)
+    assert _left(service) == 100
+
+
+def test_the_owners_word_ends_a_waiting_with_no_job_to_start_from(service, pg_role_conn, monkeypatch):  # noqa: F811
+    usage_state.set_waiting(PRINTER, True)
+    assert kusage.go_on() == 1
+    _round(monkeypatch, History(_job("1", START)))
+    assert not kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn) == 0        # older history is not taken

@@ -840,7 +840,8 @@ class KlipperFamily(LoadsMixin):
         if gone:
             for pid in gone - set(registry.peek()):
                 kusage.forget(pid)
-        for pid in sorted(kusage.waiting_printers()):
+        kusage.keep_waiting()
+        for pid in sorted(kusage.waiting_printers() | set(self._conns.copy())):     # each is looked at once after a start
             c = self._conn(pid)
             if c is not None and c.state in ONLINE:
                 kusage.catch_up_if_waiting(pid, c.client)
