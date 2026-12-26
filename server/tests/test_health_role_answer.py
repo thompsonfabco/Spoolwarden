@@ -55,6 +55,24 @@ def test_a_refusal_and_an_error_are_never_kept(asked):
     assert probes._login_role_refused(store, DB) is None and len(calls) == 4        # mended: seen at once
 
 
+def test_a_good_answer_older_than_a_refusal_is_not_kept(asked, monkeypatch):
+    calls, answers = asked
+    bad = RoleCheckError("role sw_web_r is not permitted to log in", check="login_off")
+    store, ask, inner = _store(), refused.login_role_refused, []
+
+    def slow(cur, roles):
+        answer = ask(cur, roles)
+        if len(calls) == 1:      # the role breaks and a second check sees it before this one ends
+            answers.append(bad)
+            inner.append(probes._login_role_refused(store, DB))
+        return answer
+
+    monkeypatch.setattr(refused, "login_role_refused", slow)
+    assert probes._login_role_refused(store, DB) is None and inner == [bad]
+    probes._login_role_refused(store, DB)
+    assert len(calls) == 3
+
+
 @pytest.mark.parametrize("change", [{"server": {"database": "two"}}, {"roles": {"web_r": "other"}}, None])
 def test_another_database_role_or_store_is_asked_again(asked, change):
     calls, _ = asked
