@@ -183,6 +183,10 @@ A denied entry, and a claimed one that did not finish, carries a reason. `--json
 
 A claimed entry without a code means the Hub stopped in the middle: treat it like `failed`. Entries from an earlier version have no code.
 
+A claimed entry stays, and takes one of the 1000 places, until a person removes it. Check the affected resource first: the action may have run. Then use **Discard** in the queue on the setup page, or `sudo spoolwarden alerts rules discard EVENT RULE` (it asks; `--yes` answers). Denied entries can be discarded the same way; pending ones cannot. Discarding neither undoes nor repeats an action.
+
+The module that owns the action records the removal; when it cannot, the entry stays. The command refuses a claimed entry without a code while its event is less than an hour old, because the Hub may still be running it. It needs the queue in PostgreSQL; where the queue is a file, use the setup page.
+
 To leave the "rule event history gap" or "rule journal full" state, save an empty list of rules, wait one round (five minutes), then save the rules again. Events from before that are not planned, and claimed entries stay in the queue.
 
 In the Hub, open Settings → Alerts and select **Inspect rule queue** with the settings unlocked. The page reads the same journal as the watcher. A whole-Hub restore keeps historical receipts in the source archive and starts the live queue at the restored event head. Check old claimed actions against the affected resource before taking further action.

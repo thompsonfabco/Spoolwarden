@@ -136,7 +136,9 @@ class RuleJournal:
                 before = stored.pop(identity, None)
                 now = (row["status"], row.get("reason"))
                 if before is None:
-                    _INTENTS.add(tx, {key: row.get(key) for key in _FIELDS})
+                    # A new intent is pending. A claimed or denied one that is gone was discarded since it was read.
+                    if row["status"] == "pending":
+                        _INTENTS.add(tx, {key: row.get(key) for key in _FIELDS})
                 elif before != now:
                     _INTENTS.change(tx, {"rule": identity[0], "event_id": identity[1]},
                                     {"status": now[0], "reason": now[1]})
@@ -255,25 +257,59 @@ class RuleJournal:
         confirming this operation. The caller provides current authorization
         and durable audit acknowledgement. No API or CLI is granted by this.
         """
+        return self.settle(rule, event_id, authorize=authorize, audit=audit) == "discarded"
+
+    def settle(self, rule, event_id, *, authorize, audit):
+        """`reconcile`, saying what happened: "discarded", or why nothing was removed: "missing" (no such row),
+        "waiting" (still pending), "busy" (demo, or a dispatch holds the journal) or "unrecorded" (no authorization
+        or no audit)."""
         if demo.is_on() or not self._dispatch_lock.acquire(blocking=False):
-            return False
+            return "busy"
         try:
             with self._lock:
                 path, store = self._path(), self._store()
                 state = self._load(path, store.last_id())
-                entry = next((row for row in state["pending"] if row["rule"] == rule
-                              and row["event_id"] == event_id), None)
-                if entry is None or entry["status"] not in ("claimed", "denied"):
-                    return False
-                intent = rules.Intent(entry["rule"], entry["action"],
-                                      tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+                entry, intent, refusal = self._settleable(state, rule, event_id)
+                if refusal:
+                    return refusal
                 if authorize(intent) is not True or audit(intent, "discarded") is not True:
-                    return False
+                    return "unrecorded"
                 state["pending"].remove(entry)
                 self._save(path, state)
-                return True
+                return "discarded"
         finally:
             self._dispatch_lock.release()
+
+    def discard_stored(self, rule, event_id, *, running, audit):
+        """`settle` for a second process, with the queue in the database: it deletes only this row and never writes
+        the queue or the cursor, which the Hub goes on writing. A claimed row without a reason code whose event
+        `running` calls recent is refused as "running": the Hub may be in the middle of it."""
+        if demo.is_on():
+            return "busy"
+        state = self._load(self._path(), self._store().last_id)
+        entry, intent, refusal = self._settleable(state, rule, event_id)
+        if refusal:
+            return refusal
+        if entry["status"] == "claimed" and not entry.get("reason") and running(intent.event_id):
+            return "running"
+        if audit(intent, "discarded") is not True:
+            return "unrecorded"
+        with moved_store.write() as tx:
+            deleted = _INTENTS.delete(tx, {"rule": rule, "event_id": event_id, "status": entry["status"]})
+        return "discarded" if deleted else "missing"
+
+    @staticmethod
+    def _settleable(state, rule, event_id):
+        """The row and its intent when a person may remove it, else the word for why not."""
+        entry = next((row for row in state["pending"] if row["rule"] == rule
+                      and row["event_id"] == event_id), None)
+        if entry is None:
+            return None, None, "missing"
+        if entry["status"] not in ("claimed", "denied"):
+            return None, None, "waiting"
+        intent = rules.Intent(entry["rule"], entry["action"],
+                              tuple(tuple(pair) for pair in entry["arguments"]), entry["event_id"])
+        return entry, intent, None
 
     def execute_one(self, *, authorize, execute, audit):
         if not self._dispatch_lock.acquire(blocking=False):

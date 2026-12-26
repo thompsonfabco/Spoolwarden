@@ -63,23 +63,48 @@ function alertsDevice() {
 
 function ruleQueue() {
   const result = h("div", { role: "status" });
+  const show = async () => {
+    const view = await api("alerts/rules", { code: theCode() });
+    if (!view.available || !view.pending.length) {
+      result.replaceChildren(axt(view.available ? "settings_rule_queue_empty" : "settings_rule_queue_unavailable"));
+    } else {
+      result.replaceChildren(h("ul", {}, ...view.pending.map(queueRow)));
+    }
+  };
+  const queueRow = (row) => {
+    const entry = axt("settings_rule_queue_entry", {
+      event: row.event_id, rule: row.rule, action: row.action, status: axt("settings_rule_" + row.status),
+    });
+    // a claimed row without a code may have run too: the Hub stopped in between
+    const why = row.reason || (row.status === "claimed" ? "failed" : "");
+    const id = "rule-entry-" + row.event_id + "-" + row.rule;
+    const words = h("span", { id, textContent: why ? entry + " · " + axt("settings_rule_reason_" + why) : entry });
+    if (row.status === "pending") return h("li", {}, words);
+    const discard = SW.btn(axt("settings_rule_discard"), { cls: "btn--ghost", action: "rule-discard", run: async () => {
+      const yes = await SW.ask({ kind: "destructive", opener: discard, title: axt("settings_rule_discard_title"),
+        text: axt("settings_rule_discard_ask_" + row.status, { event: row.event_id, rule: row.rule }),
+        confirm: axt("settings_rule_discard") });
+      if (!yes) return;
+      SW.busy(discard, SW.t("common_working"));
+      let refused = "";
+      try {
+        await api("alerts/rules/discard", { rule: row.rule, event_id: row.event_id, code: theCode() });
+      } catch (err) { refused = hubText(err.message); }
+      try {
+        await show();
+      } catch (err) { result.replaceChildren(hubText(err.message)); }
+      if (refused) result.prepend(h("p", { textContent: refused }));
+      SW.idle(discard);
+      button.focus();                                         // the pressed button left with the old list
+    } });
+    discard.setAttribute("aria-describedby", id);
+    return h("li", {}, words, " ", discard);
+  };
   const button = SW.btn(axt("settings_rule_queue"), { cls: "btn--ghost", action: "rule-queue", run: async () => {
     result.replaceChildren();
     SW.busy(button, SW.t("common_working"));
     try {
-      const view = await api("alerts/rules", { code: theCode() });
-      if (!view.available || !view.pending.length) {
-        result.textContent = axt(view.available ? "settings_rule_queue_empty" : "settings_rule_queue_unavailable");
-      } else {
-        result.append(h("ul", {}, ...view.pending.map((row) => {
-          const entry = axt("settings_rule_queue_entry", {
-            event: row.event_id, rule: row.rule, action: row.action, status: axt("settings_rule_" + row.status),
-          });
-          // a claimed row without a code may have run too: the Hub stopped in between
-          const why = row.reason || (row.status === "claimed" ? "failed" : "");
-          return h("li", { textContent: why ? entry + " · " + axt("settings_rule_reason_" + why) : entry });
-        })));
-      }
+      await show();
     } catch (err) {
       result.textContent = hubText(err.message);
     } finally { SW.idle(button); }

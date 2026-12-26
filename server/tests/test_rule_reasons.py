@@ -231,7 +231,7 @@ const button=await until(()=>$('.settings__group[data-id="alerts"] [data-action=
 button.click();
 const items=await until(()=>{const found=[...document.querySelectorAll('.settings__group[data-id="alerts"] li')];return found.length===3&&found},"the rows");
 const doc=document.documentElement;
-return {rows:items.map(li=>li.textContent),wide:doc.scrollWidth-doc.clientWidth,over:items.map(li=>Math.round(li.getBoundingClientRect().right)-doc.clientWidth)};
+return {rows:items.map(li=>$("span",li).textContent),wide:doc.scrollWidth-doc.clientWidth,over:items.map(li=>Math.round(li.getBoundingClientRect().right)-doc.clientWidth)};
 """, arm, width=390)
     finally:
         running.stop()

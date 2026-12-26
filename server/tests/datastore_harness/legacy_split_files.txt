@@ -430,3 +430,4 @@ test_w01_same_words_3.py
 test_telemetry_clock_back_pg.py
 test_rule_dispatch.py
 test_rule_reasons.py
+test_rule_discard.py

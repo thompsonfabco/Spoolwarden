@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from collections.abc import Callable
+import contextlib
 from datetime import datetime, timezone
 import logging
 
@@ -96,6 +97,35 @@ def _recent(journal, event_id):
     event = journal._store().get(event_id)
     at = iso_time.parse_utc(event.get("at")) if isinstance(event, dict) else None
     return at is not None and abs((datetime.now(timezone.utc) - at).total_seconds()) < MAX_AGE
+
+
+def discard(journal, rule, event_id, *, second_process=False, as_account=contextlib.nullcontext):
+    """Remove one claimed or denied intent on a person's word; nothing is run. The journal's word for the outcome.
+
+    The owning module records it first, under `as_account`; the row stays when that fails. A module that is gone
+    has no record to write. `second_process` is for a caller beside the Hub's own process.
+    """
+    executors = configured_registry(journal.config_loader())
+    seen = []  # the intent the journal found, for the log line
+
+    def audit(intent, status):
+        seen.append(intent)
+        if intent.action not in executors.keys():
+            return True
+        try:
+            with as_account():
+                return executors.get(intent.action).audit(intent, status, dict(_CALLER)) is True
+        except Exception as exc:  # only the kind is logged: the text may hold arguments or addresses
+            log.warning("rule %s, event %s: the audit failed (%s)", intent.rule, intent.event_id, type(exc).__name__)
+            return False
+
+    if second_process:
+        outcome = journal.discard_stored(rule, event_id, running=lambda eid: _recent(journal, eid), audit=audit)
+    else:
+        outcome = journal.settle(rule, event_id, authorize=lambda _intent: True, audit=audit)
+    if outcome == "discarded":
+        log.info("rule %s, action %s, event %s: %s", rule, seen[0].action, event_id, "discarded")
+    return outcome
 
 
 def dispatch(journal):
