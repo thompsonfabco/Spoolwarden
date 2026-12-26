@@ -33,6 +33,8 @@ SHELL_SCRIPTS = (
     "setup_enterprise.js",
 )
 
+COME_BACK = "<meta http-equiv=refresh content=15>"  # a page saying the database is away asks again by itself
+
 HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "

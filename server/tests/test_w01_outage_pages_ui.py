@@ -21,3 +21,23 @@ def test_the_outage_message_is_said_once_and_in_the_pages_language(hub, tmp_path
     result = drive(hub, tmp_path, "outage_words", SAID)
     assert result["english"].count(result["en"]) == 1 and result["english"].count("root terminal") == 1
     assert result["other"] == "AWAY HINT" and result["plain"] == "Rights are missing."
+
+
+BOXES = r"""
+await pageUp();
+const regions=await import("/setup/setup_regions.js");
+const failed=(status,data)=>Object.assign(new Error("no"),{status,data});
+const out=document.body.appendChild(document.createElement("div"));
+regions.readFailed(out,"enterprise_error",failed(401,{error:"login_required",login_required:true}),()=>{});
+const signin=[...out.querySelectorAll("button")].map(b=>b.textContent);
+let again=0;
+const away=document.body.appendChild(document.createElement("div"));
+regions.readFailed(away,"enterprise_error",failed(503,{code:"ent_db_unavailable",message:"Down."}),()=>{again++;});
+await new Promise(done=>setTimeout(done,11000));
+return {signin,again,wanted:T("ent_signin_title")};
+"""  # BOXES: page script that shows the box of a signed-out read and of a read during an outage
+
+
+def test_an_open_page_offers_sign_in_and_reads_again_after_an_outage(hub, tmp_path):
+    result = drive(hub, tmp_path, "outage_boxes", BOXES)
+    assert result["wanted"] in result["signin"] and result["again"] == 1

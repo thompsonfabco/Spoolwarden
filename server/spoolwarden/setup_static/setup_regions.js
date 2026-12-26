@@ -118,14 +118,23 @@ function enterpriseReadText({ status, data }) {
   return reason + " " + detail;
 }
 
+const AGAIN_MS = 10000;  // how long an outage box waits before it reads again
+
 export function readFailed(el, key, e, retry) {
   const text = key === "enterprise_error" || e.data?.code === "ent_db_unavailable" ? enterpriseReadText(e) : null;
-  fill(el, SW.errorState({
+  const box = SW.errorState({
     title: SW.t(key, { reason: "" }).trim(),
     text: text ?? hubText(e.message),
     onTry: SW.isUnconfirmed(e) ? undefined : retry,
     details: text ? `HTTP ${e.status}` : (e.path ? `/setup/api/${e.path}\n` : "") + (e.status ? `HTTP ${e.status}: ` : "") + e.message,
-  }));
+  });
+  // signed out while the page stayed open: the whole page is read again and shows the sign-in form
+  if (e.status === 401 && e.data?.login_required === true) box.append(SW.btn(SW.t("ent_signin_title"), { run: () => globalThis.refresh() }));
+  // the database is away: ask again by itself
+  if (retry && e.status === 503 && ["ent_db_unavailable", "datastore_refused"].includes(e.data?.code)) {
+    setTimeout(() => { if (box.isConnected) retry(); }, AGAIN_MS);
+  }
+  fill(el, box);
 }
 
 export function readRegion(el, section, read, show, stale) {

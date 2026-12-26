@@ -51,3 +51,13 @@ def test_an_outage_page_speaks_the_browsers_language(monkeypatch, cookies, accep
     request = SimpleNamespace(cookies=cookies, headers={"accept-language": accept})
     said = auth_gate.db_unavailable_page_text(None, request)
     assert banner in said and hint in said and "enterprise create-admin <username>" in said and "{command}" not in said
+
+
+def test_an_outage_page_comes_back_by_itself():
+    from types import SimpleNamespace
+
+    from spoolwarden.setup_page import auth_gate
+
+    request = SimpleNamespace(cookies={}, headers={"accept": "text/html"})
+    page = auth_gate.db_unavailable_reply(request, page=True)
+    assert page.status_code == 503 and b"http-equiv=refresh content=15" in page.body
