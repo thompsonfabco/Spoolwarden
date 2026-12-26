@@ -290,7 +290,11 @@ def test_a_report_an_older_hub_refuses_pauses_nothing(env, tmp_path, capsys):  #
 
 def test_the_updated_hub_that_still_refuses_pauses(env):  # noqa: F811
     c, orca, dirs = _refused_by_older_hub(env)
+    _run(c, None, orca, dirs, now=T0 + 30)
+    assert "orca_live" in _uploaded(c)
     c.st["installed_trees"] = {"base": None, "orca": None}       # the Hub was updated
+    _change(orca, N, nozzle_temperature=["234"])
+    c.calls.clear()
     _run(c, None, orca, dirs, now=T0 + 60)
     assert _names(c, "refused") and not _uploaded(c)
     assert [row["old_hub"] for row in _held(dirs)] == [False]
