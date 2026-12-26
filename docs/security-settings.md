@@ -29,8 +29,11 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   needs the setup code. **See trusted computers** opens the list on **Devices**.
 - **Days a computer stays trusted.** 1 to 365, 90 unless you change it. Fewer days count at once, also for computers
   already trusted; more count from a computer's next use. On the Hub: `sudo spoolwarden config set trusted.days 30`.
-- **A new setup code.** Made at a Terminal on the Hub with `sudo spoolwarden setup-code --new`. Trusted computers stay
-  trusted; add `--revoke-trusted` to forget them as well.
+- **Make a new setup code.** Asks for the current code (a trusted computer cannot do this without it), then shows a
+  new one once. Write it down: the old code works until you press **Use this code**, and the offer ends after 10 minutes.
+  If the Hub's answer is lost, try the new code first, then the old one. Trusted computers stay trusted.
+  If you have forgotten the code, use a Terminal on the Hub: `sudo spoolwarden setup-code --new`; add
+  `--revoke-trusted` to forget the trusted computers as well.
 
 ### Who can reach the Hub
 
@@ -67,6 +70,11 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 
 - **See paired devices** opens the list on **Devices**, where you forget a phone, PC or Weigh Station so that its key
   stops working.
+- **Remove devices not used for (days).** A paired phone, PC or Weigh Station that is not used on this many days of the
+  Hub running is removed and must be paired again; the alerts list says why. 0 (the default) is off, otherwise 7 to 730.
+  The days are counted from the moment it is turned on, and days the Hub is off do not count. The Hub's own pairings are
+  never removed. Turning it on or making it shorter asks first. With a command:
+  `sudo spoolwarden config set security.device_idle_days 90`.
 
 ### Web app and remote access
 

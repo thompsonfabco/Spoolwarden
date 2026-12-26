@@ -34,7 +34,7 @@ const jsonResp = (status, data) => new Response(JSON.stringify(data), { status, 
 const coded = (path, body) => { const ok = !!body && body.code === "__CODE__"; codes.push([path, ok]);
   if (!ok) return { err: jsonResp(403, { error: "wrong code", field: "code" }) }; const { code, ...rest } = body; return { rest }; };
 const trust = { enabled: true };
-const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false, governed: false };
+const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false, governed: false, idle: null, trusted: false };
 const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
 const withModules = (list) => [...list.filter((m) => !(m.name in modules)), ...Object.entries(modules).map(([name, on]) =>
   ({ name, title: name, description: "", needs: [], optional_ai: false, on }))];
@@ -46,12 +46,13 @@ globalThis.fetch = async (input, init = {}) => {
   const path = url.slice(prefix.length);
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
-  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}), ...(plan.lanPublic ? { lan_public: true } : {}) }); }
+  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}), ...(plan.lanPublic ? { lan_public: true } : {}),
+    values: plan.idle === null ? g.values : { ...g.values, "security.device_idle_days": plan.idle } }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
     const { days } = await (await realFetch(input, init)).json();
     if (plan.governed) return jsonResp(200, { enabled: false, trusted: false, id: null, name: null, expires: null, days, governed: true });
-    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null, days });
+    return jsonResp(200, { enabled: trust.enabled, trusted: !!plan.trusted, id: plan.trusted ? "t1" : null, name: null, expires: null, days });
   }
   if (path === "trust/enabled") { const r = coded(path, body); if (r.err) return r.err; calls.push(["trust/enabled", r.rest]); trust.enabled = r.rest.enabled; return jsonResp(200, {}); }
   if (path === "backups/list") {
@@ -96,11 +97,45 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns", "devices_link", "public_changes",
+    assert page["rows"] == ["require_code", "code_tries", "trusted", "trusted_days", "setup_code_new", "lan", "hosts", "private_only", "mdns", "devices_link", "device_idle_days", "public_changes",
                             "push", "passphrase_required", "login_tries", "connector_days", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
+
+
+def test_a_new_setup_code_is_shown_once_and_taken_into_use_on_the_second_press(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const button = (name) => [...document.querySelectorAll("dialog[open] button")].find((b) => text(b) === name);
+const press = () => $('#set-security [data-row="setup_code_new"] [data-action="new-setup-code"]').click();
+const offered = async () => { await until(() => $("dialog[open] [data-new-code]"), "the new code"); return text($("dialog[open] [data-new-code]")); };
+press();
+const first = await offered();
+out.shape = /^\d{4}-\d{4}$/.test(first);
+button("__CANCEL__").click();
+await until(() => !$("[data-new-code]"), "the code to leave the page");
+out.afterCancel = document.body.innerHTML.includes(first);
+out.heldAfterCancel = SW.lock.code === "__CODE__";
+press();
+const second = await offered();
+button("__USE__").click();
+await until(() => !$("[data-new-code]"), "the code taken into use");
+await until(() => $('#set-security [data-row="setup_code_new"] a[href="#devices"]'), "what is said");
+out.afterUse = document.body.innerHTML.includes(second);
+out.held = SW.lock.code === second;
+out.said = text($('#set-security [data-row="setup_code_new"] .result'));
+// the next change goes through with what the page holds, nothing typed
+const r = await realFetch("/setup/api/setup-code/new", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: SW.lock.code }) });
+out.next = r.status;
+out.asked = !!$("dialog[open]");
+out.explain = text($('#set-security [data-row="setup_code_new"] p'));
+""".replace("__CANCEL__", T("common_cancel")).replace("__USE__", T("settings_security_new_code_confirm")))
+    assert page["shape"] is True
+    assert page["afterCancel"] is False and page["heldAfterCancel"] is True
+    assert page["afterUse"] is False and page["held"] is True
+    assert T("settings_security_new_code_done") in page["said"] and T("settings_security_trusted_see") in page["said"]
+    assert page["next"] == 200 and page["asked"] is False
+    assert "setup-code --new" in page["explain"] and "{" not in page["explain"]
 
 
 def test_the_moved_fields_and_the_passphrase_go_to_their_old_routes(hub, tmp_path):
@@ -203,6 +238,47 @@ out.saved = calls.slice(before).filter((c) => c[0] === "general").map((c) => c[1
     assert page["saved"] == [{"web.push": True, "updates.schedule": "weekly"}]
 
 
+def test_idle_devices_asks_before_it_is_turned_on_or_shortened_and_sends_nothing_on_no(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const KEY = "security.device_idle_days";
+const saved = () => calls.filter((c) => c[0] === "general").map((c) => c[1]);
+const button = (name) => [...document.querySelectorAll("dialog[open] button")].find((b) => text(b) === name);
+const save = async (days) => { type(grp(), KEY, days); $("#set-security [type=submit]").click(); };
+out.shown = grp().elements[KEY].value;
+await save("90");
+await until(() => $("dialog[open]"), "the question");
+out.asked = text($("dialog[open]"));
+button("__NO__").click();
+await until(() => !$("dialog[open]"), "the question closed");
+await sleep(100);
+out.afterNo = saved();
+await save("90");
+await until(() => $("dialog[open]"), "the question again");
+button("__ON__").click();
+await until(() => saved().length === 1, "the save");
+plan.idle = 90;
+await redraw();
+await save("180");                       // longer: no question
+await until(() => saved().length === 2, "the longer number");
+await redraw();
+await save("30");                        // shorter: asks
+await until(() => $("dialog[open]"), "the question for a shorter number");
+out.shorter = text($("dialog[open]"));
+button("__NO__").click();
+await until(() => !$("dialog[open]"), "closed");
+await redraw();
+await save("3");                         // out of range: refused at the field
+await sleep(200);
+out.refused = !$("dialog[open]") && text($("#set-security"));
+out.saved = saved();
+""".replace("__ON__", T("features_turn_on")).replace("__NO__", T("common_cancel")))
+    assert page["shown"] == "0" and page["afterNo"] == []
+    assert T("settings_security_device_idle_days_warn") in page["asked"]
+    assert T("settings_security_device_idle_days_warn") in page["shorter"]
+    assert T("settings_security_device_idle_days_error") in page["refused"]
+    assert page["saved"] == [{"security.device_idle_days": 90}, {"security.device_idle_days": 180}]
+
+
 def test_a_short_or_mismatched_passphrase_sends_nothing(hub, tmp_path):
     page = _drive_security(hub, tmp_path, r"""
 const sec = grp();
@@ -220,6 +296,41 @@ out.mismatch = { calls: calls.length - before, error: text($(".field__error", se
 """)
     assert page["short"] == {"calls": 0, "error": T("settings_passphrase_new_error", count=5)}
     assert page["mismatch"] == {"calls": 0, "error": T("field_error_passphrase_mismatch")}
+
+
+def test_a_wrong_current_code_on_a_trusted_computer_is_said_at_the_field(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.trusted = true;
+SW.setLock("trusted", { trustId: "t1", until: "2027-01-01" });
+const open = () => [...document.querySelectorAll("dialog[open]")];
+const press = () => $('#set-security [data-row="setup_code_new"] [data-action="new-setup-code"]').click();
+const send = async (code) => {
+  const c = $("dialog[open] [name=current]");
+  c.value = code; c.dispatchEvent(new Event("input", { bubbles: true }));
+  $('dialog[open] [data-action="confirm"]').click();
+  await sleep(100);
+  await until(() => !$('dialog[open] [aria-busy="true"]'), "the answer");
+  await sleep(100);
+  return open().map(text).join(" | ");
+};
+press();
+await until(() => $("dialog[open] [name=current]"), "the question for the current code");
+out.wrong = await send("__WRONG__");
+out.dialogs = open().length;
+out.state = SW.lock.state;
+await send("__CODE__");
+await until(() => $("dialog[open] [data-new-code]"), "the new code");
+$('dialog[open] [data-action="cancel"]').click();
+await until(() => !$("dialog[open]"), "the dialog closed");
+press();
+await until(() => $("dialog[open] [name=current]"), "the question again");
+for (let i = 0; i < 5; i++) out.last = await send("__WRONG__");
+out.end = [open().length, SW.lock.state];
+""".replace("__WRONG__", "00000000"))
+    assert T("unlock_error_tries", count=4).split("`")[0] in page["wrong"]
+    assert page["dialogs"] == 1 and page["state"] == "trusted"
+    assert T("unlock_error_lockout", time="|").split("|")[0] in page["last"]
+    assert page["end"] == [1, "trusted"]
 
 
 def test_the_trusted_switch_asks_before_off_and_sends_trust_enabled(hub, tmp_path):

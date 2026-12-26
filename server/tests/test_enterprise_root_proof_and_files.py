@@ -461,7 +461,7 @@ _BUILTIN_LIST = [
     ("key_set", {}), ("key_remove", {}), ("passphrase_set", {}),
     ("restore_pin", {}), ("restore_password", {}), ("restore_forget", {}),
     ("backup_password_set", {}), ("backup_password_remove", {}), ("backup_open", {}),
-    ("trust_add", {}), ("trust_enabled", {}), ("trust_revoke", {}), ("trust_revoke_all", {}),
+    ("trust_add", {}), ("setup_code_new", {}), ("setup_code_use", {}), ("trust_enabled", {}), ("trust_revoke", {}), ("trust_revoke_all", {}),
     ("enterprise_ldap_claim", {}),
     ("session_seals_drop", {"all": True}), ("enterprise_sessions_revoke_all", {}),
     ("enterprise_user_op", {"action": "create", "role": "administrator"}),

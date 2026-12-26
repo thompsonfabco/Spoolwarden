@@ -178,7 +178,7 @@ window.__push = { mode: "known", log: [], held: new Set(), sub: null, asked: 0 }
       return answer({ schedule: {}, conditions: [] });
     }
     hub.log.push(what + " " + (body.endpoint || body.subscription.endpoint));
-    if (what === "subscribe") hub.held.add(body.subscription.endpoint); else hub.held.delete(body.endpoint);
+    if (what === "subscribe") hub.held.add(body.subscription.endpoint); else hub.held.delete(body.subscription.endpoint);
     return answer({ ok: true });
   };
 }

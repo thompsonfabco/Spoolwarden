@@ -92,7 +92,7 @@ def _kinds() -> dict[str, Kind]:
     add("backup.finished", "ok", ("file", "bytes", "encrypted", "nightly"))
     add("backup.failed", "warn", ("reason", "nightly"))
     add("device.paired", "info", ("kind",))
-    add("device.removed", "info", ("kind",))
+    add("device.removed", "info", ("kind", "reason", "days"), choices=(("reason", ("idle",)),))
     add("settings.changed", "info", ("group", "names", "feature", "on", "changes"))
     add("printer.added", "info", ("family", "names"))
     add("printer.changed", "info", ("family", "names"))

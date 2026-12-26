@@ -201,6 +201,10 @@ def _keep_days(value, cfg) -> None:
     _need(type(value) is int and low <= value <= high, f"a whole number of days from {low} to {high}")
 
 
+def _device_idle_days(value, _cfg) -> None:
+    _need(type(value) is int and (value == 0 or 7 <= value <= 730), "0 (off) or a number of days from 7 to 730")
+
+
 def _operational_rules(value, cfg) -> None:
     from . import rule_execution, rules
     _need(isinstance(value, list), "a list of rules")
@@ -280,6 +284,7 @@ KEYS: dict[str, SettingKey] = {       # every database key with no command of it
     "local_intake.token_file": _key("text", _ABSOLUTE, "a full path", NOW, True, warn=True),
     "web_instructions": _key("text", _text("the text to show", lambda v: True), "text", RESTART_WEB, True),
     "events.keep_days": _key("int", _keep_days, "a whole number of days", CLEANUP),
+    "security.device_idle_days": _key("int", _device_idle_days, "0 (off) or a number of days from 7 to 730", NOW),
     "updates.schedule": _key("text", _updates_schedule, "a schedule", NEXT_CHECK),
     "updates.repo": _key("text", _REPOSITORY, "a repository", NEXT_CHECK, True, warn=True),
     "updates.api": _key("text", _HTTPS, "an address", NEXT_CHECK, True, warn=True),

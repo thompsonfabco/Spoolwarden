@@ -1591,6 +1591,20 @@ async def _status_answer(request: Request, sign_in):
         datastore_status.withheld(functools.partial(datastore_status.silent, wait=False))))
 
 
+def stream_still(request: Request):
+    """The check a long answer repeats to learn whether the proof that opened it still holds, called in a thread.
+    None for a caller without one the Hub can ask again (a custom sign-in provider)."""
+    if getattr(request.state, "paired_device_id", None) is not None:
+        device_token = request.headers.get("authorization", "").partition(" ")[2].strip()
+        return lambda: pairing.authorize(device_token) is not None    # an open stream counts as use
+    token = getattr(request.state, "token", None)
+    if not token:
+        return None
+    if token.startswith("fka_"):
+        return lambda: _check_service_account_token(token, _client_address(request))[0] is not None
+    return lambda: _verify_enterprise_token(token, touch=False)[0] is not None
+
+
 def _authed(handler):
     async def fn(request: Request):
         rights_read = getattr(request.state, "rights_read", None)    # only a status request has one

@@ -28,16 +28,14 @@ INTERFACES = {"hub", "cli", "web", "app"}
 MODULES = {"web", "remote", "enterprise"}
 GROUPS = {"changes", "reach", "devices", "web", "updates", "phone", "always", "enterprise"}
 CONTRACT_IDS = [  # the row ids the table must hold, in order
-                "require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns",
+                "require_code", "code_tries", "trusted", "trusted_days", "setup_code_new", "lan", "hosts", "private_only", "mdns",
                 "device_idle_days", "public_changes", "passphrase", "passphrase_required", "login_tries",
                 "connector_days", "push", "backup_password", "auto_updates", "update_schedule", "app_fingerprint",
                 "app_update_check", "app_update_github"]
 LINK_TARGETS = {"backups", "features", "devices", "enterprise"}
 # Keys the setup helper's GENERAL table does not know yet: the helper is an Enterprise-touched file, so its entries wait for
 # the merge (LATER). A key listed here that the helper has learned fails, so the list shrinks to nothing.
-PENDING_HELPER_KEYS = {
-    "security.device_idle_days",
-}
+PENDING_HELPER_KEYS: set[str] = set()
 
 
 def rows():

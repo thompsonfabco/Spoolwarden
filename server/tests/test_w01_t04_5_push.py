@@ -189,10 +189,27 @@ def test_cap_and_key_rotation_as_in_the_file(moved_pg):
         hub.add(sub("eleven"))
     hub.add(sub("0"))                                     # the same phone again is not a new one
     hub.preferences(sub("0"), {"schedule": {}})
-    hub.add(sub("0", {"p256dh": "new", "auth": "new"}))    # rotated keys: fresh preferences
+    with pytest.raises(ValueError, match="unavailable"):
+        hub.add(sub("0", {"p256dh": "new", "auth": "new"}))    # another auth: not that browser
+    assert _hub().subs()[sub("0")["endpoint"]]["info"] == sub("0")
+    hub.add(sub("0", {"p256dh": "new", "auth": KEYS["auth"]}))    # a rotated key: fresh preferences
     got = _hub().subs()[sub("0")["endpoint"]]
-    assert got["info"]["keys"] == {"p256dh": "new", "auth": "new"} and "delivery" not in got
+    assert got["info"]["keys"] == {"p256dh": "new", "auth": KEYS["auth"]} and "delivery" not in got
     assert len(_rows()) == push.MAX_SUBS
+
+
+@pytest.mark.parametrize("token", [None, "tok-ann"])
+def test_only_the_phone_itself_removes_its_subscription(signed_in, monkeypatch, token):
+    """Without sign-in, and for a person's own row: the endpoint alone or another `auth` removes nothing."""
+    monkeypatch.setattr(middleware, "_auth_on", lambda: token is not None)
+    c, a = signed_in, sub("a")
+    assert _as(c, "add", token, subscription=a).status_code == 200
+    other = sub("a", {"p256dh": KEYS["p256dh"], "auth": "a9"})
+    assert _as(c, "add", token, subscription=other).status_code == 400
+    assert _as(c, "remove", token, subscription=other).json() == {"ok": True}
+    assert _hub().subs()[a["endpoint"]]["info"] == a
+    assert _as(c, "remove", token, subscription=a).status_code == 200
+    assert _rows() == []
 
 
 def test_delivery_retry_keeps_its_event_id(moved_pg, monkeypatch, tmp_path):

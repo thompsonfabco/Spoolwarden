@@ -58,6 +58,7 @@ EVENT_LISTENERS = 64    # most event sockets open at once
 EVENT_PER_PEER = 4    # most event sockets one address keeps open
 EVENT_PRINTER_SLOTS = 8    # of EVENT_LISTENERS, the ones only policy printers on the spool socket may take
 EVENT_SEND_SECONDS = 2.0    # how long one event may take to reach one socket before that socket is dropped
+EVENT_RECHECK_SECONDS = 30.0    # how often an open event socket asks again whether its address may still be served
 LOOKUP_ROUTES = ("location", "material", "lot-number")    # the lookup lists a client may read
 _NUMBER, _WHOLE, _TEXT, _FLAG, _MAP = "number", "whole number", "text", "true or false", "object"    # the value kinds a client may send
 # What a client may write on each kind, and the kind of each value. Any other key is ignored.
@@ -296,6 +297,11 @@ def _client_number(text, name):
         return int(text)
     except ValueError:
         raise InventoryError(f"{name} must be a whole number", 422) from None
+
+
+def _peer(connection):
+    """The address a connection came from, or None."""
+    return connection.client.host if connection.client is not None else None
 
 
 async def _publish_to(listeners, events, seconds):
@@ -1138,9 +1144,39 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
+    def peers_standing(sockets):
+        """What `standing` says now about each address that holds one of `sockets`, asked once an address; 503 when
+        it cannot be asked. Runs in a thread."""
+        found = {}
+        for socket in sockets:
+            host = _peer(socket)
+            if host not in found:
+                try:
+                    found[host] = standing(socket)[0]
+                except Exception as exc:
+                    log.warning("Inventory could not check an open event socket (%s)", type(exc).__name__)
+                    found[host] = 503
+        return found
+
+    async def drop(socket, status):
+        """Close an event socket that may no longer be served and free its slot (before the first await)."""
+        for group in listeners.values():
+            group.discard(socket)
+        printer_sockets.discard(socket)
+        with contextlib.suppress(Exception):    # already closed, or the peer does not take the close in time
+            await asyncio.wait_for(socket.close(code=1008 if status == 403 else 1013), EVENT_SEND_SECONDS)
+
     async def publish(events):
-        """Tell the open event sockets of each kind what a write changed."""
-        await _publish_to(listeners, events, EVENT_SEND_SECONDS)
+        """Tell the open event sockets of each kind what a write changed, after asking whether their addresses may
+        still be served."""
+        held = [s for kind in {kind for kind, _, _ in events} for s in listeners[kind]]
+        refused = []
+        if held:
+            found = await run_in_threadpool(peers_standing, held)
+            refused = [(s, found[_peer(s)]) for s in held if found[_peer(s)] != 200]
+        # the drops come first: each leaves the listeners before the events are handed out
+        await asyncio.gather(*(drop(s, status) for s, status in refused),
+                             _publish_to(listeners, events, EVENT_SEND_SECONDS))
 
     def client_failure(exc):
         """The answer to a failed client request, worded as the other inventory servers word theirs."""
@@ -1286,7 +1322,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             except datastore_mode.DatastoreRefused:
                 await socket.close(code=1013)
                 return
-            host = socket.client.host if socket.client is not None else None
+            host = _peer(socket)
             held = [s for group in listeners.values() for s in group]
             # One address holds few sockets, and the last slots are for printers' spool sockets (a printer reports
             # extrusion only while its spool socket is open).
@@ -1300,10 +1336,19 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             listeners[kind].add(socket)
             if reserved:
                 printer_sockets.add(socket)
+            receiving = asyncio.ensure_future(socket.receive())    # one receive, kept across the checks
             try:
-                if (await socket.receive())["type"] != "websocket.disconnect":
-                    await socket.close(code=1003)
+                while not (await asyncio.wait({receiving}, timeout=EVENT_RECHECK_SECONDS))[0]:
+                    if socket in listeners[kind]:    # not already dropped by a write
+                        status = (await run_in_threadpool(peers_standing, [socket]))[_peer(socket)]
+                        if status == 403:    # 503 changes nothing here: nothing is being sent
+                            await drop(socket, status)
+                            return
+                if receiving.result()["type"] != "websocket.disconnect":
+                    with contextlib.suppress(RuntimeError):    # a write may have closed it just now
+                        await socket.close(code=1003)
             finally:
+                receiving.cancel()
                 listeners[kind].discard(socket)
                 printer_sockets.discard(socket)
         return serve

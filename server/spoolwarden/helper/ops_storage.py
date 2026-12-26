@@ -34,6 +34,15 @@ def _whole(value, low: int, high: int) -> int:
     return value
 
 
+def _idle_days(value) -> int:
+    if type(value) is int and value == 0:
+        return value
+    try:
+        return _whole(value, 7, 730)
+    except ValueError:
+        raise ValueError("must be 0 (off) or a whole number from 7 to 730") from None
+
+
 def _model(value) -> str:
     text = _one_line(value, 100)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", text):
@@ -207,6 +216,7 @@ GENERAL = {
     "security.passphrase_required": (_bool, None),       # read by the web unit at each sign-in
     "security.login_tries": (_login_tries, None),        # read at each sign-in
     "security.connector_days": (_connector_days, None),  # read at each token
+    "security.device_idle_days": (_idle_days, None),     # read at each 5-minute round of the Hub
 }
 
 

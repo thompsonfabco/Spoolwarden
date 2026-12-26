@@ -1,5 +1,5 @@
 // Settings groups: Network, Security, and Filament Catalog.
-import { h, api, S, needCode, theCode, say, working, hubText } from "./setup_core.js";
+import { h, api, S, needCode, coded, theCode, say, working, hubText, boxFor, lostAnswer } from "./setup_core.js";
 import { destroy } from "./setup_form_kit.js";
 import { followApply } from "./setup_tabs.js";
 import { devWhenOpen } from "./setup_devices_ui.js";
@@ -285,6 +285,69 @@ function secNumber(v, key, label, explain, min, max) {
 }
 
 const secApplies = (el) => { el._control.dataset.effect = "applies"; return el; };     // a switch the apply job puts into effect
+// A new setup code in two steps: the Hub offers one and changes nothing, "Use this code" takes it into use. A browser that
+// holds no typed code (a trusted one) is asked for the current code first: a trusted computer cannot make a code.
+function secNewCode() {
+  const box = boxFor("setup_code_new");
+  const run = () => coded(box, async () => {
+    SW.result(box, null);
+    let code = theCode();
+    // The typed code is tried while its dialog is open: a refusal stays at the field, as in unlock(). Left to the guard, it
+    // would open the unlock dialog over a trusted computer.
+    const current = code ? null : SW.field({ type: "secret", name: "current", label: SW.t("settings_security_new_code_current"), attrs: { autocomplete: "off" } });
+    const offer = !current ? await api("setup-code/new", { code }) : await SW.ask({ kind: "entry", title: SW.t("settings_security_new_code_label"),
+      confirm: SW.t("settings_security_new_code_label"), fields: [current],
+      run: async ([typed]) => {
+        code = typed.trim();
+        SW.fieldError(current, null);
+        try { return await api("setup-code/new", { code }); } catch (e) {
+          const d = e.data || {}, at = d.retry_at && !d.tries_left ? d.retry_at.slice(11) : "";
+          SW.fieldError(current, at ? SW.t("unlock_error_lockout", { time: at }) : d.tries_left != null ? SW.t("unlock_error_tries", { count: d.tries_left }) : hubText(e.message));
+          current._control.focus();
+          return false;
+        }
+      } });
+    if (!offer) return;
+    await showNewCode(box, code, offer);
+  });
+  return secRow(h("div", { class: "settings__sec-info" },
+    h("p", { class: "muted", textContent: SW.t("settings_security_new_code_explain") }),
+    h("div", { class: "row" }, SW.btn(SW.t("settings_security_new_code_label"), { action: "new-setup-code", run })), box), "setup_code_new");
+}
+
+// The code is on the page only while this dialog is open: Cancel, Escape, the lock and leaving the group close and remove it.
+async function showNewCode(box, code, offer) {
+  let dlg = null, lost = false;
+  const leave = () => { if (dlg && dlg.open) dlg.close(); };
+  const locked = () => { if (SW.lock.state === "locked") leave(); };
+  globalThis.addEventListener("hashchange", leave);
+  document.addEventListener("sw:lock", locked);
+  const shown = h("pre", { class: "code__text", "data-new-code": "", textContent: offer.new });
+  const used = await SW.ask({ kind: "destructive", style: "btn--primary", title: SW.t("settings_security_new_code_title"),
+    text: SW.t("settings_security_new_code_warn"), body: shown, confirm: SW.t("settings_security_new_code_confirm"),
+    open: (el, opener) => { dlg = el; SW.openModal(el, opener); },
+    run: async () => {
+      try { await api("setup-code/use", { code, new: offer.new, expires: offer.expires, proof: offer.proof }); } catch (e) {
+        if (!lostAnswer(e) && !(e.status >= 500)) throw e;
+        lost = true;
+        throw new SW.HubError({ message: SW.t("settings_security_new_code_lost") });
+      }
+    } });
+  globalThis.removeEventListener("hashchange", leave);
+  document.removeEventListener("sw:lock", locked);
+  // After a lost answer the held code may be the dead one: drop it, so that the next change asks and spends no try on it.
+  if (!used) { if (lost && SW.lock.state === "unlocked") SW.setLock("locked"); return; }
+  if (SW.lock.state === "unlocked") SW.setLock("unlocked", { code: offer.new });
+  say(box, [SW.t("settings_security_new_code_done"), " ", h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })], true);
+}
+
+const IDLE_KEY = "security.device_idle_days";   // days without use after which a paired device is removed; 0 is off
+const idleOk = (days) => days === 0 || (days >= 7 && days <= 730);
+
+function secIdle(v) {
+  return secRow(requiredField({ name: IDLE_KEY, type: "number", mono: true, label: SW.t("settings_security_device_idle_days_label"), hint: SW.t("settings_security_device_idle_days_explain"), value: String(v[IDLE_KEY] || 0),
+    check: (s) => (/^\d+$/.test(s.trim()) && idleOk(+s) ? null : SW.t("settings_security_device_idle_days_error")) }), "device_idle_days");
+}
 
 export function groupSecurity({ g, trust }) {
   const off = !g.code_by_policy && g.values["security.require_code"] === false, unused = [secUnused(off), secUnused(off), secUnused(off)];
@@ -299,12 +362,13 @@ export function groupSecurity({ g, trust }) {
     h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })),
     secRow(secNumber(v, "trusted.days", "settings_security_trusted_days_label", "settings_security_trusted_days_explain", "1", "365"), "trusted_days"),
     unused[2],
+    secNewCode(),
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
     secRow(secApplies(SW.check({ name: "security.private_only", label: SW.t("settings_security_private_only_label"), desc: held ? `${SW.t("settings_security_private_only_explain")} ${SW.t("settings_security_private_only_enterprise")}` : SW.t("settings_security_private_only_explain"), checked: held || v["security.private_only"] !== false, disabled: held })), "private_only"),
     secRow(secApplies(SW.check({ name: "security.mdns", label: SW.t("settings_security_mdns_label"), desc: SW.t("settings_security_mdns_explain"), checked: v["security.mdns"] !== false })), "mdns"),
-    heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"),
+    heading("devices_paired_title"), secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"), secIdle(v),
   ];
   let pass = null;
   if (g.web_on || g.remote_on) {
@@ -327,14 +391,20 @@ export function groupSecurity({ g, trust }) {
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
   const send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, "security.code_tries": secWhole, "trusted.days": secWhole,
-    "security.login_tries": secWhole, "security.connector_days": secWhole });
+    "security.login_tries": secWhole, "security.connector_days": secWhole, [IDLE_KEY]: Number });
   o.send = async (key, value) => {
     const reply = await send(key, value);
     if (key === "trusted.days") await loadTrust();      // the unlock dialog names the days, and fewer can end this browser's trust
     return reply;
   };
   o.send.reset = send.reset;
+  const askIdle = async (keys) => {          // turning it on or making it shorter removes pairings
+    const was = v[IDLE_KEY] || 0, days = keys.includes(IDLE_KEY) ? +el.elements[IDLE_KEY].value : 0;
+    return !(days && idleOk(days) && (!was || days < was))
+      || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_device_idle_days_confirm_title"), text: SW.t("settings_security_device_idle_days_warn"), confirm: SW.t(was ? "common_save" : "features_turn_on") }));
+  };
   o.before = async (keys) => {
+    if (!(await askIdle(keys))) return false;
     if (keys.includes("security.code_tries") && secWhole(el.elements["security.code_tries"].value) === 0      // no limit for one address
       && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_code_tries_confirm_title"), text: SW.t("settings_security_code_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
     if (keys.includes("security.passphrase_required") && !el.elements["security.passphrase_required"].checked

@@ -859,6 +859,7 @@ class Loop:
         steps = [("printers", lambda: self.watcher.reconcile() if self.watcher else None),
                  ("disk", lambda: check_disk(self.sink)),
                  ("spools", lambda: check_low(self.sm, self.sink) if self.sm is not None else None),
+                 ("idle devices", self._expire_devices),     # before "devices": a removed station is cleared at once
                  ("devices", self._check_devices),
                  ("humidity", self._check_humidity),
                  ("checks", lambda: left.update(check_rows(self.sink, self._rows())) if self._rows else None),
@@ -983,6 +984,13 @@ class Loop:
             from .hardware_readers import poll
 
             poll(self.hardware_readers, self.telemetry)
+
+    def _expire_devices(self) -> None:
+        from . import demo, pairing
+        days = (config.load().get("security") or {}).get("device_idle_days", 0)
+        if type(days) is not int or not (days == 0 or 7 <= days <= 730) or demo.is_on():
+            return              # a value the setting does not take removes nothing
+        pairing.expire_idle(days)
 
     def _check_devices(self) -> None:
         from . import pairing
