@@ -8660,6 +8660,8 @@
     <string name="inv_klipper_disable">Turn off</string>
     <string name="inv_klipper_write">Set it on the printer for me</string>
     <string name="inv_klipper_edits">Allow spool edits from printer web pages</string>
+    <string name="inv_klipper_reader_only">Tag readers only look up tags</string>
+    <string name="inv_klipper_reader_only_help">A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.</string>
     <string name="inv_klipper_started">The change is running.</string>
     <string name="inv_fields_title">Field definitions</string>
     <string name="inv_fields_key">Key</string>

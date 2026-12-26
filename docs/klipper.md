@@ -216,6 +216,9 @@ not fall back to plain HTTP or the full inventory list.
 **Trusted private network without certificates.** The `inventory-migrate --legacy-nfc-reader`
 option that admitted a printer's IP for tag lookups on the old port was removed with the
 guided migration; use the certificate setup above. IP filtering is not authentication.
+A Hub that was moved with that option keeps the address. It now only looks up tags and reads,
+unless a registered Klipper printer is at the same address or **Tag readers only look up tags**
+is switched off ([security settings](security-settings.md)).
 Use a trusted printer network and never forward this port to the internet.
 
 Restart only the Tag Reader service, after configuring both ends and while idle.

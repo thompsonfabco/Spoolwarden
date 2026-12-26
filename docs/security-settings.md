@@ -36,6 +36,10 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
   printer's web page may change a spool. On (the default), printers can read the inventory, report usage and edit a spool. Off,
   printers read and report usage but cannot edit a spool. Set it in the Hub console under **Settings**, **Inventory**,
   **Klipper compatibility** (`#inventory/klipper`), or with `sudo spoolwarden config set inventory_printer_edits off` (or `on`).
+- **Tag readers only look up tags.** Only on a Hub that admits a tag reader by its address (set up by a 0.7.x move). On
+  (the default), that address can look up tags and read, and changes nothing. A registered Klipper printer proven to be at
+  the same address keeps its rights, and so does an exact **Read and write** entry of the client list for it. Set it on the
+  same screen, or with `sudo spoolwarden config set inventory_reader_only off` (or `on`).
 
 ### Paired devices
 

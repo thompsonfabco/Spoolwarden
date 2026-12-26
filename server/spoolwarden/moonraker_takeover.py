@@ -84,6 +84,8 @@ FORGET_UNSEEN = (f"The forgotten printer's address may still have access to the 
 NOTHING_OPEN = "The printer list of the Klipper compatibility listener holds only registered printers and NFC readers."    # said when a forget left nothing open
 LAST_GONE = "The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."   # said when the listener keeps none
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
+MARK_LEN = 16     # hex digits of the mark of the printer that proves a tag reader's address
+MARK_HEX = re.compile(rf"[0-9a-f]{{{MARK_LEN}}}")     # a whole mark as the policy file holds it
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
 PRIVATE = tuple(ipaddress.IPv4Network(net) for net in (
@@ -124,21 +126,22 @@ class Policy:
             result["nfc_readers"] = list(self.nfc_readers)
         return result
 
-    def policy_action(self, *, armed: bool, printer_edits: bool = False):
+    def policy_action(self, *, armed: bool, printer_edits: bool = False, readers: Mapping | None = None):
+        """`readers` is `reader_keys`: what the file holds for the tag readers."""
         from .apply import Action
 
         extra = {"printer_edits": True} if printer_edits else {}    # written only when on: off is 0.7.7's bytes
-        payload = json.dumps({"armed": armed, **extra, **self.config()}, sort_keys=True) + "\n"
+        payload = json.dumps({"armed": armed, **extra, **(readers or {}), **self.config()}, sort_keys=True) + "\n"
         return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
-    def install_actions(self, *, printer_edits: bool = False, api_clients=None):
+    def install_actions(self, *, printer_edits: bool = False, api_clients=None, readers: Mapping | None = None):
         """The unit, its drop-in (this policy's printers joined with the D12 client list, 3.3) and the policy file,
         closed."""
         from .apply import Action
 
         dropin = dropin_text(self, api_clients)
         return [Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
-                self.policy_action(armed=False, printer_edits=printer_edits)]
+                self.policy_action(armed=False, printer_edits=printer_edits, readers=readers)]
 
 
 def check_listener_credential() -> None:
@@ -427,6 +430,11 @@ def clients_policy_action(*, armed: bool):
 
 
 def read_policy(path: Path) -> tuple[Policy, bool]:
+    return _read_policy_file(path)[:2]
+
+
+def _read_policy_file(path: Path) -> tuple[Policy, bool, dict, bool]:
+    """(policy, armed, the proven tag readers as address -> mark, whether the others are limited)."""
     with path.open("rb") as file:
         data = file.read(MAX_POLICY_BYTES + 1)
     if len(data) > MAX_POLICY_BYTES:
@@ -439,7 +447,18 @@ def read_policy(path: Path) -> tuple[Policy, bool]:
         raise ValueError("invalid Moonraker admission state")
     if type(info.pop("printer_edits", False)) is not bool:
         raise ValueError("invalid Moonraker printer-edits switch")
-    return Policy.parse(info), armed
+    proofs, limit = info.pop("reader_printers", {}), info.pop("reader_only", True)
+    if (type(limit) is not bool or not isinstance(proofs, dict)
+            or any(not isinstance(mark, str) or not MARK_HEX.fullmatch(mark) for mark in proofs.values())):
+        raise ValueError("invalid Moonraker tag-reader entry")
+    return Policy.parse(info), armed, proofs, limit
+
+
+def limited_readers(path: Path = POLICY) -> frozenset:
+    """The tag readers' addresses that only look up: those no registered printer is proven to have, unless the switch is
+    off. Raises OSError or ValueError."""
+    policy, _, proofs, limit = _read_policy_file(path)
+    return frozenset(r for r in policy.nfc_readers if r not in proofs) if limit else frozenset()
 
 
 def read_admission(path: Path = POLICY) -> tuple[Policy | None, bool]:
@@ -475,9 +494,9 @@ def listener_actions(cfg: dict, api_clients) -> tuple[list, list]:
     clients = api_clients if api_clients is not None and api_clients.clients else None
     ready = [Action("enable", UNIT), Action("wait_http", f"http://127.0.0.1:{PORT}{READY}")]
     if bridge is not None:
-        edits = printer_edits(cfg)
-        return (bridge.install_actions(printer_edits=edits, api_clients=clients),
-                [*ready, bridge.policy_action(armed=True, printer_edits=edits)])
+        edits, readers = printer_edits(cfg), reader_keys(cfg, bridge)
+        return (bridge.install_actions(printer_edits=edits, api_clients=clients, readers=readers),
+                [*ready, bridge.policy_action(armed=True, printer_edits=edits, readers=readers)])
     if clients is not None and cfg.get("inventory_backend") == "native":
         dropin = dropin_text(None, clients)
         return ([Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
@@ -550,8 +569,80 @@ def printer_edits(cfg: dict) -> bool:
     return value if isinstance(value, bool) else False
 
 
+def reader_only(cfg: dict) -> bool:
+    """The switch `inventory_reader_only` in the settings: on unless it is the bool false."""
+    return cfg.get("inventory_reader_only") is not False
+
+
+def _mark(pid: str, printer) -> str:
+    """What names the registry entry that proved an address: it changes with the printer's id, host or port."""
+    return hashlib.sha256(json.dumps([pid, *_target(printer)]).encode()).hexdigest()[:MARK_LEN]
+
+
+def _reader_proofs(readers: Sequence[str]) -> dict:
+    """address -> mark for the tag readers a registered Klipper printer resolves to, and to nothing else. When a printer
+    cannot be looked up now, the proof the policy file holds for its unchanged entry is kept."""
+    from .bridge import registry
+
+    try:
+        known = _klipper_printers(registry.peek())
+    except Exception:  # noqa: BLE001 - no registry, no proof: the limits hold
+        return {}
+    try:
+        earlier = _read_policy_file(POLICY)[2]
+    except (OSError, ValueError):
+        earlier = {}
+    kept, found = {}, {}
+    for pid, printer in sorted(known.items()):
+        mark, ips = _mark(pid, printer), _addresses(printer)
+        if len(ips) == 1:
+            address = str(next(iter(ips)))
+            if address in readers:
+                found.setdefault(address, mark)
+        elif not ips:
+            kept.update({address: was for address, was in earlier.items() if was == mark and address in readers})
+    return {**kept, **found}
+
+
+def reader_keys(cfg: dict, policy: Policy) -> dict:
+    """What the policy file holds for the tag readers: nothing without one (the file is then as it always was)."""
+    if not policy.nfc_readers:
+        return {}
+    keys: dict = {"reader_printers": _reader_proofs(policy.nfc_readers)}
+    if not reader_only(cfg):
+        keys["reader_only"] = False
+    return keys
+
+
+def reader_switch_differs(cfg: dict) -> bool:
+    """True when the listener has a tag reader and its policy file does not say what the saved switch says."""
+    policy = for_config(cfg)
+    if policy is None or not policy.nfc_readers:
+        return False
+    try:
+        return _read_policy_file(POLICY)[3] != reader_only(cfg)
+    except (OSError, ValueError):
+        return True
+
+
+def _reprove(cfg: dict) -> None:
+    """Write the policy file again when what it holds for the tag readers is not what the registry gives now (root)."""
+    from . import apply
+
+    policy = for_config(cfg)
+    if policy is None or not policy.nfc_readers:
+        return
+    try:
+        _, armed, proofs, limit = _read_policy_file(POLICY)
+    except (OSError, ValueError):
+        return
+    keys = reader_keys(cfg, policy)
+    if (keys["reader_printers"], keys.get("reader_only", True)) != (proofs, limit):
+        apply.execute([policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=keys)])
+
+
 def printer_edits_action(cfg: dict):
-    """Rewrite the policy file with its current armed state and the settings' switch (run as root), or None when the
+    """Rewrite the policy file with its current armed state and the settings' switches (run as root), or None when the
     native listener is not set up."""
     policy = for_config(cfg)
     if policy is None:
@@ -560,7 +651,7 @@ def printer_edits_action(cfg: dict):
         armed = read_policy(POLICY)[1]
     except (OSError, ValueError):
         return None
-    return policy.policy_action(armed=armed, printer_edits=printer_edits(cfg))
+    return policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=reader_keys(cfg, policy))
 
 
 def for_config(cfg: dict) -> Policy | None:
@@ -1070,9 +1161,11 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
         written = {**before, "native_moonraker": policy.config()}
         config.save(written)
     try:
-        _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write()),
+        readers = reader_keys(cfg, policy)
+        _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write(),
+                                           readers=readers),
                    apply.Action("daemon_reload"), apply.Action("enable", UNIT), apply.Action("wait_http", URL + READY)],
-                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg)), retry="try again.")
+                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg), readers=readers), retry="try again.")
     except TakeoverError:
         config.put_back(written, before)
         raise
@@ -1235,6 +1328,7 @@ def _follow(cfg: dict, known: Mapping, came: list[str]) -> list[str]:
             kept += [c for c in policy.clients if c not in kept]
             admitted.append(pid)
     if tuple(kept) == current:
+        _reprove(cfg)       # a reader's address may have gained or lost its printer
         return notes
     if not kept:
         if known and not came:

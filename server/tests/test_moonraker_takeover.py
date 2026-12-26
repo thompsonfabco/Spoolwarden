@@ -178,7 +178,7 @@ def test_linked_nfc_uid_returns_only_identity_to_opted_in_printer(bridge):
         assert client.get(route, headers={"Origin": OLD}).status_code == 403
         assert client.patch("/api/v1/spool/7", json={"location": "Elsewhere"}).status_code == 403
         assert client.get("/api/v1/spool").status_code == 200
-        assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 200
+        assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 403      # a reader alone only looks up
     with TestClient(app, base_url=OLD, client=(other_ip, 1234)) as other:
         assert other.get(route, headers={"X-Forwarded-For": PRINTER}).status_code == 403
 

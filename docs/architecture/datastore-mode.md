@@ -178,6 +178,7 @@ Keys kept in the database:
 | `web_instructions`, `appearance` | Page text and the default theme. |
 | `events` | Event retention. |
 | `inventory_printer_edits` | Whether printers may change inventory through the listener. |
+| `inventory_reader_only` | Whether a tag reader admitted by its address only looks up. |
 | `backup`, `updates`, `telemetry`, `operational_rules`, `print_management`, `setup` | Settings of those parts. |
 
 A key not named here is kept in the database.
@@ -187,7 +188,7 @@ way):
 
 | Keys | Changed with |
 |---|---|
-| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `inventory_reader_only`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
 | `locations`, `placement` | `spoolwarden locations` |
 | `printers` | `spoolwarden printer` |
 | `intake.model` | not used; the label model is `model` |

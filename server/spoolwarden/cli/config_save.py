@@ -185,11 +185,14 @@ class _ConfigSaveMixin:
                 if self._put_back(new, now):
                     self._secret_refused(exc, done)
                 return
-        if "printer_edits" in self.staged:
+        for iid in ("printer_edits", "reader_only"):
+            if iid not in self.staged:
+                continue
             from ..helper import ops_storage
             from ..helper.protocol import Refused
             try:
-                ops_storage._rewrite_listener_policy(new, now.get(_ITEMS["printer_edits"].key), bool(self.staged["printer_edits"]))
+                key = _ITEMS[iid].key
+                ops_storage._rewrite_listener_policy(new, now.get(key), bool(self.staged[iid]), key)
             except Refused as e:
                 self.ui.error(str(e))
                 self.rc = self.rc or output.FAILED

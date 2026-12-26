@@ -6516,6 +6516,8 @@ window.SW_TEXT = Object.freeze({
   "inv_klipper_disable": "Turn off",
   "inv_klipper_write": "Set it on the printer for me",
   "inv_klipper_edits": "Allow spool edits from printer web pages",
+  "inv_klipper_reader_only": "Tag readers only look up tags",
+  "inv_klipper_reader_only_help": "A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.",
   "inv_klipper_started": "The change is running.",
   "inv_fields_title": "Field definitions",
   "inv_fields_key": "Key",

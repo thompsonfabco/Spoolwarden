@@ -14,6 +14,7 @@ from .intake_corrections import _guard_corrections
 from .config_items import (
     _APPLY_KEYS,
     _GROUP_ITEMS,
+    _has_readers,
     _GROUPS,
     _ITEMS,
     FEATURES_ROW,
@@ -399,6 +400,8 @@ class _ConfigMenu(_ConfigSaveMixin):
                 if iid == "spoolman" and not ("server" in on and "spoolman" not in on):
                     continue
                 if iid == "changes" and "web" not in on:
+                    continue
+                if iid == "reader_only" and not _has_readers(self.cfg):
                     continue
                 if _ITEMS[iid].voice and self.voice_view() is None:
                     continue

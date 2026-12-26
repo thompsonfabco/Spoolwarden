@@ -6950,6 +6950,8 @@
   "inv_klipper_disable": "Ausschalten",
   "inv_klipper_write": "Auf dem Drucker für mich einstellen",
   "inv_klipper_edits": "Spulenänderungen von den Weboberflächen der Drucker zulassen",
+  "inv_klipper_reader_only": "Tag-Leser schlagen nur Tags nach",
+  "inv_klipper_reader_only_help": "Ein über seine Adresse zugelassener Tag-Leser kann keine Spulen ändern. Ein registrierter Drucker unter derselben Adresse behält seine Rechte.",
   "inv_klipper_started": "Die Änderung läuft.",
   "inv_fields_title": "Felddefinitionen",
   "inv_fields_key": "Schlüssel",

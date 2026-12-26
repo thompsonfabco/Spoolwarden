@@ -150,7 +150,10 @@ def listener(cfg: dict) -> dict | None:
         s = moonraker_takeover.state(cfg)
         if s is None:
             return None
+        policy = moonraker_takeover.for_config(cfg)
         return {"on": bool(s.on), "armed": bool(s.armed), "port_holder": str(s.port_holder),
+                "nfc_readers": list(policy.nfc_readers) if policy is not None else [],
+                "reader_only": moonraker_takeover.reader_only(cfg),
                 "port_reason": str(s.port_reason),
                 "printer_edits": bool(moonraker_takeover.printer_edits(cfg)),      # the one reading of the key
                 "clients": list(s.clients), "api_clients": int(s.api_clients)}

@@ -51,6 +51,7 @@ SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file
 FAILED_READ_TTL = 1.0    # seconds a failed read of the client list is answered from memory
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
+READER_REFUSAL = "a tag reader's address only looks up tags and reads; nothing was changed"    # the 403 of a reader's write
 COMPAT_INFO = {"version": "0.27.0", "name": "Spoolwarden inventory", "debug_mode": False, "db_type": "sqlite"}    # /info: the API version the Hub implements (clients branch on it), what is true of the store
 RUNTIME_FOLDER = Path("/run/spoolwarden-inventory")    # writer locks in ENTERPRISE_PG, outside every sealed root
 EVENT_LISTENERS = 64    # most event sockets open at once
@@ -624,6 +625,31 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             return 403, False, None
         return (200 if armed else 503), printer, role
 
+    def only_looks_up(host) -> bool:
+        """The peer is a tag reader that changes nothing. Raises OSError or ValueError."""
+        return host in takeover.limited_readers(legacy_policy)
+
+    def write_refusal(connection, as_client):
+        """The answer when the peer lost the right to its write while the body arrived; None while it holds it."""
+        host = connection.client.host if connection.client is not None else None
+        try:
+            status, printer, role = standing(connection)
+            if status == 200:
+                writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+                if printer and not writes and only_looks_up(host):
+                    status, text = 403, READER_REFUSAL
+                elif not (writes if as_client else printer):
+                    status, text = 403, "not allowed from this address"
+                else:
+                    return None
+            else:
+                text = "printer not allowed or inventory not ready"
+        except datastore_mode.DatastoreRefused as exc:
+            return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
+        except (OSError, ValueError, inventory_api_clients.ClientsError):
+            status, text = 503, "printer not allowed or inventory not ready"
+        return JSONResponse({"message": text}, status_code=status)
+
     def admission(connection, *, nfc=False) -> int:
         return standing(connection, nfc=nfc)[0]
 
@@ -1150,6 +1176,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
                     body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
+            if write and (lost := await run_in_threadpool(write_refusal, request, True)):
+                return lost
             usage_claim = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
@@ -1191,6 +1219,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
             except (OSError, inventory_api_clients.ClientsError):
                 return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=503)
+            # A tag reader admitted by its address reads and looks up tags; only its own client entry lets it write.
+            if method != "GET" and printer and not writes:
+                try:
+                    reader = await run_in_threadpool(only_looks_up, host)
+                except (OSError, ValueError):
+                    return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=503)
+                if reader:
+                    return JSONResponse({"message": READER_REFUSAL}, status_code=403)
             if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
@@ -1214,6 +1250,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 cap = (PRINTER_PATCH_CAP if request.method == "PATCH" else 1024) if legacy else 1 << 20
                 body = await http_body.read_json_object(request, cap=cap, stop=ending)
+            if legacy and request.method in ("PUT", "PATCH") and (lost := await run_in_threadpool(write_refusal, request, False)):
+                return lost
             result = await run_in_threadpool(dispatch_admitted, request, body)
             if legacy and request.method in ("PUT", "PATCH"):
                 await publish([("spool", "updated", compat_record("spool", result))])

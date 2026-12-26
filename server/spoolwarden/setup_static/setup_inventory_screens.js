@@ -42,6 +42,8 @@ const WORDS = {
   inv_klipper_disable: "Turn off",
   inv_klipper_write: "Set it on the printer for me",
   inv_klipper_edits: "Allow spool edits from printer web pages",
+  inv_klipper_reader_only: "Tag readers only look up tags",
+  inv_klipper_reader_only_help: "A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.",
   inv_klipper_started: "The change is running.",
   inv_klipper_port_taken: "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
   inv_klipper_port_unconfirmed: "The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub's status page, then turn the compatibility on again.",
@@ -196,7 +198,9 @@ function klipperScreen(data) {
     if (l && l.on && l.port_holder === "other") say(taken, T(l.port_reason === "foreign" ? "inv_klipper_port_taken" : "inv_klipper_port_unconfirmed"), false);     // as on the web block: only while the switch is on (turning it on is refused until the port is free)
     const sw = SW.check ? SW.check({ label: T("inv_klipper_edits"), checked: !!(l && l.printer_edits) }) : null;
     if (sw) sw._control.addEventListener("change", () => settingAct(box, "inventory/printer-edits", { on: sw._control.checked }));
-    edits.replaceChildren(...(sw ? [sw] : []));
+    const only = SW.check && l && (l.nfc_readers || []).length ? SW.check({ label: T("inv_klipper_reader_only"), checked: !!l.reader_only }) : null;
+    if (only) only._control.addEventListener("change", () => settingAct(box, "inventory/reader-only", { on: only._control.checked }));
+    edits.replaceChildren(...(sw ? [sw] : []), ...(only ? [only, h("p", { class: "muted", textContent: T("inv_klipper_reader_only_help") })] : []));
   };
   api("inventory/klipper").then(paint).catch((e) => say(box, hubText(e.message), false));
   return block("klipper", T("inv_klipper_title"), line(T("inv_klipper_text")), taken, list, write,
