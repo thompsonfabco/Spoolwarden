@@ -583,12 +583,12 @@ await unlock();
 const out = {};
 const order = [...document.querySelectorAll(".settings__group")].map((g) => g.dataset.id);
 out.after = order[order.indexOf("network") + 1];
-out.network = ["web.lan", "setup.hosts", "web.printer_changes", "passphrase"].filter((n) => $("#set-network").elements[n]);
+out.network = ["web.lan", "setup.hosts", "web.public_changes", "passphrase"].filter((n) => $("#set-network").elements[n]);
 const sec = $("#set-security");
-out.fields = ["web.lan", "setup.hosts", "web.printer_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
+out.fields = ["web.lan", "setup.hosts", "web.public_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
 type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12");
 type(sec, "setup.hosts", "hub.example  shop.example");
-const chk = sec.elements["web.printer_changes"];
+const chk = sec.elements["web.public_changes"];
 out.was = chk.checked;
 chk.checked = !chk.checked;
 chk.dispatchEvent(new Event("change", { bubbles: true }));
@@ -600,9 +600,9 @@ out.left = $("#set-security").elements.passphrase.value;
 return out;
 """)
     assert page["after"] == "security" and page["network"] == []
-    assert page["fields"] == ["web.lan", "setup.hosts", "web.printer_changes", "passphrase", "again"]
+    assert page["fields"] == ["web.lan", "setup.hosts", "web.public_changes", "passphrase", "again"]
     # the keys saved as they are first, then the ones that apply, each with its old key and shape
-    assert seen == [{"setup.hosts": ["hub.example", "shop.example"], "web.printer_changes": not page["was"]},
+    assert seen == [{"setup.hosts": ["hub.example", "shop.example"], "web.public_changes": not page["was"]},
                     {"web.lan": ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]}], seen
     assert said == ["a long passphrase 1"]
     assert page["left"] == ""

@@ -197,7 +197,8 @@ GENERAL = {
     "station.voice": (_voice, "apply"),
     "appearance.theme": (_look, None),
     "setup.hosts": (_hosts, None),
-    "web.printer_changes": (_bool, None),
+    "web.public_changes": (_bool, None),         # writes both public flags (security_limits.put_public_changes)
+    "web.printer_changes": (_bool, None),        # the old name: on = printers only, off = both off
     "web.lan": (lambda v: _cidrs(v, allow_empty=False), "apply"),
     "security.private_only": (_bool, "apply"),   # the apply writes or removes the Hub's any-address drop-in
     "security.mdns": (_bool, "apply"),           # the apply writes or removes the network advert
@@ -256,7 +257,13 @@ def _rewrite_listener_policy(cfg: dict, before, now: bool, key: str = PRINTER_ED
         raise Refused(500, f"the setting was saved, but the listener's policy was not rewritten: {e}") from None
 
 
+_PUBLIC_KEYS = ("web.public_changes", "web.printer_changes")   # one choice stored as two flags
+
+
 def general_value(cfg: dict, key: str):
+    if key == "web.public_changes":
+        from spoolwarden import security_limits
+        return security_limits.public_changes(cfg)
     cur = cfg
     for part in key.split("."):
         cur = cur.get(part) if isinstance(cur, dict) else None
@@ -297,6 +304,10 @@ def _lan_lockout_refusal(req: dict, new_lan: list[str]) -> str | None:
 
 
 def _set_nested(cfg: dict, key: str, value) -> None:
+    if key in _PUBLIC_KEYS:
+        from spoolwarden import security_limits
+        security_limits.put_public_changes(cfg, key, value)
+        return
     parts = key.split(".")
     cur = cfg
     for part in parts[:-1]:
@@ -352,8 +363,10 @@ def _general(req: dict) -> dict:
             raise Refused(400, f"{key} {why}", field="value")
         if key == "security.private_only" and (why := _open_refusal(cfg, value)):
             raise Refused(400, f"{key} {why}", field="value")
-        before = general_value(cfg, key)
+        audited = _PUBLIC_KEYS if key in _PUBLIC_KEYS else (key,)
+        before = {k: general_value(cfg, k) for k in audited}
         _set_nested(cfg, key, value)
+        after = {k: general_value(cfg, k) for k in audited}
         if key in (PRINTER_EDITS_KEY, READER_ONLY_KEY) and _policy_differs(cfg):
             then = "apply"          # the apply job rewrites the listener's policy file as root
         if then == "apply" and (err := _plan_error(cfg)):
@@ -361,7 +374,7 @@ def _general(req: dict) -> dict:
         if req.get("dry_run") is True:
             return {"key": key, "dry_run": True}
         config.save(cfg)
-    _emit_settings_changed(group="general", names=key, **setting_changes({key: before}, {key: value}))
+    _emit_settings_changed(group="general", names=key, **setting_changes(before, after))
     if then == "apply":
         _jobs._start_apply(checked=True)
     elif then == "restart":
@@ -369,7 +382,7 @@ def _general(req: dict) -> dict:
     elif then == "restart_web":
         _restart_web()
     out = {"key": key, "restarts": then == "restart", "applies": then == "apply"}
-    if key == SHARE_KEY and (before is True) != value:
+    if key == SHARE_KEY and (before[key] is True) != value:
         _jobs._start_job("local_intake_share", checked=True)
         out["jobs"] = ["local_intake_share"]
     return out
@@ -406,9 +419,11 @@ def _general_group(req: dict) -> dict:
         if why := _open_refusal(cfg, checked.get("security.private_only")):
             errors = {"security.private_only": f"security.private_only {why}"}
             raise Refused(400, f"nothing was changed: {errors['security.private_only']}", errors=errors)
-        before = {key: general_value(cfg, key) for key in checked}
+        audited = set(checked) | (set(_PUBLIC_KEYS) if set(checked) & set(_PUBLIC_KEYS) else set())
+        before = {key: general_value(cfg, key) for key in audited}
         for key, value in checked.items():
             _set_nested(cfg, key, value)
+        after = {key: general_value(cfg, key) for key in audited}
         applies = any(GENERAL[k][1] == "apply" for k in checked)
         if (PRINTER_EDITS_KEY in checked or READER_ONLY_KEY in checked) and _policy_differs(cfg):
             applies = True          # the apply job rewrites the listener's policy file as root
@@ -418,7 +433,7 @@ def _general_group(req: dict) -> dict:
         if req.get("dry_run") is True:
             return {"keys": list(checked), "dry_run": True}
         config.save(cfg)
-    _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, checked))
+    _emit_settings_changed(group="general", names=",".join(sorted(checked)), **setting_changes(before, after))
     if applies:
         _jobs._start_apply(checked=True)
     if restarts:

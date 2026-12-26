@@ -44,7 +44,7 @@ def _save(modules=MODULES, **settings):
 
 
 def _set_values(tmp_path):
-    _save(web={"lan": ["192.168.77.0/24"], "printer_changes": True, "push": True},
+    _save(web={"lan": ["192.168.77.0/24"], "printer_changes": True, "public_changes": True, "push": True},
           setup={"hosts": ["myhub.lan", "other.lan", "third.lan"]}, updates={"schedule": "weekly"})
     (tmp_path / "etc" / "web_passphrase").write_text(PASSPHRASE, encoding="utf-8")
 

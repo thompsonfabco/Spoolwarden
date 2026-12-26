@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts, alerts_api, config, datastore_mode, datastore_status, library, locations_cli, menu_ui, modules, moved_store, output, spools_cli, storage, storage_api, voice_cli
+from .. import alerts, alerts_api, config, datastore_mode, datastore_status, library, locations_cli, menu_ui, modules, moved_store, output, security_limits, spools_cli, storage, storage_api, voice_cli
 from ..bridge import registry
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
@@ -103,6 +103,8 @@ class _ConfigMenu(_ConfigSaveMixin):
                 return "not read: the database does not answer"
             return text + ("  (will be removed)" if gone else "  (not saved)" if it.id in self.staged else "")
         v = self.value(it)
+        if self.printers_only(it):
+            return _cli_text("settings_security_public_printers_only")
         if it.security and (state := config_security.state(it, v, self.cfg)) != "ok":
             return config_security.words(state)
         text = self.show(it, v)
@@ -180,7 +182,28 @@ class _ConfigMenu(_ConfigSaveMixin):
             self._delete_waiting = False
         return True
 
+    def printers_only(self, it: _Item) -> bool:
+        """The public-address switch with an earlier yes that covered printers only, and no change staged."""
+        return (it.id == "changes" and it.id not in self.staged
+                and security_limits.public_state(self.cfg) == "printers")
+
+    def _edit_printers_only(self, it: _Item) -> None:
+        """Both answers are offered: a plain switch could only turn the rest on."""
+        self.ui.say(_cli_text("settings_security_public_printers_only_explain"))
+        rows = [menu_ui.Row(_cli_text(key)) for key in ("settings_security_public_allow_all", "common_turn_off")]
+        sc = menu_ui.Screen(f"choice-{it.id}", it.label, rows, leave="back", empty_leaves=True, prompt="Number (Enter keeps it): ")
+        ev = self.ui.choose(sc, True)
+        if ev[0] == "eof":
+            raise _Ended
+        if ev[0] != "open":
+            self.ui.say("Unchanged.")
+            return
+        self.staged[it.id] = ev[1] == 0    # "off" reads like the stored value of this switch, and is a change all the same
+        self.ui.say("Changed, not saved yet.")
+
     def _edit_security_switch(self, it: _Item) -> None:
+        if self.printers_only(it):
+            return self._edit_printers_only(it)
         new = self.value(it) is not True
         if new != self.stored(it) and (question := config_security.question(it, new)):
             yes = self.ui.yesno(question)

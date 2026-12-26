@@ -159,7 +159,7 @@ class HubSecurityTest {
         page()
         waitFor(trusted)
         reads(trusted, "On")
-        reads("Allow printer changes from the public address", "Off")
+        reads("Allow changes from the public address", "Off")
         reads("Home network ranges", "3")
         reads("Other names for the Hub page", "Not known")
         reads("Web passphrase", "Set")
@@ -178,6 +178,14 @@ class HubSecurityTest {
         rule.onAllNodes(isToggleable()).assertCountEquals(3)
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         rule.onNodeWithText("Open the Hub page").assertExists()
+    }
+
+    @Test fun anEarlierYesForPrintersOnlyReadsAsThat() {
+        hub.body = answer(row("trusted", "bool", "true"), row("public_changes", "bool", "false", more = ""","printers_only":true"""))
+        page()
+        waitFor(trusted)
+        reads("Allow changes from the public address", "On for printers only")
+        rule.onNodeWithText(text(R.string.settings_security_public_printers_only_explain)).assertExists()
     }
 
     @Test fun theRemovalOfUnusedDevicesReadsUnderPairedDevices() {
@@ -200,7 +208,7 @@ class HubSecurityTest {
         )
         page()
         waitFor(trusted)
-        for (label in listOf(trusted, "Allow printer changes from the public address", "Web passphrase", "How often to check for updates")) {
+        for (label in listOf(trusted, "Allow changes from the public address", "Web passphrase", "How often to check for updates")) {
             reads(label, "Not known")
         }
         rule.onNodeWithText("Off").assertDoesNotExist()

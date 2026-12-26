@@ -1555,8 +1555,8 @@ says **Played on the Weigh Station.**
 
 - **The Hub page** needs the setup code, or a trusted computer, for each change and for **Test**. With the Weigh
   Station off on this Hub, the group says **The Weigh Station is switched off on this machine.**
-- **The web app** changes them on the home network. At the web app's public address the group is read only and says
-  **Change this at home.** Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
+- **The web app** changes them on the home network. At the web app's public address the group is read only unless
+  **Allow changes from the public address** is on (see [Security settings](security-settings.md)). Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
   that has a Weigh Station, and the app's controls are disabled while the phone cannot reach the Hub.
 - **The command line** checks each value before it sends it and refuses one out of range, for example
   `volume must be a whole number from 0 to 100.` **Voice** there offers **Piper (natural; a 60-80 MB download)** and
@@ -1832,7 +1832,7 @@ The Printers tab's **Manage printers** section adds a printer the Hub has seen o
 or a Klipper printer, and renames, readdresses, re-keys, unpins or forgets one, as the Hub page's Printers section does.
 It asks for the Access Code again before trusting a new certificate (and for a new address when none is pinned yet),
 and for a Klipper printer's API key when it moves, so the Hub never sends a stored secret to a host it can't vouch
-for. At the `web` Feature's public address these changes are off unless **Allow printer changes from the public
+for. At the `web` Feature's public address these changes are off unless **Allow changes from the public
 address** is on (Hub page: Settings, Security); there the section only lists the printers.
 It answers by the Hub's own names, as the Hub page does. Alerts to the phone while the web app is closed come only through the `web`
 Feature's address. In Devices it shows as the built-in device ("This Hub's own pairing"):

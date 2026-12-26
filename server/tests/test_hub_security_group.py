@@ -143,7 +143,7 @@ def test_the_moved_fields_and_the_passphrase_go_to_their_old_routes(hub, tmp_pat
 const sec = grp();
 type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8");
 type(sec, "setup.hosts", "hub.example");
-const chk = sec.elements["web.printer_changes"];
+const chk = sec.elements["web.public_changes"];
 out.was = chk.checked;
 chk.click();
 type(sec, "passphrase", "twelve chars ok");
@@ -157,7 +157,7 @@ out.codes = codes;
 """)
     assert page["codes"] == [["settings/general", True], ["passphrase", True], ["settings/general", True]]
     assert page["calls"] == [
-        ["general", {"setup.hosts": ["hub.example"], "web.printer_changes": not page["was"]}],
+        ["general", {"setup.hosts": ["hub.example"], "web.public_changes": not page["was"]}],
         ["passphrase", {"passphrase": "twelve chars ok"}],
         ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"]}],
     ]
@@ -584,7 +584,7 @@ def test_with_only_remote_access_on_the_passphrase_saves_without_printer_changes
 plan.web = false; plan.remote = true;
 await redraw();
 const sec = grp();
-out.fields = ["web.printer_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
+out.fields = ["web.public_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
 type(sec, "passphrase", "remote only phrase");
 type(sec, "again", "remote only phrase");
 const before = calls.length;

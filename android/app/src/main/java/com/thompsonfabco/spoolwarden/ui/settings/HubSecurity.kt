@@ -142,6 +142,7 @@ internal sealed interface HubReading {
 /** How [row] reads; anything not of the type of the table's row [known] is "Not known", never "Off". */
 internal fun hubReading(known: SecurityRow, row: HubSecurityRow): HubReading {
     if (row.state == "governed") return HubReading.Word(R.string.settings_security_governed)
+    if (row.printersOnly && row.state == "ok") return HubReading.Word(R.string.settings_security_public_printers_only)
     val value = row.value.takeIf { row.state == "ok" }
     val fields = value as? JsonObject
     val read: HubReading? = when {
@@ -221,6 +222,9 @@ internal fun HubSecurityRows(ui: HubSecurityUi, paired: Boolean, setupUrl: () ->
             // the table's words for the names of the Hub page ("this page") are wrong on a phone
             val label = if (known.id == SecurityId.Hosts) R.string.settings_app_security_hub_names else known.label
             FieldRow(stringResource(label), hubReading(known, row).text())
+            if (row.printersOnly) {
+                Text(stringResource(R.string.settings_security_public_printers_only_explain), style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
     if (!paired) return

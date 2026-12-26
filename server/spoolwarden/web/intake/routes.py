@@ -380,7 +380,7 @@ class IntakeRoutesMixin:
         return await self._filter_audit_events(request, res)
 
     async def alerts_twin(self, request: Request):
-        return await self._hub_get("/api/alerts")
+        return await self._hub_get_changeable("/api/alerts")
 
     async def alerts_patch(self, request: Request):
         return await self._voice_send(request, self.kit.patch, "/api/alerts")
@@ -522,15 +522,29 @@ class IntakeRoutesMixin:
             )
         return await self._hub_get_as_user(request, "/api/security")
 
+    def _public_state(self) -> str:
+        from ... import config, security_limits
+
+        return security_limits.public_state(config.load())
+
+    async def _hub_get_changeable(self, path: str):
+        """At the public address the answer also says what may be changed there (`security_limits.public_state`)."""
+        res = await self._hub_get(path)
+        if self.origin is not None and isinstance(res, dict):
+            res = {**res, "public_changes": await anyio.to_thread.run_sync(self._public_state)}
+        return res
+
     async def voice_get(self, request: Request):
-        return await self._hub_get(self.VOICE_API)
+        return await self._hub_get_changeable(self.VOICE_API)
 
     async def _voice_send(self, request: Request, send, path: str):
-        if self.origin is not None:
+        state = "on" if self.origin is None else await anyio.to_thread.run_sync(self._public_state)
+        if state != "on":
             from ...station.page import catalogue_text
 
+            key = "public_changes_printers_only" if state == "printers" else "public_changes_off"
             return JSONResponse(
-                {"error": "home_only", "message": catalogue_text("voice_change_at_home", "Change this at home.")},
+                {"error": "home_only", "message": catalogue_text(key, "Changes from the public address are off.")},
                 403,
             )
         b = await self._body(request)

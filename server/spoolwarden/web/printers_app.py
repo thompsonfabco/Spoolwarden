@@ -88,7 +88,7 @@ MANAGE_FIELDS = ("id", "name", "model", "model_name", "family", "ip", "host", "c
 EDIT_KEYS = ("name", "address", "port", "access_code", "api_key", "unpin")
 ADD_KEYS = ("family", "serial", "access_code", "name", "host", "port", "address", "api_key")
 PUBLIC_CHANGES_OFF = ("Printer changes from the public address are off. Open this page on the home network, or turn "
-                      "on \"Allow printer changes from the public address\" on the Hub page (Settings, General).")
+                      "on \"Allow changes from the public address\" on the Hub page (Settings, Security).")
 TAGGED_FIELDS = ("id", "vendor", "name", "location", "remaining_g")
 # The kit's refusals in the Android app's words (PrinterHelp.message); a not_found keeps the kit's own text, which
 # names what is missing (printer, slot or spool).

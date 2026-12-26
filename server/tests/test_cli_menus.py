@@ -324,11 +324,11 @@ def test_the_public_address_and_the_station_address_are_checked_and_cleared_with
 
 
 def test_allow_printer_changes_is_switched_by_its_number_and_only_shown_with_web_access(capsys, monkeypatch):
-    assert "Allow printer changes" not in say(_after(monkeypatch, capsys, "8\nq\nq\n"))
+    assert "Allow changes from" not in say(_after(monkeypatch, capsys, "8\nq\nq\n"))
     all_features()
     monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
     assert run(monkeypatch, "8\n4\ny\nq\ns\nq\n") == 0
-    assert stored()["web"]["printer_changes"] is True
+    assert stored()["web"]["printer_changes"] is True and stored()["web"]["public_changes"] is True
 
 
 def _after(monkeypatch, capsys, script):

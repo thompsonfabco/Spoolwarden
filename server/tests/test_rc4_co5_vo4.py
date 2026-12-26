@@ -409,7 +409,7 @@ def test_the_voice_panel_follows_the_hub(tmp_path):
                  "Voice: Piper, many speakers", "Change the voice on the Hub page.", "Speaker",
                  "This voice has 904 speakers. Try a few with Test.", "Speed", "100 %", "Volume", "Test"):
         assert text in home["words"], text
-    assert "Change this at home." not in home["words"]
+    assert "Changes from the public address are off." not in home["words"]
     assert {k: home["speed"][k] for k in ("min", "max", "step")} == {"min": "50", "max": "200", "step": "10"}
     assert {k: home["volume"][k] for k in ("min", "max")} == {"min": "0", "max": "100"}
     assert out["oneSpeaker"] is True                                 # speaker_range null: no Speaker row
@@ -439,7 +439,7 @@ def test_the_public_address_shows_the_panel_read_only(tmp_path):
     out = _vo(tmp_path)
     away = out["away"]
     assert away["test"] is False and away["locked"] == [True, True, True] and away["speak"] is True
-    assert away["words"].rstrip().endswith("Change this at home.")
+    assert away["words"].rstrip().endswith("You can allow them on the Hub page, under Security.")
 
 
 def test_the_voice_rows_line_follows_remote(tmp_path):

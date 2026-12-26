@@ -16,6 +16,10 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ## New
 
+- One option, **Allow changes from the public address**, now covers printers, alerts and voice in the web app. It is off
+  by default. If you had allowed printer changes, it reads **On for printers only** until you agree to the rest (on the
+  Hub page under Security, or with `spoolwarden config`). `config set web.printer_changes` still works for one release
+  and now means printers only.
 - **You can move all of an Enterprise Hub's data to PostgreSQL** with `sudo spoolwarden datastore migrate`. Nothing moves unless you run it. **It cannot be undone, and there is no way back to 0.8.2.** Windows Hubs cannot be moved, and only the built-in inventory is converted. Read [Moving all Hub data to PostgreSQL](../docs/enterprise.md#moving-all-hub-data-to-postgresql) first: it lists the preparation, including a backup password and a checked backup. A moved Hub always asks people to sign in.
 - **Backup and restore of a moved Hub.** `sudo spoolwarden restore` brings back its backup, on the same machine or a new one. You need the backup password and the master key: save the key off the Hub with `sudo spoolwarden enterprise key-export --out FILE`. On a new machine use `install.sh --restore` and do not turn Enterprise on first. See [Restore a Hub on PostgreSQL](../docs/enterprise.md#restore-a-hub-on-postgresql).
 - **Remote PostgreSQL.** A moved Hub can use an organisation's own server. A backup is restored there with the database administrator, not with the `restore` command: see [the remote procedure](../docs/enterprise.md#restore-into-a-database-on-a-remote-postgresql-server).

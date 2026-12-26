@@ -20,7 +20,7 @@ from spoolwarden.enterprise.store.errors import StoreUnavailable
 
 MODULES = {"server": True, "web": True, "updates": True}  # the features of the test Hub: every Security row applies
 PASSPHRASE = "orange-otter-lantern"  # a passphrase that must never be printed or recorded
-LABELS = ["Trusted computers", "Home network ranges", "Names for this page", "Allow printer changes from the public address",
+LABELS = ["Trusted computers", "Home network ranges", "Names for this page", "Allow changes from the public address",
           "Web passphrase", "Alerts to phones while the web app is closed", "How often to check for updates"]  # table order
 
 
@@ -98,7 +98,7 @@ def test_group_8_is_security_and_holds_the_rows_in_the_tables_order(monkeypatch,
     for command in ("sudo spoolwarden setup-code --new", "sudo spoolwarden backup password", "inventory api-clients list"):
         assert command in said(security)
     network = network.split("Number")[0]
-    assert "Names for this page" not in network and "Allow printer changes" not in network
+    assert "Names for this page" not in network and "Allow changes from" not in network
 
 
 def test_config_show_gives_the_group_in_words_and_in_json(monkeypatch, capsys):
@@ -112,7 +112,7 @@ def test_config_show_gives_the_group_in_words_and_in_json(monkeypatch, capsys):
     values = {r["label"]: r["value"] for r in groups["Security"]}
     assert values["Trusted computers"] is True and values["Alerts to phones while the web app is closed"] is False
     assert values["How often to check for updates"] == "daily" and values["Web passphrase"] == {"set": False}
-    assert not {"Names for this page", "Allow printer changes from the public address"} & {
+    assert not {"Names for this page", "Allow changes from the public address"} & {
         r["label"] for r in groups["Network and addresses"]}
 
 
@@ -135,7 +135,7 @@ def test_each_row_changed_in_the_menu_is_what_is_stored_and_what_the_view_says(m
     assert now["public_changes"] is True and now["push"] is True and now["update_schedule"] == "weekly"
     text = said(out.out)
     assert setting_keys.RESTART_PUSH in text and setting_keys.NEXT_CHECK in text
-    keys = ["trusted.enabled", "web.lan", "setup.hosts", "web.printer_changes", "web_passphrase", "web.push", "updates.schedule"]
+    keys = ["trusted.enabled", "web.lan", "setup.hosts", "web.public_changes", "web_passphrase", "web.push", "updates.schedule"]
     assert records.audit == [f"setting {k} changed" for k in keys]
     assert [(kind, data["names"]) for kind, data in records.events] == [("settings.changed", k) for k in keys]
     assert PASSPHRASE not in out.out + out.err + repr(records.audit) + repr(records.events)
@@ -225,5 +225,5 @@ def test_what_the_page_saved_while_the_menu_was_open_stays(records):
 def test_every_config_set_key_is_listed_once():
     keys = cmd_config._set_keys()
     assert len(keys) == len(set(keys))
-    assert {"web.lan", "web.push", "updates.schedule", "setup.hosts", "web.printer_changes"} <= set(keys)
+    assert {"web.lan", "web.push", "updates.schedule", "setup.hosts", "web.public_changes", "web.printer_changes"} <= set(keys)
     assert None not in keys and "web_passphrase" not in keys

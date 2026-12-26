@@ -1,7 +1,7 @@
 """Configuration item definitions, group metadata, and validation helpers."""
 from __future__ import annotations
 
-from .. import alerts, alerts_api, apply, security_view, voice_cli
+from .. import alerts, alerts_api, apply, security_limits, security_view, voice_cli
 from .common import _cli_text
 
 _THEMES = (
@@ -114,7 +114,7 @@ _ITEMS = {  # every setting of the menu, by id
         _security("trusted", "trusted", "bool", None),
         _security("lan", "lan", "list", "web.lan", sep=" "),
         _security("hosts", "hosts", "list", "setup.hosts", sep=" "),
-        _security("changes", "public_changes", "bool", "web.printer_changes"),
+        _security("changes", "public_changes", "bool", "web.public_changes"),
         _security("passphrase", "passphrase", "secret", "web_passphrase"),
         _security("push", "push", "bool", "web.push"),
         _security("schedule", "update_schedule", "choice", "updates.schedule", choices=_SCHEDULES),
@@ -195,6 +195,9 @@ def _alert_value(settings: dict, field: str):
 
 
 def _set_path(cfg: dict, key: str, value) -> None:
+    if key == security_limits.PUBLIC_CHANGES_KEY:
+        security_limits.put_public_changes(cfg, key, value)
+        return
     parts = key.split(".")
     cur = cfg
     for part in parts[:-1]:

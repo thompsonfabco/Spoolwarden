@@ -181,7 +181,7 @@ def test_the_web_twins_refuse_a_change_on_the_public_address(spoolman_url):
         assert c.get("/intake/api/voice").status_code == 200                                  # reading is allowed
         for r in (c.patch("/intake/api/voice", json={"volume": 50}, headers=origin),
                   c.post("/intake/api/voice/test", json={}, headers=origin)):
-            assert r.status_code == 403 and r.json()["message"] == "Change this at home."
+            assert r.status_code == 403 and r.json()["message"].startswith("Changes from the public address are off.")
     assert kit.calls == [("GET", "/api/voice", None)]                                         # nothing reached the Hub
 
 
