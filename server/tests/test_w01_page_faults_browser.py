@@ -96,6 +96,21 @@ const ask = await maybe(() => $$("dialog[open]").find((d) => d.querySelector("in
 return { asked: !!ask, reads: calls("backups/list").length };
 """  # the restart begins long after Apply
 
+APPLY_ARM = PASSWORD_ARM.replace("%REFUSALS%", "1000") + """
+window.__away = false;
+window.__fake["GET /setup/api/state"] = () => (window.__away ? { reject: true } : null);
+window.__fake["GET /setup/api/job"] = () => (window.__away ? { reject: true } : null);
+"""  # the Hub refuses the connection from the moment Apply is pressed
+
+APPLY_DRIVE = APPLY_CLICK + """
+const states = [], bar = $(".topbar__hub");
+new MutationObserver(() => { if (bar.dataset.state) states.push(bar.dataset.state); }).observe(bar, { attributes: true, attributeFilter: ["data-state"] });
+window.__away = true;
+apply.click();
+await until(() => $(".shell[data-state=restarting]") && bar.dataset.state === "restarting", "the restart");
+return { states: [...new Set(states)] };
+"""  # every state the top bar takes between Apply and the noticed restart
+
 TABS_DRIVE = PROD_USER + """
 await pageUp();
 asUser({ "production.fleet.view": 1, "production.jobs.view": 1, "production.fleet.ready": 2 });
@@ -146,6 +161,12 @@ def test_the_backup_password_limit_counts_from_the_restart(hub, tmp_path):
     arm = PASSWORD_ARM.replace("%REFUSALS%", "3")
     out = drive(hub, tmp_path, "w01_password_restart", LATE_RESTART_DRIVE, arm)
     assert out["asked"] and out["reads"] >= 4, out
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_no_red_top_bar_before_the_restart_of_an_apply_is_noticed(hub, tmp_path, width):
+    out = drive(hub, tmp_path, f"w01_apply_{width}", APPLY_DRIVE, APPLY_ARM, width)
+    assert out["states"] == ["restarting"], out
 
 
 @pytest.mark.parametrize("width", WIDTHS)

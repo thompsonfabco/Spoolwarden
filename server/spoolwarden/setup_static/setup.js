@@ -78,6 +78,8 @@ function hubAway() {
   hubName.replaceChildren(...(waiting ? [SW.t("restart_title")] : [SW.shape("s-octagon"), SW.t("topbar_hub_unreachable")]));
 }
 document.addEventListener("sw:restart", (e) => { restartLate = e.detail; hubAway(); });
+let applySent = false;     // an Apply was just sent: the Hub may be restarting before the job strip has noticed it
+document.addEventListener("sw:applied", () => { applySent = true; });
 const pageTitle = h("h1", { class: "page-head__title", tabindex: "-1" });
 const page = h("section", { class: "page" }, h("header", { class: "page-head" }, h("div", { class: "page-head__text" }, pageTitle)));
 const navEl = h("nav", { class: "nav" });
@@ -149,12 +151,16 @@ function refresh(at, sent) {
       }
       if (!loaded) {
         if (seq !== refreshSeq) return activeRefresh;
+        const restarting = applySent && (e.unreachable || e.timeout || [502, 503, 504].includes(e.status));
+        applySent = false;
+        if (restarting) return;       // the job strip says so, or reads again once the Hub answers
         hubAway();
         if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
         return;
       }
     }
     if (seq !== refreshSeq) return activeRefresh;
+    applySent = false;
     if (hubName.parentElement) delete hubName.parentElement.dataset.state;
     hubName.replaceChildren(nextState.server_name);
     hubVersion.replaceChildren(SW.h("span", { class: "sr", text: SW.t("topbar_version_prefix") }), nextState.version);
