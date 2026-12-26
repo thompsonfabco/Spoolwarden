@@ -355,7 +355,21 @@ add_trust() {
     [ "${#v}" -eq 64 ] || die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint"
     MIGRATE_FLAGS+=(--trust-cert "$v")
 }
-# `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
+# Room for the new program, asked before the download: the disk of the installed one must hold one more copy of it and
+# the updater's 64 MB reserve (pip keeps old and new files side by side).
+program_space_check() {
+    local used free need
+    [ -d "$VENV" ] || return 0
+    used=$(du -sk "$VENV" 2>/dev/null | cut -f1) || used=""
+    free=$(df -Pk "$VENV" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+    case "$used:$free" in
+        *[!0-9:]* | :* | *:) echo "the free space for the new program in $VENV could not be read; not checked"; return 0 ;;
+    esac
+    need=$((used + 65536))
+    [ "$free" -ge "$need" ] || die "not enough free space for the new program on the disk of $VENV: $((free / 1024)) MB free, $(((need + 1023) / 1024)) MB needed; nothing was changed"
+}
+
+# With `--migrate`, and over a whole program unless the updater asked already, before anything of it is touched: download the program wheel and
 # everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
 # two-wheel release) into a scratch folder, with a pip of a scratch venv. With the package index out of reach pip fails
 # here and the run ends as "nothing was changed" (the units it stopped are started again) instead of after the program
@@ -810,7 +824,12 @@ say "Installing Spoolwarden ($(basename "$WHEEL"))"
 begin_program_files
 mkdir -p "$OPT"
 end_program_files
-[ "$MIGRATE" -ne 3 ] || migrate_pip_probe                  # before phase 4 and before the old venv or marker is touched
+# before phase 4 and before the old venv or marker is touched; a first install and a repair (no marker: SPOOLWARDEN_REPAIR
+# was set above) are not asked
+if [ "$MIGRATE" -eq 3 ] || { [ -z "${SPOOLWARDEN_REPAIR:-}" ] && [ "${SPOOLWARDEN_PROGRAM_CHECKED:-}" != 1 ]; }; then
+    program_space_check
+    migrate_pip_probe
+fi
 }
 
 # BEGIN INSTALLER OWNER

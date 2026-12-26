@@ -2005,6 +2005,20 @@ If an update fails, the previous version is put back and the daily timer does no
 a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
 PostgreSQL is in recovery or its database conversion is running, updates are refused.
 
+Before anything is stopped, an update or a rollback also checks that it can work. A refusal ends with "nothing was
+changed": the Hub keeps running, and the daily timer tries the same release again at its next turn.
+
+| Refused because | What to do |
+|---|---|
+| A package is not offered by the package index (the message names it) | If you use a package mirror or a proxy (`pip` settings), complete or fix it, then update again |
+| The package index does not answer | Check the Hub's network and name resolution (and the proxy, if you use one), then update again |
+| Not enough free space for the new program (free and needed MB, and the folder) | Free space on that disk, for example old files or backups you no longer need (`df -h`) |
+| Not enough free space for the database migration (free and needed MB) | Free space on the disk that holds the database, then update again |
+
+The database's free space is checked only when the release changes the database and the database is on the Hub. If it
+cannot be read (a database on another machine), one line says so and the update goes on. When you run `install.sh`
+yourself over an installed Hub, the packages and the program's space are checked the same way.
+
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
 [Update a Hub that still runs Spoolman (0.8.0)](update-from-spoolman.md). The way back to Spoolman afterwards is manual:
 [Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).

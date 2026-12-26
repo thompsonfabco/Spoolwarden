@@ -70,7 +70,7 @@ For an Enterprise dump, review its integrity and the independent database drill 
 
 ## Updates
 
-Open **Updates** or run `sudo spoolwarden update --check` to inspect the available release. For an installation, allow active work to finish and ensure each configured printer can supply a fresh idle status. If verification fails, restore the provider connection and retry. For an applicable managed database or Enterprise migration, make a verified backup within 24 hours for the current generation. Resolve insufficient staging space or an incompatible rollback format before proceeding. The installer checks the signed package and coordinates with managed writers. Automatic updates start off. [Update and rollback commands](user-guide.md#update)
+Open **Updates** or run `sudo spoolwarden update --check` to inspect the available release. For an installation, allow active work to finish and ensure each configured printer can supply a fresh idle status. If verification fails, restore the provider connection and retry. For an applicable managed database or Enterprise migration, make a verified backup within 24 hours for the current generation. Resolve insufficient staging space or an incompatible rollback format before proceeding. An update or rollback is also refused, before anything is stopped, when a needed Python package cannot be downloaded (fix the network, proxy or package mirror), when the program's disk has no room for the new program, or when a local database has too little room for the release's migration (free space on the named disk). The installer checks the signed package and coordinates with managed writers. Automatic updates start off. [Update and rollback commands](user-guide.md#update)
 
 ## Webhook integrations
 
