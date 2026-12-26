@@ -192,7 +192,8 @@ def test_one_look_guards_the_records_folder_once(monkeypatch):
     assert guarded == [records.folder()]
 
 
-def test_a_damaged_and_a_sealed_record_are_still_reported():
+def test_a_damaged_and_a_sealed_record_are_still_reported(monkeypatch):
+    monkeypatch.setattr(records.safe_fs, "SETTLED_NS", 0)     # the new files are kept at once, as older ones are
     records.store(_record())
     records.store(_record(OTHER))
     records.problems()
