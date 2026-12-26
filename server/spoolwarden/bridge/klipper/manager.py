@@ -835,6 +835,21 @@ class KlipperFamily(LoadsMixin):
     def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
         return kusage.entries(pid, days, evidence=evidence)
 
+    def catch_up_waiting(self) -> None:
+        """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its
+        next job end. A printer removed by the command line loses its Checks counts here."""
+        if demo.is_on():
+            return
+        gone = {pid for pid in kusage.kept_printers() if self._conn(pid) is None}
+        if gone:
+            for pid in gone - set(registry.peek()):
+                kusage.forget(pid)
+        kusage.keep_waiting()
+        for pid in sorted(kusage.waiting_printers() | set(self._conns.copy())):     # each is looked at once after a start
+            c = self._conn(pid)
+            if c is not None and c.state in ONLINE:
+                kusage.catch_up_if_waiting(pid, c.client)
+
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)
         if c is None:
@@ -864,7 +879,7 @@ class KlipperFamily(LoadsMixin):
         if origin:
             try:
                 report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
-            except MoonrakerError:
+            except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
                 report = {}
             if report.get("match") != "same":
                 origin = {}

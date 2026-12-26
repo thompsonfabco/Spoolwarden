@@ -59,6 +59,7 @@ from .release import ReleaseError
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between automatic checks, by schedule name
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
 MODULE = "updates"                # the module name the automatic update is switched on under
+QUESTIONS_SINCE = "0.9.0"  # the first release that shows the deductions waiting for the owner's answer
 LOCK = ".lock"              # root-only file in releases/ that an install at work holds a shared lock on
 LOCK_WAIT = 10.0            # seconds an update waits for that lock before it goes on without it
 HW_ASSET = "bambu_hardware.xml"    # the Bambu hardware data file a release carries
@@ -1241,6 +1242,26 @@ def _schema_fits(target: str) -> bool:
     return True
 
 
+def _name_questions(target: str) -> None:
+    """Before going back to a release that does not show them: the deductions that wait for the owner's answer."""
+    if release.parse_version(target) >= release.parse_version(QUESTIONS_SINCE):
+        return
+    from .bridge import settlement
+    from .station.page import catalogue_text
+    try:
+        asked = settlement.open_questions()
+    except Exception as exc:  # noqa: BLE001 - going back is not stopped by a list that cannot be read
+        output.out(catalogue_text("update_rollback_questions_unread", "The deductions that wait for your answer could not be read ({reason}). {version} does not show them: check your spools' weights.", reason=type(exc).__name__, version=target))
+        return
+    if not asked:
+        return
+    output.out(catalogue_text("update_rollback_questions", "These deductions wait for your answer, and {version} does not show them:", version=target))
+    for entry in asked:
+        grams = entry.get("grams")
+        output.out(f"  {entry.get('printer_name')}: {entry.get('job')}" + (f", {grams:g} g" if isinstance(grams, (int, float)) else ""))
+    output.out(catalogue_text("update_rollback_questions_do", "They come back when you update again; answer them then, or weigh those spools now. Until then they may show more filament than they hold."))
+
+
 def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int:
     demo.stop()                  # no install and no restart in the demo
     if not _require_root():
@@ -1257,6 +1278,7 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         return 1
     if not _modules_fit(target):
         return 1
+    _name_questions(target)
     job.next(f"Installing {target}")
     try:
         with printers_idle(), update_preflight.admission(cfg, target, older=True) as still_held:

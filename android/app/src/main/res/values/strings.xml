@@ -8566,7 +8566,7 @@
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
     <!-- 1=count -->
     <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
-    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
     <string name="check_build_unit_failed">the build service stopped with an error</string>
     <!-- 1=time -->
     <string name="check_failed_at">Failed %1$s.</string>
@@ -8581,10 +8581,20 @@
     <string name="check_catalog_next_none">No next try is planned (the update timer is not running); now: sudo spoolwarden catalog update</string>
     <!-- 1=count -->
     <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
-    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
+    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs go-on</string>
+    <string name="check_klipper_go_on">Record what is left</string>
+    <string name="check_klipper_going_on">The Hub records what Moonraker still holds within a few minutes. Jobs it no longer holds stay out of the usage history; check those spools\' weights.</string>
+    <string name="check_klipper_none_waiting">No Klipper jobs are waiting.</string>
+    <string name="check_klipper_seen_done">Marked as seen. Checks no longer counts those jobs.</string>
+    <string name="check_klipper_none_counted">Checks counts no Klipper job.</string>
+    <!-- 1=version -->
+    <string name="update_rollback_questions">These deductions wait for your answer, and %1$s does not show them:</string>
+    <string name="update_rollback_questions_do">They come back when you update again; answer them then, or weigh those spools now. Until then they may show more filament than they hold.</string>
+    <!-- 1=reason 2=version -->
+    <string name="update_rollback_questions_unread">The deductions that wait for your answer could not be read (%1$s). %2$s does not show them: check your spools\' weights.</string>
     <!-- 1=count -->
     <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
-    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
     <!-- 1=tag 2=id 3=at -->
     <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
     <!-- 1=number -->
@@ -8632,6 +8642,9 @@
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->
     <string name="check_failed_usage">%1$d usage reports could not be written to the inventory</string>
+    <!-- 1=count -->
+    <string name="check_open_usage">%1$d deductions are not confirmed yet</string>
+    <string name="check_open_usage_fix">do not add these grams by hand; answer the question in the printer\'s usage list in the web app or on the Hub page; one without a question finishes by itself</string>
     <string name="start_line_inventory_unknown">The inventory did not answer.</string>
     <string name="start_line_inventory_done">The inventory has spools.</string>
     <string name="start_line_inventory_open">The inventory has no spools yet.</string>

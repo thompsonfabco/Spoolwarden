@@ -92,6 +92,20 @@ def set_waiting(pid: str, waiting: bool, start: dict | None = None) -> None:
         _repo().set_waiting(tx.cur, pid, waiting, start)
 
 
+def accept_gap() -> int:
+    with _as_os_error("written"), moved_store.write() as tx:
+        return _repo().accept_gap(tx.cur)
+
+
+def klipper_seen() -> int:
+    with _as_os_error("written"), moved_store.write() as tx:
+        return _repo().klipper_seen(tx.cur)
+
+
+def forget_klipper(printer: str) -> None:
+    drop(_repo().KLIPPER, printer)
+
+
 def klipper_counters() -> dict[str, dict]:
     """{printer: {"unidentified": n, "refused": n, "waiting": bool, "start": {...}}} as the table keeps them (the CLI's
     `status` reads them too)."""

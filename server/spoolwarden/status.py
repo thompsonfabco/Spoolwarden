@@ -459,16 +459,16 @@ def klipper_usage_rows() -> Iterator[Row]:
         return
     if unidentified:
         yield Row(FAIL, catalogue_text("check_klipper_unidentified", "{count} Klipper jobs had no job id and are not in the usage history", count=str(unidentified)),
-                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on"),
-                  group="Printers", key=KLIPPER_USAGE_KEY)
+                  catalogue_text("check_klipper_unidentified_fix", "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs seen", command=address_texts.COMMAND),
+                  action="klipper_jobs_seen", group="Printers", key=KLIPPER_USAGE_KEY)
     if waiting:
         yield Row(FAIL, catalogue_text("check_klipper_waiting", "{count} Klipper printers have jobs waiting to be recorded in the usage history", count=str(waiting)),
-                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice"),
-                  group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
+                  catalogue_text("check_klipper_waiting_fix", "they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs go-on", command=address_texts.COMMAND),
+                  action="klipper_jobs_go_on", group="Printers", key=KLIPPER_USAGE_KEY + "-waiting")
     if refused:
         yield Row(FAIL, catalogue_text("check_klipper_refused", "{count} Klipper jobs were refused by the inventory and are not in the usage history", count=str(refused)),
-                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job"),
-                  group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
+                  catalogue_text("check_klipper_refused_fix", "Moonraker took the filament off; check those spools' weights; the Hub's log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo {command} inventory klipper-jobs seen", command=address_texts.COMMAND),
+                  action="klipper_jobs_seen", group="Printers", key=KLIPPER_USAGE_KEY + "-refused")
 
 
 def save_rows() -> Iterator[Row]:
@@ -1099,6 +1099,14 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         for i, f in enumerate(failed[:5]):
             grams = "" if f["grams"] is None else f" {f['grams']:g} g"
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
+    unconfirmed = inv.open_usage()
+    if unconfirmed:
+        yield Row(FAIL, catalogue_text("check_open_usage", "{count} deductions are not confirmed yet", count=str(len(unconfirmed))),
+                  catalogue_text("check_open_usage_fix", "do not add these grams by hand; answer the question in the printer's usage list in the web app or on the Hub page; one without a question finishes by itself"),
+                  group="Hub", key="hub.open-usage")
+        for i, f in enumerate(unconfirmed[:5]):
+            grams = "" if f["grams"] is None else f" {f['grams']:g} g"
+            yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.open-usage.{i}")
     yield from not_sent_rows()
     yield from station_save_rows()
 

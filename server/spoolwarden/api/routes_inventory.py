@@ -207,6 +207,20 @@ async def demo_start(request: Request):
         return _err(409, e.code, e.message)
 
 
+async def klipper_jobs_go_on(request: Request):
+    """The command line's `inventory klipper-jobs go-on`: only the Hub's service may write what it changes."""
+    from ..bridge.klipper import usage as klipper_usage
+
+    return JSONResponse({"printers": await run_in_threadpool(klipper_usage.go_on)})
+
+
+async def klipper_jobs_seen(request: Request):
+    """The command line's `inventory klipper-jobs seen`."""
+    from ..bridge.klipper import usage as klipper_usage
+
+    return JSONResponse({"jobs": await run_in_threadpool(klipper_usage.seen)})
+
+
 ROUTES = (      # the inventory routes `api.create_app` mounts (also listed in `WEB_ROUTES` for the web unit)
     route("GET", "/api/inventory/state", state_get),
     route("GET", "/api/inventory/api-clients", api_clients_get),
@@ -219,4 +233,6 @@ ROUTES = (      # the inventory routes `api.create_app` mounts (also listed in `
     route("DELETE", "/api/filaments/{id:int}", filament_delete),
     route("DELETE", "/api/vendors/{id:int}", vendor_delete),
     route("POST", "/api/demo/start", demo_start),
+    route("POST", "/api/inventory/klipper-jobs/go-on", klipper_jobs_go_on),
+    route("POST", "/api/inventory/klipper-jobs/seen", klipper_jobs_seen),
 )

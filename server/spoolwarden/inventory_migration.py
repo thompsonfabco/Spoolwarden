@@ -9,6 +9,7 @@ from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 import dataclasses
 from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -71,7 +72,8 @@ SCRATCH_PREFIX = ".import-read-"  # the name start of the folder the file check 
 SCRATCH_FILES = (PENDING_FILE + ".tmp", PENDING_FILE + ".part", REQUEST_NAME + ".tmp")  # temp files of the pin and request
 SCRATCH_MIN_AGE = 300  # seconds before a leftover is swept (longer than the helper's 120 s limit, so a live check is safe)
 FAILED_CODES = ("spoolman_unreachable", "spoolman_error", "settlement_interrupted", "settlement_failed",
-                "deduction_uncertain", "spool_changed", "print_repeated")  # usage entry errors without a confirmed write
+                "spool_changed")  # usage entry errors of a write that did not happen: the owner can add the grams by hand
+OPEN_CODE = "deduction_uncertain"  # the entry error of a deduction not confirmed yet: added by hand, it could come off twice
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)
 OLD_DATA_FOLDER = "old-data"  # folder in the backups folder holding the final archive of D16
 HEX64 = frozenset("0123456789abcdef")  # characters of a SHA-256 fingerprint
@@ -1455,7 +1457,19 @@ def aside_stores() -> list[AsideStore]:
 
 
 def failed_usage(since: datetime | None = None) -> list[FailedUsage]:
-    """Usage entries whose write did not happen or is not confirmed, newest first (F48)."""
+    """Usage entries whose write did not happen, newest first (F48). A print reported again counts for none, so it is
+    left out, unless the owner said its grams did not come off and the spool is gone."""
+    return _usage_with(lambda e: e.get("error") in FAILED_CODES and (e.get("why") != "print_repeated"
+                                                                    or e["error"] == "spool_changed"), since)
+
+
+def open_usage(since: datetime | None = None) -> list[FailedUsage]:
+    """Usage entries whose deduction is not confirmed: it waits for the owner's answer or goes out later."""
+    return _usage_with(lambda e: e.get("error") == OPEN_CODE, since)
+
+
+def _usage_with(wanted: Callable[[dict], bool], since: datetime | None) -> list[FailedUsage]:
+    """The usage entries of the last 14 days (or from `since`) that `wanted` picks and that were not undone."""
     from .bridge import usage
 
     days = 14.0 if since is None else max(0.0, (datetime.now(timezone.utc) - since).total_seconds() / 86400)
@@ -1466,7 +1480,7 @@ def failed_usage(since: datetime | None = None) -> list[FailedUsage]:
         except usage.UsageError:
             continue
         for e in rows:
-            if e.get("error") in FAILED_CODES and not e.get("undone"):
+            if wanted(e) and not e.get("undone"):
                 out.append(FailedUsage(str(e.get("job") or ""), printer.name, e.get("grams"), str(e.get("at") or "")))
     return sorted(out, key=lambda f: f.at, reverse=True)
 

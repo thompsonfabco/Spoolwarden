@@ -584,8 +584,11 @@ def remove(serial: str, *, actor=None) -> bool:
             if old.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.removed", {"type": "printer", "id": serial, "name": display_name(old)},
                                 {"family": old.family}, actor=actor)
-    if old.family == "klipper" and old.configured:
-        _follow_listener(serial, added=False)
+    if old.family == "klipper":
+        from .klipper import usage as kusage
+        kusage.forget(serial)
+        if old.configured:
+            _follow_listener(serial, added=False)
     return True
 
 
