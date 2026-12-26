@@ -522,8 +522,9 @@ class ConfigWindow:
 
         def _work() -> None:
             rc = _cli().cmd_retry_report(self.controller.dirs, self.controller.appdata, self.controller.layout, quiet=True)
-            self.root.after(0, self._on_report_done,
-                            "Uploads go on." if rc == 0 else "Not accepted. Uploads stay paused.")
+            paused = sync_io.paused_trees(sync_io.load_state(self.controller.dirs))
+            words = "Not accepted. Uploads stay paused." if paused else "Not accepted yet. Uploads go on."
+            self.root.after(0, self._on_report_done, "Uploads go on." if rc == 0 else words)
 
         threading.Thread(target=_work, daemon=True).start()
 

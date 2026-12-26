@@ -251,6 +251,9 @@ Slicer Sync settings window. The report is kept until you choose:
 
 A report of a newer install that the Hub accepts ends the pause too.
 
+A Hub older than Slicer Sync may only take the report after its update. That pauses nothing: `status` says so under
+`Install report:`, and the report is sent again by itself after you updated the Hub.
+
 ### Undo an update, unpair, or remove Slicer Sync
 
 **Undo an installed update.** Before Slicer Sync writes Slicer presets, it copies your Bambu Studio filament folder to

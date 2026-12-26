@@ -4,8 +4,11 @@ than a record means when its `registered` differs from the recorded one, or, whe
 after that record."""
 from __future__ import annotations
 
-from . import iso_time, moved_store
+import logging
 
+from . import datastore_mode, iso_time, moved_store
+
+log = logging.getLogger(__name__)   # names the file a reuse check could not read
 PRINTER_SKEW_S = 600    # a Klipper job's end is read off the printer's own clock: this much behind still means the same spool
 RECORD_SLACK_S = 600    # a record without its spools' `registered` has the time its save was planned: this much later is still the same spool
 ALL_DAYS = 36500        # reads a usage log from its start
@@ -73,6 +76,8 @@ def usage_entries():
         log = klipper_usage if printer.family == "klipper" else usage
         try:
             yield from log.entries(key, ALL_DAYS, evidence=True)
+        except moved_store.Unreachable:     # an OSError too: a log that is not read names no spool
+            raise
         except (usage.UsageError, OSError):
             continue
 
@@ -97,9 +102,100 @@ def highest_number() -> int:
     return max((n for n in named if type(n) is int and 0 < n < 2**31), default=0)
 
 
-def known_reused(spool: dict) -> bool:
-    """Recently added or a usage log names this spool's number and means an earlier spool."""
+def _cannot_read(what, why: Exception):
+    """A log or record that is there and cannot be read is not "no evidence": the check cannot be made."""
+    log.warning("reuse check: %s cannot be read (%s)", what, type(why).__name__)
+    raise moved_store.Unreachable("a usage log or a record of Recently added cannot be read") from None
+
+
+def _verify_file(path, parse=None):
+    """Read `path` (and `parse` its bytes); a file that is not there is fine."""
+    try:
+        raw = path.read_bytes()
+        if parse:
+            parse(raw)
+    except FileNotFoundError:
+        return
+    except Exception as e:  # noqa: BLE001 - permission, I/O, a parser's refusal
+        _cannot_read(path, e)
+
+
+def _verify_records():
+    """`records` leaves out what it cannot read: here that stops the check."""
+    from . import intake_history
+    try:
+        for rid in intake_history._ids_newest_first():
+            try:
+                intake_history._load(rid)
+            except moved_store.Unreachable:
+                raise
+            except (intake_history.HistoryError, OSError) as e:
+                if rid in intake_history._ids_newest_first():      # else pruned meanwhile
+                    _cannot_read(intake_history._root() / rid / "record.xml", e)
+    except moved_store.Unreachable:
+        raise
+    except (OSError, ValueError) as e:
+        _cannot_read(intake_history._root(), e)
+
+
+def _verify_log(key: str, family: str):
+    """The files of one printer's usage log: its readers take a broken one for an empty one."""
+    from .bridge import usage
+    from .bridge.klipper import usage as klipper_usage
+    from .profiles import statexml
+    if family == "klipper":
+        from defusedxml.ElementTree import fromstring
+        path = klipper_usage._file(key)
+        datastore_mode.guard_store("I28", path)
+        _verify_file(path, lambda raw: fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True))
+        return
+    old = usage._dir(key) / usage.FILE
+    datastore_mode.guard_store("I23", old)
+    _verify_file(old)
+    try:
+        usage._migrate(key)     # an old log that cannot be taken in; reading the entries would leave it out silently
+    except usage.UsageError as e:
+        _cannot_read(old, e)
+    try:
+        months = usage._month_files(key, strict=True)
+    except OSError as e:
+        _cannot_read(old.parent / usage.DIR, e)
+    for path in months:
+        _verify_file(path, lambda raw: statexml.loads(raw, usage.TAG))
+    for code, name in (("I25", usage.PENDING), ("I26", usage.DRAINING)):
+        path = old.parent / usage.DIR / name
+        datastore_mode.guard_store(code, path)
+        _verify_file(path)
+
+
+def _verify_usage():
+    """`usage_entries` skips a log it cannot read: here that stops the check."""
+    from .bridge import registry, usage, usage_ledger
+    from .bridge.klipper import usage as klipper_usage
+    for key, printer in registry.peek().items():
+        try:
+            if not usage_ledger.active():
+                _verify_log(key, printer.family)
+                continue
+            (klipper_usage if printer.family == "klipper" else usage).entries(key, ALL_DAYS, evidence=True)
+        except usage.UsageNotFound:      # an id no log can have
+            continue
+        except moved_store.Unreachable:
+            raise
+        except (usage.UsageError, OSError) as e:
+            _cannot_read(f"the usage log of printer {key}", e)
+
+
+def known_reused(spool: dict, *, strict: bool = False) -> bool:
+    """Recently added or a usage log names this spool's number and means an earlier spool. `strict`
+    (a label scan): moved_store.Unreachable when one of them is there and cannot be read; else a damaged one names
+    nothing, so that it does not stop every printer from being followed."""
     number = spool.get("id")
-    return (any(other_than_saved(rec, spool) for rec in records()
-                if any(number in item.get("spool_ids", ()) for item in rec.get("saved") or ()))
-            or any(other_spool(e, spool) for e in usage_entries() if e.get("spool_id") == number))
+    if strict:
+        _verify_records()
+    if any(other_than_saved(rec, spool) for rec in records()
+           if any(number in item.get("spool_ids", ()) for item in rec.get("saved") or ())):
+        return True
+    if strict:
+        _verify_usage()
+    return any(other_spool(e, spool) for e in usage_entries() if e.get("spool_id") == number)

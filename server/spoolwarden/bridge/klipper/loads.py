@@ -216,6 +216,8 @@ class LoadsMixin:
         c = self._conn(pid)
         if c is None or c.state not in ("connected", "unknown_model") or not (c.sub and c.sub.connected):
             return
+        if self._follow_clock() < self._follow_fail.get(pid, (0.0, 0.0))[0]:
+            return          # this pass's failure is logged already: the clears wait out the same pause
         for label, (not_before, _) in list(self._uncleared.get(pid, {}).items()):
             if self._follow_clock() >= not_before:
                 self._clear_reused(pid, label, self._reused.get(pid, {}).get(label))
@@ -247,11 +249,13 @@ class LoadsMixin:
                     self._publish(pid)
                 waiting.pop(label, None)
         except (control_gate.ControlBlocked, NotSupported, UnknownSlot, loading.NotFound, MoonrakerError, PrinterOffline,
-                InventoryError) as e:
+                InventoryError, datastore_mode.DatastoreRefused) as e:
             first, cap = FOLLOW_BACKOFF
             last = waiting.get(label, (0.0, 0.0))[1]
             pause = min(last * 2, cap) if last else first
             waiting[label] = (self._follow_clock() + pause, pause)
+            if datastore_mode.refusal_from(e) is not None:
+                raise           # `_follow_run` logs a refusal once for the printer, without the path
             log.warning("klipper %s %s: cannot clear spool %s on the printer (%s); trying again in %g s at the earliest",
                         pid, label, spool_id, e, pause)
 
