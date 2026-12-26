@@ -3,7 +3,8 @@
 pack() refuses (TooLarge) a folder over the upload limits before zipping it, and is deterministic: the same files give the same bytes (sorted names, fixed timestamps
 and attributes), so it never depends on mtimes.
 
-orca_system() packs Orca Slicer's system presets the same way (BBL JSON + the packed library's index).
+orca_system() packs Orca Slicer's system presets the same way (BBL JSON, from the folder or decoded from BBL.opc,
+and the packed library's index).
 
 unpack_build() accepts only `BUILD.json`, `base/<name>.json|.info` and `orca/<name>.json|.info` (the Orca
 Slicer tree; both flat) with a safe <name>,
@@ -24,7 +25,7 @@ from pathlib import Path
 from . import orca_opc
 from . import statexml
 from .store import plain_text, win_long_path
-from .treehash import preset_files
+from .treehash import hub_refuses, preset_files
 
 MAX_BUILD_UNCOMPRESSED = 64 * 1024 * 1024
 # upload limits (Decision "Sync uploads"); the server refuses anything over them with 413
@@ -63,14 +64,67 @@ def library_index(opc: Path) -> bytes:
     return (json.dumps(index, indent=1, sort_keys=True) + "\n").encode("utf-8")
 
 
-def orca_system(orca, max_bytes: int | None = None) -> tuple[bytes, str]:
+def _version(text) -> tuple[int, ...]:
+    """A profile version ("02.08.00.16") as numbers; () when it is none."""
+    parts = text.split(".") if isinstance(text, str) else []
+    return tuple(map(int, parts)) if parts and all(p.isascii() and p.isdigit() for p in parts) else ()
+
+
+def _folder_version(path: Path) -> tuple[int, ...]:
+    """The version of the vendor's unpacked profile (<vendor>.json); () without one."""
+    try:
+        data = json.loads(win_long_path(path).read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return ()
+    return _version(data.get("version")) if isinstance(data, dict) else ()
+
+
+def bambu_pack(orca) -> tuple[dict[str, bytes], list[str], str] | None:
+    """(zip entries, names left out, profile version) of the presets in Orca's system\\BBL.opc. None when the
+    unpacked folder is what Orca uses: no pack, or a BBL.json with a higher version beside it. orca_opc.OpcError
+    for a pack that cannot be read."""
+    if orca.system_opc is None:
+        return None
+    with open(win_long_path(orca.system_opc), "rb") as f:
+        data = f.read(orca_opc.MAX_PACK + 1)
+    version, presets = orca_opc.read_vendor(data, "BBL")
+    if _folder_version(orca.system_opc.with_suffix(".json")) > _version(version):
+        return None
+    entries: dict[str, bytes] = {}
+    left_out: list[str] = []
+    seen: set[str] = set()      # the names as the Hub compares them
+    for preset in presets:      # the file's names are only names inside the zip: nothing is written under them here
+        sub = preset["sub_path"]
+        rel = f"BBL/{sub}"
+        if (not sub.startswith("filament/") or not sub.casefold().endswith(".json") or hub_refuses(rel)
+                or rel.casefold() in seen):
+            left_out.append(sub)
+            continue
+        seen.add(rel.casefold())
+        text = json.dumps(orca_opc.as_json(preset), indent=1, sort_keys=True) + "\n"
+        entries[rel] = text.encode("utf-8")
+    return entries, left_out, version
+
+
+def orca_system(orca, max_bytes: int | None = None, *, bambu: bool = True,
+                info: dict | None = None) -> tuple[bytes, str]:
     """(zip, tree hash) of Orca's system presets for `PUT /api/sync/system?target=orca`:
-    `BBL/filament/**.json` from Orca's unpacked %APPDATA%\\OrcaSlicer\\system\\BBL\\filament, plus
+    `BBL/filament/**.json`, decoded from system\\BBL.opc (bambu_pack) or else from Orca's unpacked
+    %APPDATA%\\OrcaSlicer\\system\\BBL\\filament, plus
     `OrcaFilamentLibrary/index.json` listing the presets packed in OrcaFilamentLibrary.opc (left out when this
-    PC has no .opc). The hash is what the server's tree hash of the unpacked zip gives."""
-    files = [(f"BBL/filament/{rel}", p) for rel, p in preset_files(orca.system_bbl, "BBL/filament/")
-             if rel.casefold().endswith(".json")]
-    extra = {LIBRARY_INDEX: library_index(orca.library_opc)} if orca.library_opc is not None else {}
+    PC has no .opc). The hash is what the server's tree hash of the unpacked zip gives.
+    `bambu` False: the library's index alone. `info` gets `left_out`: the names of the pack that are not sent, or
+    None when the folder was read."""
+    pack = bambu_pack(orca) if bambu else None
+    files = []
+    if bambu and pack is None:
+        files = [(f"BBL/filament/{rel}", p) for rel, p in preset_files(orca.system_bbl, "BBL/filament/")
+                 if rel.casefold().endswith(".json")]
+    extra = dict(pack[0]) if pack else {}
+    if orca.library_opc is not None:
+        extra[LIBRARY_INDEX] = library_index(orca.library_opc)
+    if info is not None:
+        info["left_out"] = pack[1] if pack else None
     h = hashlib.sha256()    # of exactly the bytes that go into the zip, in the zip's order
     data = _pack("Orca Slicer's system presets", files, extra, max_bytes, h)
     return data, h.hexdigest()

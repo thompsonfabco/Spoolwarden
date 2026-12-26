@@ -288,4 +288,5 @@ def resolve_orca_entry(
         system_bbl=root / "system" / "BBL" / "filament",
         install=install,
         library_opc=opc,
+        system_opc=studio._system_opc(root),
     )
