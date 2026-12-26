@@ -1168,6 +1168,8 @@
     <string name="revision_undone_result">Revision %1$s undone. %2$s is %3$s again.</string>
     <!-- 1=loaded 2=total -->
     <string name="slot_count">%1$s of %2$s loaded</string>
+    <!-- 1=loaded 2=total 3=unknown -->
+    <string name="slot_count_unknown">%1$s of %2$s loaded, %3$s not known</string>
     <string name="slot_in_use">In use</string>
     <!-- 1=name -->
     <string name="slot_list_label">AMS slots of %1$s</string>
@@ -1175,6 +1177,7 @@
     <string name="slot_waiting">Waiting for the spool to load</string>
     <string name="slot_none_offline">No slot data: the printer is offline.</string>
     <string name="slot_none_yet">No slots read yet. Test the connection, then map the slots.</string>
+    <string name="slot_unknown">Not known</string>
     <!-- 1=grams -->
     <string name="spool_left_grams">%1$s g left</string>
     <!-- 1=percent -->
@@ -2983,6 +2986,8 @@
     <string name="printers_slot_sr">%1$s %2$s %3$s, %4$s %% left</string>
     <!-- 1=slot -->
     <string name="printers_slot_sr_empty">%1$s empty</string>
+    <!-- 1=slot -->
+    <string name="printers_slot_sr_unknown">%1$s not known</string>
     <!-- 1=slot 2=name 3=hex 4=grams -->
     <string name="printers_slot_sr_grams">%1$s %2$s %3$s, %4$s g left</string>
     <string name="printers_fix_klippy_not_ready">Klipper is not ready on the printer. Check it in Mainsail or Fluidd.</string>
@@ -3749,6 +3754,7 @@
     <!-- 1=action 2=setting -->
     <string name="printer_set_button_name">%1$s: %2$s</string>
     <string name="printer_slot_unknown">Filament not identified</string>
+    <string name="printer_slot_not_known">The printer does not say whether a spool is in this slot. Load a spool here to record it.</string>
     <string name="printer_unknown_text">This printer is not set up on this Hub. It may have been forgotten.</string>
     <string name="printer_unknown_title">No such printer</string>
     <!-- 1=id 2=name -->

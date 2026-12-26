@@ -80,6 +80,8 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
     val waiting = PrinterHelp.slotWaiting(slot)
     val headline = if (waiting) {
         stringResource(R.string.slot_waiting)
+    } else if (PrinterHelp.slotUnknown(slot)) {
+        stringResource(R.string.slot_unknown)
     } else if (empty) {
         stringResource(R.string.common_empty)
     } else {
@@ -94,7 +96,7 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(slot.label, Modifier.width(SpoolwardenTheme.sizes.slotLabel), style = SpoolwardenTheme.type.data)
-        ColorSwatch(slot.colorHex.ifBlank { spool?.colorHex }, empty = empty && !waiting, waiting = waiting)
+        ColorSwatch(slot.colorHex.ifBlank { spool?.colorHex }, empty = empty && !waiting && !PrinterHelp.slotUnknown(slot), waiting = waiting)
         Column(Modifier.weight(1f)) {
             Text(headline, style = MaterialTheme.typography.bodyLarge)
             if (left != null) Text(left, color = colors.muted, style = SpoolwardenTheme.type.dataSmall)
@@ -183,6 +185,7 @@ private fun SlotSheetEmptyBody(
     val waiting = PrinterHelp.slotWaiting(slot)
     Text(
         if (waiting) stringResource(R.string.printer_slot_waiting)
+        else if (PrinterHelp.slotUnknown(slot)) stringResource(R.string.printer_slot_not_known)
         else if (empty) stringResource(R.string.printer_slot_empty)
         else stringResource(R.string.printer_slot_unlinked, slot.type),
         style = MaterialTheme.typography.bodyMedium,

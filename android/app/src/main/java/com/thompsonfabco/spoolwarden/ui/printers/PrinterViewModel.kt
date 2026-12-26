@@ -130,6 +130,9 @@ object PrinterHelp {
     /** The printer says nothing is there, or it holds no setting and the inventory places no spool there. */
     fun slotEmpty(slot: AmsSlot): Boolean = slot.present == false || (slot.type.isBlank() && slot.spool == null)
 
+    /** The printer does not say whether anything is there and nothing is recorded: not known, not empty. */
+    fun slotUnknown(slot: AmsSlot): Boolean = slot.present == null && slot.type.isBlank() && slot.spool == null
+
     /** An empty slot with a spool assigned that waits to load: not an ordinary empty slot. */
     fun slotWaiting(slot: AmsSlot): Boolean = slot.pending != null && slotEmpty(slot)
 

@@ -130,11 +130,12 @@ internal fun PrinterTileView(p: Printer, slots: List<SlotLook>, modifier: Modifi
     val kind = statusKind(p.state)
     val (shown, more) = shownSlots(slots)
     val empty = stringResource(R.string.a11y_swatch_empty)
+    val unknown = stringResource(R.string.slot_unknown)
     val job = jobWord(p.summary?.gcodeState.orEmpty()).takeIf { PrinterHelp.isConnected(p.state) }?.let { jobText(it, p.summary) }
     val said = listOfNotNull(
         p.name, model, stringResource(kind.word), job,
         if (shown.isEmpty()) null else stringResource(R.string.common_field_label, stringResource(R.string.printers_col_slots)),
-    ).plus(shown.map { slotWords(it, empty) })
+    ).plus(shown.map { slotWords(it, empty, unknown) })
         .plus(listOfNotNull(if (more > 0) stringResource(R.string.printers_slots_more, more) else null, fixLine(p.state)?.let { stringResource(it) }))
         .joinToString(", ")
     SwTile(
@@ -184,7 +185,7 @@ private fun Swatches(slots: List<SlotLook>) {
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         shown.forEach { slot ->
-            val words = slotWords(slot, stringResource(R.string.a11y_swatch_empty))
+            val words = slotWords(slot, stringResource(R.string.a11y_swatch_empty), stringResource(R.string.slot_unknown))
             ColorSwatch(slot.hex, Modifier.semantics { contentDescription = words }, empty = slot.drawnEmpty, waiting = slot.waiting)
         }
         if (more > 0) {
@@ -195,11 +196,12 @@ private fun Swatches(slots: List<SlotLook>) {
 
 /** What a slot's swatch says to a screen reader. A waiting slot says so, with its colour when it is known. */
 @Composable
-private fun slotWords(slot: SlotLook, emptyWords: String): String {
+private fun slotWords(slot: SlotLook, emptyWords: String, unknownWords: String): String {
     val colour = if (slot.drawnEmpty) null else stringResource(R.string.a11y_swatch, slot.hex.removePrefix("#").uppercase())
     return when {
         slot.waiting -> listOfNotNull(colour, stringResource(R.string.slot_waiting)).joinToString(", ")
         slot.empty -> emptyWords
+        slot.unknown -> unknownWords
         else -> colour.orEmpty()
     }
 }
