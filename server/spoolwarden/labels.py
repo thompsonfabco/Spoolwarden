@@ -574,7 +574,7 @@ def kit_routes(sm_factory, cfg_factory=config.load) -> list[KitRoute]:
         except LabelError as e:
             return error_response(e)
         except InventoryError:      # the usage ledger did not answer, so the number cannot be checked
-            return error_response(LabelError("spoolman_unreachable", TEXT_INVENTORY_DOWN, 503))
+            return error_response(LabelError("inventory_unreachable", TEXT_INVENTORY_DOWN, 503))
         except Exception as e:  # noqa: BLE001 - this route is open: no wrapper answers a store that cannot be read
             from .api.middleware import _store_error_response
             refused = _store_error_response(e)
