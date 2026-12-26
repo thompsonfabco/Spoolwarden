@@ -11,7 +11,7 @@ from spoolwarden.cli import enterprise_key_anew, enterprise_ops
 from spoolwarden.enterprise import acme_client, key_anew, policy, secrets_store, users
 from spoolwarden.enterprise.store import get as get_store
 from spoolwarden.enterprise.store import reverse_export_files
-from spoolwarden.enterprise.store.repos import connector, forms, intake_state_c
+from spoolwarden.enterprise.store.repos import connector, forms, intake_state_c, webhook_outbox
 from spoolwarden.enterprise.store.repos import policy as policy_repo
 from spoolwarden.enterprise.store.repos import secrets as secrets_repo
 from test_enterprise_root_proof_and_files import enterprise_env as _enterprise_env  # noqa: F401 - a Hub with a database
@@ -109,11 +109,35 @@ def test_status_says_how_many_wait_and_stops_when_they_are_entered_again(hub):
     assert key_anew.status_rows() == []
     _lose()
     assert _run() == 0
-    count = len(CONFIG) + len(STORES)      # without the certificate account, which the Hub makes again
+    # without the certificate account, which the Hub makes again, and the push and connector rows, never entered again
+    count = len(CONFIG) + len(STORES) - len({"O16", "O17", "C29"})
     (row,) = key_anew.status_rows()
     assert str(count) in row["text"] and "Enter them again" in row["text"] and "key-import" in row["fix"]
     users.set_secret("ldap_bind_pw", "entered again")
     assert str(count - 1) in key_anew.status_rows()[0]["text"]
+
+
+def test_webhook_rules_without_their_key_are_switched_off_and_stop_being_counted(hub, monkeypatch, capsys):
+    with get_store("helper").write.helper() as tx:
+        for rid, enabled in (("live", True), ("old", False)):
+            webhook_outbox.save_rule(tx, {"id": rid, "version": 1, "url": "https://example.test/hook", "private_ip": None,
+                                          "kinds": ["print.failed"], "enabled": enabled, "enterprise": False,
+                                          "issuer": None}, PLAIN + rid, actor="test")
+        webhook_outbox.add_delivery(tx, {"id": "d1", "rule": "live", "version": 1, "event_id": 1,
+                                         "kind": "print.failed", "stamp": "2026-11-01T00:00:00Z", "fingerprint": "f"})
+    _lose()
+    assert _run() == 0
+    assert "webhook rules" in " ".join(capsys.readouterr().out.split())
+    assert hub.events[0]["changes"].endswith("; webhook rules off: 1")
+    with get_store("helper").write.helper() as tx:
+        rules, deliveries = webhook_outbox.listing(tx)
+    assert [r["enabled"] for r in rules] == [False, False]
+    assert [d["state"] for d in deliveries] == ["revoked"]
+    # the two switched-off rules are not counted; the fixture's O20 value, which no rule owns, still is
+    count = len(CONFIG) + len(STORES) - len({"O16", "O17", "C29"})
+    assert f": {count}." in key_anew.status_rows()[0]["text"]
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)    # and as root, which reads with the helper
+    assert key_anew._count()[0] == count
 
 
 def test_a_sign_in_provider_without_its_secret_is_switched_off_and_nothing_else(hub, capsys):

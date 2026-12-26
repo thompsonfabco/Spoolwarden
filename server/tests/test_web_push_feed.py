@@ -422,3 +422,54 @@ def test_two_phone_channels_record_only_their_own_deliveries_across_dst(env, mon
     calls.clear()
     feed.send(cond(6, key, severity="warn"))
     assert {ep for ep, _, title in calls if title == "title 6"} == {primary["endpoint"], secondary["endpoint"]}
+
+
+def test_a_failed_ask_for_the_recipients_keeps_the_alert_for_the_next_round(env):
+    kit = EventKit([])
+    feed, sent = make_feed(kit)
+    feed.tick()
+    real, failures = feed.store.recipients, [2]        # the ask fails twice: on arrival and on the first retry
+
+    def recipients(event, **kw):
+        if event["id"] == 1 and failures[0]:
+            failures[0] -= 1
+            raise SlotError("no answer", code="hub_unreachable", http=503)
+        return real(event, **kw)
+
+    feed.store.recipients = recipients
+    kit.events.append(alert(1))
+    feed.tick()
+    assert feed.last == 1 and sent.payloads == []      # the cursor is not held
+    kit.events.append(alert(2))
+    feed.tick()                                        # a retry that fails stops nothing else
+    assert [p["title"] for p in sent.payloads] == ["title 2"]
+    feed.tick()
+    assert [p["title"] for p in sent.payloads] == ["title 2", "title 1"] and not feed.pending
+
+
+def test_an_alert_the_hub_refuses_is_dropped_with_one_warning(env, caplog):
+    kit = EventKit([])
+    feed, sent = make_feed(kit)
+    feed.tick()
+    real, errors, asked = feed.store.recipients, [503, 403], []   # no database first, then the role lacks the right
+
+    def recipients(event, **kw):
+        asked.append(event["id"])
+        if errors:
+            status = errors.pop(0)
+            raise SlotError("refused", code="forbidden" if status == 403 else "ent_db_unavailable", http=status)
+        return real(event, **kw)
+
+    feed.store.recipients = recipients
+    kit.events.append(alert(1))
+    feed.tick()
+    assert list(feed.pending) == [1]                   # a 5xx: kept
+    feed.tick()                                        # the retry is refused for good
+    assert not feed.pending
+    errors.append(403)
+    kit.events.append(alert(2))
+    caplog.clear()
+    feed.tick()                                        # refused on arrival
+    feed.tick()
+    assert asked == [1, 1, 2] and not feed.pending and sent.payloads == []
+    assert [r.levelname for r in caplog.records if r.name == push.log.name] == ["WARNING"]

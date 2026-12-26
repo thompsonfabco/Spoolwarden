@@ -8111,6 +8111,7 @@
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
     <string name="ent_db_busy">Enterprise database is busy. Try again.</string>
+    <string name="ent_web_unit_right_missing">Set the web unit\'s role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web</string>
     <string name="inventory_maintenance">The inventory is being maintained. Try again in a minute.</string>
     <string name="ent_db_unconfirmed">The database did not confirm the change. It may have been stored: check before you try again.</string>
     <string name="save_unconfirmed">The database did not confirm the change. Send it again: it will not add the spools twice.</string>

@@ -6058,6 +6058,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_bloat_fix": "Run database maintenance: sudo spoolwarden enterprise db maintain",
   "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
   "ent_db_busy": "Enterprise database is busy. Try again.",
+  "ent_web_unit_right_missing": "Set the web unit's role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web",
   "inventory_maintenance": "The inventory is being maintained. Try again in a minute.",
   "ent_db_unconfirmed": "The database did not confirm the change. It may have been stored: check before you try again.",
   "save_unconfirmed": "The database did not confirm the change. Send it again: it will not add the spools twice.",
