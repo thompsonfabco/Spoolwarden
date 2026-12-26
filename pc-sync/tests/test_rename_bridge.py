@@ -177,7 +177,7 @@ def _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, *, purged):
 def schtasks(monkeypatch):
     """The schtasks calls the build makes (none really runs)."""
     calls = []
-    monkeypatch.setattr(cli.subprocess, "run", lambda args, **kw: calls.append(list(args)))
+    monkeypatch.setattr(cli.subprocess, "run", lambda args, **kw: calls.append([Path(args[0]).stem, *args[1:]]))
     return calls
 
 

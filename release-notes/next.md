@@ -44,6 +44,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ### PC Sync
 
+- On Windows, PC Sync starts `tasklist` and `schtasks` from the Windows system folder, never a program of the same name in the folder you run it from.
 - The presets it backed up stay safe when the Bambu Studio folder changes. A change that is stopped part-way is finished on the next run.
 - Long Windows folder and file names work.
 - It sees PrusaSlicer's console program as an open PrusaSlicer, and a refused preset install names the slicer to close.
