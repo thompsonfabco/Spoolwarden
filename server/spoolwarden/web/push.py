@@ -654,8 +654,12 @@ class Feed(threading.Thread):
             recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
         except datastore_mode.DatastoreRefused:
             raise
-        except Exception:
-            self.keep(event, targets)    # who to tell is not known yet: ask again
+        except Exception as e:
+            status = getattr(e, "http", None)
+            if getattr(e, "code", None) == "unpaired" or (status is not None and 400 <= status < 500):
+                self.pending.pop(event["id"], None)    # the Hub refuses it: asking again changes nothing
+            else:
+                self.keep(event, targets)    # no answer or a 5xx: who to tell is not known yet, ask again
             raise
         if not recipients:
             self.pending.pop(event["id"], None)
