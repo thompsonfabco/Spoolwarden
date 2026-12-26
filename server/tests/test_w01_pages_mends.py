@@ -1,0 +1,73 @@
+"""A Hub whose database is down, busy or silent says so: in the `config` menu, on the Devices and History tabs of the
+Hub page, to the Tag Reader and over the API."""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from spoolwarden import cli, config, reader_api, safe_fs, station_requests
+from spoolwarden.api import middleware
+from spoolwarden.cli import config_menu
+from spoolwarden.enterprise import store
+from spoolwarden.enterprise.store.errors import StoreUnavailable
+from spoolwarden.inventory_client import InventoryError
+from spoolwarden.moved_store import Unreachable
+from spoolwarden.setup_console import history_tab
+
+from fakes.hub_settings import NATIVE
+from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
+from test_setup_page import app, client, env, helper, manager, post  # noqa: F401  (fixtures)
+
+
+# ----- D5
+# A new name typed in General, Save, back to the list, leave, and yes to leaving unsaved.
+RENAME_AND_SAVE = "2\n1\nShelf Z\ns\nq\nq\ny\n"
+
+
+@pytest.fixture
+def folders(tmp_path, monkeypatch):
+    """A 0.8.0 Hub of this test's own, its settings saved (in the database when the test asks for `moved_pg` first)."""
+    for name in ("etc", "state", "opt", "bk"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv("SPOOLWARDEN_BACKUPS" if name == "bk" else f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
+    monkeypatch.setattr(config.socket, "gethostname", lambda: "workshop")    # the Hub's own name is a placeholder here
+    config.save(dict(NATIVE))
+
+
+def _menu(monkeypatch, capsys, before_save) -> tuple[int, str]:
+    """`config --numbered` with `before_save()` run when the save is chosen: the exit code and all it printed."""
+    real = config_menu._ConfigMenu.save
+
+    def save(self):
+        before_save()
+        real(self)
+
+    monkeypatch.setattr(config_menu._ConfigMenu, "save", save)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(RENAME_AND_SAVE))
+    rc = cli.main(["config", "--numbered"])
+    got = capsys.readouterr()
+    return rc, " ".join((got.out + got.err).split())
+
+
+def test_save_with_the_database_down_keeps_the_menu_and_the_changes(moved_pg, folders, monkeypatch, capsys):  # noqa: F811
+    def down(process="service"):
+        raise StoreUnavailable("no database", reason="test")
+
+    rc, out = _menu(monkeypatch, capsys, lambda: monkeypatch.setattr(store, "get", down))
+    assert "nothing was saved: the database does not answer" in out, out
+    assert "Nothing saved." in out and rc == 5, out
+
+
+def test_save_while_another_task_holds_the_settings_keeps_the_menu_and_the_changes(folders, monkeypatch, capsys):
+    def held(*args, **kwargs):
+        raise safe_fs.LockWaitExpired("the settings are held by another task")
+
+    rc, out = _menu(monkeypatch, capsys, lambda: monkeypatch.setattr(config, "save_changes", held))
+    assert "nothing was saved: the settings are held by another task" in out, out
+    assert "Nothing saved." in out and rc == 5, out
