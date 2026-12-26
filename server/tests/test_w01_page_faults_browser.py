@@ -125,7 +125,7 @@ const WORD = "0A1B2-C3D4E";
 const log = "Nothing was changed. Not explained: not explained: events 3 to 4; 2026-01-01T00:00:00Z to 2026-01-02T00:00:00Z; link: events are missing --trail-word " + WORD;
 window.__away = false;
 window.__fake["GET /setup/api/apply"] = (call) => ({ json: { name: "apply", running: false, exit: 1, run: "r", next: log.length, text: call.url.endsWith("from=0") ? log : "" } });
-window.__fake["POST /setup/api/apply"] = () => { window.__away = true; return { json: { ok: true } }; };
+window.__fake["POST /setup/api/apply"] = () => { window.__away = true; return { json: { ok: true, job_run: { name: "apply", run: "r2" } } }; };
 window.__fake["GET /setup/api/state"] = () => (window.__away ? { reject: true } : null);
 window.__fake["GET /setup/api/job"] = () => (window.__away ? { reject: true } : null);
 """  # a trail stop is shown; the Hub refuses the connection from the moment it has answered an apply
