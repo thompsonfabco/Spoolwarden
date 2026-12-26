@@ -6008,6 +6008,7 @@ window.SW_TEXT = Object.freeze({
   "cli_ent_db_fix_login_off": "Ask the database administrator to let it log in (ALTER ROLE <role> LOGIN), then try again.",
   "cli_ent_db_apply_failed": "The Enterprise database did not take the change: {why}.",
   "cli_ent_db_apply_failed_fix": "Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply",
+  "cli_ent_db_start_failed": "The Enterprise database did not start. See why with: sudo journalctl -u {unit} Then run: sudo spoolwarden enterprise db start",
   "cli_ent_db_fix_connect": "Ask the database administrator to let it connect (GRANT CONNECT ON DATABASE <database> TO <role>), then try again.",
   "cli_ent_db_fix_role_names": "Check the role names in /etc/filament-kit/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate",
   "cli_ent_db_fix_other": "Correct what it names, in /etc/filament-kit/enterprise/database.xml or on the database server, then try again.",

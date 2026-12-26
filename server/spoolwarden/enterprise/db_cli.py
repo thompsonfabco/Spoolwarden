@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import os
 import shlex
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -305,6 +306,12 @@ def _cmd_db_start(*, err_line: Callable[[str], None], audit_fn: Callable[[str, d
         return 1
     try:
         cluster.start_cluster()
+    except subprocess.SubprocessError:
+        from ..locations_cli import text as say
+
+        unit = cluster.cluster_unit(cluster.cluster_info().major)
+        message = say("cli_ent_db_start_failed", unit=unit, command="spoolwarden")
+        return _handle_store_error(RuntimeError(message), err_line=err_line)
     except (StoreError, OSError, RuntimeError) as exc:
         return _handle_store_error(exc, err_line=err_line)
     info = cluster.cluster_info()

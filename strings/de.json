@@ -6442,6 +6442,7 @@
   "cli_ent_db_fix_login_off": "Bitten Sie die Datenbankverwaltung, die Anmeldung zu erlauben (ALTER ROLE <role> LOGIN), und versuchen Sie es dann erneut.",
   "cli_ent_db_apply_failed": "Die Enterprise-Datenbank hat die Änderung nicht angenommen: {why}.",
   "cli_ent_db_apply_failed_fix": "Prüfen Sie, ob der Datenbankserver läuft und erreichbar ist, sowie seine Passwort- oder Zertifikatsdateien und die CA-Datei unter /etc/filament-kit, dann: sudo {command} features apply",
+  "cli_ent_db_start_failed": "Die Enterprise-Datenbank ist nicht gestartet. Die Ursache zeigt: sudo journalctl -u {unit} Danach ausführen: sudo {command} enterprise db start",
   "cli_ent_db_fix_connect": "Bitten Sie die Datenbankverwaltung, die Verbindung zu erlauben (GRANT CONNECT ON DATABASE <database> TO <role>), und versuchen Sie es dann erneut.",
   "cli_ent_db_fix_role_names": "Prüfen Sie die Rollennamen in /etc/filament-kit/enterprise/database.xml, dann: sudo {command} enterprise db migrate",
   "cli_ent_db_fix_other": "Beheben Sie das Genannte in /etc/filament-kit/enterprise/database.xml oder auf dem Datenbankserver und versuchen Sie es dann erneut.",

@@ -6732,6 +6732,7 @@
   "cli_ent_db_fix_login_off": "Попросите администратора базы данных разрешить вход (ALTER ROLE <role> LOGIN), затем повторите.",
   "cli_ent_db_apply_failed": "База данных Enterprise не приняла изменение: {why}.",
   "cli_ent_db_apply_failed_fix": "Проверьте, что сервер базы данных запущен и доступен, а также его файлы паролей или сертификатов и файл CA в /etc/filament-kit, затем выполните: sudo {command} features apply",
+  "cli_ent_db_start_failed": "База данных Enterprise не запустилась. Причину покажет: sudo journalctl -u {unit} Затем выполните: sudo {command} enterprise db start",
   "cli_ent_db_fix_connect": "Попросите администратора базы данных разрешить подключение (GRANT CONNECT ON DATABASE <database> TO <role>), затем повторите.",
   "cli_ent_db_fix_role_names": "Проверьте имена ролей в /etc/filament-kit/enterprise/database.xml, затем: sudo {command} enterprise db migrate",
   "cli_ent_db_fix_other": "Исправьте названное в /etc/filament-kit/enterprise/database.xml или на сервере базы данных, затем повторите.",
