@@ -309,9 +309,14 @@ def _pg_build(stamp: str) -> Path:
             files += [(f"{updates_mod.HELD}/{r['tree']}/{r['name']}",
                        _checked(r, f"builds/{stamp}/held/{r['tree']}/{r['name']}"))
                       for r in _BUILD_HELD.rows(tx, {"stamp": stamp})]
+            stored = {r["stamp"] for r in _BUILD.rows(tx)}
         _copied.pop(folder, None)
         _copy_out(folder, files, ["base", generate.ORCA] if row["has_orca"] else ["base"])
         _copied[folder] = row["created_at"]
+        for old in folder.parent.iterdir():     # copies of builds since removed would stay until a restart
+            if old.name not in stored:
+                _copied.pop(old, None)
+                _rmtree(old)
         return folder
 
 

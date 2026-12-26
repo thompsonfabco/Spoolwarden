@@ -127,3 +127,16 @@ def test_damaged_build_file_is_not_served(moved_pg, tmp_path):
 def test_unreachable_database_never_reads_as_empty(moved_unreachable, read):
     with pytest.raises(moved_store.Unreachable):
         read()
+
+
+def test_copy_of_a_removed_build_is_dropped_when_another_is_copied(moved_pg, tmp_path):
+    manifest = make_build(tmp_path / "b")
+    builds._store_build(STAMP, tmp_path / "b", manifest)
+    old = builds._pg_build(STAMP)
+    assert old.is_dir()
+    with moved_store.write() as tx:     # pruned by another process: the row goes, this process's copy stays
+        builds._BUILD.delete(tx, {"stamp": STAMP})
+    later = "20260103-030405"  # the build that replaces it
+    builds._store_build(later, tmp_path / "b", {**manifest, "stamp": later})
+    assert builds._pg_build(later).is_dir()
+    assert not old.exists() and old not in builds._copied
