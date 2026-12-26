@@ -69,6 +69,30 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
     return (DB_ROW, "cutover row found") if has_row else (DB_NO_ROW, "no cutover row")
 
 
+def bound_reason(database_xml: Path, state: Any) -> str:
+    """For `datastore verify`, as root's read role and without writing: "" when the database that answers is the one
+    the record is bound to, else why not (identity_mismatch, stale_dataset, cutover_unreadable, database_unreachable)."""
+    from ... import datastore_mode as dm
+    from . import conninfo, datastore_identity
+
+    try:
+        import psycopg
+
+        params = conninfo.build_conninfo_params(conninfo.load_config(database_xml), "helper_r")
+        args = {**params, **PROBE_KEEPALIVES, "connect_timeout": str(DB_PROBE_TIMEOUT_S), "options": PROBE_OPTIONS}
+        if args.get("target_session_attrs") == "read-write":     # as in probe_cutover
+            args["target_session_attrs"] = "primary"
+        with contextlib.closing(psycopg.connect(**args, autocommit=False)) as conn:
+            conn.read_only = True
+            with conn.cursor() as cur:
+                datastore_identity._bound_target(cur, state)
+    except dm.DatastoreRefused as exc:
+        return exc.reason
+    except Exception:  # noqa: BLE001 - whatever else stops the question is no answer; details may name the connection
+        return "database_unreachable"
+    return ""
+
+
 def count_sealed(database_xml: Path) -> int:
     """How many values sealed with a master key a database holds that the Hub does not use yet (the owner's own
     server, before Enterprise is on): read as helper_r, outside the mode guard. Raises when it does not answer."""
