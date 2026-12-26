@@ -65,6 +65,19 @@ def test_a_failed_unit_appears_within_15_s_and_a_mended_one_goes_at_once(systemd
     assert not _failed() and systemd.job_asks() == 4
 
 
+def test_a_missing_systemctl_answer_is_never_kept(systemd, monkeypatch):
+    monkeypatch.setattr(status, "_unit_answers", {})
+
+    def gone(cmd, *args, **kwargs):
+        raise OSError("no answer")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(status.subprocess, "run", gone)
+        assert not _failed()
+    systemd.failed.add(status.BUILD_UNIT)
+    assert _failed() and systemd.job_asks() == 1
+
+
 def test_the_command_line_asks_fresh(systemd):
     for _ in range(2):
         token = status._ASKED_UNITS.set({})
