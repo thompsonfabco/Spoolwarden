@@ -85,6 +85,16 @@ def _out(msg: str = "", end: str = "\n") -> None:
         print(text, end=end, flush=True)
 
 
+def _utf8_redirected() -> None:
+    """A pipe or a file gets UTF-8: the system's code page would turn names in other scripts into "?". A console keeps its
+    own encoding, and PYTHONIOENCODING still decides when it is set."""
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream, real in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__)):
+        if stream is not None and stream is real and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
+
+
 def _ask(prompt: str) -> str:
     _out(prompt + " ", end="")
     line = sys.stdin.readline() if sys.stdin is not None else ""
@@ -1508,6 +1518,7 @@ def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bo
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_redirected()
     args = _parser().parse_args(argv)
     layout = None
     if _linux() and not args.appdata and not args.localappdata:
