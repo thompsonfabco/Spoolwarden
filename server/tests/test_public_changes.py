@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import cli, config, modules, pairing, security_limits, security_view
 from spoolwarden.api import create_app
+from spoolwarden.cli import config_items, config_menu
 from spoolwarden.helper import ops_storage
 from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web import mcp_tools
@@ -162,6 +163,14 @@ def test_the_new_option_writes_both_and_an_older_release_is_understood(quiet):
     assert flags() == (True, False)     # the old name is printers only
 
 
+def test_one_save_with_both_names_is_refused(quiet):
+    for old, new in ((False, True), (True, False)):
+        put(True, False)
+        with pytest.raises(ops_storage.Refused):
+            ops_storage._general_group({"values": {"web.printer_changes": old, "web.public_changes": new}})
+        assert flags() == (True, False)
+
+
 @pytest.mark.parametrize("on", [True, False])
 def test_both_flags_with_the_database_on(moved_pg, quiet, on):
     cfg = config.load()
@@ -194,3 +203,24 @@ def test_the_command_line(monkeypatch, capsys):
     assert flags() == (True, True)
     _run(monkeypatch, capsys, "config", "set", "web.printer_changes", "off")
     assert flags() == (False, False)
+
+
+def test_the_menu_keeps_off_through_a_switch_on_and_off_again():
+    put(True, False)
+
+    class Ui:                                            # answers "Turn off" in the list and yes to every question
+        def say(self, *a):
+            pass
+
+        def choose(self, *a):
+            return ("open", 1)
+
+        def yesno(self, *a):
+            return True
+
+    menu = config_menu._ConfigMenu(config.load(), Ui())
+    item = config_items._security("changes", "public_changes", "bool", "web.public_changes")
+    for staged in (False, True, False):
+        menu.edit(item)
+        assert menu.staged == {"changes": staged}
+        assert not menu.printers_only(item)

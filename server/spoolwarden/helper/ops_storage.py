@@ -401,6 +401,8 @@ def _general_group(req: dict) -> dict:
             checked[key] = GENERAL[key][0](raw)
         except ValueError as e:
             errors[key] = f"{key} {e}"
+    if all(key in checked for key in _PUBLIC_KEYS):     # one choice under two names: the order would decide it
+        errors["web.printer_changes"] = "web.printer_changes cannot be saved together with web.public_changes"
     if errors:
         raise Refused(400, "nothing was changed: " + "; ".join(errors.values()), errors=errors)
     _jobs._not_applying()

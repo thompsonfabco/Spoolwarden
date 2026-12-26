@@ -293,7 +293,9 @@ function secPrintersOnly() {
   const set = (on) => () => coded(box, async () => {
     SW.result(box, null);
     await api("settings/general", { values: { "web.public_changes": on }, code: theCode() });
-    callLoadGroup("security", { quiet: true });
+    const saved = ["ok", SW.t("common_saved")];
+    SW.result(box, ...saved);                    // stays when unsaved edits elsewhere in the group hold the redraw
+    callLoadGroup("security", { quiet: true, fresh: true, result: saved });
   });
   const button = (key, on) => h("button", { class: "btn", type: "button", "data-action": "public-changes-" + (on ? "all" : "off"), textContent: SW.t(key), on: { click: set(on) } });
   return h("div", { class: "settings__sec-info" },

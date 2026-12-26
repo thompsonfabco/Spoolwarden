@@ -251,8 +251,10 @@ class _ConfigMenu(_ConfigSaveMixin):
             return
 
     def stage(self, it: _Item, value) -> None:
-        if value == self.stored(it) or (it.id in self.staged and self.staged[it.id] == value):
-            if value == self.stored(it):
+        # printers only reads as off too: an "off" chosen there is a change all the same
+        same = value == self.stored(it) and not (it.id == "changes" and security_limits.public_state(self.cfg) == "printers")
+        if same or (it.id in self.staged and self.staged[it.id] == value):
+            if same:
                 self.staged.pop(it.id, None)
             self.ui.say("Unchanged.")
         else:
