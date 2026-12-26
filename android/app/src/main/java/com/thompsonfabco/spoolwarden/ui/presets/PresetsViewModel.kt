@@ -207,9 +207,10 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
     }
 
     /** Reads the status again, for a screen that stays open: what the Hub or the sync PC reported since is shown. */
-    fun refreshStatus() = loadStatus()
+    fun refreshStatus() = loadStatus(keep = true)
 
-    private fun loadStatus() {
+    /** [keep]: a read that fails leaves a status already shown as it is, unless the Hub answered that it is not to be shown. */
+    private fun loadStatus(keep: Boolean = false) {
         val request = ++statusRequest
         viewModelScope.launch {
             try {
@@ -221,7 +222,10 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
             } catch (e: Exception) {
                 if (request != statusRequest) return@launch
                 val off = e is ApiError && e.code == "module_off"
-                _state.update { it.copy(status = null, statusLoaded = true, statusFail = failOf(e), statusOff = off) }
+                val fail = failOf(e)
+                val passing = fail.kind == SaveFailure.Unreachable || fail.kind == SaveFailure.Message || fail.kind == SaveFailure.Unknown
+                if (keep && passing && !off && _state.value.status != null) return@launch
+                _state.update { it.copy(status = null, statusLoaded = true, statusFail = fail, statusOff = off) }
             }
         }
     }

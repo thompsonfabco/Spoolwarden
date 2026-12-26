@@ -559,6 +559,21 @@ class PresetsViewModelTest {
         assertEquals(24, vm.state.value.status?.presets)
     }
 
+    @Test fun aFailedRefreshKeepsTheStatusShownUntilTheHubSaysItIsOff() = runTest(dispatcher) {
+        val vm = PresetsViewModel(api)
+        advanceUntilIdle()
+        api.statusFailure = ApiError(0, "offline", "x")
+        vm.refreshStatus()
+        advanceUntilIdle()
+        assertEquals(24, vm.state.value.status?.presets)
+        assertNull(vm.state.value.statusFail)
+        api.statusFailure = ApiError(409, "module_off", "the presets module is turned off on this server")
+        vm.refreshStatus()
+        advanceUntilIdle()
+        assertNull(vm.state.value.status)
+        assertTrue(vm.state.value.statusOff)
+    }
+
     // ---- change parent --------------------------------------------------------------------------------------------
 
     @Test fun reparentingALineSavesThePickedParentAndTheRowSaysSo() = runTest(dispatcher) {
