@@ -70,6 +70,14 @@ const documentTitle = () => {
 
 const hubName = h("span", {}, h("span", { class: "skeleton__line", "aria-hidden": "true" })), hubVersion = h("span", { class: "topbar__version mono" });
 globalThis.hubName = hubName;
+let restartLate = false;   // the restart the page asked for has outlasted its limit
+// The top bar while the Hub does not answer: a restart the page asked for is not a Hub that is away, until its limit passes
+function hubAway() {
+  const waiting = !restartLate && !!document.querySelector(".shell[data-state=restarting]");
+  hubName.parentElement.dataset.state = waiting ? "restarting" : "error";
+  hubName.replaceChildren(...(waiting ? [SW.t("restart_title")] : [SW.shape("s-octagon"), SW.t("topbar_hub_unreachable")]));
+}
+document.addEventListener("sw:restart", (e) => { restartLate = e.detail; hubAway(); });
 const pageTitle = h("h1", { class: "page-head__title", tabindex: "-1" });
 const page = h("section", { class: "page" }, h("header", { class: "page-head" }, h("div", { class: "page-head__text" }, pageTitle)));
 const navEl = h("nav", { class: "nav" });
@@ -141,13 +149,13 @@ function refresh(at, sent) {
       }
       if (!loaded) {
         if (seq !== refreshSeq) return activeRefresh;
-        hubName.parentElement.dataset.state = "error";
-        hubName.replaceChildren(SW.shape("s-octagon"), SW.t("topbar_hub_unreachable"));
+        hubAway();
         if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
         return;
       }
     }
     if (seq !== refreshSeq) return activeRefresh;
+    if (hubName.parentElement) delete hubName.parentElement.dataset.state;
     hubName.replaceChildren(nextState.server_name);
     hubVersion.replaceChildren(SW.h("span", { class: "sr", text: SW.t("topbar_version_prefix") }), nextState.version);
     SW.configure({ hub: nextState.server_name, noCode: !nextState.code_set });

@@ -19,6 +19,7 @@ BROWSER_LANE = (      # file name patterns of the tests that run on the browser 
     "test_w01_siem_card.py",
     "test_w01_same_words.py",
     "test_w01_pages_mends_ui.py",
+    "test_w01_page_faults_browser.py",
     "test_datastore_residual_readers.py",
     "test_rows_preview_errors.py",
     "test_w00_setup_state.py",
