@@ -317,11 +317,12 @@ def _set_database_key(key: str, raw: str) -> int:
     context._hub_audit(f"setting {key} changed")
     _changed_event(key)
     after = spec.off_after if value is False and spec.off_after else spec.after
-    warning = {"warning": setting_keys.WARNING} if spec.warn and value not in (None, False) else {}
+    said = setting_keys.WARNING if spec.warn and value not in (None, False) else spec.off_warning if value is False else ""
+    warning = {"warning": said} if said else {}
     output.emit({"ok": True, "key": key, "changed": True, "next": after, **warning})
     output.result(f"Saved: {key}. Read it back with: spoolwarden config get {key}")
     if warning:
-        output.result(setting_keys.WARNING)
+        output.result(said)
     output.result(after)
     return 0
 

@@ -37,6 +37,10 @@ WARNING = ("Warning: this setting changes where the Hub gets program files from,
            "check that this is what you want.")
 
 
+CODE_OFF_WARNING = ("Warning: with the setup code off, anyone who reaches the Hub page from the home network can change "   # require_code off
+                    "this Hub without signing in.")
+
+
 class Refused(ValueError):
     """A value refused with a whole sentence, not with what was expected."""
 
@@ -52,6 +56,7 @@ class SettingKey:
     optional: bool = False                 # "null" takes the key back to its default
     off_after: str = ""                    # the sentence after turning it off, when it differs from `after`
     warn: bool = False                     # the value points at a program source or opens the Hub outwards
+    off_warning: str = ""                  # the warning printed when it is turned off
 
 
 def _need(ok: bool, expected: str) -> None:
@@ -233,8 +238,8 @@ _REPOSITORY = _text("a repository, owner/name", lambda v: bool(_REPO.fullmatch(v
 
 
 def _key(kind: str, check, expected: str, after: str, optional: bool = False, *, off_after: str = "",
-         warn: bool = False) -> SettingKey:
-    return SettingKey(kind, check, expected, after, optional, off_after, warn)
+         warn: bool = False, off_warning: str = "") -> SettingKey:
+    return SettingKey(kind, check, expected, after, optional, off_after, warn, off_warning)
 
 
 KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (some also have a Hub row)
@@ -264,6 +269,7 @@ KEYS: dict[str, SettingKey] = {       # every database key with no command of it
     "operational_rules": _key("json", _operational_rules, "a list of rules, as JSON", NOW),
     "print_management.profile": _key("text", _print_management("profile"), "a profile name", NOW),
     "print_management.extensions": _key("json", _print_management("extensions"), "a list, as JSON", NOW),
+    "security.require_code": _key("bool", _is_bool, "on or off", NOW, off_warning=CODE_OFF_WARNING),
     "security.code_tries": _key("int", _code_tries, "a whole number", NOW),
     "trusted.days": _key("int", _trusted_days, "a whole number of days", NOW),
     "security.passphrase_required": _key("bool", _is_bool, "on or off", NOW),

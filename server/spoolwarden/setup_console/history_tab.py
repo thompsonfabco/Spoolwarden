@@ -420,7 +420,7 @@ def routes(page) -> list[tuple]:
             return await _serve_report(request, "")
         credentials = {"code": request.headers.get("x-setup-code", "")}
         token = page._trusted_token(request, credentials)
-        if not credentials["code"].strip():
+        if not credentials["code"].strip() and await page._code_asked():
             raise Refused(403, NEED_CODE, field="code")
         resp = await _serve_report(request, credentials["code"])
         if token:

@@ -488,7 +488,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if camera_ticket.verify_session(serial, camera_ticket.session_id_from(request.cookies)):
             return None
         body: dict = {}
-        if page._trusted_token(request, body) is None:
+        if page._trusted_token(request, body) is None and await page._code_asked():
             raise Refused(403, NEED_CODE, field="code")
         await page._code_ok(request, body)
         return None

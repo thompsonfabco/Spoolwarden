@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from .. import __version__, config, datastore_mode, datastore_status, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
+from .. import __version__, config, datastore_mode, datastore_status, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, security_limits, setup_code, shared_files, trusted
 from ..bridge import family as printer_family, onboarding, registry
 from ..bridge.klipper.moonraker import Moonraker, MoonrakerError, NotFound, Offline, Unauthorized
 from ..enterprise import policy, rbac, sessions
@@ -451,10 +451,21 @@ class SetupPage:
         except Exception:
             pass
 
+    async def _code_asked(self) -> bool:
+        """Whether the page asks for the setup code now (the switch in Settings > Security). The settings are read off
+        the event loop."""
+        try:
+            ent_on, _damaged = await anyio.to_thread.run_sync(sign_in_gate)
+        except Exception:  # noqa: BLE001 - nobody can say the switch counts: the code is asked
+            return True
+        return await anyio.to_thread.run_sync(security_limits.code_asked, ent_on)
+
     async def _code_ok(self, request: Request, body: dict) -> dict:
         code = body.get("code")
         if not isinstance(code, str) or not code.strip():
-            raise Refused(403, NEED_CODE, field="code")
+            if await self._code_asked():
+                raise Refused(403, NEED_CODE, field="code")
+            code = ""       # the switch is off: the helper still decides
         r = await self._helper({"op": "check", "code": code, "client": self._client_key(request)})
         self._capture_grant(request, r)
         return r
@@ -491,7 +502,7 @@ class SetupPage:
             _UNLOCK_CODE.set(explicit.strip())
             self._capture_grant(request, r)
             return True
-        if not setup_code.is_set():
+        if not setup_code.is_set() or not await self._code_asked():
             return True
         explicit_hdr = "" if (ent_on and not allow_explicit_in_enterprise) else request.headers.get("x-setup-code", "")
         has_explicit = isinstance(explicit_hdr, str) and bool(explicit_hdr.strip())
@@ -774,7 +785,7 @@ class SetupPage:
             if request.method in _MUTATING_METHODS and write:
                 token = self._trusted_token(request, body)
                 if write == "helper":
-                    if not isinstance(body.get("code"), str) or not body["code"].strip():
+                    if (not isinstance(body.get("code"), str) or not body["code"].strip()) and await self._code_asked():
                         raise Refused(403, NEED_CODE, field="code")
                 else:
                     await self._code_ok(request, body)
@@ -1118,6 +1129,7 @@ class SetupPage:
             "restore_database": restore_command.page_restore(),     # which restore the Backups group offers
             "address": setup_code.page_url(cfg),
             "code_set": setup_code.is_set(),
+            "code_asked": security_limits.code_asked(ent_on, cfg),
             "job_unit": helper.job_unit("*"),       # the unit of a background job; its name goes where the star is
             "enterprise": {
                 "enabled": ent_on,
@@ -1257,6 +1269,8 @@ class SetupPage:
         return await jobs.read(self, request, body)
 
     async def code_check(self, request: Request, body: dict):
+        if not await self._code_asked():
+            return {"ok": True}
         code = body.get("code")
         if not isinstance(code, str) or not code.strip():
             raise Refused(403, NEED_CODE, field="code")

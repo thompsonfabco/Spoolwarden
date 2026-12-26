@@ -1,4 +1,4 @@
-"""The limits of the setup code and of the connector's sign-in that the owner can change (Settings > Security,
+"""The setup code switch, the limits of the setup code and of the connector's sign-in that the owner can change (Settings > Security,
 `config set`), their ranges and how they are read. A value that is missing, of the wrong type or out of range counts as its default (security_table.xml
 holds the same numbers)."""
 from __future__ import annotations
@@ -45,6 +45,16 @@ def _saved() -> dict | None:
         return config.load()
     except Exception:    # noqa: BLE001 - whatever stops the read, the limits still have to answer
         return None
+
+
+def code_asked(ent_on: bool, cfg: dict | None = None) -> bool:
+    """Whether the Hub page asks for the setup code. Only a saved `false` with Enterprise off says no: with Enterprise on,
+    or while the settings cannot be read, it is asked."""
+    if ent_on:
+        return True
+    cfg = _saved() if cfg is None else cfg
+    part = cfg.get("security") if isinstance(cfg, dict) else None
+    return not (isinstance(part, dict) and part.get("require_code") is False)
 
 
 def code_tries(cfg: dict | None = None) -> int:

@@ -46,7 +46,7 @@ globalThis.fetch = async (input, init = {}) => {
   const path = url.slice(prefix.length);
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
-  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote }); }
+  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}) }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
     const { days } = await (await realFetch(input, init)).json();
@@ -94,7 +94,7 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push",
+    assert page["rows"] == ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push",
                             "passphrase_required", "login_tries", "connector_days", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
@@ -504,3 +504,55 @@ out.rows = rows();
 """)
     assert "passphrase" in page["rows"]      # the group is there, for remote access
     assert not {"passphrase_required", "login_tries", "connector_days", "public_changes"} & set(page["rows"])
+
+
+def test_the_setup_code_switch_takes_the_code_to_go_off_and_every_window_follows(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const box = () => $('#set-security [data-row="require_code"] input[role="switch"]');
+const chip = () => $(".chip--lock");
+const unused = () => [...document.querySelectorAll("#set-security .settings__sec-unused")].filter((l) => !l.hidden).length;
+const send = async (body) => (await realFetch("/setup/api/settings/general", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status;
+const nextRead = async () => setState(await (await realFetch("/setup/api/state")).json());
+out.start = [box().checked, chip().hidden, unused()];
+box().click();
+let dlg = await until(() => $("dialog[open]"), "the question");
+out.ask = text($(".dialog__text", dlg));
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(200);
+out.no = box().checked;
+box().click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('input[name="code"]', dlg).value = "__CODE__";
+$('[data-action="confirm"]', dlg).click();
+await until(() => !$("dialog[open]"), "the save");
+await sleep(200);
+out.off = [box().checked, chip().hidden, unused()];
+location.hash = "#devices";
+await until(() => document.body.innerText.includes(SW.t("settings_security_require_code_unused")), "the trusted card");
+location.hash = "#settings/security";
+await redraw();
+out.redrawn = [box().checked, chip().hidden, unused()];
+out.on = await send({ key: "security.require_code", value: true });
+await nextRead();
+out.followsOn = chip().hidden;
+out.again = await send({ key: "security.require_code", value: false, code: "__CODE__" });
+await nextRead();
+out.followsOff = chip().hidden;
+await redraw();
+box().click();
+await until(() => !chip().hidden, "the lock to come back");
+await sleep(200);
+out.back = [box().checked, unused(), !!$("dialog[open]")];
+out.note = text($("#set-security .settings__sec-note"));
+plan.byPolicy = true;
+await redraw();
+out.policy = [!!box(), text($('#set-security [data-row="require_code"]'))];
+""")
+    assert page["start"] == [True, False, 0]
+    assert page["ask"] == T("settings_security_require_code_warn") and page["no"] is True
+    assert page["off"] == [False, True, 3] and page["redrawn"] == [False, True, 3]
+    assert (page["on"], page["followsOn"], page["again"], page["followsOff"]) == (200, False, 200, True)
+    assert page["back"] == [True, 0, False]
+    assert page["note"] == T("settings_security_require_code_on_note", command="spoolwarden")
+    assert page["policy"][0] is False and T("settings_security_require_code_policy") in page["policy"][1]

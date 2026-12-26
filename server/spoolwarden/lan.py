@@ -19,6 +19,16 @@ IPV6_HINT = ("This device reached the server over IPv6. To let it in, add your h
              f"see the user guide, {IPV6_HELP}.")
 
 
+# address ranges that are not reached from the internet: private, loopback and link-local
+_PRIVATE = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"))
+
+
+def beyond_private(nets: Networks) -> bool:
+    """Whether a range holds an address that is not private."""
+    return any(not any(n.version == p.version and n.subnet_of(p) for p in _PRIVATE) for n in nets)
+
+
 def over_ipv6(host: str) -> bool:
     """`host` is an IPv6 address, and not an IPv4 client on a dual-stack socket."""
     try:

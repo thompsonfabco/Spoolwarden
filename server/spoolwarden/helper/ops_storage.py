@@ -13,7 +13,7 @@ from . import _jobs
 from .ops_printers import station_url_error
 from .ops_system import _HOSTNAME, _plan_error, _restart_kit, _restart_web
 from .protocol import Refused, _n_flag, _n_obj, _n_raw, _n_text, _n_value, _text
-from .tx import _emit_settings_changed
+from .tx import _emit_settings_changed, _is_enterprise_request
 
 SETTINGS = ("web.public_url", "station.url")
 SHARE_KEY = "label_reader.share_corrections"
@@ -198,6 +198,7 @@ GENERAL = {
     "inventory_printer_edits": (_bool, None),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
     "web.push": (_bool, "restart_web"),          # the web unit reads it when it starts
     "updates.schedule": (_schedule, None),       # read at each timer run
+    "security.require_code": (_bool, None),      # read at each request; counts while Enterprise is off
     "security.code_tries": (_code_tries, None),  # read at each try
     "trusted.days": (_trusted_days, None),       # read at each use of a trusted computer
     "security.passphrase_required": (_bool, None),       # read by the web unit at each sign-in
@@ -246,6 +247,14 @@ def general_value(cfg: dict, key: str):
 def _share_refusal(cfg: dict, value) -> str | None:
     from spoolwarden import share_corrections
     return share_corrections.refusal(cfg) if value is True else None
+
+
+def _require_code_refusal(key: str, value) -> str | None:
+    """With Enterprise on the page does not turn the setup code off: the policy decides, and a value saved now would
+    count once Enterprise is removed."""
+    if key == "security.require_code" and value is False and _is_enterprise_request():
+        return "is set by Enterprise policy"
+    return None
 
 
 LOOPBACK_CLIENT = "loopback"   # what the setup page names the client when the request came from a loopback address
@@ -314,6 +323,8 @@ def _general(req: dict) -> dict:
             raise Refused(400, f"{key} {why}", field="value")
         if key == "web.lan" and (why := _lan_lockout_refusal(req, value)):
             raise Refused(400, f"{key} {why}", field="value")
+        if why := _require_code_refusal(key, value):
+            raise Refused(400, f"{key} {why}", field="value")
         before = general_value(cfg, key)
         _set_nested(cfg, key, value)
         if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
@@ -362,6 +373,9 @@ def _general_group(req: dict) -> dict:
         if "web.lan" in checked and (why := _lan_lockout_refusal(req, checked["web.lan"])):
             errors = {"web.lan": f"web.lan {why}"}
             raise Refused(400, f"nothing was changed: {errors['web.lan']}", errors=errors)
+        if why := _require_code_refusal("security.require_code", checked.get("security.require_code")):
+            errors = {"security.require_code": f"security.require_code {why}"}
+            raise Refused(400, f"nothing was changed: {errors['security.require_code']}", errors=errors)
         before = {key: general_value(cfg, key) for key in checked}
         for key, value in checked.items():
             _set_nested(cfg, key, value)

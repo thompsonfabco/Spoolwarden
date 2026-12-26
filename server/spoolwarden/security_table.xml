@@ -9,7 +9,7 @@
      when the setup code is off); where (interfaces that may change the row: hub, cli, web, app; empty = not built yet,
      other interfaces show the row read-only). -->
 <security>
-  <setting id="require_code" key="security.require_code" kind="bool" default="true" group="changes" label="settings_security_require_code_label" explain="settings_security_require_code_explain" warn="settings_security_require_code_warn" lowers="false" effect="none" enterprise="setup_code_fallback" self_guard="off-asks-once" where=""/>
+  <setting id="require_code" key="security.require_code" kind="bool" default="true" group="changes" label="settings_security_require_code_label" explain="settings_security_require_code_explain" warn="settings_security_require_code_warn" lowers="false" effect="none" enterprise="setup_code_fallback" self_guard="off-asks-once" where="hub cli"/>
   <setting id="code_tries" key="security.code_tries" kind="int" default="5" min="3" max="20" off="0" group="changes" label="settings_security_code_tries_label" explain="settings_security_code_tries_explain" warn="settings_security_code_tries_warn" lowers="0" effect="none" where="hub cli"/>
   <setting id="trusted" key="op:trust_enabled" kind="bool" default="true" group="changes" label="settings_security_trusted_label" explain="settings_security_trusted_row_explain" lowers="true" effect="none" enterprise="multiuser_login" where="hub"/>
   <setting id="trusted_days" key="trusted.days" kind="int" default="90" min="1" max="365" group="changes" label="settings_security_trusted_days_label" explain="settings_security_trusted_days_explain" effect="none" enterprise="multiuser_login" where="hub cli"/>

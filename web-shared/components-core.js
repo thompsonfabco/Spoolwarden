@@ -96,9 +96,10 @@ export function announce(text) {
 }
 
 // ----- the lock (1.4) and guard(); its chip and the unlock dialog (3.1, 3.2) are components-lock.js (globalThis.SW_LOCK) -----
-export const lock = { state: "locked", generation: 0, code: null, trustId: null, until: "", trustOffered: true, trustDays: 90 };
+export const lock = { state: "locked", generation: 0, code: null, trustId: null, until: "", trustOffered: true, trustDays: 90, off: false };   // off: the Hub asks no setup code
 
 export function setLock(state, o = {}) {
+  if (state === "locked") lock.off = false;   // the Hub asked for the code, or the page was told that it does
   const was = lock.state;
   // `generation` names one unlock: a trust refresh keeps it, every new unlock changes it, also with the same code. The code is never compared.
   const replaced = was !== state || (state === "unlocked" && Object.hasOwn(o, "code")) ||
@@ -108,6 +109,14 @@ export function setLock(state, o = {}) {
   for (const chip of $$(".chip--lock")) chip._paint();
   if (was !== state && !o.quiet) announce(t(state === "locked" ? "lock_announce_locked" : "lock_announce_unlocked"));
   doc.dispatchEvent(new CustomEvent("sw:lock", { detail: state }));
+}
+
+// The Hub's switch for the setup code, as its state says: off leaves the page open with no code and no lock chip.
+export function setCodeOff(off) {
+  if (off === lock.off) return;
+  if (!off) return setLock("locked");
+  lock.off = true;
+  setLock("unlocked", { code: null, quiet: true });
 }
 
 // the unlock or trust a request is sent under, taken before it is sent

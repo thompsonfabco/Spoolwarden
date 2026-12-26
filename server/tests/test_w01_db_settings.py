@@ -27,6 +27,7 @@ DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "datastore
 # per key: a value as typed, what it is read as, and a value that must be refused
 SAMPLES = {
     "web.push": ("on", True, "maybe"),
+    "security.require_code": ("off", False, "maybe"),
     "security.code_tries": ("0", 0, "2"),
     "trusted.days": ("30", 30, "0"),
     "security.passphrase_required": ("off", False, "maybe"),
@@ -391,6 +392,7 @@ def _web(held):
 # per key: what the program does with it. Run on parts built before the change and on parts built after.
 PROBES = {
     "web.push": lambda h: h["intake"].printers.push_on,
+    "security.require_code": lambda h: security_limits.code_asked(False),
     "security.code_tries": lambda h: security_limits.code_tries(),
     "trusted.days": lambda h: security_limits.trusted_days(),
     "security.passphrase_required": lambda h: security_limits.passphrase_required(),

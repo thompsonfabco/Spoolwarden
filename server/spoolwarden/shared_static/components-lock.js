@@ -9,6 +9,7 @@ const AH = { "aria-hidden": "true" };
 function paintLock(chip, loading) {
   const [ic, word, hint, name] = LOCK_STATES[lock.state];
   chip.dataset.state = lock.state;
+  chip.hidden = lock.off;
   chip.setAttribute("aria-label", t(name));
   chip.replaceChildren(icon(ic, "icon--s"), h("span", { class: "chip__word" }, t(word)), loading
     ? h("span", { class: "chip__hint skeleton__line", ...AH }) : h("span", { class: "chip__hint", ...AH, text: t(hint) }));

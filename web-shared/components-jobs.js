@@ -328,7 +328,7 @@ export function create(o) {
   }
   // after a reload for a new version: "Spoolwarden is now 0.6.0." (and that the code is asked again)
   function remember(version) {
-    try { sessionStorage.setItem(UPDATED, JSON.stringify({ version, locked: lock.state === "unlocked" })); } catch (e) { /* no storage: no toast */ }
+    try { sessionStorage.setItem(UPDATED, JSON.stringify({ version, locked: lock.state === "unlocked" && !lock.off })); } catch (e) { /* no storage: no toast */ }
   }
   try {
     const kept = JSON.parse(sessionStorage.getItem(UPDATED) || "null");

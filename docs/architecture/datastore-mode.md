@@ -189,7 +189,7 @@ way):
 | Keys | Changed with |
 |---|---|
 | `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
-| `security.code_tries`, `security.passphrase_required`, `security.login_tries`, `security.connector_days`, `trusted.days` | `config set`, the setup page under Settings > Security |
+| `security.require_code`, `security.code_tries`, `security.passphrase_required`, `security.login_tries`, `security.connector_days`, `trusted.days` | `config set`, the setup page under Settings > Security |
 | `locations`, `placement` | `spoolwarden locations` |
 | `printers` | `spoolwarden printer` |
 | `intake.model` | not used; the label model is `model` |

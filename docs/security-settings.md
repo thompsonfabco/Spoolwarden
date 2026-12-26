@@ -8,11 +8,18 @@ For the Hub page itself (its address, the setup code and trusted computers) see
 ## On the Hub page
 
 **Settings**, **Security** comes right after **Network and addresses**. Saving a change asks for the setup code like
-the other settings, unless the computer is trusted. The security fields that used to be under **Network and addresses**
+the other settings, unless the computer is trusted or the setup code is turned off. The security fields that used to be under **Network and addresses**
 and the **Web passphrase** group are now here; an old link to the Web passphrase opens **Security**.
 
 ### Changes on the Hub page
 
+- **Ask for the setup code.** On unless you turn it off. Off, the Hub page asks no code and has no lock: anyone who
+  reaches it from your home network (and from the public address, if remote access is on) can change settings, printers
+  and backups and see printer addresses. A computer or app given access meanwhile keeps it after the code is on again.
+  Turning it off takes the typed code, also on a trusted computer; turning it on needs none. Trusting a computer still
+  needs the code, and a restore still asks for its confirmation word. Whoever used the Hub while it was off may know the
+  code, so make a new one with `sudo spoolwarden setup-code --new`. With Enterprise on there is no switch: the Enterprise
+  policy decides. On the Hub: `sudo spoolwarden config set security.require_code off` (or `on`).
 - **Wrong setup codes before a wait.** How many wrong codes one address may try in 10 minutes: 3 to 20, 5 unless you
   change it, or 0 for no limit per address (the page asks first). After 30 wrong codes from all addresses together
   everybody still waits, longer each time. On the Hub: `sudo spoolwarden config set security.code_tries 3`.
