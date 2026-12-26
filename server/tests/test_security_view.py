@@ -162,6 +162,16 @@ def test_with_roles_on_the_system_settings_right_is_needed():
     assert IntakeApp._rbac_denied({"role": "viewer"}, "GET", "/intake/api/security") is True
 
 
+def test_with_roles_on_a_paired_phone_without_the_settings_right_is_refused(fake_inventory, monkeypatch):
+    app = create_app(sm=InventoryClient(fake_inventory))
+    phone, web_unit = _auth(), _auth(INTAKE_DEVICE, role=web_access.WEB_ROLE)
+    _enterprise(monkeypatch, "rbac")
+    with TestClient(app) as c:
+        r = c.get("/api/security", headers=phone)
+        assert r.status_code == 403 and "system.settings required" in r.text
+        assert c.get("/api/security", headers=web_unit).status_code == 200
+
+
 class _Kit:
     def __init__(self):
         self.calls = []
