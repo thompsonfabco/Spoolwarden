@@ -910,7 +910,7 @@ def _apply_live_rules(conn: Any, cur: Any, live: dict[str, Any], *, allow_wider:
     # Claimed and denied intents stay as evidence.
     cur.execute("SELECT to_regclass('ops.rule_intent') IS NOT NULL AND to_regclass('ops.rule_cursor') IS NOT NULL")
     if cur.fetchone()[0]:
-        cur.execute("UPDATE ops.rule_intent SET status = 'denied' WHERE status = 'pending'")
+        cur.execute("UPDATE ops.rule_intent SET status = 'denied', reason = 'restored' WHERE status = 'pending'")
         cur.execute("UPDATE ops.rule_cursor SET event_id = %s", (high_id,))
 
     _write_fresh_ctx_key(cur)

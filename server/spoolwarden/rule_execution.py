@@ -60,9 +60,14 @@ def execute_one(journal, cfg, caller, *, permission):
         return executors.get(intent.action) if intent.action in executors.keys() else None
 
     def authorize(intent):
+        """True, or else False or the journal's reason code."""
         spec = get(intent)
-        return (spec is not None and permission(caller, intent) is True
-                and spec.authorize(intent, caller) is True)
+        if spec is None:
+            return "owner_missing"
+        allowed = permission(caller, intent)
+        if allowed is not True:
+            return allowed
+        return spec.authorize(intent, caller) is True
 
     def audit(intent, status):
         spec = get(intent)
@@ -78,13 +83,11 @@ def execute_one(journal, cfg, caller, *, permission):
 
         # Recheck the request-level and resource authorization immediately
         # before invoking the feature, not only when claiming the journal.
-        if demo.is_on() or not authorize(intent):
+        if demo.is_on() or authorize(intent) is not True:
             raise ValueError("rule authorization changed before dispatch")
         with control_gate.forbid_printer_actuation():
             get(intent).execute(intent)
 
-    if not executors.keys():
-        return False
     return journal.execute_one(authorize=authorize, execute=execute, audit=audit)
 
 
@@ -116,7 +119,7 @@ def dispatch(journal):
 
     def permission(_caller, intent):
         checks.append(intent.event_id)
-        return _recent(journal, intent.event_id)
+        return _recent(journal, intent.event_id) or "too_old"
 
     for row in rows[:MAX_PER_ROUND]:
         line = "rule %s, action %s, event %s: %s"  # the log line of one action

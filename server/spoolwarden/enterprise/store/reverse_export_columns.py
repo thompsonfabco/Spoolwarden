@@ -174,7 +174,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {     # table -> the columns that are writ
     "ops.process_role": _c("process role"),
     "ops.recall_list": _c("authority revision document"),
     "ops.rule_cursor": _c("singleton event_id"),
-    "ops.rule_intent": _c("rule event_id action arguments status definition seq event_digest"),
+    "ops.rule_intent": _c("rule event_id action arguments status definition seq event_digest reason"),
     "ops.schema_migration": _c("version name kind sha256 release applied_at applied_by"),
     "ops.schema_state": _c("singleton version compatible_from updated_at"),
     "ops.shopping_policy": _c("authority filament_id data revision"),

@@ -71,11 +71,14 @@ function ruleQueue() {
       if (!view.available || !view.pending.length) {
         result.textContent = axt(view.available ? "settings_rule_queue_empty" : "settings_rule_queue_unavailable");
       } else {
-        result.append(h("ul", {}, ...view.pending.map((row) => h("li", {
-          textContent: axt("settings_rule_queue_entry", {
+        result.append(h("ul", {}, ...view.pending.map((row) => {
+          const entry = axt("settings_rule_queue_entry", {
             event: row.event_id, rule: row.rule, action: row.action, status: axt("settings_rule_" + row.status),
-          }),
-        }))));
+          });
+          // a claimed row without a code may have run too: the Hub stopped in between
+          const why = row.reason || (row.status === "claimed" ? "failed" : "");
+          return h("li", { textContent: why ? entry + " · " + axt("settings_rule_reason_" + why) : entry });
+        })));
       }
     } catch (err) {
       result.textContent = hubText(err.message);

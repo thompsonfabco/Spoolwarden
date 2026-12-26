@@ -19,6 +19,11 @@ from .alerts_api import say
 from .inventory_client import InventoryError
 
 SET_WORDS = ("running-low", "storage-warning")
+_RULE_REASONS = {  # a rule intent's reason code -> the key of its words
+    "rule_changed": "settings_rule_reason_rule_changed", "event_gone": "settings_rule_reason_event_gone",
+    "too_old": "settings_rule_reason_too_old", "not_allowed": "settings_rule_reason_not_allowed",
+    "owner_missing": "settings_rule_reason_owner_missing", "restored": "settings_rule_reason_restored",
+    "failed": "settings_rule_reason_failed"}
 
 
 def _sep(text: str) -> str:
@@ -68,6 +73,12 @@ def run_alerts(args) -> int:
     return cmd_list()
 
 
+def _rule_reason(row: dict) -> str:
+    """The words for why an intent is denied or unfinished; a claimed one without a code may have run too."""
+    code = row.get("reason") or ("failed" if row["status"] == "claimed" else None)
+    return say(_RULE_REASONS[code]) if code else ""
+
+
 def cmd_rule_queue() -> int:
     from .rule_journal import RuleJournal
 
@@ -88,8 +99,10 @@ def cmd_rule_queue() -> int:
     elif not view["pending"]:
         output.out("The rule queue is empty.")
     else:
-        rows = [[row["event_id"], row["rule"], row["action"], row["status"]] for row in view["pending"]]
-        output.out_lines(output.table(["EVENT", "RULE", "ACTION", "STATE"], rows, long=2))
+        rows = [[row["event_id"], row["rule"], row["action"], row["status"], _rule_reason(row)]
+                for row in view["pending"]]
+        # whole: a reason that does not fit makes blocks, it is never cut
+        output.out_lines(output.table(["EVENT", "RULE", "ACTION", "STATE", "REASON"], rows, long=4, whole=True))
     return 0
 
 

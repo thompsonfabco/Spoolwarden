@@ -167,7 +167,23 @@ The recovery test terminates a writer after new pages are written but before the
 
 The first built-in alert rule covers failed slicer preset exports. A Hub administrator can turn on **Preset export failed** under **Settings → Alerts**. The Hub service presents the existing failure event as one alert naming the affected slicer. It uses the event ID for delivery and shows only the export target. The rule starts switched off and applies to the Hub feed. It requires no printer credentials or inventory write access.
 
-Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect. To leave the "rule event history gap" or "rule journal full" state, save an empty list of rules, wait one round (five minutes), then save the rules again. Events from before that are not planned, and claimed entries stay in the queue.
+Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.
+
+A denied entry, and a claimed one that did not finish, carries a reason. `--json` holds the code, the page and the table hold its words:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `rule_changed` | The rule was changed, switched off or removed after the event. | Nothing. Later events follow the rule as it is now. |
+| `event_gone` | The event was changed or is no longer kept. | Nothing. Act by hand if it still matters. |
+| `too_old` | The event was an hour old or more when the action could be taken up. | Check why the Hub or the module was away, then act by hand if needed. |
+| `not_allowed` | The module that owns the action refused it. | Check the module's profile and settings. |
+| `owner_missing` | The rule's action or trigger is no longer there, for example because its module is switched off. Other rules go on. | Switch the module on again, or remove the rule. |
+| `restored` | The action was pending when a backup was restored. | Nothing. A restore never runs it. |
+| `failed` | The action was claimed, and it or its record did not finish. | Check the affected resource. It is not run again. |
+
+A claimed entry without a code means the Hub stopped in the middle: treat it like `failed`. Entries from an earlier version have no code.
+
+To leave the "rule event history gap" or "rule journal full" state, save an empty list of rules, wait one round (five minutes), then save the rules again. Events from before that are not planned, and claimed entries stay in the queue.
 
 In the Hub, open Settings → Alerts and select **Inspect rule queue** with the settings unlocked. The page reads the same journal as the watcher. A whole-Hub restore keeps historical receipts in the source archive and starts the live queue at the restored event head. Check old claimed actions against the affected resource before taking further action.
 

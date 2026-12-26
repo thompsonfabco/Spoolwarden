@@ -363,6 +363,14 @@ MESSAGES = {
     "cli_low_last": "Last one",
     "cli_low_none": "No spools are running low (at or under {grams} g).",
     "cli_low_change": "Change the limit: sudo {command} alerts set running-low <grams>",
+    # why a planned rule action was denied or did not finish (rule_journal.REASONS)
+    "settings_rule_reason_rule_changed": "The rule was changed, switched off or removed.",
+    "settings_rule_reason_event_gone": "The event behind it was changed or is no longer kept.",
+    "settings_rule_reason_too_old": "The event was too old to act on.",
+    "settings_rule_reason_not_allowed": "The action was not allowed.",
+    "settings_rule_reason_owner_missing": "The rule's action or trigger is no longer there.",
+    "settings_rule_reason_restored": "It was still waiting when a backup was restored.",
+    "settings_rule_reason_failed": "Not finished. The action may have run and is not run again.",
 }
 
 
