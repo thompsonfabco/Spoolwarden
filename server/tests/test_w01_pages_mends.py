@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import cli, config, reader_api, safe_fs, station_requests
+from spoolwarden import cli, config, locations_cli, reader_api, safe_fs, station_requests, storage
 from spoolwarden.api import middleware
 from spoolwarden.cli import config_menu
 from spoolwarden.enterprise import store
@@ -40,7 +40,7 @@ def folders(tmp_path, monkeypatch):
     config.save(dict(NATIVE))
 
 
-def _menu(monkeypatch, capsys, before_save) -> tuple[int, str]:
+def _menu(monkeypatch, capsys, before_save, typed=RENAME_AND_SAVE) -> tuple[int, str]:
     """`config --numbered` with `before_save()` run when the save is chosen: the exit code and all it printed."""
     real = config_menu._ConfigMenu.save
 
@@ -49,7 +49,7 @@ def _menu(monkeypatch, capsys, before_save) -> tuple[int, str]:
         real(self)
 
     monkeypatch.setattr(config_menu._ConfigMenu, "save", save)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(RENAME_AND_SAVE))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(typed))
     rc = cli.main(["config", "--numbered"])
     got = capsys.readouterr()
     return rc, " ".join((got.out + got.err).split())
@@ -71,6 +71,30 @@ def test_save_while_another_task_holds_the_settings_keeps_the_menu_and_the_chang
     rc, out = _menu(monkeypatch, capsys, lambda: monkeypatch.setattr(config, "save_changes", held))
     assert "nothing was saved: the settings are held by another task" in out, out
     assert "Nothing saved." in out and rc == 5, out
+
+
+# A new name for the one location, from the list or the location's own screen; Save twice; then leave.
+STORAGE_SAVES = {"list": "3\n1\n1\nShelf Z\nq\ns\ns\nq\nq\n", "location": "3\n1\n1\nShelf Z\ns\ns\nq\nq\nq\n"}
+
+
+@pytest.mark.parametrize("screen", sorted(STORAGE_SAVES))
+def test_a_save_in_storage_locations_with_the_database_down_keeps_the_changes(screen, moved_pg, folders,  # noqa: F811
+                                                                              monkeypatch, capsys):
+    config.save({**NATIVE, "locations": ["Shelf A"]})
+    monkeypatch.setattr(locations_cli, "default_spoolman", locations_cli.NoSpools)    # an inventory with no spools
+    real, saves = store.get, []
+
+    def down(process="service"):
+        raise StoreUnavailable("no database", reason="test")
+
+    def first_save_finds_no_database():
+        saves.append(None)
+        monkeypatch.setattr(store, "get", down if len(saves) == 1 else real)
+
+    rc, out = _menu(monkeypatch, capsys, first_save_finds_no_database, STORAGE_SAVES[screen])
+    assert "nothing was saved: the database does not answer" in out, out
+    assert rc == 0 and len(saves) == 2, out
+    assert [x.name for x in storage.peek().locations][:2] == ["Shelf Z", "Shelf A"], out    # stored by the second Save
 
 
 # ----- C15
