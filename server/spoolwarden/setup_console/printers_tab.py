@@ -341,7 +341,7 @@ def routes(page) -> list[tuple]:
                 info = klipper_cli.pack_info(updates.current_version(), config.load())
             except release.ReleaseError as e:       # no command at all, never an unchecked one
                 raise Refused(409, f"no Klipper add-on command: {e}", reason=str(e)) from None
-            return {"version": info["version"], "lines": info["lines"]}
+            return {k: info[k] for k in ("version", "instead_of", "lines") if k in info}
         return await anyio.to_thread.run_sync(run)
 
     async def rename(request, body):

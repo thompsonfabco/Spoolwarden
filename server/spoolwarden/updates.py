@@ -101,6 +101,26 @@ def current_version() -> str:
     return __version__
 
 
+def newest_published(cfg: dict, *, fetcher: release.Fetcher | None = None) -> str:
+    """The number of the newest published release, asked of the release server: what a build from unstable takes where
+    a published one takes its own. Raises ReleaseError."""
+    return (fetcher or default_fetcher(cfg)).release(settings(cfg)["repo"])["version"]
+
+
+# The newest published release when this build was made: a build from unstable judges by it until a check is stored.
+LAST_PUBLISHED = "0.8.2"
+
+
+def client_offer(hub: str) -> str:
+    """The version a Weigh Station or a Slicer Sync PC is judged against: the Hub's own. A build from unstable publishes
+    none, so there it is the newest published release the last check saw; LAST_PUBLISHED before any check."""
+    if not release.VERSION_RE.fullmatch(hub) or not release.unpublished(hub):
+        return hub
+    seen = _read_state().get("latest")
+    version = seen.get("version") if isinstance(seen, dict) else None
+    return version if isinstance(version, str) and release.VERSION_RE.fullmatch(version) else LAST_PUBLISHED
+
+
 def version_text() -> str:
     """The version to show: `current_version()`, or its -nightly.YYYYMMDD form on a nightly build (install.sh leaves the
     tarball's NIGHTLY file in resources/). Only for showing: the updater compares `current_version()`."""
@@ -533,8 +553,8 @@ def _note_release(fetcher: release.Fetcher, repo: str, rel: dict, now: float) ->
     """Save what `rel` says for the console; (its notes, what a rollback from the installed version means)."""
     latest, cur = rel["version"], current_version()
     notes = rel.get("notes") or ""
-    try:        # a rollback leaves the installed version: what it says about that
-        mine = notes if latest == cur else fetcher.release(repo, cur).get("notes") or ""
+    try:        # a rollback leaves the installed version: what it says about that (a build from unstable has none)
+        mine = notes if latest == cur else "" if release.unpublished(cur) else fetcher.release(repo, cur).get("notes") or ""
     except ReleaseError:
         mine = ""
     back = going_back(mine)
@@ -581,15 +601,17 @@ def check(cfg: dict, *, fetcher: release.Fetcher | None = None) -> int:
                    "sudo spoolwarden update tries it again.")
     repair = half_install()
     if repair:
+        how = config.FROM_FOLDER if repair == config.FOLDER_COMMAND else f"run: {repair}"
         output.out_lines(output.status_row("needs a look", "The last install or update stopped halfway.",
-                                           f"to repair it, run: {repair}"))
+                                           f"to repair it, {how}"))
     output.out(_schedule_words(cfg))
     return 0
 
 
 def half_install() -> str | None:
     """The one command that repairs an install stopped halfway (the same line the `filament-kit` wrapper prints), or
-    None. install.sh removes the marker before it replaces the program and writes it once that is done."""
+    None. install.sh removes the marker before it replaces the program and writes it once that is done. For a build
+    from unstable it is config.FOLDER_COMMAND, to be run in the folder that build was unpacked in."""
     opt = config.paths().opt
     if (opt / ".fk-installed").exists() or not (opt / "venv").is_dir():
         return None
@@ -600,11 +622,14 @@ def half_install() -> str | None:
     if not release.VERSION_RE.fullmatch(earlier):
         earlier = _read_state().get("previous")
     ok = isinstance(earlier, str) and release.VERSION_RE.fullmatch(earlier)
+    if ok and release.unpublished(earlier):
+        return config.FOLDER_COMMAND
     return config.GET_COMMAND + (f" --version {earlier}" if ok else "")
 
 
 def summary() -> dict:
-    """{installed, latest, newer, checked_at, half_install} from what the last check saved (no network)."""
+    """{installed, latest, newer, checked_at, half_install, half_install_from_folder} from what the last check saved
+    (no network)."""
     st = _read_state()
     cur = current_version()
     seen = st.get("latest") if isinstance(st.get("latest"), dict) else {}
@@ -613,8 +638,9 @@ def summary() -> dict:
         newer = bool(latest) and (_newer(latest, cur) or (on_nightly() and not _newer(cur, latest)))
     except ReleaseError:
         latest, newer = None, False
+    repair = half_install()
     return {"installed": cur, "latest": latest, "newer": newer, "checked_at": seen.get("at"),
-            "half_install": half_install()}
+            "half_install": repair, "half_install_from_folder": repair == config.FOLDER_COMMAND}
 
 
 def view(cfg: dict) -> dict:
@@ -744,7 +770,7 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             output.out(f"installing {latest} failed before; the timer waits for a newer release "
                        f"(sudo spoolwarden update tries it again)")
             return _feed(fetcher, rel)
-        if not _kept(cur) and not nightly_now:
+        if not _kept(cur) and not nightly_now and not release.unpublished(cur):
             try:
                 _download(fetcher, s["repo"], cur)
             except ReleaseError as e:
@@ -979,8 +1005,11 @@ def hardware_feed(fetcher: release.Fetcher, rel: dict, asset: tuple = HW_ASSETS[
 def _restore(cfg: dict, cur: str, kept: bool, old_previous, run) -> int:
     """After a failed install: reinstall `cur` from its kept copy. Always returns 1 (the update failed)."""
     if not kept:
-        output.err(f"error: no kept copy of {cur} to go back to; reinstall it by hand: "
-                   + f"curl -fsSL <get.sh url> | sudo bash -s -- --version {cur}")
+        repair = half_install() if release.unpublished(cur) else None      # the one `status` names
+        how = (f"it was never published; to repair the Hub, run: {repair}" if repair and repair != config.FOLDER_COMMAND
+               else f"it was never published; {config.FROM_FOLDER}" if release.unpublished(cur)
+               else f"reinstall it by hand: curl -fsSL <get.sh url> | sudo bash -s -- --version {cur}")
+        output.err(f"error: no kept copy of {cur} to go back to; {how}")
         return 1
     print(f"reinstalling Spoolwarden {cur}", file=sys.stderr)
     try:

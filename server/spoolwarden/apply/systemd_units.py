@@ -164,7 +164,7 @@ _HINTS = {
     "native_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
     "native_meta_init": f"check /var/lib/spoolwarden-inventory is writable and its disk is not full, then {_AGAIN}",
     "retire_spoolman": f"see the messages above, then {_AGAIN}",
-    "install_unit": f"run the install command again: {config.GET_COMMAND} (the unit files live in {hostlayout.OPT_RESOURCES_DIR})",
+    "install_unit": f"run the install command again: {config.INSTALL_AGAIN} (the unit files live in {hostlayout.OPT_RESOURCES_DIR})",
     "install_file": f"check the disk is writable, then {_AGAIN}",
     "station_pairing_owner": f"check the station's user exists (id {hostlayout.STATION_USER}), then {_AGAIN}",
     "remove_file": "remove it by hand: sudo rm <arg>",

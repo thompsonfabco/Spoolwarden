@@ -122,6 +122,7 @@ def test_devices_have_names_kinds_versions_and_one_is_this():
                "version": "0.0.1"},
               {"id": "d5", "name": "Phone", "paired": 1, "last_seen": None, "type": None, "kind": "phone",
                "version": "1.2", "out_of_date": True}]
+    updates._write_state(latest={"version": "0.8.2"})      # what a build from unstable judges a station and a PC by
     d = {x["name"]: x for x in get(paired=paired, this_device="d1")["devices"]}
     assert d["Pixel"] == {"name": "Pixel", "kind": None, "last_seen": "2027-01-15T08:00:00+00:00",
                           "out_of_date": False, "this": True}

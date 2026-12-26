@@ -316,8 +316,10 @@ def restore_database_xml(path: Path, m: Manifest) -> bytes | None:
 def refusal(m: Manifest) -> str | None:
     """Why this kit will not restore `m`, or None."""
     if release.parse_version(m.kit) > release.parse_version(__version__):
+        how = (f"it was never published; {config.FROM_FOLDER}" if release.unpublished(m.kit)
+               else f"{config.GET_COMMAND} --version {m.kit}")
         return (
             f"this backup was made by Spoolwarden {m.kit}, newer than this {__version__}: install {m.kit} first "
-            f"({config.GET_COMMAND} --version {m.kit}), then restore"
+            f"({how}), then restore"
         )
     return None

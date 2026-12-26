@@ -58,12 +58,15 @@ export function modelText(p, metaFn) {
 
 export const slotsOf = (s) => ((s && s.ams) || []).flatMap((u) => u.slots || []);
 export const loadedSlot = (sl) => sl.present !== false && !!(sl.spool || sl.type || HEX.test(sl.color_hex || ""));
+// The printer does not say whether anything is there, and nothing is recorded: neither empty nor loaded
+export const unknownSlot = (sl) => sl.present !== true && sl.present !== false && !(sl.spool || sl.type || HEX.test(sl.color_hex || ""));
 export const hexOf = (sl) => (HEX.test(sl.color_hex || "") ? "#" + sl.color_hex.toUpperCase() : "");
-export const slotName = (sl) => (sl.spool ? sl.spool.name : sl.type || (sl.present === false ? t("common_empty") : sl.reading ? t("common_reading") : t("printer_slot_unknown")));
+export const slotName = (sl) => (sl.spool ? sl.spool.name : sl.type || (sl.present === false ? t("common_empty") : sl.reading ? t("common_reading") : unknownSlot(sl) ? t("slot_unknown") : t("printer_slot_unknown")));
 export const grams = (sl) => (sl.spool && sl.spool.remaining_weight != null ? Math.round(sl.spool.remaining_weight) : null);
 
 export function slotSr(sl) {
   if (sl.present === false) return t("printers_slot_sr_empty", { slot: sl.label });
+  if (unknownSlot(sl) && !sl.reading) return t("printers_slot_sr_unknown", { slot: sl.label });
   const g = grams(sl), name = slotName(sl), hex = hexOf(sl);
   return g != null ? t("printers_slot_sr_grams", { slot: sl.label, name, hex, grams: g }).replace(/\s+,/, ",") : `${sl.label} ${name} ${hex}`.trim();
 }
@@ -71,11 +74,12 @@ export function slotSr(sl) {
 export function slotStrip(s) {
   const slots = slotsOf(s);
   if (!slots.length) return null;
-  const n = slots.filter(loadedSlot).length;
+  const n = slots.filter(loadedSlot).length, unknown = slots.filter(unknownSlot).length;
+  const count = unknown ? t("slot_count_unknown", { loaded: n, total: slots.length, unknown }) : "";
   return h("div", { class: "slot-strip slot-strip--compact" },
     h("span", { class: "slot-strip__swatches", "aria-hidden": "true" }, slots.map((sl) => SW.swatch(hexOf(sl), { level: 1, empty: sl.present === false }))),
-    h("span", { class: "sr" }, slots.map(slotSr).join("; ") + ". " + t("printers_slots_loaded_of", { loaded: n, count: slots.length })),
-    h("span", { class: "slot-strip__count mono", "aria-hidden": "true" }, t("slot_count", { loaded: n, total: slots.length })));
+    h("span", { class: "sr" }, slots.map(slotSr).join("; ") + ". " + (count || t("printers_slots_loaded_of", { loaded: n, count: slots.length }))),
+    h("span", { class: "slot-strip__count mono", "aria-hidden": "true" }, count || t("slot_count", { loaded: n, total: slots.length })));
 }
 
 export function sheetAsk(o) {

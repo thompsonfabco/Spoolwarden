@@ -600,7 +600,7 @@ ATTRIBUTES = {
             "xattrs_fd", "zip_writer",
              "CopyFailed", "copy_for_root"},
     # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing
-    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
+    "config": {"FROM_FOLDER", "GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
                "load_bootstrap", "paths",
                # the settings' save lock, held over the swap of their folder; it opens the lock file and nothing else
                "editing"},
@@ -629,7 +629,7 @@ ATTRIBUTES = {
     "output": {"CANCELLED"},
     "pwd": {"getpwnam"},
     "re": {"compile", "escape", "fullmatch", "sub"},
-    "release": {"ReleaseError", "parse_version"},
+    "release": {"ReleaseError", "parse_version", "unpublished"},
     "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
                 "supported",
                 "LockWaitExpired"},     # an exception class: a save lock held too long rolls the swap back

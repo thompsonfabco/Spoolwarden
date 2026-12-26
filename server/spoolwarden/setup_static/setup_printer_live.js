@@ -103,7 +103,7 @@ export function printerLive(p, ctx = {}) {
     if (extension) {
       const inputs = up() && Array.isArray(s.slots) ? s.slots : [];
       units.replaceChildren(...inputs.map(input => plE("p", "", plE("strong", "", input.label), " · ",
-        input.present === false ? t("common_empty") : input.material || t("printer_slot_unknown"))));
+        input.present === false ? t("common_empty") : input.material || t(input.present === true ? "printer_slot_unknown" : "slot_unknown"))));
       slotGroup.hidden = inputs.length === 0;
     }
     loadAnyBtn.hidden = extension || L.read_only || !up(); camBtn.hidden = extension || (!S.camOn && !S.camOpen && !(L.camera && L.camera.kind));

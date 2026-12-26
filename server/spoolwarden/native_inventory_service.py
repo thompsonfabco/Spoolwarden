@@ -333,6 +333,9 @@ STOP_LIMIT = 30
 # Seconds more, after a mode change only, for a write thread that still hangs (a database or disk that does not answer):
 # then the process is ended hard, or it would stay and systemd would not start it again.
 END_LIMIT = 15
+# Seconds a closing TLS connection waits for the other side's goodbye (asyncio's own: 30). A reader keeps its connection
+# open and does not read it, so each stop, and with it the Hub's restart, waited the whole time.
+TLS_CLOSE_LIMIT = 2
 STOPPING = "the inventory service is restarting; send the request again"    # to a request whose body was not all sent
 
 
@@ -1380,6 +1383,8 @@ def main():
 
     def serve(app, **options):
         _arm_end(asked)
+        if "ssl_certfile" in options:
+            asyncio.constants.SSL_SHUTDOWN_TIMEOUT = TLS_CLOSE_LIMIT    # read by asyncio at each new connection
         uvicorn.run(app, timeout_graceful_shutdown=STOP_LIMIT, **options)
         if moved:
             sys.exit(1)     # not a clean end, or systemd would leave it stopped

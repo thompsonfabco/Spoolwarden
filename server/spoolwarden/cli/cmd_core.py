@@ -291,10 +291,12 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False, backup: str | None =
     kept = None if script is not None or purge else _kept_release()     # a plain uninstall removes no data
     if script is None and kept is None:
         ver = updates.current_version()
+        fix = ("in the folder the installer was unpacked in, run:" if release.unpublished(ver)
+               else f"download spoolwarden-{ver}.tar.gz from the releases page, unpack it, then in its folder run:")
         output.error(
             "the removal script of this release is missing or damaged beside the program, so nothing was removed."
             if purge else "no copy of a release is kept, so there is no removal script to run.",
-            f"download spoolwarden-{ver}.tar.gz from the releases page, unpack it, then in its folder run:",
+            fix,
             cmd=shlex.join(["sudo", "./uninstall.sh", *(["--purge"] if purge else []), *proof]),
         )
         return 1

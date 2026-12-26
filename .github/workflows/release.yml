@@ -63,6 +63,11 @@ jobs:
             echo "::error::version $version is not MAJOR.MINOR.PATCH with MINOR and PATCH below 100"
             exit 1
           fi
+          # A last part of 90 or higher is a build from unstable and is never published (release.UNSTABLE_PATCH).
+          if [ "${BASH_REMATCH[3]}" -ge 90 ]; then
+            echo "::error::version $version is a build from unstable (last part 90 or higher): it is never published"
+            exit 1
+          fi
           code=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
           if [ "$code" -le 0 ]; then
             echo "::error::versionCode $code must be above 0"
