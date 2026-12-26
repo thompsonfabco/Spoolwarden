@@ -65,6 +65,37 @@ const ask = await maybe(() => $$("dialog[open]").find((d) => d.querySelector("in
 return { asked: !!ask, reads: calls("backups/list").length, told };
 """  # turns Enterprise on through the Features controls and waits for the question
 
+APPLY_CLICK = """
+location.hash = "#features";
+await pageUp();
+await unlockWithCode();
+const row = await until(() => $('.coll--features [data-key="enterprise"]'), "the Enterprise row");
+row.querySelector("button").click();
+const drawer = await until(() => $("dialog[open].dialog--drawer"), "the drawer");
+const apply = await until(() => { const b = btnIn(drawer, T("features_drawer_apply")); return b && b.getAttribute("aria-disabled") !== "true" ? b : null; }, "Apply");
+"""  # opens the Enterprise drawer and waits for its Apply
+
+OTHER_DIALOG_DRIVE = APPLY_CLICK + """
+apply.click();
+await until(() => calls("backups/list").length, "the first read of the backup list");
+const other = document.body.appendChild(document.createElement("dialog"));
+other.showModal();
+const question = () => $$("dialog[open]").find((d) => d.querySelector("input[name=backup_password]"));
+await until(() => calls("backups/list").length >= 2, "the read that is answered");
+const over = !!(await maybe(question, 40));
+other.close();
+return { over, asked: !!(await maybe(question, 120)) };
+"""  # another dialog is open when the Hub answers
+
+LATE_RESTART_DRIVE = APPLY_CLICK + """
+apply.click();
+await until(() => calls("backups/list").length, "the first read of the backup list");
+const real = Date.now.bind(Date); Date.now = () => real() + 600000;      // a long apply ...
+document.dispatchEvent(new CustomEvent("sw:restart", { detail: false }));      // ... and only then the restart
+const ask = await maybe(() => $$("dialog[open]").find((d) => d.querySelector("input[name=backup_password]")), 120);
+return { asked: !!ask, reads: calls("backups/list").length };
+"""  # the restart begins long after Apply
+
 TABS_DRIVE = PROD_USER + """
 await pageUp();
 asUser({ "production.fleet.view": 1, "production.jobs.view": 1, "production.fleet.ready": 2 });
@@ -103,6 +134,18 @@ def test_a_hub_that_never_answers_ends_the_wait_and_keeps_the_note(hub, tmp_path
     arm = PASSWORD_ARM.replace("%REFUSALS%", "1000")
     out = drive(hub, tmp_path, "w01_password_late", PASSWORD_DRIVE.replace("%LATE%", "true"), arm)
     assert not out["asked"] and out["told"] and out["reads"] == 2, out
+
+
+def test_the_backup_password_question_waits_for_another_dialog(hub, tmp_path):
+    arm = PASSWORD_ARM.replace("%REFUSALS%", "1")
+    out = drive(hub, tmp_path, "w01_password_dialog", OTHER_DIALOG_DRIVE, arm)
+    assert not out["over"] and out["asked"], out
+
+
+def test_the_backup_password_limit_counts_from_the_restart(hub, tmp_path):
+    arm = PASSWORD_ARM.replace("%REFUSALS%", "3")
+    out = drive(hub, tmp_path, "w01_password_restart", LATE_RESTART_DRIVE, arm)
+    assert out["asked"] and out["reads"] >= 4, out
 
 
 @pytest.mark.parametrize("width", WIDTHS)

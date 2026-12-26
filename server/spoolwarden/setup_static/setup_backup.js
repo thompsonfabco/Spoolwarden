@@ -2,7 +2,7 @@
 import { openScreen } from "./setup_inventory_screens.js";
 import { h, api, S, hubError, needCode, coded, theCode, codeRead, say, working, secret, boxFor, hubText } from "./setup_core.js";
 import { destroy } from "./setup_form_kit.js";
-import { JOB_RESTART_LATE_MS, JOB_RESTART_POLL_MS } from "./shared/constants.js";
+import { JOB_RESTART_LATE_MS, JOB_RESTART_POLL_MS, JOB_RESTART_SWITCH_MS } from "./shared/constants.js";
 import { fmtDate, followApply } from "./setup_tabs.js";
 import { SET_KEY, setGroup, sbox, badge, heading, whole, plainField, requiredField, megabytes, setRefusal, settingAct, confirmed, runJob, callLoadGroup } from "./setup_settings_ui.js";
 
@@ -165,18 +165,24 @@ async function sendPassword(res, one) {
 // own form, and says it was set. Nothing is asked when a password is set already. A Hub that does not answer yet (it is
 // still starting with Enterprise) is asked again for as long as a restart may take; any other failed read falls back to `notes`.
 export async function offerBackupPassword(opener, notes = []) {
-  let set = true;
-  for (const since = Date.now(); ;) {
-    try { set = !!(await api("backups/list", { code: theCode() })).password_set; break; } catch (e) {
-      const away = e.unreachable || e.timeout || [502, 503, 504].includes(e.status);
-      if (!away || Date.now() - since > JOB_RESTART_LATE_MS) {
-        if (notes.length) SW.toast(notes.join(" "));
-        return false;
+  let set = true, since = Date.now();
+  const restarted = (e) => { if (!e.detail) since = Date.now(); };      // the limit counts from the restart, not from Apply
+  document.addEventListener("sw:restart", restarted);
+  try {
+    for (;;) {
+      try { set = !!(await api("backups/list", { code: theCode() })).password_set; break; } catch (e) {
+        const away = e.unreachable || e.timeout || [502, 503, 504].includes(e.status);
+        if (!away || Date.now() - since > JOB_RESTART_LATE_MS) {
+          if (notes.length) SW.toast(notes.join(" "));
+          return false;
+        }
+        await new Promise((done) => setTimeout(done, JOB_RESTART_POLL_MS));
       }
-      await new Promise((done) => setTimeout(done, JOB_RESTART_POLL_MS));
     }
-  }
+  } finally { document.removeEventListener("sw:restart", restarted); }
   if (set) return false;
+  // never on top of another dialog: the question waits for it to close
+  while (document.querySelector("dialog[open]")) await new Promise((done) => setTimeout(done, JOB_RESTART_SWITCH_MS));
   if (!opener?.isConnected) opener = document.activeElement;
   const [one, two] = passwordFields(false);
   const saved = await SW.ask({ kind: "entry", opener, fields: [one, two], title: bkT("settings_backups_password_set"), confirm: bkT("settings_backups_password_set"),
