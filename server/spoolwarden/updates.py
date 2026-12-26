@@ -199,6 +199,7 @@ def printers_idle():
 # ---------------------------------------------------------------- install
 
 UNIT_DIR = "/etc/systemd/system"       # where the unit files live (the host layout)
+PROGRAM_CHECKED = "SPOOLWARDEN_PROGRAM_CHECKED"   # set for the installer the updater runs: it does not ask again
 
 
 def _units(cfg: dict) -> tuple[list[str], list[str]]:
@@ -232,15 +233,20 @@ class _InstallerCommand(list[str]):
 
 def default_run(cmd: list[str]) -> int:
     """Run `cmd`. While _install runs install.sh (a named root child) it gets the transition lock's
-    descriptor and its variable; every other command gets neither (subprocess closes the descriptor)."""
+    descriptor and its variable; every other command gets neither (subprocess closes the descriptor). install.sh
+    is also told that the packages and the space were checked (or, putting the old version back, must not be)."""
+    checked = {}
     if isinstance(cmd, _InstallerCommand):
+        checked = {PROGRAM_CHECKED: "1"}
         lock = cmd.take_lock()
         if lock is not None:
             if tuple(cmd) != cmd.argv:
                 raise OSError("installer command changed before handoff")
             env, fds = lock.child_args()
-            return subprocess.run(cmd.argv, stdin=subprocess.DEVNULL, check=False, env=env, pass_fds=fds).returncode
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False).returncode
+            return subprocess.run(cmd.argv, stdin=subprocess.DEVNULL, check=False, env={**env, **checked},
+                                  pass_fds=fds).returncode
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False,
+                          env={**os.environ, **checked} if checked else None).returncode
 
 
 def _take_transition_lock():
@@ -320,6 +326,8 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
             raise ReleaseError(problem)
         with _sigterm_exits():
             root = release.extract(tarball, version, work)
+            if not put_back:        # not when the old version goes back: it must not depend on the package index
+                update_preflight.program_ready(root, work)
             print(f"stopping {', '.join(timers + services) or 'nothing'}; installing Spoolwarden {version}")
             stopped = (services, timers)
             _systemctl(run, "stop", timers)
@@ -785,6 +793,13 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
                 job.next("Checking its signature")
                 with output.wait(f"Updating to {latest}…", programs=True):
                     ok = (_install_older if downgrade else _install)(cfg, latest, _start_at(run, job, "Installing"))
+            except update_preflight.Unready:      # nothing was stopped: the timer tries this release again
+                _write_state(previous=old_previous, failed=st.get("failed"))
+                raise
+            except (SystemExit, KeyboardInterrupt) as e:
+                if getattr(e, "nothing_changed", False):
+                    _write_state(previous=old_previous, failed=st.get("failed"))
+                raise
             except ReleaseError:        # re-verify or unpack refused it: nothing was stopped or changed
                 _write_state(previous=old_previous)
                 raise

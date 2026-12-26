@@ -434,3 +434,4 @@ test_cli_security_group.py
 test_rule_dispatch.py
 test_rule_reasons.py
 test_rule_discard.py
+test_advice_commitments.py

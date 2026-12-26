@@ -167,6 +167,18 @@ def parse_datastore_modes(data: bytes | str) -> frozenset[str]:
     return frozenset(root.attrib.get("datastore_modes", "").split())
 
 
+def parse_working_space_mb(data: bytes | str | None) -> int | None:
+    """The room in MB (1 to 1048576) a release's `schema.xml` says its migration needs (`working_space_mb`); None when
+    it declares none, or a value that cannot be used."""
+    raw = data.encode("utf-8") if isinstance(data, str) else data or b""
+    try:
+        root = DET.fromstring(raw)
+    except Exception:  # noqa: BLE001 - a malformed declaration declares nothing
+        return None
+    text = root.attrib.get("working_space_mb", "") if root.tag == "schema" else ""
+    return int(text) if _POS_INT_RE.fullmatch(text) and int(text) <= 1048576 else None
+
+
 def read_minimum_release(cursor: Any = None) -> str | None:
     """The oldest release the cutover row (`sw_meta.datastore_singleton`) allows on this dataset, or None when it names
     none. Raises when there is no database configured or it cannot be read. `cursor` reads on a connection the caller
