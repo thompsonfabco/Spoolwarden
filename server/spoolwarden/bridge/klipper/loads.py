@@ -249,7 +249,7 @@ class LoadsMixin:
                     self._publish(pid)
                 waiting.pop(label, None)
         except (control_gate.ControlBlocked, NotSupported, UnknownSlot, loading.NotFound, MoonrakerError, PrinterOffline,
-                InventoryError) as e:
+                InventoryError, datastore_mode.DatastoreRefused) as e:
             first, cap = FOLLOW_BACKOFF
             last = waiting.get(label, (0.0, 0.0))[1]
             pause = min(last * 2, cap) if last else first

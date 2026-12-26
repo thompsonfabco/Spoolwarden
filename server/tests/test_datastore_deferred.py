@@ -109,3 +109,16 @@ def test_catalog_summary_and_key_refuse_without_disclosing_path(monkeypatch):
     guard.assert_called_once_with("S08", config_menu.config.paths().etc / config_menu.KEY_FILE)
     text = menu.row_value(config_menu._ITEMS["apikey"])
     assert exc.reason in text and exc.action in text and "/private/store" not in text
+
+
+def test_a_refused_clear_waits_before_it_is_tried_again(caplog):
+    worker = _clearing_worker()
+    worker._target = Mock(side_effect=dm.DatastoreRefused("sealed_source", "/private/store", mode=dm.HOME))
+    worker._follow_check = Mock()                            # no change on the printer: only the clears
+    with caplog.at_level(logging.WARNING, logger=loads.__name__):
+        for _ in range(8):
+            worker._follow_q.get.side_effect = ["p", None]
+            worker._follow_run()
+    assert worker._target.call_count == 2                   # once for each slot, then both wait
+    assert all(until > 10.0 for until, _ in worker._uncleared["p"].values())
+    assert len([r for r in caplog.records if r.name == loads.__name__]) == 2
