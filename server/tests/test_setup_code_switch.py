@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from spoolwarden import config, security_limits, setup_code, trusted
+from spoolwarden import config, datastore_mode, security_limits, setup_code, trusted
 from spoolwarden.cli import cmd_config, cmd_core, context
 from spoolwarden.helper import access as helper_access, protocol as helper_protocol
 from test_setup_page import AWAY, BASE, CODE, H, client, env, helper, make, manager, post  # noqa: F401
@@ -170,3 +170,11 @@ def test_config_set_needs_root(env, monkeypatch, capsys, root):
     assert cmd_core.cmd_setup_code(False) == 0
     assert "does not ask for the setup code" in capsys.readouterr().out
     assert cmd_config.cmd_config_set(KEY, "on") == 0 and _saved_switch() is True
+
+
+def test_where_the_database_mode_forces_enterprise_a_stored_off_does_not_count(env, monkeypatch):
+    """ENTERPRISE_PG and the states like it: no module flag, the helper's own check says Enterprise."""
+    _set(False)
+    monkeypatch.setattr(datastore_mode, "enterprise_auth_forced", lambda: True)
+    with pytest.raises(helper_protocol.Refused):
+        helper_access._access({"op": "backup_now", "client": "192.0.2.20"})
