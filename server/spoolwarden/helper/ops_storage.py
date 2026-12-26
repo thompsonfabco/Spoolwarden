@@ -198,6 +198,7 @@ GENERAL = {
     "label_reader.share_corrections": (_bool, None),
     "log_level": (_log_level, None),
     "inventory_printer_edits": (_bool, None),    # D7: spool edits from printer web pages (the listener reads it from its policy file)
+    "inventory_reader_only": (_bool, None),      # tag readers only look up (the listener reads it from its policy file)
     "web.push": (_bool, "restart_web"),          # the web unit reads it when it starts
     "updates.schedule": (_schedule, None),       # read at each timer run
     "security.require_code": (_bool, None),      # read at each request; counts while Enterprise is off
@@ -212,24 +213,30 @@ GENERAL = {
 PRINTER_EDITS_KEY = "inventory_printer_edits"     # the D7 switch: its saved value reaches the listener through the policy file
 
 
+READER_ONLY_KEY = "inventory_reader_only"     # tag readers only look up: reaches the listener as the D7 switch does
+
+
 def _policy_differs(cfg: dict) -> bool:
-    """True when the native listener is set up and its policy file does not say what the saved D7 switch says. Compared
+    """True when the native listener is set up and its policy file does not say what the saved switches say. Compared
     with the file, not with the value before the save: a save repeated after one whose rewrite did not happen (the
     first answered 500) must still rewrite it."""
     from spoolwarden import moonraker_takeover as takeover
     if takeover.for_config(cfg) is None:
         return False
-    return takeover.read_printer_edits(takeover.POLICY) != takeover.printer_edits(cfg)
+    return (takeover.read_printer_edits(takeover.POLICY) != takeover.printer_edits(cfg)
+            or takeover.reader_switch_differs(cfg))
 
 
-def _rewrite_listener_policy(cfg: dict, before, now: bool) -> None:
-    """After the D7 switch changes on the command line (root), run the action that rewrites the listener's policy file;
+def _rewrite_listener_policy(cfg: dict, before, now: bool, key: str = PRINTER_EDITS_KEY) -> None:
+    """After the switch `key` changes on the command line (root), run the action that rewrites the listener's policy file;
     nothing when the effective value did not change or the native listener is not set up. The page's helper cannot
     write that file (it is outside its unit's writable folders): it starts the apply job instead (`_policy_differs`)."""
     from spoolwarden import apply, moonraker_takeover as takeover
-    was = takeover.printer_edits({} if before is None else {PRINTER_EDITS_KEY: before})
-    if was == takeover.printer_edits({PRINTER_EDITS_KEY: now}):
-        return
+    read = takeover.reader_only if key == READER_ONLY_KEY else takeover.printer_edits
+    if read({} if before is None else {key: before}) == read({key: now}):
+        # a reader switch saved again after a rewrite that failed still has to reach the file
+        if not (key == READER_ONLY_KEY and takeover.reader_switch_differs(cfg)):
+            return
     action = takeover.printer_edits_action(cfg)
     if action is None:
         return
@@ -337,7 +344,7 @@ def _general(req: dict) -> dict:
             raise Refused(400, f"{key} {why}", field="value")
         before = general_value(cfg, key)
         _set_nested(cfg, key, value)
-        if key == PRINTER_EDITS_KEY and _policy_differs(cfg):
+        if key in (PRINTER_EDITS_KEY, READER_ONLY_KEY) and _policy_differs(cfg):
             then = "apply"          # the apply job rewrites the listener's policy file as root
         if then == "apply" and (err := _plan_error(cfg)):
             raise Refused(400, err)
@@ -393,7 +400,7 @@ def _general_group(req: dict) -> dict:
         for key, value in checked.items():
             _set_nested(cfg, key, value)
         applies = any(GENERAL[k][1] == "apply" for k in checked)
-        if PRINTER_EDITS_KEY in checked and _policy_differs(cfg):
+        if (PRINTER_EDITS_KEY in checked or READER_ONLY_KEY in checked) and _policy_differs(cfg):
             applies = True          # the apply job rewrites the listener's policy file as root
         restarts = any(GENERAL[k][1] == "restart" for k in checked)
         if applies and (err := _plan_error(cfg)):

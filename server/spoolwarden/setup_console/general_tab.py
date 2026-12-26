@@ -51,6 +51,7 @@ def _view() -> dict:
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off
+    values["inventory_reader_only"] = moonraker_takeover.reader_only(cfg)           # on unless it is the bool false
     try:
         history = _history_use()
     except datastore_mode.DatastoreRefused as exc:

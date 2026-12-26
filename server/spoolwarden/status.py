@@ -1082,6 +1082,8 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         elif state.get("port_holder") != "other":
             yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       group="Printers", key="printers.klipper-port")
+    if state is not None and state["on"] and state.get("readers"):
+        yield from _tag_reader_rows(state["readers"], state["printer_edits"])
     pending = inv.printers_pending()
     if pending:
         yield Row(FAIL, catalogue_text("check_klipper_pending", "{count} Klipper printers still report to another address", count=str(len(pending))),
@@ -1101,6 +1103,44 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
             yield Row(DETAIL, f"{f['printer']}{grams} at {f['at']}", group="Hub", key=f"hub.failed-usage.{i}")
     yield from not_sent_rows()
     yield from station_save_rows()
+
+
+def _tag_reader_rows(readers: dict, edits: bool) -> Iterator[Row]:
+    """D369.3: what the tag readers admitted by address may do (`readers`: `moonraker_takeover.reader_rights`), and a
+    registered printer whose usage reports their limit refuses."""
+    said = []
+    if readers["open"]:
+        said.append(catalogue_text("check_tag_readers_open", "Tag readers at {addresses} may change spools: Tag readers only look up tags is off",
+                                   addresses=", ".join(readers["open"])))
+    if readers["limited"]:
+        said.append(catalogue_text("check_tag_readers_limited", "Tag readers at {addresses} can look up tags and change nothing",
+                                   addresses=", ".join(readers["limited"])))
+    said += [catalogue_text("check_tag_reader_listed", "{address} may change spools, because it is listed as a read-and-write client",
+                            address=address) for address in readers["listed"]]
+    if said:
+        yield Row(INFO, ". ".join(said), group="Printers", key="printers.tag-readers")
+    shared = []
+    for address, names in readers["shared"]:
+        printer = ", ".join(names) or catalogue_text("check_tag_reader_a_printer", "a printer")
+        if edits:
+            shared.append(catalogue_text("check_tag_reader_shared", "The tag reader at {address} shares it with {printer}, so it can report usage and edit spools like the printer; the certificate setup in docs/klipper.md separates them",
+                                         address=address, printer=printer))
+        else:
+            shared.append(catalogue_text("check_tag_reader_shared_usage", "The tag reader at {address} shares it with {printer}, so it can report usage like the printer; the certificate setup in docs/klipper.md separates them",
+                                         address=address, printer=printer))
+    if shared:
+        yield Row(INFO, ". ".join(shared), group="Printers", key="printers.tag-readers-shared")
+    if not readers["limited"]:
+        return
+    from . import moonraker_takeover
+    try:
+        refused = moonraker_takeover.reader_refused(readers["limited"])
+    except Exception:  # noqa: BLE001 - a registry that cannot be read is no row
+        return
+    if refused:
+        yield Row(FAIL, catalogue_text("check_tag_reader_refused", "Usage reports of {printer} are refused: the Hub has not confirmed its address",
+                                       printer=", ".join(refused)),
+                  f"sudo {address_texts.COMMAND} features apply", group="Printers", key="printers.tag-readers-refused")
 
 
 NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept before a restore and never sent (D457)

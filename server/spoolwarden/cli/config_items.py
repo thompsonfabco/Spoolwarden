@@ -68,6 +68,7 @@ _ITEMS = {  # every setting of the menu, by id
         _Item("name", "Display name", "text", "server_name"),
         _Item("spoolman", "Inventory address", "text", "spoolman_url"),
         _Item("printer_edits", "Spool edits from printer web pages", "bool", "inventory_printer_edits"),
+        _Item("reader_only", "Tag readers only look up tags", "bool", "inventory_reader_only"),
         _Item("storage", "Storage locations", "storage", None),
         *[_Item("alert_" + k, alerts_api.say("alerts_type_" + k), "bool", None, alert="type:" + k) for k in alerts.KEYS],
         _Item("alert_last", "Only when it is the last spool of that filament", "bool", None, alert="last_spool_only"),
@@ -157,7 +158,7 @@ _GROUPS = (  # the menu's groups, in the order of the list
 )
 _GROUP_ITEMS = {  # the items of each group, in order
     "appearance": ("theme",),
-    "general": ("name", "printer_edits"),      # (no inventory address row: the inventory is built into the Hub)
+    "general": ("name", "printer_edits", "reader_only"),      # (no inventory address row: the inventory is built into the Hub)
     "storage": ("storage",),
     "alerts": tuple("alert_" + k for k in alerts.KEYS) + ("alert_last", "alert_low", "alert_warn"),
     "reader": ("engine", "apikey", "model", "reads", "address", "tier", "keep", "share_corrections"),
@@ -169,6 +170,11 @@ _GROUP_ITEMS = {  # the items of each group, in order
 }
 
 
+def _has_readers(cfg: dict) -> bool:
+    """A tag reader is admitted by its address: only then is its switch listed."""
+    return cfg.get("inventory_backend") == "native" and bool((cfg.get("native_moonraker") or {}).get("nfc_readers"))
+
+
 def _general_value(cfg: dict, key: str):
     from .. import helper
 
@@ -178,6 +184,9 @@ def _general_value(cfg: dict, key: str):
     if key == "inventory_printer_edits":
         from .. import moonraker_takeover
         return moonraker_takeover.printer_edits(cfg)      # absent: on; false or anything that is not a bool: off (D7)
+    if key == "inventory_reader_only":
+        from .. import moonraker_takeover
+        return moonraker_takeover.reader_only(cfg)        # on unless it is the bool false
     return helper.general_value(cfg, key)
 
 

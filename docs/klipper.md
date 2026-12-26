@@ -216,7 +216,18 @@ not fall back to plain HTTP or the full inventory list.
 **Trusted private network without certificates.** The `inventory-migrate --legacy-nfc-reader`
 option that admitted a printer's IP for tag lookups on the old port was removed with the
 guided migration; use the certificate setup above. IP filtering is not authentication.
+A Hub that was moved with that option keeps the address. It now only looks up tags and reads,
+unless a registered Klipper printer is at the same address or **Tag readers only look up tags**
+is switched off ([security settings](security-settings.md)).
 Use a trusted printer network and never forward this port to the internet.
+
+Checks (`spoolwarden status`, the Hub page, the web app and Android) says what such
+a reader may do. A note says that it only looks up tags, that the switch is off, or that it
+may change spools because its own API client entry says read and write. A note that it shares
+its address with a printer is normal for a printer with a reader: both then have the printer's
+rights, and only the certificate setup above separates them. **Needs a look** means that a
+registered printer now has a reader's address and its usage reports are refused; run
+`sudo spoolwarden features apply`. The web app and Android hide the address itself.
 
 Restart only the Tag Reader service, after configuring both ends and while idle.
 Test with two already-linked tags: scan each, verify Moonraker's active spool ID

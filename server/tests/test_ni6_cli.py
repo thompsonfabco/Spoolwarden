@@ -410,3 +410,45 @@ def test_x0277_a_refused_delete_leaves_the_fake_answering():
     with pytest.raises(Exception):
         inv.delete("vendor/1")
     assert inv.get("vendor") == [{"id": 1, "name": "Acme", "comment": ""}]
+
+
+def _readers(monkeypatch):
+    """A Hub whose listener holds a tag reader; the policy rewrites the save asks for are recorded."""
+    from spoolwarden import apply, moonraker_takeover
+    rewrites = []
+    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.reader_only(cfg)))
+    monkeypatch.setattr(moonraker_takeover, "reader_switch_differs", lambda cfg: False)
+    monkeypatch.setattr(apply, "execute", lambda actions, **k: rewrites.extend(actions))
+    cfg = config.load()
+    cfg.update(inventory_backend="native", native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.18"],
+                                                             "nfc_readers": ["192.168.50.18"]})
+    cfg.pop("inventory_reader_only", None)
+    config.save(cfg)
+    return rewrites
+
+
+def _rows(capsys):
+    out = run(capsys, ["config", "show", "--json"])[1]
+    return [i["value"] for g in json.loads(out)["groups"] for i in g["items"] if i["key"] == "inventory_reader_only"]
+
+
+def test_the_reader_switch_is_listed_only_with_a_reader(capsys, monkeypatch):
+    _d7(monkeypatch)
+    assert _rows(capsys) == []
+    _readers(monkeypatch)
+    assert _rows(capsys) == [True]
+
+
+def test_config_set_and_the_menu_take_the_reader_switch_to_the_policy(capsys, monkeypatch):
+    from spoolwarden import moonraker_takeover
+    from spoolwarden.cli import config_menu
+    rewrites = _readers(monkeypatch)
+    assert run(capsys, ["config", "set", "inventory_reader_only", "off"])[0] == 0
+    assert config.load()["inventory_reader_only"] is False and rewrites == [("policy", False)]
+    monkeypatch.setattr(moonraker_takeover, "reader_switch_differs", lambda cfg: True)      # that rewrite did not happen
+    assert run(capsys, ["config", "set", "inventory_reader_only", "off"])[1].startswith("Unchanged")
+    assert rewrites == [("policy", False)] * 2
+    menu = config_menu._ConfigMenu(config.load(), _MenuUi())
+    menu.staged["reader_only"] = True
+    menu.save()
+    assert config.load()["inventory_reader_only"] is True and rewrites[-1] == ("policy", True)

@@ -8539,6 +8539,19 @@
     <string name="check_klipper_port_unconfirmed_fix">check the Hub system log; to see what uses the port: sudo ss -ltnp \'sport = :%1$s\'; then run: sudo spoolwarden features apply</string>
     <!-- 1=count -->
     <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers and clients</string>
+    <!-- 1=addresses -->
+    <string name="check_tag_readers_limited">Tag readers at %1$s can look up tags and change nothing</string>
+    <!-- 1=address -->
+    <string name="check_tag_reader_listed">%1$s may change spools, because it is listed as a read-and-write client</string>
+    <!-- 1=addresses -->
+    <string name="check_tag_readers_open">Tag readers at %1$s may change spools: Tag readers only look up tags is off</string>
+    <!-- 1=address 2=printer -->
+    <string name="check_tag_reader_shared">The tag reader at %1$s shares it with %2$s, so it can report usage and edit spools like the printer; the certificate setup in docs/klipper.md separates them</string>
+    <!-- 1=address 2=printer -->
+    <string name="check_tag_reader_shared_usage">The tag reader at %1$s shares it with %2$s, so it can report usage like the printer; the certificate setup in docs/klipper.md separates them</string>
+    <string name="check_tag_reader_a_printer">a printer</string>
+    <!-- 1=printer -->
+    <string name="check_tag_reader_refused">Usage reports of %1$s are refused: the Hub has not confirmed its address</string>
     <!-- 1=count -->
     <string name="check_klipper_pending">%1$d Klipper printers still report to another address</string>
     <!-- 1=count -->
@@ -8724,6 +8737,10 @@
     <string name="inv_klipper_disable">Turn off</string>
     <string name="inv_klipper_write">Set it on the printer for me</string>
     <string name="inv_klipper_edits">Allow spool edits from printer web pages</string>
+    <string name="inv_klipper_reader_only">Tag readers only look up tags</string>
+    <string name="inv_klipper_reader_only_help">A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.</string>
+    <string name="inv_klipper_readers_only">Tag readers only look up tags: on.</string>
+    <string name="inv_klipper_readers_open">Tag readers only look up tags: off. They may change spools.</string>
     <string name="inv_klipper_started">The change is running.</string>
     <string name="inv_fields_title">Field definitions</string>
     <string name="inv_fields_key">Key</string>

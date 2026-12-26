@@ -13,7 +13,7 @@ from .. import apply, config, library, locations_cli, menu_ui, modules, output, 
 from ..spoolman import SpoolmanError
 from . import common, config_security, context
 from .common import GroupMissing, _Ended, _Sentence, _changes_word, _lower_first
-from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item
+from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item, _has_readers
 from .config_menu import _ConfigMenu
 from .registry import ArgSpec, CommandSpec
 
@@ -96,6 +96,8 @@ def _menu_items(cfg: dict) -> list[tuple[str, list[_Item]]]:
                 continue
             if not config_security.applies(_ITEMS[iid], on):
                 continue
+            if iid == "reader_only" and not _has_readers(cfg):
+                continue
             if gid == "reader" and iid in ("apikey", "model", "reads") and "ai_intake" not in on:
                 continue
             if gid == "reader" and iid in ("address", "tier") and "local_intake" not in on:
@@ -169,7 +171,7 @@ def cmd_config_show(sm_factory=None) -> int:
                 doc["secrets"][it.key] = {"set": is_set}
                 shown = "set" if is_set else "not set"
             else:
-                if it.id == "printer_edits":
+                if it.id in ("printer_edits", "reader_only"):
                     doc["values"][it.key] = menu.stored(it)       # as the policy reads it: absent is on
                 value = doc["values"].setdefault(it.key, menu.stored(it))
                 text = value
@@ -454,6 +456,14 @@ def _set_menu_item(item: _Item, raw: str, saved) -> int:
         saved()             # the apply may save too
         if refresh_station and not _refresh_station_policy(session.cfg):
             return output.FAILED
+        if item.key == "inventory_reader_only":      # a rewrite that failed before is made now
+            from ..helper import ops_storage
+            from ..helper.protocol import Refused
+            try:
+                ops_storage._rewrite_listener_policy(session.cfg, value, value, item.key)
+            except Refused as e:
+                output.error(str(e))
+                return output.FAILED
         output.emit({"ok": True, "key": item.key, "changed": False})
         output.result(f"Unchanged: {sentence}")
         return 0
@@ -480,11 +490,11 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
     saved()                                 # before the apply and the restart, which may save too
     context._hub_audit(f"setting {item.key} changed")
     _changed_event(item.key)
-    if item.key == "inventory_printer_edits":
+    if item.key in ("inventory_printer_edits", "inventory_reader_only"):
         from ..helper import ops_storage
         from ..helper.protocol import Refused
         try:
-            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value))
+            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value), item.key)
         except Refused as e:
             output.error(str(e))
             return output.FAILED
