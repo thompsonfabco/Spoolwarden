@@ -1,0 +1,48 @@
+"""What a person sees on the Hub page and the web app when a save is refused, a list cannot be read again, a setting has
+no value or the database is down. The pages of test_hub_presets_ui and test_web_app_audit in a headless Chromium; the
+page's own controls are pressed."""
+import json
+
+import pytest
+
+from spoolwarden import events, reader_config, reader_tokens
+from spoolwarden.setup_console import history_tab
+from spoolwarden.inventory_client import InventoryError
+
+from test_hub_page_audit import hub_app  # noqa: F401  fixture the hub fixture depends on
+from test_hub_presets_ui import T, hub  # noqa: F401
+from test_hub_webhook_form import COMMON as WEBHOOKS
+from test_web_app_audit import served_web  # noqa: F401  (the fixture)
+from test_w01_print_file_cleanup_ui import ARM as PRINT_FILES
+from w2c01_lib import drive
+from w3c01c_lib import drive_web
+
+pytestmark = pytest.mark.browser_audit  # runs in the browser lane
+
+
+# ----- B15
+REFUSED_ARM = PRINT_FILES + r"""
+window.days=30;
+window.__fake["POST /setup/api/production/file-retention"]=()=>({status:400,json:{error:"the number was not kept"}});
+const read=window.__fake["GET /setup/api/production/file-retention"];
+window.__fake["GET /setup/api/production/file-retention"]=call=>call.url.includes("keep_days=")
+ ?{status:503,json:{error:"no preview now"}}:read(call);
+"""  # ARM: the clean-up page at 30 days, its save and its preview refused
+REFUSED = r"""
+await pageUp();
+location.hash="#production?view=files";
+const box=()=>document.querySelector("[data-print-files]");
+await until(()=>box()?.querySelector("[name=keep_days]"),"page");
+const press=value=>{typeInto(box().querySelector("[name=keep_days]"),value);box().querySelector('[data-action="print-files-save"]').click();};
+press("60"); await maybe(()=>box().innerText.includes("The number was not kept."),30);
+const save=box().innerText;
+press("10"); await maybe(()=>box().innerText.includes("No preview now."),30);
+box().scrollIntoView();
+return {save,preview:box().innerText,dialog:!!$("dialog[open]")};
+"""  # page script: a larger number (saved at once), then a smaller one (previewed first)
+
+
+def test_a_refused_save_or_preview_of_the_print_files_is_shown(hub, tmp_path):  # noqa: F811
+    out = drive(hub, tmp_path, "print_files_refused", REFUSED, REFUSED_ARM)
+    assert "The number was not kept." in out["save"], out
+    assert "No preview now." in out["preview"] and not out["dialog"], out
