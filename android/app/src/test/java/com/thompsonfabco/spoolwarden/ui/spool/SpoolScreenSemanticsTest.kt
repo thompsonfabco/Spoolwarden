@@ -441,7 +441,7 @@ class SpoolScreenSemanticsTest {
                 0, "A", "ams",
                 listOf(
                     AmsSlot(0, "A1", "PETG", "F28A2E", active = true, spool = SlotSpool(3, "Bambu Lab PETG HF Orange", "PETG", "F28A2E", 440.0)),
-                    AmsSlot(1, "A2"),
+                    AmsSlot(1, "A2", present = false),
                     AmsSlot(2, "A3", "PLA"),
                 ),
             ),

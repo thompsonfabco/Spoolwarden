@@ -53,6 +53,13 @@ class ColorSwatchTest {
         assertTrue(PrinterHelp.slotEmpty(slot(type = "", hex = "", present = false, spool = SlotSpool(id = 7))))
     }
 
+    @Test fun aSlotThePrinterSaysNothingAboutIsNotKnown() {
+        assertTrue(PrinterHelp.slotUnknown(slot(type = "", hex = "")))
+        assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", present = false)))
+        assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", present = true)))
+        assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", spool = SlotSpool(id = 7))))
+    }
+
     @Test fun anInventorySpoolInASlotWithNoSettingIsLoaded() {
         assertFalse(PrinterHelp.slotEmpty(slot(type = "", hex = "", spool = SlotSpool(id = 7))))
     }

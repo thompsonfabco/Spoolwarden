@@ -90,7 +90,7 @@ def _slot_rows(units: list) -> list[list]:
         for s in u.get("slots") or []:
             spool = s.get("spool") or {}
             filament = spool.get("name") or s.get("type") or ""
-            if not s.get("present", True) and not filament:
+            if s.get("present") is False and not filament:
                 rows.append([s.get("label", ""), "empty", "", ""])
                 continue
             weight = spool.get("remaining_weight")
