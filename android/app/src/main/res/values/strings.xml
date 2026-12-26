@@ -4995,9 +4995,9 @@
     <string name="storage_reason_frame">%1$s (%2$s, since no location was given)</string>
     <string name="storage_error_inventory_identity">The Hub could not verify the inventory or the affected spools.</string>
     <string name="storage_error_inventory_mismatch">The inventory or a spool no longer matches the recorded rename.</string>
-    <string name="storage_fix_review_inventory">Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.</string>
+    <string name="storage_fix_review_inventory">Ask an administrator to compare the original inventory and spool records with the current locations before saving. If the rename cannot be finished, use Discard rename in Checks: the spools stay where they are.</string>
     <string name="storage_error_rename_unfinished">A rename of storage locations is not finished.</string>
-    <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first.</string>
+    <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first. If that fails, use Discard rename in Checks: the spools stay where they are.</string>
     <!-- 1=reason -->
     <string name="storage_error_resume_failed">The unfinished rename of storage locations could not be finished (%1$s).</string>
     <string name="storage_fix_resume_failed">Check that the inventory is running, then save again. Nothing else was saved.</string>
