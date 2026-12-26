@@ -443,3 +443,4 @@ test_w01_request_reads_pg.py
 test_w01_pages_mends.py
 test_w01_label_scan.py
 test_w01_page_faults_address.py
+test_print_management_command_hidden.py
