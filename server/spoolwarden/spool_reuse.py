@@ -73,6 +73,8 @@ def usage_entries():
         log = klipper_usage if printer.family == "klipper" else usage
         try:
             yield from log.entries(key, ALL_DAYS, evidence=True)
+        except moved_store.Unreachable:     # an OSError too: a log that is not read names no spool
+            raise
         except (usage.UsageError, OSError):
             continue
 

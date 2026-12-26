@@ -570,10 +570,18 @@ def kit_routes(sm_factory, cfg_factory=config.load) -> list[KitRoute]:
                 raise not_found(number)
             if await anyio.to_thread.run_sync(spool_reuse.known_reused, spool):    # a bound label says which; this cannot
                 raise LabelError("number_reused", TEXT_NUMBER_REUSED.format(number=number), 404)
+            target = redirect_target(number, web_app_on(cfg_factory()))
         except LabelError as e:
             return error_response(e)
-        return RedirectResponse(redirect_target(number, web_app_on(cfg_factory())), 302,
-                                headers={"Cache-Control": "no-store"})
+        except InventoryError:      # the usage ledger did not answer, so the number cannot be checked
+            return error_response(LabelError("spoolman_unreachable", TEXT_INVENTORY_DOWN, 503))
+        except Exception as e:  # noqa: BLE001 - this route is open: no wrapper answers a store that cannot be read
+            from .api.middleware import _store_error_response
+            refused = _store_error_response(e)
+            if refused is None:
+                raise
+            return refused
+        return RedirectResponse(target, 302, headers={"Cache-Control": "no-store"})
 
     async def lookup(request: Request) -> Response:
         try:
