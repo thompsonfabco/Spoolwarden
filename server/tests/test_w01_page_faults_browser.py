@@ -87,6 +87,12 @@ other.close();
 return { over, asked: !!(await maybe(question, 120)) };
 """  # another dialog is open when the Hub answers
 
+SET_MEANWHILE_ARM = PASSWORD_ARM.replace("%REFUSALS%", "1") + """
+window.__set = false;
+const list = window.__fake["POST /setup/api/backups/list"];
+window.__fake["POST /setup/api/backups/list"] = () => { const made = list(); if (window.__set) made.json.password_set = true; return made; };
+"""  # the password can be set elsewhere while the question waits
+
 LATE_RESTART_DRIVE = APPLY_CLICK + """
 apply.click();
 await until(() => calls("backups/list").length, "the first read of the backup list");
@@ -104,12 +110,33 @@ window.__fake["GET /setup/api/job"] = () => (window.__away ? { reject: true } : 
 
 APPLY_DRIVE = APPLY_CLICK + """
 const states = [], bar = $(".topbar__hub");
+let banner = false;
+new MutationObserver((changes) => { for (const c of changes) for (const n of c.addedNodes) if (n.textContent.includes(T("common_banner_unreachable"))) banner = true; })
+  .observe(document.body, { childList: true, subtree: true });
 new MutationObserver(() => { if (bar.dataset.state) states.push(bar.dataset.state); }).observe(bar, { attributes: true, attributeFilter: ["data-state"] });
 window.__away = true;
 apply.click();
 await until(() => $(".shell[data-state=restarting]") && bar.dataset.state === "restarting", "the restart");
-return { states: [...new Set(states)] };
-"""  # every state the top bar takes between Apply and the noticed restart
+return { states: [...new Set(states)], banner };
+"""  # every state the top bar takes between Apply and the noticed restart, and whether the "cannot reach" banner came
+
+BUTTON_ARM = """
+const WORD = "0A1B2-C3D4E";
+const log = "Nothing was changed. Not explained: not explained: events 3 to 4; 2026-01-01T00:00:00Z to 2026-01-02T00:00:00Z; link: events are missing --trail-word " + WORD;
+window.__away = false;
+window.__fake["GET /setup/api/apply"] = (call) => ({ json: { name: "apply", running: false, exit: 1, run: "r", next: log.length, text: call.url.endsWith("from=0") ? log : "" } });
+window.__fake["POST /setup/api/apply"] = () => { window.__away = true; return { json: { ok: true } }; };
+window.__fake["GET /setup/api/state"] = () => (window.__away ? { reject: true } : null);
+window.__fake["GET /setup/api/job"] = () => (window.__away ? { reject: true } : null);
+"""  # a trail stop is shown; the Hub refuses the connection from the moment it has answered an apply
+
+BUTTON_DRIVE = """
+location.hash = "#features";
+await pageUp();
+await unlockWithCode();
+const field = await until(() => $(".features__breaks input"), "the trail word field");
+""" + APPLY_DRIVE[len(APPLY_CLICK):].replace("apply.click();", """if (%TRAIL%) { field.value = "0A1B2-C3D4E"; $(".features__breaks button").click(); }
+else btnIn($(".features__apply"), T("features_apply_again")).click();""")  # the two apply buttons under the features
 
 TABS_DRIVE = PROD_USER + """
 await pageUp();
@@ -157,6 +184,12 @@ def test_the_backup_password_question_waits_for_another_dialog(hub, tmp_path):
     assert not out["over"] and out["asked"], out
 
 
+def test_no_password_question_when_it_was_set_while_waiting(hub, tmp_path):
+    script = OTHER_DIALOG_DRIVE.replace("other.close();", "window.__set = true;\nother.close();")
+    out = drive(hub, tmp_path, "w01_password_meanwhile", script, SET_MEANWHILE_ARM)
+    assert not out["over"] and not out["asked"], out
+
+
 def test_the_backup_password_limit_counts_from_the_restart(hub, tmp_path):
     arm = PASSWORD_ARM.replace("%REFUSALS%", "3")
     out = drive(hub, tmp_path, "w01_password_restart", LATE_RESTART_DRIVE, arm)
@@ -166,7 +199,13 @@ def test_the_backup_password_limit_counts_from_the_restart(hub, tmp_path):
 @pytest.mark.parametrize("width", WIDTHS)
 def test_no_red_top_bar_before_the_restart_of_an_apply_is_noticed(hub, tmp_path, width):
     out = drive(hub, tmp_path, f"w01_apply_{width}", APPLY_DRIVE, APPLY_ARM, width)
-    assert out["states"] == ["restarting"], out
+    assert out["states"] == ["restarting"] and not out["banner"], out
+
+
+@pytest.mark.parametrize("trail", ("false", "true"))
+def test_no_red_top_bar_after_an_apply_button(hub, tmp_path, trail):
+    out = drive(hub, tmp_path, f"w01_apply_button_{trail}", BUTTON_DRIVE.replace("%TRAIL%", trail), BUTTON_ARM)
+    assert out["states"] == ["restarting"] and not out["banner"], out
 
 
 @pytest.mark.parametrize("width", WIDTHS)

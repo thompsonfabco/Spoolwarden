@@ -470,7 +470,7 @@ async function showTrail(place, box) {
       const typed = field._control.value.trim().toUpperCase();
       SW.fieldError(field, typed === word[1] ? "" : SW.t("features_trail_wrong"));
       if (typed !== word[1]) return;
-      const r = await change(box, "apply", { trail_word: typed }, () => say(box, SW.t("features_applying_again"), "info"));
+      const r = await change(box, "apply", { trail_word: typed }, () => say(box, SW.t("features_applying_again"), "info"), null, null, applySent);
       if (r) { place.replaceChildren(); followApply(true, r); applySent(); refreshHook(); }
     } })));
 }
@@ -482,7 +482,7 @@ export function applyCard() {
   showTrail(trail, box);
   return h("div", { class: "features__apply" }, trail, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
     h("div", { class: "actions" }, SW.btn(SW.t("features_apply_again"), { cls: "btn--ghost", run: async () => {
-      const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"));
+      const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"), null, null, applySent);
       if (r) { followApply(true, r); applySent(); refreshHook(); }
     } })), box);
 }
