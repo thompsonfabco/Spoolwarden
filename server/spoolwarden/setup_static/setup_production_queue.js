@@ -250,14 +250,14 @@ async function openReadinessModal(printerId, plate, opener, onDone) {
   try {
     given = await api(url, { review_plate_id: plate.plate_id || plate.id });
   } catch (e) {
-    if (e.status !== 404) return SW.toast(e.message, "bad");
+    if (e.status !== 404) return SW.toast(hubText(e.message), "bad");
     given = {};
   }
   const lacks = v => v === undefined || v === null || v === "";
   const missing = ["plate_revision", "qualification_id", "idle_generation", "circuit_id", "circuit_revision"]
     .filter(name => lacks(given[name])).map(name => SW.t("prod_value_" + name));
   const unset = ["configuration", "tool", "slot", "mapping", "physical_revision"].filter(name => lacks(given.snapshot?.[name]));
-  if (unset.length) missing.push(`${SW.t("prod_value_snapshot")} (${unset.join(", ")})`);
+  if (unset.length) missing.push(SW.t("prod_value_snapshot"));
   const asked = SW.ask({
     kind: "entry",
     title: SW.t("prod_readiness_title"),
