@@ -102,7 +102,7 @@ def _refund_on_outage(fn):
 
 async def intake_read(request: Request):
     ctx = get_ctx(request)
-    request._body = await http_body.read_bytes(request, intake.MAX_PHOTOS * intake.MAX_PHOTO_BYTES + 256 * 1024)
+    request._body = await http_body.read_bytes(request, intake.MAX_UPLOAD_BYTES)
     async with request.form(max_files=intake.MAX_PHOTOS, max_fields=10) as form:
         photos = []
         for i, f in enumerate(form.getlist("photo")):
@@ -371,7 +371,7 @@ async def station_tag(request: Request):
 
 async def station_recognize(request: Request):
     ctx = get_ctx(request)
-    request._body = await http_body.read_bytes(request, intake.MAX_PHOTOS * intake.MAX_PHOTO_BYTES + 256 * 1024)
+    request._body = await http_body.read_bytes(request, intake.MAX_UPLOAD_BYTES)
     async with request.form(max_files=intake.MAX_PHOTOS, max_fields=10) as form:
         files = form.getlist("image") or form.getlist("photo")
         photos = []

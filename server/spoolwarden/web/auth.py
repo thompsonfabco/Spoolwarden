@@ -69,7 +69,7 @@ def _origin(public_url: str) -> str:
 # ---------- LAN (lan.py: the kit server's /setup page uses the same checks) ----------
 
 from ..lan import IPV6_HINT, Networks, is_lan, over_ipv6, parse_lan  # noqa: E402,F401  (re-exported)
-from .. import datastore_mode, moved_store, shared_files  # noqa: E402
+from .. import datastore_mode, http_body, moved_store, shared_files  # noqa: E402
 from ..profiles import statexml  # noqa: E402
 from . import oauth_hub, pages, slots  # noqa: E402
 
@@ -790,6 +790,12 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         if request.method == "POST" and request.headers.get("origin") != origin:  # another site posting via a browser
             log.debug("login refused: bad_origin")
             return _page(_say("signin_elsewhere"), 403)
+        if request.method == "POST":
+            try:    # the limit is checked while the body arrives, before it is parsed
+                request._body = await http_body.read_bytes(request, http_body.DEFAULT_JSON_CAP)
+            except http_body.BodyTooLarge:
+                log.debug("login refused: body_too_large")
+                return _page([http_body.too_large_text()], 413)
         form = await request.form() if request.method == "POST" else {}
         rid = str(form.get("req") or request.query_params.get("req", ""))
         pend = store.pending.get(rid)
