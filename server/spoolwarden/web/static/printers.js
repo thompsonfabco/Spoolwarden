@@ -186,7 +186,7 @@ export function printersTab() {
 export function alertsPanel(addToHome) {
   const ok = "serviceWorker" in navigator && "PushManager" in window;
   const line = h("p", { class: "alerts__state" }), testBox = h("p", { class: "result", role: "status" });
-  const said = (e) => Object.assign(e, { text: () => says(e) });
+  const said = (e) => { const words = says(e); return Object.assign(e, { text: () => words }); };   // worded once: says() reads e.text
   const setState = (word, text) => line.replaceChildren(SW.status(word, text ? { text } : {}));
   const b64 = (s) => {
     const pad = "=".repeat((4 - (s.length % 4)) % 4);

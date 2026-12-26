@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import copy
+import re
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -61,3 +65,27 @@ def test_an_outage_page_comes_back_by_itself():
     request = SimpleNamespace(cookies={}, headers={"accept": "text/html"})
     page = auth_gate.db_unavailable_reply(request, page=True)
     assert page.status_code == 503 and b"http-equiv=refresh content=15" in page.body
+
+
+STATIC = Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static"  # the phone web app's scripts
+SAID = r"""
+const SW = { HubError: class extends Error {}, t: (k) => k };
+const unconfirmed = () => false;
+const entDbBannerText = (m) => "away: " + m;
+%s
+%s
+const e = Object.assign(new SW.HubError("x"), { status: 503, data: { error: "ent_db_unavailable" }, text: () => "down" });
+console.log(said(e).text(""));
+"""  # SAID: node script around the alerts panel's wording of an outage
+
+
+def test_the_alerts_panel_words_an_outage_without_calling_itself(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("needs Node")
+    core = (STATIC / "app-core.js").read_text(encoding="utf-8")
+    says = re.sub(r"^export ", "", core[core.index("export function reauthAtIdp(e) {"):core.index("export function ssoErrorNotice()")], flags=re.M)
+    said = re.search(r"^  const said = .*$", (STATIC / "printers.js").read_text(encoding="utf-8"), re.M).group(0)
+    (tmp_path / "said.js").write_text(SAID % (says, said), encoding="utf-8")
+    run = subprocess.run([node, str(tmp_path / "said.js")], capture_output=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0 and run.stdout.strip() == "away: down", run.stderr[-500:]
