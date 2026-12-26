@@ -238,6 +238,19 @@ def test_a_version_of_thousands_of_digits_does_not_end_the_run(tmp_path, where):
     assert cli._orca_bambu(orca).endswith(huge if where == "pack" else "from BBL.opc 2.8.0.16")
 
 
+@pytest.mark.parametrize("limit", ["per file", "count"])
+def test_a_pack_over_an_upload_limit_is_treated_as_unreadable(tmp_path, monkeypatch, limit):
+    text = "x" * (zips.MAX_FILE if limit == "per file" else 1)
+    if limit == "count":
+        monkeypatch.setattr(zips, "MAX_ENTRIES", 3)
+    presets = [F.preset(n, options={"a": (3, text)}) for n in ("a", "b", "c")]
+    orca, dirs, hub, run = _pc(tmp_path, F.vendor_opc(presets))
+    sent = run(T0)
+    assert "orca_live" in sent and hub.uploaded["orca_system"] == [zips.LIBRARY_INDEX]
+    assert "upload limits" in _log(dirs)
+    assert cli._orca_bambu(orca).startswith("not sent: ")
+
+
 def test_status_says_where_the_bambu_presets_come_from(tmp_path):
     assert cli._orca_bambu(F.make(tmp_path / "a", pack=PACKED)) == "3 from BBL.opc 2.8.0.16"
     assert cli._orca_bambu(F.make(tmp_path / "b")).startswith("3 from the folder ")

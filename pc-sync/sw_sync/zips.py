@@ -104,6 +104,10 @@ def bambu_pack(orca) -> tuple[dict[str, bytes], list[str], str] | None:
         seen.add(rel.casefold())
         text = json.dumps(orca_opc.as_json(preset), indent=1, sort_keys=True) + "\n"
         entries[rel] = text.encode("utf-8")
+    sizes = [len(data) for data in entries.values()]
+    # as an unreadable pack, so the user's own presets still go up; one entry is left for the library's index
+    if len(sizes) >= MAX_ENTRIES or max(sizes, default=0) > MAX_FILE or sum(sizes) > MAX_TOTAL:
+        raise orca_opc.OpcError("its presets are over the Hub's upload limits")
     return entries, left_out, version
 
 
