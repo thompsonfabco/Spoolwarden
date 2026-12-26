@@ -82,3 +82,22 @@ def test_a_busy_database_is_not_told_as_an_unreadable_certificate(app, monkeypat
     got = post(client(app), "stations/requests", {})
     assert got.status_code == 503, got.text
     assert "certificate" not in got.text and got.json()["code"] == "ent_db_unavailable", got.text
+
+
+# ----- C16
+def test_the_reader_gets_the_outage_sentence_as_its_message(env):  # noqa: F811
+    class Tokens:
+        def identify(self, token):
+            raise Unreachable("no database")
+
+    reader = reader_api.Reader(SimpleNamespace(kit_bridge=None), None, lan_cidrs=("192.0.2.0/24",), tokens=Tokens(),
+                               queue=SimpleNamespace(kit_fn=object()), seen=object())
+    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.5"), headers={}, state=SimpleNamespace())
+
+    async def unused(request):
+        raise AssertionError("not reached")
+
+    got = asyncio.run(reader._gated(unused)(request))
+    body = json.loads(got.body)
+    assert got.status_code == 503
+    assert body["message"] == "The Hub's database does not answer; try again", body
