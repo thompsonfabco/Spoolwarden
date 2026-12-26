@@ -60,6 +60,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 - A Hub moved to PostgreSQL cannot go back to 0.8.2.
 - A Hub that was not moved goes back with `sudo spoolwarden update --rollback`. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
+- Deductions that wait for your answer are not shown after going back to 0.8.2, so those spools may show more filament than they hold; `update --rollback` names them first, and they come back when you update again.
 - With only Orca Slicer: after going back to 0.8.2, presets you deleted can come back with the next build. Changes you made in Orca Slicer can then be listed as updates: do not accept those, or your change is replaced.
 
 See [Known limitations](../docs/known-gaps.md) for hardware and deployment coverage.

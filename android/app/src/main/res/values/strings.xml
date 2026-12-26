@@ -8577,6 +8577,11 @@
     <string name="check_klipper_none_waiting">No Klipper jobs are waiting.</string>
     <string name="check_klipper_seen_done">Marked as seen. Checks no longer counts those jobs.</string>
     <string name="check_klipper_none_counted">Checks counts no Klipper job.</string>
+    <!-- 1=version -->
+    <string name="update_rollback_questions">These deductions wait for your answer, and %1$s does not show them:</string>
+    <string name="update_rollback_questions_do">They come back when you update again; answer them then, or weigh those spools now. Until then they may show more filament than they hold.</string>
+    <!-- 1=reason 2=version -->
+    <string name="update_rollback_questions_unread">The deductions that wait for your answer could not be read (%1$s). %2$s does not show them: check your spools\' weights.</string>
     <!-- 1=count -->
     <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
     <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>

@@ -219,3 +219,32 @@ def test_a_job_number_given_again_is_another_job_in_files_mode():
         kusage.record(PRINTER, job, None)
     assert [e["started"] for e in kusage.entries(PRINTER, 2)] == [new["start_time"], old["start_time"]]
     assert len({e["id"] for e in kusage.entries(PRINTER, 2)}) == 2
+
+
+# ------------------------------------------------------------------------------------------------------------- B14
+
+@pytest.mark.parametrize("previous, named", [("0.8.2", True), ("0.9.0", False)])
+def test_a_rollback_names_the_deductions_that_wait_for_an_answer(update_env, srv, key, monkeypatch,  # noqa: F811
+                                                                 capsys, previous, named):
+    srv.add(previous)
+    srv.add("0.9.5")
+    cfg = _cfg(update_env)
+    monkeypatch.setattr(updates, "current_version", lambda: previous)
+    assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner()) == 0
+    monkeypatch.setattr(updates, "current_version", lambda: "0.9.5")
+    plan = _plan((3.0, True))
+    plan["rows"][0].update(state=settlement.UNCERTAIN, why=settlement.OTHER_SPOOL)
+    settlement._save(plan["serial"], plan)
+    settlement.finished(plan)
+    capsys.readouterr()
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 0 and run.installed == [f"spoolwarden-{previous}"]
+    out = capsys.readouterr().out
+    assert ("P1S" in out and "cube" in out and "3 g" in out) is named
+
+
+def test_the_release_notes_say_what_going_back_hides():
+    from pathlib import Path
+
+    text = (Path(__file__).parents[2] / "release-notes" / "next.md").read_text(encoding="utf-8")
+    assert "wait for your answer" in text.split("## Going back")[1].split("\n## ")[0]
