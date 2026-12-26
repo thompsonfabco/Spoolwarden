@@ -1314,6 +1314,12 @@ To recover an interrupted installation, close the slicer and inspect the receipt
 spoolwarden-sync recover --target prusa --reconcile
 ```
 
+The command says what is wrong and what `--apply` would do; with `--apply` it does that, and it never changes a preset.
+
+- A preset that was only partly written, or that you edited meanwhile, is left as it is and your other slicer presets install again. Delete an incomplete file and install again.
+- If you moved the slicer's preset folder, the receipt moves with it. If none of the installed slicer presets is there unchanged, or the receipt is damaged, the old receipt is renamed (`prusa.json.old-<time>`) and the next install starts an empty one; slicer presets already in the folder count as yours.
+- A receipt from a newer Slicer Sync stays; update Slicer Sync.
+
 To restore a previous managed preset, preview the recovery first (replace `PRESET` with its name):
 
 ```bash

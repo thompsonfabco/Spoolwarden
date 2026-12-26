@@ -54,6 +54,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - With only Orca Slicer on the PC, presets are built and synced, even if Bambu Studio was never installed there (presets for Bambu printers need `presets_orca` turned on), and the Hub records the install: Slicer Sync no longer shows as failed, and accepted updates leave the list once they are written. This needs the Hub updated too.
 - A PC with only Orca Slicer is now told when Orca Slicer presets are off on the Hub, and why a Bambu AMS slot cannot be set without Bambu Studio.
 - The updated Hub also takes the install report of a very large preset library.
+- A PrusaSlicer or SuperSlicer preset install that was stopped, or whose preset folder moved, can be cleared with `spoolwarden-sync recover --target prusa --reconcile`, and the messages say what is wrong.
 
 ## Going back
 

@@ -913,7 +913,8 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False, status=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from sw_sync.export_install import NativeFolderMissing, SlicerOpen, install, local_status, negotiate, stage
+    from sw_sync.export_install import (NativeFolderMissing, ReceiptUnusable, SlicerOpen, install, local_status,
+                                        negotiate, stage)
     from sw_sync.sync_slicers import native_adapters
 
     dirs.ensure()
@@ -924,9 +925,15 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
     try:
         with store.single_instance(dirs):
             if status:
-                rows = local_status(adapter, dirs)
+                try:
+                    rows, stopped = local_status(adapter, dirs), None
+                except ReceiptUnusable as exc:
+                    rows, stopped = exc.rows, exc
                 for name, state, build in rows:
                     _out(f"{state}: {name} (build {client.hub_text(build or 'unknown')})")
+                if stopped:
+                    _out(str(stopped))
+                    return 1
                 if not rows:
                     _out("No local receipts for this target.")
                 return 0
@@ -951,7 +958,11 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             files = cl.export(stamp, target, format=row["format"], schema_version=row["schema_version"],
                               manifest_sha256=row["manifest_sha256"])
             if native:
-                plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
+                try:
+                    plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
+                except OSError as exc:
+                    _out(f"Could not prepare slicer export: the preset could not be written: {store.plain_text(exc)}")
+                    return 1
                 for name, action in plan.items():
                     _out(f"{action}: {name}")
                 return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
@@ -960,6 +971,9 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             return 0
     except NativeFolderMissing as exc:
         _out(str(exc))
+        return 1
+    except ReceiptUnusable as exc:
+        _out(f"Could not prepare slicer export: {exc}")
         return 1
     except SlicerOpen as exc:
         _out(f"Could not prepare slicer export: {exc}.")
@@ -982,12 +996,13 @@ def cmd_recover(dirs, target, name, *, apply=False):
         dirs.ensure()
         with store.single_instance(dirs):
             state = dirs.base / "native-installs"
+            note = []  # reconcile's sentence about its word
             if name is None:
-                outcome = reconcile(adapter, state, apply=apply)
+                outcome = reconcile(adapter, state, apply=apply, say=note.append)
             else:
                 outcome = restore_previous(adapter, state, name, apply=apply)
-            _out(outcome)
-            return int(outcome == "conflict")
+            _out(": ".join([outcome, *note]))
+            return int(outcome == "conflict" and not (apply and name is None))
     except ValueError as exc:
         _out(f"Could not recover preset: {exc}")
     except (OSError, store.AlreadyRunning):
