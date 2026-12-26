@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,9 @@ BLOAT_WARN_PERCENT = 30.0
 
 _STATE_LOCK = threading.Lock()
 _UNREACHABLE_SINCE: datetime | None = None
+ROLES_KEEP_S = 60.0    # how long a good answer about the other login roles serves
+# (when asked, on time.monotonic(); the store, database.xml's server and roles it was asked for) of the last good answer
+_roles_good: tuple[float, tuple] | None = None
 
 
 def _fmt_utc(dt: datetime) -> str:
@@ -205,13 +209,23 @@ def _stale_units() -> str:
 
 def _login_role_refused(store: Any, db_cfg: dict[str, Any]) -> Any:
     """A login role other than this process's own that the server's catalogue shows to be refused (None when there is
-    none, or it cannot be read): this process connects with its own role and would not see it."""
+    none, or it cannot be read): this process connects with its own role and would not see it. A GOOD answer serves for
+    ROLES_KEEP_S as long as the store, the database and the role names stay; a refusal or an error is never kept."""
+    global _roles_good
     from .. import conninfo, refused
 
+    asked = (store, db_cfg.get("server"), db_cfg.get("roles"))
+    held, now = _roles_good, time.monotonic()
+    if held is not None and held[1] == asked and now - held[0] < ROLES_KEEP_S:
+        return None
+    _roles_good = None
     try:
         ctx_cm = store.read.helper() if _default_process() == "helper" else store.read.task("status")
         with ctx_cm as tx:
-            return refused.login_role_refused(tx.cur, {**conninfo.DEFAULT_ROLES, **(db_cfg.get("roles") or {})})
+            refusal = refused.login_role_refused(tx.cur, {**conninfo.DEFAULT_ROLES, **(db_cfg.get("roles") or {})})
+        if refusal is None:
+            _roles_good = now, asked
+        return refusal
     except datastore_mode.DatastoreRefused:
         raise  # The mode may have changed since the successful health check.
     except Exception:  # noqa: BLE001
