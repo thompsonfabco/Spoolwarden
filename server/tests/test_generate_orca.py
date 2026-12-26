@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden.profiles import bbl, generate as G, inapp, lines, orca
+from spoolwarden.profiles import bbl, builds, generate as G, inapp, lines, orca
 
 import test_generate as TG
 
@@ -156,6 +156,16 @@ def test_no_orca_store_is_one_problem_and_no_orca_presets(tmp_path):
     assert onames(m) == []
     assert any("Orca Slicer system presets" in p for p in m["problems"])
     assert [p for p in m["presets"] if p["target"] == "bambu_studio"]
+
+
+def test_an_upload_without_bambu_presets_is_one_problem_that_says_so(tmp_path):
+    """An older PC Sync beside a packed Orca Slicer sends the library's list alone."""
+    library, _ = orca.OrcaStore._parse_index(ORCA_INDEX.read_bytes())
+    m, _ = build(tmp_path, t=target(tmp_path, store=orca.OrcaStore(bbl.Store({}), library), presets_orca=True))
+    assert m["problems"].count(G.ORCA_NO_BAMBU) == 1
+    assert not [p for p in m["problems"] if "system preset lists" in p], m["problems"]
+    assert sv08("0.4") in onames(m)                                     # the other printers get theirs
+    assert G.ORCA_NO_BAMBU == builds._words("presets_orca_no_bambu")
 
 
 def test_rechoose_orca_at_build_time(tmp_path):
