@@ -314,7 +314,7 @@ def _pg_build(stamp: str) -> Path:
         _copy_out(folder, files, ["base", generate.ORCA] if row["has_orca"] else ["base"])
         _copied[folder] = row["created_at"]
         for old in folder.parent.iterdir():     # copies of builds since removed would stay until a restart
-            if old.name not in stored:
+            if STAMP_RE.fullmatch(old.name) and old.name not in stored:     # never the builder's *.tmp work
                 _copied.pop(old, None)
                 _rmtree(old)
         return folder
