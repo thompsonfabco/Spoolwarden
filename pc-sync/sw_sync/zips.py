@@ -67,7 +67,8 @@ def library_index(opc: Path) -> bytes:
 def _version(text) -> tuple[int, ...]:
     """A profile version ("02.08.00.16") as numbers; () when it is none."""
     parts = text.split(".") if isinstance(text, str) else []
-    return tuple(map(int, parts)) if parts and all(p.isascii() and p.isdigit() for p in parts) else ()
+    ok = all(p.isascii() and p.isdigit() and len(p) <= 9 for p in parts)    # int() refuses a very long number
+    return tuple(map(int, parts)) if parts and ok else ()
 
 
 def _folder_version(path: Path) -> tuple[int, ...]:

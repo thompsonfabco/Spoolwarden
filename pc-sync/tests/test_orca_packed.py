@@ -227,6 +227,17 @@ def test_left_out_names_of_the_pack_are_listed(tmp_path):
     assert "filament/a:b.json" in _log(dirs)
 
 
+@pytest.mark.parametrize("where", ["pack", "BBL.json"])
+def test_a_version_of_thousands_of_digits_does_not_end_the_run(tmp_path, where):
+    huge = "1" * 5000
+    orca, _dirs, _hub, run = _pc(tmp_path, F.vendor_opc([F.preset("a")], version=huge) if where == "pack" else PACKED)
+    if where == "BBL.json":
+        (orca.root / "system" / "BBL.json").write_text(json.dumps({"version": huge}), encoding="utf-8")
+    sent = run(T0)
+    assert "orca_live" in sent and "orca_system" in sent
+    assert cli._orca_bambu(orca).endswith(huge if where == "pack" else "from BBL.opc 2.8.0.16")
+
+
 def test_status_says_where_the_bambu_presets_come_from(tmp_path):
     assert cli._orca_bambu(F.make(tmp_path / "a", pack=PACKED)) == "3 from BBL.opc 2.8.0.16"
     assert cli._orca_bambu(F.make(tmp_path / "b")).startswith("3 from the folder ")
