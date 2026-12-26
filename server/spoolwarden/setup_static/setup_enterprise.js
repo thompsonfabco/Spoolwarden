@@ -2,6 +2,7 @@
 import { h, api, S, say, working, needCode, theCode, lockNote, boxFor } from "./setup_core.js";
 import { later, readRegion } from "./setup_regions.js";
 import { asking, entryField } from "./setup_form_kit.js";
+import { loadTrust } from "./setup_trust.js";
 import { entFmtTime, entStepUpDialog, enterpriseSignInCard, buildPasskeysSection } from "./setup_enterprise_auth.js";
 import { entUsersPanel } from "./setup_enterprise_users.js";
 import { entSsoPanel, entCertsPanel, entActivityPanel } from "./setup_enterprise_sso.js";
@@ -221,6 +222,7 @@ function entOverviewPanel(data, out) {
     const body = { toggles: collectToggles(), policy: collectPolicy(), code: theCode() };
     try {
       const r = await api("enterprise/toggles", versioned(body));
+      loadTrust();                    // sign-in decides the trusted-computers switch, which the Devices card shows
       if (!(await saved(r, targetBox))) say(targetBox, SW.t(okKey), true);
     } catch (e) {
       if (e && e.locked) { SW.result(targetBox, null); throw e; }
@@ -256,7 +258,7 @@ function entOverviewPanel(data, out) {
   out.replaceChildren(
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_overview_title")), h("p", { class: "muted" }, SW.t("ent_overview_desc")), data.counts_locked ? lockNote("lock_hidden_note") : null),
     entDatabaseCard(data.database),
-    h("section", { class: "card" }, h("h2", {}, SW.t("ent_toggles_title")), h("div", { class: "ent__toggles" }, ...toggleEls), h("div", { class: "ent__actions" }, saveBtn), box),
+    h("section", { class: "card" }, h("h2", {}, SW.t("ent_toggles_title")), h("div", { class: "ent__toggles" }, ...toggleEls), h("p", {}, h("a", { href: "#settings/security", textContent: SW.t("ent_security_open") })), h("div", { class: "ent__actions" }, saveBtn), box),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_policy_title")), h("div", { class: "ent__form" }, clientAbsS, maxSessions, historyCount, checkCommon, maxAgeDays, ipRateMax, ipRateWin, legacyRole), h("div", { class: "ent__actions" }, savePolBtn, revokeAllBtn), polBox),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_passkey_pol_title")), h("div", { class: "ent__form" }, waRpId, waRpName, waOrigins, waUv, waAttachment, waAllowSynced, waAllowPasswordless, waDeviceBoundRoles), h("div", { class: "ent__actions" }, saveWaBtn), waBox),
     h("div", { class: "ent__grid" }, buildMfaSection(mfaBox), buildPwSection(pwBox)),

@@ -88,11 +88,12 @@ export function trustCard() {
   const unused = h("p", { class: "muted", textContent: SW.t("settings_security_require_code_unused") });
   let me = 0, loaded = false, L = null;
   const paintTop = () => {
-    badge.replaceChildren(SW.status(T.enabled ? "on" : "off"));
+    badge.replaceChildren(...(T.governed ? [] : [SW.status(T.enabled ? "on" : "off")]));
     explain.textContent = SW.t("devices_trusted_explain", { count: T.days });
-    off.hidden = T.enabled;
+    off.hidden = T.enabled && !T.governed;
     unused.hidden = S?.code_asked !== false;
-    off.textContent = T.enabled ? "" : SW.t("devices_trusted_off");
+    off.replaceChildren(...(T.governed ? [SW.t("settings_security_governed"), " ", h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })]
+      : T.enabled ? [] : [SW.t("devices_trusted_off")]));
     mine.replaceChildren(...(T.trusted ? [h("p", { textContent: SW.t("devices_trusted_this", { name: T.name }) }),
       h("div", { class: "row" }, SW.btn(SW.t("devices_trusted_stop"), { action: "stop-trusting", run: async () => {
         if (await asking(box, `trust/${T.id}/revoke`, destroy("devices_stop_trusting_title", "devices_stop_trusting_body", "devices_stop_trusting_confirm"))) {
@@ -137,11 +138,14 @@ export function trustCard() {
   const toggle = SW.toggle({ label: SW.t("devices_trusted_title"), checked: T.enabled,
     confirm: (on) => (on ? null : { ...destroy("devices_off_title", "devices_off_body", "common_turn_off") }),
     apply: async (on) => {
-      try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) { throw new SW.HubError({ message: e.message, locked: e.locked }); }
+      try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) {
+        if (e.status === 409) { await loadTrust(); paintTop(); if (T.governed) toggle.remove(); }      // sign-in was switched on since the card was drawn
+        throw new SW.HubError({ message: e.message, locked: e.locked });
+      }
       await loadTrust(); paintTop(); paintList(SW.lock.state !== "locked");
       return SW.t(on ? "devices_trusted_on_done" : "devices_trusted_off_done");
     } });
   paintTop();
   devWhenOpen(list, paintList);
-  return card([SW.t("devices_trusted_title"), " ", badge], explain, off, unused, mine, box, note, list, foot, toggle);
+  return card([SW.t("devices_trusted_title"), " ", badge], explain, off, unused, mine, box, note, list, foot, T.governed ? null : toggle);
 }

@@ -708,6 +708,8 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("system.settings", need)
     if clean_path in ("/setup/api/overview/layout", "/setup/api/environment/drying", "/setup/api/environment/policies"):
         return ("spools.inventory", need)
+    if clean_path in ("/api/security", "/intake/api/security"):
+        return ("system.settings", RO)
     if clean_path == "/setup/api/webapp":
         return ("spools.inventory", RO) if need == RO else ("system.settings", RW)
     if clean_path in ("/api/storage-use", "/setup/api/storage-use", "/intake/api/storage-use"):

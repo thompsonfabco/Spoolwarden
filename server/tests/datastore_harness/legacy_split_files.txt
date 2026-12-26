@@ -317,6 +317,7 @@ test_w01_e11_moves.py
 test_w01_f122_pg_release.py
 test_w01_key_anew.py
 test_w01_keys.py
+test_w01_pages3_governed.py
 test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
@@ -429,3 +430,4 @@ test_print_management_restore_settle.py
 test_w01_migrate_off.py
 test_w01_same_words_3.py
 test_telemetry_clock_back_pg.py
+test_cli_security_group.py

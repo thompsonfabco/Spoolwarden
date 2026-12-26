@@ -488,7 +488,7 @@ def test_login_without_passphrase_file(store, tmp_path):
         r, _ = _sign_in(c, cid, _pkce()[1])
         assert r.status_code == 503
         command = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text("utf-8"))["command_name"]
-        assert f"Settings &gt; Web passphrase, or run `sudo {command} web passphrase` on the Hub." in r.text
+        assert f"Settings &gt; Security, Web passphrase, or run `sudo {command} web passphrase` on the Hub." in r.text
     assert lock.fails == []  # a server problem is not a wrong guess
 
 

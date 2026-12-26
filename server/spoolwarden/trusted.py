@@ -205,6 +205,17 @@ def enabled() -> bool:
     return _load()["enabled"]
 
 
+def known_enabled() -> bool | None:
+    """`enabled`, but None when the file is there and this account may not read it: only root can."""
+    try:
+        _path().read_bytes()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    return enabled()
+
+
 def add(name: str, address: str, now: float | None = None) -> tuple[str, str] | None:
     """(id, token), or None when the feature is off. The token leaves here once, for the cookie."""
     now = time.time() if now is None else now

@@ -1804,7 +1804,8 @@ The sign-in pages (`/authorize`, `/login`) and the whole web app answer only add
 network. Elsewhere they say that they only work on the home network. Claude's servers reach the connector itself
 (`/mcp` and the token exchange) from the internet, so sign Claude in from home once. The home network is the
 `192.168.0.0/16` and `10.0.0.0/8` by default (not `172.16.0.0/12`, where Docker's bridges live); set your own
-on the Hub page under **Settings > Security > Home network ranges** (each entry a network; a bad one is refused). Five wrong passphrases
+on the Hub page under **Settings > Security > Home network ranges**, or with `sudo spoolwarden config`, **Security**
+(each entry a network; a bad one is refused). Five wrong passphrases
 lock the connector's sign-in for 10 minutes; the number, whether the passphrase is asked at all and how long a
 connector stays allowed are under **Settings > Security** ([Security settings](security-settings.md#connector-sign-in)).
 
@@ -1824,6 +1825,8 @@ The ranges above are IPv4. A phone or computer that reaches the web address over
    ```
 
 3. Save. An entry that is not a network is refused.
+
+At a Terminal on the Hub the same is `sudo spoolwarden config set web.lan "192.168.0.0/16 10.0.0.0/8"`.
 
 ## Remote access
 

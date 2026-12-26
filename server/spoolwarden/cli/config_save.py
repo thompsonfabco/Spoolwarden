@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import copy
 
-from .. import (alerts_api, config, datastore_mode, datastore_status, library, locations_cli, modules, output, safe_fs, storage,
-                storage_api, voice_cli)
+from .. import (alerts_api, config, datastore_mode, datastore_status, library, locations_cli, modules, output, safe_fs, setting_keys,
+                storage, storage_api, trusted, voice_cli)
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
 from ..inventory_backends import configured_client
-from . import context
+from . import config_security, context
 from .common import KEY_FILE, GroupMissing, _Ended, _Remove, _changes_word, _cli_text, _lower_first
 from .config_items import _APPLY_KEYS, _ITEMS, _set_path
 
@@ -128,6 +128,47 @@ class _ConfigSaveMixin:
             return False
         return True
 
+    def _drop_refused_trust(self, now: dict) -> None:
+        """The trusted-computers change is dropped when the policy decides the switch by now, or cannot be read."""
+        if "trusted" not in self.staged:
+            return
+        state = config_security.state(_ITEMS["trusted"], self.stored(_ITEMS["trusted"]), now)
+        if state == "unknown" or (state == "governed" and self.staged["trusted"]):
+            del self.staged["trusted"]
+            self.ui.error(f"{_ITEMS['trusted'].label} was not changed: {config_security.words(state)}.")
+            self.rc = self.rc or output.FAILED
+
+    def _save_trust(self) -> dict:
+        """Store the trusted-computers switch; the change still staged when that failed."""
+        if "trusted" not in self.staged:
+            return {}
+        try:
+            trusted.set_enabled(self.staged["trusted"])
+        except OSError as e:
+            self.ui.error(f"{_ITEMS['trusted'].label} was not changed: {str(e).rstrip('.')}. That change is still here.")
+            self.rc = self.rc or output.FAILED
+            return {"trusted": self.staged["trusted"]}
+        return {}
+
+    def _record_security(self, changed: dict) -> None:
+        """The audit line and the event `config set` writes, for each Security setting saved: its name, never its value."""
+        from .cmd_config import _changed_event
+
+        for iid in changed:
+            if _ITEMS[iid].security:
+                key = _ITEMS[iid].key or "trusted.enabled"
+                context._hub_audit(f"setting {key} changed")
+                _changed_event(key)
+
+    def _say_what_is_left(self, changed: dict) -> None:
+        for iid, value in changed.items():
+            spec = setting_keys.KEYS.get(_ITEMS[iid].key)
+            if spec is None:
+                continue
+            if spec.warn and value is True:
+                self.ui.say(setting_keys.WARNING)
+            self.ui.say(spec.off_after if value is False and spec.off_after else spec.after)
+
     def save(self) -> None:
         if not self.staged:
             self.ui.say("Nothing to save.")
@@ -135,6 +176,7 @@ class _ConfigSaveMixin:
         now = config.load()
         self._resolve_save_conflicts(now)
         self.cfg = now
+        self._drop_refused_trust(now)
         if not self.staged:
             self.ui.say("Nothing to save.")
             return
@@ -143,7 +185,6 @@ class _ConfigSaveMixin:
         if err:
             self.ui.error(f"nothing was saved: {err.rstrip('.')}. Your changes are still here.")
             return
-        saved = [_lower_first(_ITEMS[i].label) for i in self.staged]
         restarts = any(_ITEMS[i].restarts for i in self.staged)
         applies = any(_ITEMS[i].key in _APPLY_KEYS for i in self.staged)
         # Refuse before persisting even unrelated settings, then check again after the save.
@@ -157,6 +198,7 @@ class _ConfigSaveMixin:
         except datastore_mode.DatastoreRefused as exc:
             self._secret_refused(exc, [])
             return
+        changed = dict(self.staged)     # everything being saved, the sidecar stores included
         renamed, ok = self._save_sidecar_stores()
         if not ok:
             return
@@ -193,8 +235,13 @@ class _ConfigSaveMixin:
             except Refused as e:
                 self.ui.error(str(e))
                 self.rc = self.rc or output.FAILED
-        self.cfg, self.staged, self._delete_waiting = new, {}, False
-        self.ui.say(f"Saved {_changes_word(len(saved))}: {', '.join(saved)}.")
+        left = self._save_trust()
+        changed = {i: v for i, v in changed.items() if i not in left}
+        self.cfg, self.staged, self._delete_waiting = new, left, False
+        if changed:
+            self.ui.say(f"Saved {_changes_word(len(changed))}: {', '.join(_lower_first(_ITEMS[i].label) for i in changed)}.")
+            self._record_security(changed)
+            self._say_what_is_left(changed)
         if renamed:
             self.ui.say(renamed)
         if applies or restarts:
@@ -211,7 +258,7 @@ class _ConfigSaveMixin:
     def build(self, new: dict) -> str | None:
         for iid, value in self.staged.items():
             it = _ITEMS[iid]
-            if it.kind in ("secret", "storage") or it.alert or it.voice:
+            if it.kind in ("secret", "storage") or it.alert or it.voice or not it.key:
                 continue
             if it.key == "backup.keep_days":
                 new.setdefault("backup", {})["keep_days"] = value

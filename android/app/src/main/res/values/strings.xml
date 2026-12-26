@@ -2324,6 +2324,9 @@
     <string name="settings_security_devices_see">See paired devices</string>
     <string name="settings_security_enterprise">Sign-in, roles, MFA, certificates and audit are set in the Enterprise tab.</string>
     <string name="settings_security_enterprise_open">Open Enterprise</string>
+    <string name="settings_security_at_home">See this at home.</string>
+    <string name="settings_security_governed">Set by Enterprise policy</string>
+    <string name="ent_security_open">Open Settings > Security</string>
     <string name="settings_security_hosts_explain">Other names this page answers to, separated by spaces. The Hub\'s own names and addresses, and a local name that points at this Hub, always work. Empty: only those.</string>
     <string name="settings_security_hosts_label">Names for this page</string>
     <string name="settings_security_lan_explain">Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.</string>
@@ -3130,7 +3133,7 @@
     <!-- 1=name -->
     <string name="signin_heading">Allow %1$s?</string>
     <string name="signin_hide">Hide passphrase</string>
-    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
+    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Security, Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
     <string name="signin_outside">Sign-in is only available from the home network.</string>
     <string name="signin_passphrase">Passphrase</string>
     <string name="signin_show">Show passphrase</string>

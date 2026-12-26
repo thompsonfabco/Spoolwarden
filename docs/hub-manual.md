@@ -183,8 +183,8 @@ The **Settings** page organizes Hub configuration into **11 groups** listed in t
 5. **Alerts**: Configures low-spool weight thresholds and **Web Push** notification preferences.
 6. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and optional sharing of label corrections. Review queued corrections and photos before sending.
 7. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload backup archives (encrypted when configured or required by Enterprise).
-8. **Network and addresses**: Configures the Hub listening port (443 by default when available), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
-9. **Security**: Manages the **Setup Code**, **Web passphrase** (used by web clients and connectors), and **Trusted Devices** session policies.
+8. **Network and addresses**: Sets the Hub listening port (443 by default when available), your **public HTTPS URL** and the **Weigh Station** address, and shows the state of Remote Access.
+9. **Security**: Turns **Trusted computers** on or off, and sets the **home network ranges** that may open the Hub page and web app, the other **names for this page**, and the **Web passphrase** (used by web clients and connectors). It also shows backup encryption and automatic updates. With Enterprise sign-in on, Trusted computers is set by Enterprise policy.
 10. **Filament Catalog**: Manages GitHub catalog updates, catalog rollback to an earlier snapshot, and custom filament catalog entries.
 11. **Weigh Station voice**: Selects the text-to-speech engine (**Piper** neural voice vs. **espeak-ng**) for spoken Weigh Station feedback.
 

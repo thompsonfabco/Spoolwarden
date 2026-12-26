@@ -6,7 +6,7 @@ import { devWhenOpen } from "./setup_devices_ui.js";
 import { loadTrust } from "./setup_trust.js";
 import {
   setSeen, sbox, offNote, heading, plainField, requiredField, codeBlock,
-  setGroup, setRefusal, sender, wireGroup, settingAct, runJob, callPaintList,
+  setGroup, setRefusal, sender, wireGroup, settingAct, runJob, callLoadGroup, callPaintList,
 } from "./setup_settings_ui.js";
 import { setT } from "./setup_settings_general.js";
 
@@ -210,11 +210,23 @@ function secRequireCode(g, lines) {
   return row;
 }
 
+// Enterprise policy decides the switch: the row says so and shows no switch
+function secTrustGoverned() {
+  return h("div", { class: "settings__sec-info" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_trusted_label") }), " ", h("span", { textContent: SW.t("settings_security_governed") })),
+    h("p", { class: "muted", textContent: SW.t("settings_security_trusted_row_explain") }),
+    h("p", {}, h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })));
+}
+
 function secTrust(trust) {
+  if (trust.governed) return secTrustGoverned();
   return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain", { count: trust.days }), checked: !!trust.enabled,
     confirm: (on) => (on ? null : { ...destroy("devices_off_title", "devices_off_body", "common_turn_off") }),
     apply: async (on) => {
-      try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) { throw new SW.HubError({ message: e.message, locked: e.locked }); }
+      try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) {
+        if (e.status === 409) { loadTrust(); callLoadGroup("security", { quiet: true }); }      // sign-in was switched on since the group was read
+        throw new SW.HubError({ message: e.message, locked: e.locked });
+      }
       await loadTrust(); setSeen.tr = { ...(setSeen.tr || {}), enabled: on }; callPaintList();
       return SW.t(on ? "devices_trusted_on_done" : "devices_trusted_off_done");
     } });
@@ -237,14 +249,17 @@ function secBackup() {
     h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_backup_password_label") }), " ", state),
     h("p", { class: "muted", textContent: SW.t("settings_security_backup_password_explain") }),
     h("p", {}, h("a", { href: "#settings/backups", textContent: SW.t("storage_use_where_backups") }))), "backup_password");
-  devWhenOpen(line, async (open) => {
+  const read = async (open) => {
     if (!open) { state.replaceChildren(h("span", { class: "muted", textContent: SW.t("settings_security_backup_locked") })); line.dataset.read = "locked"; return; }
     let r = null;
     try { r = await api("backups/list", { code: theCode() }); } catch (e) { if (e.locked) throw e; }
     state.replaceChildren(r ? SW.status(r.password_set ? "ok" : "needs_look", { small: true, text: SW.t(r.password_set ? "settings_security_backup_on" : "settings_security_backup_off") })
       : h("span", { class: "muted", textContent: SW.t("settings_security_backup_unknown") }));
     line.dataset.read = r ? (r.password_set ? "on" : "off") : "error";
-  });
+  };
+  devWhenOpen(line, read);
+  // for a group that keeps its unsaved edits and so is not drawn again: this line alone is read again
+  line.refresh = () => read(SW.lock.state !== "locked").catch((e) => { if (!e.locked) throw e; SW.setLock("locked"); });
   return line;
 }
 

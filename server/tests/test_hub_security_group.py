@@ -34,7 +34,7 @@ const jsonResp = (status, data) => new Response(JSON.stringify(data), { status, 
 const coded = (path, body) => { const ok = !!body && body.code === "__CODE__"; codes.push([path, ok]);
   if (!ok) return { err: jsonResp(403, { error: "wrong code", field: "code" }) }; const { code, ...rest } = body; return { rest }; };
 const trust = { enabled: true };
-const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false };
+const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false, governed: false };
 const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
 const withModules = (list) => [...list.filter((m) => !(m.name in modules)), ...Object.entries(modules).map(([name, on]) =>
   ({ name, title: name, description: "", needs: [], optional_ai: false, on }))];
@@ -50,6 +50,7 @@ globalThis.fetch = async (input, init = {}) => {
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
     const { days } = await (await realFetch(input, init)).json();
+    if (plan.governed) return jsonResp(200, { enabled: false, trusted: false, id: null, name: null, expires: null, days, governed: true });
     return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null, days });
   }
   if (path === "trust/enabled") { const r = coded(path, body); if (r.err) return r.err; calls.push(["trust/enabled", r.rest]); trust.enabled = r.rest.enabled; return jsonResp(200, {}); }
@@ -61,6 +62,7 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (path === "settings/general" && body && body.values) { const r = coded(path, body); if (r.err) return r.err; calls.push(["general", r.rest.values]); return jsonResp(200, { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }); }
   if (path === "backups/password") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password", r.rest]); plan.password = true; return jsonResp(200, {}); }
+  if (path === "backups/password/remove") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password/remove"]); plan.password = false; return jsonResp(200, {}); }
   if (path === "passphrase") { const r = coded(path, body); if (r.err) return r.err; calls.push(["passphrase", r.rest]); return jsonResp(200, {}); }
   return realFetch(input, init);
 };
@@ -322,6 +324,73 @@ out.after = { read: line().dataset.read, text: text($(".settings__sec-line", lin
     assert page["before"] == "off"
     assert page["after"] == {"read": "on", "text": T("settings_security_backup_password_label") + " " + T("settings_security_backup_on"), "set": 1,
                              "sent": [{"password": "a long backup password"}], "coded": [True]}      # the write carried the unlock code
+
+
+def test_with_unsaved_edits_the_backup_line_follows_the_password_and_the_edit_the_focus_and_the_mark_stay(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const line = () => $('#set-security [data-row="backup_password"]');
+const lan = () => grp().elements["web.lan"];
+const mark = () => !$('.subnav__link[data-id="security"] .subnav__dirty').hidden;
+const seen = () => ({ read: line().dataset.read, text: text($(".settings__sec-line", line())), value: lan().value, mark: mark() });
+type(grp(), "web.lan", "10.9.0.0/16");
+const field = lan();
+const form = await until(() => $("#set-backups-password"), "the backup password form");
+type(form, "backup_password", "a long backup password");
+type(form, "backup_password_again", "a long backup password");
+form.requestSubmit();
+await until(() => line().dataset.read === "on", "the security line to follow the new password");
+out.set = seen();
+(await until(() => $('[data-action="remove-backup-password"]'), "the Remove button")).click();
+(await until(() => $('dialog[open] [data-action="confirm"]'), "the question")).click();
+await until(() => line().dataset.read === "off", "the security line to follow the removal");
+out.removed = seen();
+lan().focus();
+plan.password = true;
+await loadGroup("security", { quiet: true });
+out.focus = { kept: document.activeElement === field, same: lan() === field, read: line().dataset.read };
+SW.setLock("locked");
+await loadGroup("security", { quiet: true });
+await until(() => line().dataset.read === "locked", "the locked line");
+out.locked = seen();
+""")
+    label = T("settings_security_backup_password_label") + " "
+    kept = {"value": "10.9.0.0/16", "mark": True}
+    assert page["set"] == {"read": "on", "text": label + T("settings_security_backup_on"), **kept}
+    assert page["removed"] == {"read": "off", "text": label + T("settings_security_backup_off"), **kept}
+    assert page["focus"] == {"kept": True, "same": True, "read": "on"}
+    assert page["locked"] == {"read": "locked", "text": label + T("settings_security_backup_locked"), **kept}
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_while_enterprise_policy_decides_the_switch_the_row_says_so_and_links_to_enterprise(hub, tmp_path, stored):
+    page = _drive_security(hub, tmp_path, r"""
+const row = () => $('#set-security [data-row="trusted"]');
+trust.enabled = STORED;
+plan.governed = true;
+await redraw();
+out.governed = { text: text($(".settings__sec-line", row())), href: $("a", row()).getAttribute("href"), link: text($("a", row())), switches: row().querySelectorAll('input').length,
+  list: text($('.settings__row[data-id="security"] .settings__state')) };
+plan.governed = false;
+await redraw();
+out.back = { checked: sw().checked };
+""".replace("STORED", "true" if stored else "false"))
+    assert page["governed"] == {"text": T("settings_security_trusted_label") + " " + T("settings_security_governed"), "href": "#enterprise",
+                                "link": T("settings_security_enterprise_open"), "switches": 0, "list": T("settings_security_governed")}
+    assert page["back"] == {"checked": stored}
+
+
+def test_a_switch_pressed_after_sign_in_came_on_gives_way_to_the_policy_line(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const row = () => $('#set-security [data-row="trusted"]');
+trust.enabled = false;
+await redraw();
+const plain = window.fetch;
+window.fetch = async (u, o) => (String(u).endsWith("/trust/enabled") ? (plan.governed = true, jsonResp(409, { error: "Set by Enterprise policy" })) : plain(u, o));
+sw().click();
+await until(() => !sw() && row() && text(row()).includes("SAYS"), "the policy line");
+out.switches = row().querySelectorAll("input").length;
+""".replace("SAYS", T("settings_security_governed")))
+    assert page["switches"] == 0
 
 
 def test_a_refused_code_on_the_backup_read_locks_the_page_instead_of_saying_unknown(hub, tmp_path):

@@ -300,7 +300,6 @@ OTHER_WAYS: dict[str, str] = {        # database keys `config set` does not take
     "locations": "sudo spoolwarden locations",
     "placement": "sudo spoolwarden locations",
     "printers": "sudo spoolwarden printer",
-    "web.lan": "the Hub page under Settings > Security",
     "intake.model": "sudo spoolwarden config set model NAME",              # nothing reads it: `model` is the label model
     "print_management.draining": ("sudo spoolwarden print-management drain\n"   # the command also closes intake
                                   "     sudo spoolwarden print-management end-drain"),   # indented as the line above is printed

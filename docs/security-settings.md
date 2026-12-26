@@ -119,11 +119,22 @@ These rows are kept on that phone only and need no setup code.
 
 ## In the web app and at the Terminal
 
-The web app has no **Security** group yet. At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
-and **Allow printer changes from the public address**; `sudo spoolwarden setup-code`, `sudo spoolwarden backup password`
-and `sudo spoolwarden features` cover the setup code, the backup password and the Features. `sudo spoolwarden config set security.mdns off` (or `on`),
-followed by `sudo spoolwarden features apply`, switches the network announcement; `security.private_only` is set the
-same way.
+At home, the web app's **Settings** has a **Security** group. It shows what each of the Hub's settings above is now: on
+or off, set or not set, a number (for a list, how many entries), **Not known** when the Hub cannot read it, or **Set by
+Enterprise policy**. It never shows an address, a name or a passphrase, and nothing can be changed there: **Open the Hub
+page** at its end leads to **Settings**, **Security**. The group is not shown at the public address. With Enterprise roles
+on, it needs a role that may see the system settings.
+
+At a Terminal on the Hub, `sudo spoolwarden config` has a **Security** group: **Trusted computers**, **Home network
+ranges**, **Names for this page**, **Allow printer changes from the public address** (with web access), **Web
+passphrase**, **Alerts to phones while the web app is closed** (with web access) and **How often to check for updates**
+(with automatic updates). It asks before a change that lowers protection, and before trusted computers are turned off.
+`spoolwarden config show` lists the same; without `sudo`, **Trusted computers** reads **Not known**. The same keys work
+with `sudo spoolwarden config set`, for example `web.lan`; trusted computers has no key. `sudo spoolwarden setup-code`,
+`sudo spoolwarden backup password`, `sudo spoolwarden inventory api-clients` and `sudo spoolwarden features` cover the
+setup code, the backup password, the API clients and the Features.
+`sudo spoolwarden config set security.mdns off` (or `on`), followed by `sudo spoolwarden features apply`, switches the
+network announcement; `security.private_only` is set the same way.
 
 ## Always on
 

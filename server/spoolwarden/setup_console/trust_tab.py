@@ -6,6 +6,9 @@
     POST trust/{id}/rename {code, name}  trust/{id}/revoke {code}  trust/revoke_all {code}
     POST trust/enabled {code, enabled}   the off switch: off forgets them all
 
+While Enterprise policy decides the switch, GET trust answers `governed: true` and turning it on is refused (409); turning it
+off and forgetting computers still work, because they only take trust away.
+
 The cookie goes out only in Set-Cookie: a reply's body never holds the token. `code` is either the typed code or, when a trusted
 browser sends none, its cookie (SetupPage.guard).
 """
@@ -13,7 +16,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import modules, security_limits, trusted
+from .. import modules, security_limits, security_view, trusted
 
 
 def _auth_on(cfg: dict) -> bool:
@@ -44,8 +47,8 @@ def routes(page) -> list[tuple]:
         if _auth_on(cfg):
             pub = await anyio.to_thread.run_sync(_public_policy)
             toggles = _toggles_from_public(pub) if pub is not None else {}
-            if bool(toggles.get("multiuser_login")):
-                return await closed()
+            if security_view.governed(security_view.row("trusted"), toggles):
+                return {**await closed(), "governed": True}
         token = trusted.cookie_token(request.cookies)
         try:
             return await page._helper({"op": "trust_status", "token": token if isinstance(token, str) else None})
@@ -95,6 +98,11 @@ def routes(page) -> list[tuple]:
         on = body.get("enabled")
         if not isinstance(on, bool):
             raise Refused(400, "enabled must be true or false")
+        if on:
+            cfg = await anyio.to_thread.run_sync(auth_settings)
+            toggles = await anyio.to_thread.run_sync(security_view.policy_toggles, modules.enabled(cfg))
+            if toggles and security_view.governed(security_view.row("trusted"), toggles):     # not readable: the helper decides
+                raise Refused(409, "Set by Enterprise policy")
         r = await page._helper({"op": "trust_enabled", "code": _code(body), "enabled": on})
         if not on:
             request.state.clear_trust = bool(trusted.cookie_token(request.cookies))
