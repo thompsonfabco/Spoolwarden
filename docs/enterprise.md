@@ -279,11 +279,12 @@ roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHER
 | `sw_helper_r` | yes | `root` (helper, CLI) | Direct read access for the root setup helper and root CLI |
 | `sw_helper_w` | yes | `root` (helper, CLI, maintenance timer) | Direct writes to root-owned tables (accounts, credentials, policy, roles, seals, local PKCE) plus `auth.session_mint` and `api.event_append` |
 | `sw_backup` | yes | `root` (backup, restore, drill) | Read-only `SELECT` across backup-eligible schemas (`ctx` excluded) |
-| `sw_inventory_r` | yes | `spoolwarden-inventory` | Read-only role of the inventory service; today it reads only the start-up checks and the dataset identity row |
-| `sw_inventory_w` | yes | `spoolwarden-inventory` | Write role of the inventory service; it has no inventory tables to write yet |
+| `sw_inventory_r` | yes | `spoolwarden-inventory` | Read-only role of the inventory service; on a converted Hub it reads the inventory records, before that only the start-up checks and the dataset identity row |
+| `sw_inventory_w` | yes | `spoolwarden-inventory` | Write role of the inventory service; on a converted Hub it writes the inventory records, before that there are none to write |
 
-The inventory service still keeps its records in its own SQLite file. The two inventory roles prepare the move to PostgreSQL
-and nothing connects with them yet.
+Until you convert the Hub, the inventory service keeps its records in its own SQLite file; the two inventory roles only
+prepare the move. On a converted Hub (`ENTERPRISE_PG` in Checks) the records are in PostgreSQL, in the `inventory` schema,
+and the inventory service connects with both roles.
 
 The table `sw_meta.datastore_singleton` identifies a PostgreSQL dataset that a Hub has made its active database. It is empty
 on every Hub that has not made that move. Triggers refuse `DELETE` and `TRUNCATE` for every role, and a dump that holds a row
