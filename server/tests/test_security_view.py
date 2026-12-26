@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import json
-import types
 
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from spoolwarden import config, pairing, reader_tokens, security_view, setup_page, web_access
+from spoolwarden import config, pairing, reader_tokens, security_view, web_access
 from spoolwarden.api import create_app, middleware, routes_security
 from spoolwarden.enterprise import auth_enabled, rbac
 from spoolwarden.enterprise.auth import helper_client
@@ -59,8 +58,8 @@ def _values() -> dict:
 def _enterprise(monkeypatch, *toggles):
     """Enterprise sign-in rules apply, with these policy toggles on."""
     monkeypatch.setattr("spoolwarden.enterprise.auth_enabled", lambda *a, **k: True)
-    pub = types.SimpleNamespace(toggles_on=set(toggles), admins_local_only=False, active_admin_exists=True)
-    monkeypatch.setattr(setup_page, "_public_policy", lambda: pub)
+    monkeypatch.setattr("spoolwarden.enterprise.policy.get_toggles",
+                        lambda: break_glass.overlay_toggles({k: True for k in toggles}))
 
 
 def test_every_built_row_carries_the_value_the_hub_uses(hub):
@@ -206,7 +205,7 @@ def test_a_store_that_does_not_answer_leaves_governed_rows_unknown(monkeypatch):
     def away():
         raise StoreUnavailable()
 
-    monkeypatch.setattr(setup_page, "_public_policy", away)
+    monkeypatch.setattr("spoolwarden.enterprise.policy.get_toggles", away)
     r = _handler().get("/api/security")
     rows = {x["id"]: x for x in r.json()["rows"]}
     assert r.status_code == 200 and rows["trusted"]["state"] == "unknown" and rows["lan"]["state"] == "ok"

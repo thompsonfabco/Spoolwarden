@@ -48,9 +48,8 @@ def _toggles(on) -> dict:
     from . import enterprise
     if not enterprise.auth_enabled(on=None if on is None else "enterprise" in on):
         return {}
-    from .setup_page import _public_policy, _toggles_from_public
-    pub = _public_policy()     # None: the store is away and break glass is active
-    return {} if pub is None else _toggles_from_public(pub)
+    from .enterprise import policy
+    return policy.get_toggles()     # reads with the helper's role as root; applies break glass
 
 
 def row(rid: str) -> dict:
@@ -78,7 +77,10 @@ def applies(row: dict, on) -> bool:
 
 def _trust_enabled():
     """The trusted-computers switch, from the setup helper: only root can read trusted.xml."""
+    from . import demo
     from .enterprise.auth import helper_client
+    if demo.is_on():     # the demo asks nothing outside itself: not known
+        return _UNKNOWN
     return helper_client.call("trust_status", {"token": None}, timeout=HELPER_WAIT)["enabled"]
 
 

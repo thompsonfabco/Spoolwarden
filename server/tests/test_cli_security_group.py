@@ -4,17 +4,19 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import types
 
 import pytest
 
 from fakes.hub_settings import NATIVE
-from spoolwarden import cli, config, event_sink, security_view, setting_keys, setup_page, trusted
+from spoolwarden import cli, config, event_sink, moved_store, security_view, setting_keys, trusted
 from spoolwarden.cli import cmd_config, context
 from spoolwarden.cli.config_items import _ITEMS
 from spoolwarden.cli.config_menu import _ConfigMenu
 from spoolwarden.enterprise.auth import helper_client
+from spoolwarden.enterprise.policy import store as policy_store
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 
 MODULES = {"server": True, "web": True, "updates": True}  # the features of the test Hub: every Security row applies
@@ -64,9 +66,8 @@ def view() -> dict:
 
 def enterprise(monkeypatch, policy=None):
     """Enterprise sign-in applies; `policy` answers for the store, else multi-user sign-in is on."""
-    pub = types.SimpleNamespace(toggles_on={"multiuser_login"}, admins_local_only=False, active_admin_exists=True)
     monkeypatch.setattr("spoolwarden.enterprise.auth_enabled", lambda *a, **k: True)
-    monkeypatch.setattr(setup_page, "_public_policy", policy or (lambda: pub))
+    monkeypatch.setattr("spoolwarden.enterprise.policy.get_toggles", policy or (lambda: {"multiuser_login": True}))
 
 
 class Ui:
@@ -165,6 +166,26 @@ def test_a_switch_the_enterprise_policy_decides_cannot_be_turned_on(monkeypatch,
     assert "Set by Enterprise policy" in capsys.readouterr().out and not trusted.enabled()
     assert cli.main(["config", "show"]) == 0
     assert "Trusted computers Set by Enterprise policy" in said(capsys.readouterr().out)
+
+
+@pytest.mark.datastore_record
+@pytest.mark.parametrize("sign_in", [True, False], ids=["sign-in-on", "sign-in-off"])
+def test_roots_command_line_reads_the_policy_of_an_enterprise_database(sign_in, epg_root, monkeypatch, capsys, records):
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    monkeypatch.setattr(moved_store, "_NAMED", "helper")      # what a process of user root is taken for
+    monkeypatch.setattr(policy_store, "_is_root", lambda: True)
+    monkeypatch.setenv("SPOOLWARDEN_ETC", os.environ["FK_ETC"])     # the folder that holds the database's login
+    config.save({**NATIVE, "modules": {**MODULES, "enterprise": True}})
+    with epg_root.connect() as db:     # the filled database's storage list is a stand-in that `config show` refuses
+        db.execute("DELETE FROM ops.storage_layout")
+    policy = policy_store.load_policy(apply_break_glass=False)
+    policy["toggles"]["multiuser_login"] = sign_in
+    policy_store.save_policy(policy)
+    assert cli.main(["config", "show"]) == 0
+    shown = "Set by Enterprise policy" if sign_in else "on"
+    assert f"Trusted computers {shown}" in said(capsys.readouterr().out)
+    assert run(monkeypatch, "8\n1\nq\ns\nq\n" if sign_in else "8\n1\ny\nq\ns\nq\n") == 0
+    assert trusted.enabled() is sign_in      # governed: nothing to change; else the switch is saved as off
 
 
 def test_a_policy_switched_on_while_the_menu_was_open_refuses_the_change(monkeypatch, records):
