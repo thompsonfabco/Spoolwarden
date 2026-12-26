@@ -721,22 +721,24 @@ def _owner_edits() -> dict | None:
     return d or None
 
 
-def _forget_old_pc(meta: dict) -> None:
+def _forget_old_pc(meta: dict, new_pc: str | None = None) -> None:
     """A new sync PC (the owner changes; also the same PC re-paired, which gets a new device id): the old PC's
     install snapshot (the basis for deletions and diffs), partial build and deletion record are dropped, so the new
     PC starts like a first install. The owner's in-app record and note lines of the installed build are theirs,
     not the PC's: they are kept in owner-edits.json and carried by the next builds until the new PC
-    installs one. Called under live.lock before meta.json is written."""
+    installs one. An installed.json that `new_pc` (the new sync PC) wrote itself, reporting before its first
+    upload, stays. Called under live.lock before meta.json is written."""
     _guard_states(OWNER_EDITS, "installed.json", "deleted.json")
     raw = _state_obj(_dir() / "installed.json")
-    rec = _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
+    reported = new_pc is not None and raw.get("device_id") == new_pc
+    rec = None if reported else _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
     if rec is not None:
         kept = _owner_edits() or {}             # a slicer not installed yet: the owner's record kept so far (e.g.
         for keys in OWNER_KEYS.values():        # seeded before the first install) still counts (B-I3)
             if keys[0] not in rec:
                 rec.update({k: kept[k] for k in keys if k in kept})
         _write_json(_dir() / OWNER_EDITS, rec)
-    for name in ("installed.json", "deleted.json"):
+    for name in ("deleted.json",) if reported else ("installed.json", "deleted.json"):
         _drop_state(_dir() / name)
     meta.pop("partial", None)
     meta.pop("orca_partial", None)
@@ -1062,7 +1064,7 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                 with store_tx.writing(*store_tx.DOCUMENTS, *store_tx.LIVE) if database else nullcontext() as tx:
                     now = time.time()
                     if changing_pc or fresh:
-                        _forget_old_pc(meta)
+                        _forget_old_pc(meta, None if fresh else device_id)
                     meta["owner"] = device_id
                     renew = False
                     if is_live:
@@ -2068,10 +2070,12 @@ def state_view(device_id: str) -> dict:
     """`GET /api/sync/state`."""
     meta = _meta()
     req = _pending_request()
-    return {"owner": owner(), "you": device_id, "user_id": meta.get("user_id"),
+    pc = owner()
+    held = meta if pc else {}      # no sync PC: no hashes, so that the next PC sync uploads and becomes it
+    return {"owner": pc, "you": device_id, "user_id": meta.get("user_id"),
             "accepted_updates": _accepted_view(),
-            "live_hash": meta.get("live_hash"), "system_hash": _system_hash(meta),
-            "orca_live_hash": meta.get("orca_live_hash"), "orca_system_hash": _system_hash(meta, "orca_system"),
+            "live_hash": held.get("live_hash"), "system_hash": _system_hash(held),
+            "orca_live_hash": held.get("orca_live_hash"), "orca_system_hash": _system_hash(held, "orca_system"),
             "orca_target": _orca_config() is not None,     # B-I2: pc-sync syncs Orca only when true
             **({"without_studio": True} if _without_studio(meta) else {}),    # the build holds no Bambu Studio preset
             "build": _build_view(),

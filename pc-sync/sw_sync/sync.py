@@ -111,7 +111,8 @@ def _shown(name: str) -> str:
 def _readable(server: dict) -> dict:
     """The Hub's state as a run reads it. A value the run reads by name that has a shape it cannot read counts as
     missing; a key it does not read is left as it is. `owner` and `you` are only compared, so they stay. A build needs
-    a stamp that is a clean line, since the stamp is printed and kept."""
+    a stamp that is a clean line, since the stamp is printed and kept. A Hub with no sync PC holds no folder of
+    anyone's: its hashes read as missing, so this run uploads and this PC becomes the sync PC."""
     def text(value: object) -> bool:
         return value is None or isinstance(value, str)
 
@@ -119,6 +120,8 @@ def _readable(server: dict) -> dict:
     for key in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash"):
         if key in out and not text(out[key]):
             out[key] = None             # the key stays: a Hub with no `orca_live_hash` does not know Orca Slicer
+        if key in out and "owner" in out and out["owner"] is None:
+            out[key] = None
     if "installed" in out and not isinstance(out["installed"], dict):
         out["installed"] = None
     rows = out.get("installed_trees")
@@ -1008,7 +1011,7 @@ class Run:
             server = self.server = self._state()
 
         here = self.uploads(server)
-        if self.fresh_sent:
+        if self.fresh_sent or (self.uploaded and server.get("owner") is None):     # the Hub forgot the old PC's install
             server = self.server = self._state()
 
         build = server.get("build")
