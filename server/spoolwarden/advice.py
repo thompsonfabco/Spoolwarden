@@ -7,7 +7,7 @@ from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, LIBRARY_UNIT, WEB_
 
 ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Add --out <file.svg>.',
-    'Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.',
+    'Ask an administrator to compare the original inventory and spool records with the current locations before saving. If the rename cannot be finished, use Discard rename in Checks: the spools stay where they are.',
     'At a root terminal on the Hub, run sudo spoolwarden enterprise reset-password <username> or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.',
     'Bring them back: sudo spoolwarden enterprise key-export --out FILE, then sudo spoolwarden enterprise key-import FILE',
     'Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply',
@@ -26,7 +26,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Press Test in Settings > Label Reader to trust the new certificate.',
     'Put right what the reason names on that machine, then restart the Weigh Station.',
     'Reload the page',
-    'Save the storage locations again; the Hub finishes the rename first.',
+    'Save the storage locations again; the Hub finishes the rename first. If that fails, use Discard rename in Checks: the spools stay where they are.',
     'Save the tag source again to trust the new certificate.',
     'Send {locations: [...]}, every location in fill order.',
     'Set it again: sudo spoolwarden config set remote.acme_window 03:30',

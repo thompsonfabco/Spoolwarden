@@ -973,3 +973,14 @@ def test_the_same_with_real_file_systems(machine, loop_devices, case):
 @pytest.mark.xfail(strict=True, reason="a known limit, named in docs/enterprise.md")
 def test_known_limits(machine, loop_devices, case):
     run_disk_case(machine, *LIMIT_CASES[case], IN_A_NAMESPACE)
+
+
+def test_a_hub_cluster_without_a_record_is_not_called_removed(machine):
+    """What `db upgrade` of an earlier release leaves: the new cluster has Spoolwarden's name and no marker."""
+    machine.add("16/spoolwarden")
+    machine.add("18/spoolwarden", own=False)
+    out = machine.run()
+    assert "including all data" not in out
+    assert "PostgreSQL cluster 18/spoolwarden is still there" in out.splitlines()[-1]
+    assert (machine.var / "18/spoolwarden/PG_VERSION").is_file()
+    assert not any(c.startswith("apt") for c in machine.calls())        # removing them would take its server away

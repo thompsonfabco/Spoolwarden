@@ -818,6 +818,10 @@ class KlipperFamily(LoadsMixin):
         }
         with c.lock:
             out["spoolman_warning"] = kusage.with_connection(c.spoolman_warning, c.spoolman_connected)
+        asked = self.reused_notes(pid)
+        if asked:
+            out["notes"] = notes + asked        # the web app and the setup page show the notes
+            out["reused"] = asked               # the command line and the app show these
         from .. import auto_slot
         try:
             adapter_name = self.model(pid)[2].name
@@ -828,8 +832,8 @@ class KlipperFamily(LoadsMixin):
         return auto_slot.annotate(pid, out, adapter=adapter_name)
 
     # --- usage ---------------------------------------------------------------------------------------------------
-    def usage(self, pid: str, days: float) -> list[dict]:
-        return kusage.entries(pid, days)
+    def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
+        return kusage.entries(pid, days, evidence=evidence)
 
     def catch_up_waiting(self) -> None:
         """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its

@@ -13,8 +13,9 @@ def _pkg_fn(name: str, default):
     pkg = sys.modules.get(__package__)
     return getattr(pkg, name, default) if pkg is not None else default
 
-from .. import event_sink, placement, storage, tags
+from .. import event_sink, placement, spool_reuse, storage, tags
 from ..datastore_mode import DatastoreRefused
+from ..inventory_port import unlisted_spool
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
@@ -297,6 +298,7 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
         opened = it.get("sealed") is False
         comment = " | ".join(x for x in (SEALED_COMMENT if not opened else "", it.get("spool_note")) if x)
         ids: list[int | None] = []
+        mine: list[dict] = []  # the spools made for this line, as the inventory answered
         for _ in range(it["count"]):
             body = {"filament_id": f["id"], "initial_weight": it["net"], "spool_weight": tare,
                     "remaining_weight": remaining, "location": it["location"], "comment": comment}
@@ -318,9 +320,10 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
                 added = _read_back(sm, sid)
                 event_sink.emit_spool("spool.added", added, sid, after_location=it["location"], after_grams=remaining)
             ids.append(sid)
+            mine.append(stored)
         if not dry and any(ids):
             result.saved.append({"values": dict(it), "spool_ids": [i for i in ids if i is not None],
-                                 "filament_id": f.get("id")})
+                                 "filament_id": f.get("id"), "registered": spool_reuse.registered_of(mine)})
         _item_result(result, index, it, f, key in made, vn.lower() in new_vendors, [i for i in ids if i is not None])
         # a sentence a person reads (the app shows these lines as the result of Add), not a log line
         n = it["count"]
@@ -804,8 +807,9 @@ def rename_steps(sm: Spoolman | InventoryProvider, items: list) -> int:
     return 0 if n <= RENAME_BATCH else math.ceil(n / RENAME_BATCH)
 
 
-def _rename_rows(sm) -> dict:
-    """Keep observation metadata until the complete plan has been checked."""
+def _rename_rows(sm, plan: dict | None = None) -> dict:
+    """Keep observation metadata until the complete plan has been checked. With a bound `plan`, its spools that
+    the list leaves out (marked empty) are read one by one; only those the inventory no longer has stay out."""
     try:
         rows = inventory_provider(sm).list_spools()
     except (ValueError, TypeError, OSError) as exc:
@@ -816,14 +820,24 @@ def _rename_rows(sm) -> dict:
         if type(sid) is not int or sid in found:
             raise storage.InventoryChanged()
         found[sid] = row
+    if plan is not None and plan.keys() & {"authority", "registered"}:
+        for sid, _, _ in plan["spools"]:
+            if sid in found:
+                continue
+            try:
+                row = unlisted_spool(inventory_provider(sm).get_spool, sid)
+            except (ValueError, TypeError, OSError) as exc:
+                raise storage.InventoryChanged() from exc
+            if row is not None:
+                found[sid] = row
     return found
 
 
-def _move_identity(sm, rows: dict, ids: list[int]) -> dict:
+def _move_identity(sm, rows: dict, ids: list[int], bound: bool = False) -> dict:
     """Only a transport or an observed spool can attest a generation."""
     from ..inventory_identity import ObservedSpool, client_authority
 
-    if not ids:
+    if not ids and not bound:
         return {}
     selected = isinstance(getattr(sm, "inventory_backend_key", None), str)
     paired = "paired_inventory_authority" in getattr(sm, "__dict__", {})
@@ -834,7 +848,7 @@ def _move_identity(sm, rows: dict, ids: list[int]) -> dict:
     if selected or paired or tagged:
         try:
             authority = client_authority(sm) if selected or paired else rows[ids[0]].authority
-        except (KeyError, ValueError, OSError, AttributeError, TypeError) as exc:
+        except (KeyError, IndexError, ValueError, OSError, AttributeError, TypeError) as exc:
             raise storage.InventoryChanged() from exc
         if not authority:
             raise storage.InventoryChanged()
@@ -852,7 +866,10 @@ def _move_identity(sm, rows: dict, ids: list[int]) -> dict:
 
 def _check_move_identity(sm, plan: dict, rows: dict, sid: int | None = None) -> None:
     ids = [sid] if sid is not None else [key for key, _, _ in plan["spools"]]
-    evidence = _move_identity(sm, rows, ids)
+    bound = sid is None and "authority" in plan
+    if bound:
+        ids = [key for key in ids if key in rows]    # the inventory, checked below, no longer has the others
+    evidence = _move_identity(sm, rows, ids, bound)
     authority = evidence.get("authority")
     if authority != plan.get("authority"):
         if not authority or not plan.get("authority"):
@@ -908,7 +925,7 @@ def rename_locations(sm: Spoolman | InventoryProvider, items: list, *, step=None
 
 
 def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step, publication, resuming: bool) -> dict:
-    rows = _rename_rows(sm)
+    rows = _rename_rows(sm, plan)
     here = {sid: row.get("location") for sid, row in rows.items()}
     if resuming or publication is not None:
         _check_move_identity(sm, plan, rows)
@@ -941,7 +958,7 @@ def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step, publication, r
     if publication is None:
         storage.set_rename_plan(None, finishing=plan)
     else:
-        rows = _rename_rows(sm)
+        rows = _rename_rows(sm, plan)
         _check_move_identity(sm, plan, rows)
         current = {sid: row.get("location") for sid, row in rows.items()}
         storage.save(after, before=before, expected=expected, finish_rename=True, positions=current)

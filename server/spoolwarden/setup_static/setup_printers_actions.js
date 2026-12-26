@@ -55,6 +55,9 @@ const FIX = { offline: "printers_fix_offline", wrong_code: "printers_fix_wrong_c
   cert_changed: "printers_fix_cert_changed", unauthorized: "printers_fix_unauthorized", klippy_not_ready: "printers_fix_klippy" };
 export const hexOf = (s) => (/^[0-9A-Fa-f]{6}$/.test(s.color_hex || "") ? "#" + s.color_hex : "");
 export const slotName = (s) => (s.spool && s.spool.name) || s.type || "";
+// A printer that does not say what is in a slot (present unknown) is neither empty nor loaded, unless something is recorded there
+export const slotFilled = (s) => s.present === true || (s.present !== false && !!(s.spool || s.type || hexOf(s)));
+export const slotUnknown = (s) => s.present !== false && !slotFilled(s);
 
 export function stateWord(p) {
   const st = p.configured === false ? "not_configured" : hooks.stateOf(p);
@@ -77,20 +80,20 @@ export function slotStrip(p) {
   if (p.configured === false) return [];
   if (st === "offline") return [E("span", "muted", SW.t("printers_slots_offline"))];
   if (!slots || !slots.length) return [E("span", "muted", SW.t("printers_slots_none"))];
-  const loaded = slots.filter((s) => s.present).length;
+  const loaded = slots.filter(slotFilled).length, unknown = slots.filter(slotUnknown).length, total = slots.length;
   return [E("div", "slot-strip slot-strip--compact",
-    E("span", "slot-strip__swatches", { "aria-hidden": "true" }, slots.map((s) => SW.swatch(hexOf(s), { empty: !s.present }))),
-    E("span", "sr", slots.map((s) => (s.present ? `${s.label} ${slotName(s)} ${hexOf(s)}` : SW.t("printers_slot_sr_empty", { slot: s.label }))).join("; ") + "."),
-    E("span", "slot-strip__count mono", { "aria-hidden": "true" }, SW.t("slot_count", { loaded, total: slots.length })))];
+    E("span", "slot-strip__swatches", { "aria-hidden": "true" }, slots.map((s) => SW.swatch(hexOf(s), { empty: s.present === false }))),
+    E("span", "sr", slots.map((s) => (slotFilled(s) ? `${s.label} ${slotName(s)} ${hexOf(s)}` : SW.t(slotUnknown(s) ? "printers_slot_sr_unknown" : "printers_slot_sr_empty", { slot: s.label }))).join("; ") + "."),
+    E("span", "slot-strip__count mono", { "aria-hidden": "true" }, SW.t(unknown ? "slot_count_unknown" : "slot_count", { loaded, total, unknown })))];
 }
 
 export function slotLines(p) {
   const slots = hooks.slotsOf(p);
   if (!slots || !slots.length) return E("p", "muted", SW.t(stateWord(p) === "offline" ? "printers_slots_offline" : "printers_slots_none"));
   return X("ul", { class: "slot-strip", "aria-label": SW.t("slot_list_label", { name: p.name }) }, slots.map((s) => X("li", { class: "slot-strip__row", data: { state: s.active ? "active" : null } },
-    E("span", "slot-strip__label mono", s.label), SW.swatch(hexOf(s), { empty: !s.present }),
-    E("span", "slot-strip__name", s.present ? [slotName(s), " ", E("span", "mono muted", hexOf(s))] : E("span", "muted", SW.t("common_empty"))),
-    E("span", "slot-strip__level", s.present && s.spool && s.spool.remaining_weight != null ? E("span", "mono", SW.t("printers_slot_grams", { grams: Math.round(s.spool.remaining_weight) })) : null),
+    E("span", "slot-strip__label mono", s.label), SW.swatch(hexOf(s), { empty: s.present === false }),
+    E("span", "slot-strip__name", slotFilled(s) ? [slotName(s), " ", E("span", "mono muted", hexOf(s))] : E("span", "muted", SW.t(slotUnknown(s) ? "slot_unknown" : "common_empty"))),
+    E("span", "slot-strip__level", s.present !== false && s.spool && s.spool.remaining_weight != null ? E("span", "mono", SW.t("printers_slot_grams", { grams: Math.round(s.spool.remaining_weight) })) : null),
     E("span", "slot-strip__use", s.active ? SW.t("slot_in_use") : ""))));
 }
 

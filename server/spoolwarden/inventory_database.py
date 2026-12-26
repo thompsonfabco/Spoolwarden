@@ -197,6 +197,13 @@ def import_inventory(db: sqlite3.Connection, *, vendors, filaments, spools):
         raise
 
 
+def start_above(db: sqlite3.Connection, number: int) -> None:
+    """New spools are numbered from above `number`, also where no spool has it (any more)."""
+    with db:
+        if not db.execute("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'spool'", (number,)).rowcount:
+            db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('spool', ?)", (number,))
+
+
 def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
     """Compare the source IDs, relationships and JSON values under a single read snapshot."""
     if db.in_transaction:

@@ -38,10 +38,9 @@ STALE_WHY = (" (the Hub no longer builds them: their product line or printer was
              "the other slicer only)")  # appended to the stale-preset log lines
 # names the Hub does not take (treehash.left_out); they stay on this PC
 LEFT_OUT = "left out of the upload, the Hub does not accept these names (the files stay on this PC)"
-REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it, go on
-MAX_HELD_REPORTS = 10                # refused install reports kept for later runs, the newest ones
+REPORT_REFUSED = (400, 413, 422)     # the Hub answered but does not take this install report: hold it (D64)
+REPORT_BUSY = (408, 429)             # with any 5xx: the Hub cannot take a held report just now; not a refusal
 HELD_RETRY_MAX = 24 * 3600           # longest wait before a refused report is sent again (the wait doubles up to it)
-HELD_REPORT_DAYS = 30                # a report still refused after this many days is dropped
 REPORT_KEYS = ("report", "report_trees", "report_written", "report_id")     # state: the report not delivered yet
 REPORTED_FAILURES = {"no_studio": "error_no_studio", "server": "error_server", "crash": "error_crash"}
 
@@ -75,6 +74,18 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
         if st["heartbeat"].pop("empty_build_pending", None):
             st["heartbeat"].pop("recovery_retry_at", None)
             sync_io.save_state(dirs, st)
+
+
+def paused_words(rows: list[dict]) -> str:
+    """What the refused install reports `rows` pause, why, and the two ways out (the log, `status`, the window)."""
+    apps = " and ".join(app for tree, app in (("base", BAMBU), ("orca", ORCA))
+                        if any(tree in row["trees"] for row in rows))
+    stamps = sorted({row["stamp"] for row in rows}, key=sync_diff.stamp_key)
+    return (f"uploads of your {apps} presets are paused, because the Hub refused the install report of "
+            f"build{'' if len(stamps) == 1 else 's'} {', '.join(stamps)} ({rows[-1].get('error')}). The Slicer presets "
+            "stay installed and newer builds still arrive. To send the report again: spoolwarden-sync retry-report (if the "
+            "Hub is older than this Slicer Sync, update it first). To give the report up and upload again: "
+            "spoolwarden-sync dismiss-report")
 
 
 def _shown(name: str) -> str:
@@ -230,6 +241,8 @@ class Run:
         if outcome == "studio_running":
             detail = self._waiting(app, detail)
         self.log(f"{outcome}: {detail}")
+        if self.role != "secondary" and sync_io.held_reports(self.st):
+            self.log(paused_words(sync_io.held_reports(self.st)))
         self.st["last"] = {"outcome": outcome, "at": self.now, "detail": detail, **({"code": code} if code else {})}
         self.st.pop("last_error", None)
         self.save()
@@ -326,7 +339,19 @@ class Run:
         stamps = [sync_io.unknown_stamps(self.st).get(tree), sync_io.partial_stamps(self.st).get(tree)]
         return max((s for s in stamps if s), key=sync_diff.stamp_key, default=None)
 
+    def _accepted(self, kind: str, here: str) -> set[str]:
+        """The hashes of `kind` ("live" or "orca_live") that a build may be made from. While a refused report pauses
+        that slicer's uploads, the Hub cannot get this PC's presets: the build it has is taken, and the install keeps
+        what was changed here."""
+        out = sync_diff.accepted_hashes(self.st, here, kind)
+        if ("orca" if kind == "orca_live" else "base") in sync_io.paused_trees(self.st):
+            held = (self.server.get("build") or {}).get(f"{kind}_hash")
+            out |= {held} if held else set()
+        return out
+
     def _send(self, kind: str, data: bytes, here: str) -> None:
+        if ("orca" if kind.startswith("orca_") else "base") in sync_io.paused_trees(self.st):
+            return                              # D64: the upload stays owed until the report is resolved or dismissed
         label = LABELS[kind]
         try:
             partial = self._partial("orca" if kind.startswith("orca_") else "base")
@@ -577,7 +602,7 @@ class Run:
     def orca_accepted(self) -> set[str] | None:
         if not self.orca_on or self.o is None:
             return None
-        return sync_diff.accepted_hashes(self.st, self._tree_hash(self.o.user_filament), "orca_live")
+        return self._accepted("orca_live", self._tree_hash(self.o.user_filament))
 
     def _asked(self, here: str | None) -> bool:
         """A rebuild was requested for exactly these presets, and no build was installed since."""
@@ -591,6 +616,36 @@ class Run:
         unknown = sync_io.unknown_stamps(self.st)
         return not (("base" not in unknown and sync_diff.changed_since_install(self.d, self.f, None, orca_on=False))
                     or ("orca" not in unknown and sync_diff.changed_since_install(self.d, None, self.o, orca_on=self.orca_on)))
+
+    def _edits_words(self, stamp: str) -> str:
+        """The status words once a rebuild is asked for the in-app changes made since build `stamp` went in. A
+        paused slicer's changes are not uploaded (D64), so they are not said to be sent."""
+        paused = sync_io.paused_trees(self.st)
+        if not paused:
+            apps = sync_slicers.format_apps(self.f is not None, self.orca_on)
+            return f"build {stamp} is installed; your {apps} changes since then were sent and a rebuild asked for"
+        changed = {"base": sync_diff.changed_since_install(self.d, self.f, None, orca_on=False),
+                   "orca": sync_diff.changed_since_install(self.d, None, self.o, orca_on=self.orca_on)}
+        sent, kept = (" and ".join(app for tree, app in (("base", BAMBU), ("orca", ORCA))
+                                   if changed[tree] and (tree in paused) == held) for held in (False, True))
+        words = [f"your {sent} changes since then were sent and a rebuild asked for"] if sent else []
+        if kept:
+            words.append(f"your {kept} changes since then stay on this PC while uploads are paused")
+        if not sent:
+            words.append("a rebuild was asked for")
+        return f"build {stamp} is installed; {'; '.join(words)}"
+
+    def _uploaded_words(self, stamp: str) -> str:
+        """The status words once presets were uploaded and build `stamp` is in. The server is not said to have a
+        paused slicer's presets (D64)."""
+        paused = sync_io.paused_trees(self.st)
+        synced = (("base", BAMBU, self.f is not None), ("orca", ORCA, self.orca_on))
+        sent, kept = (" and ".join(app for tree, app, on in synced if on and (tree in paused) == held)
+                      for held in (False, True))
+        if not kept:
+            return f"build {stamp} is installed; the server has your latest presets"
+        return (f"build {stamp} is installed; the server has your latest {sent} presets; "
+                f"your {kept} changes since then stay on this PC while uploads are paused")
 
     def request(self, here: str | None) -> bool:
         """Ask for a rebuild unless one was requested less than REQUEST_RETRY ago for the same presets."""
@@ -618,8 +673,9 @@ class Run:
 
     def report(self, stamp: str, trees: list[str] | None = None, written: dict | None = None,
                install_id: str | None = None) -> None:
-        """Report one installation. It stays first in line until the Hub answers; one the Hub refuses is held for
-        later runs, so it stops neither the uploads nor newer builds."""
+        """Report one installation. It stays first in line until the Hub answers; one the Hub refuses is held until
+        the Hub takes it or the user dismisses it, and pauses the uploads of its slicers meanwhile (D64). Newer builds
+        and the other slicer go on."""
         trees = list(trees) if trees else (["base"] if self.f is not None else ["orca"])
         written = written if isinstance(written, dict) else None
         self.st.update(zip(REPORT_KEYS, (stamp, trees, written, install_id)))
@@ -630,12 +686,8 @@ class Run:
             if e.status in REPORT_REFUSED:
                 row = {"stamp": stamp, "trees": trees, "written": written, "install_id": install_id, "error": str(e),
                        "since": self.now, "tried": self.now, "old_hub": self.old_hub}
-                rows = [*sync_io.held_reports(self.st), row]
-                for old in rows[:-MAX_HELD_REPORTS]:
-                    sync_io.forget_report(self.st, old)
-                sync_io.set_held_reports(self.st, rows[-MAX_HELD_REPORTS:])
-                self.log(f"the Hub refused the install report of build {stamp} ({e}); it is sent again later, for "
-                         f"{HELD_REPORT_DAYS} days (update Spoolwarden on the Hub if it is older than this Slicer Sync)")
+                sync_io.set_held_reports(self.st, [*sync_io.held_reports(self.st), row])
+                self.log(f"the Hub refused the install report of build {stamp} ({e}); it is kept and sent again later")
             elif e.status == 404:
                 sync_io.forget_report(self.st, {"stamp": stamp, "trees": trees, "written": written})
                 self.log(f"build {stamp} is no longer on the server; its install was not recorded there")
@@ -648,8 +700,8 @@ class Run:
     def _retry_held(self) -> bool:
         """Send the refused install reports that are due again, oldest first; True when the Hub took one. Its presets
         are then newer than the Hub's copy of the folder as far as the Hub knows, so that upload is owed again. The
-        wait doubles up to HELD_RETRY_MAX; an updated Hub gets them at once. After HELD_REPORT_DAYS a report is
-        dropped: this PC knows what is installed, and the next report the Hub takes stands on its own."""
+        wait doubles up to HELD_RETRY_MAX; an updated Hub gets them at once. A Hub that is busy or failing has not
+        refused again: the rest of the run goes on."""
         taken = False
         for row in sync_io.held_reports(self.st):
             if row not in sync_io.held_reports(self.st):    # a newer one was taken
@@ -663,6 +715,9 @@ class Run:
             try:
                 self._deliver(row["stamp"], row["trees"], row.get("written"), row.get("install_id"))
             except ApiError as e:
+                if e.status in REPORT_BUSY or e.status >= 500:
+                    self.log(f"the install report of build {row['stamp']} could not be sent ({e}); trying again next run")
+                    break
                 if e.status not in (*REPORT_REFUSED, 404):
                     raise
                 error = e
@@ -679,12 +734,6 @@ class Run:
                 left.remove(row)
                 sync_io.forget_report(self.st, row)
                 self.log(f"build {row['stamp']} is no longer on the server; its install was not recorded there")
-            elif self.now - since >= HELD_REPORT_DAYS * 24 * 3600:
-                left.remove(row)
-                sync_io.forget_report(self.st, row)
-                self.log(f"the Hub refused the install report of build {row['stamp']} for {HELD_REPORT_DAYS} days "
-                         f"({error}); it is not sent any more. The presets stay installed, and nothing waits for this "
-                         "report: the next one the Hub takes replaces it")
             else:
                 left[left.index(row)] = {**row, "error": str(error), "since": since, "tried": self.now, "old_hub": self.old_hub}
                 if str(error) != row.get("error"):
@@ -963,8 +1012,7 @@ class Run:
                 changed = False                 # asked once; the edits stay here, and nothing waits for them
             if changed:
                 if self.request(here):
-                    apps = sync_slicers.format_apps(self.f is not None, self.orca_on)
-                    return self.finish("rebuild_requested", f"build {stamp} is installed; your {apps} changes since then were sent and a rebuild asked for")
+                    return self.finish("rebuild_requested", self._edits_words(stamp))
                 return self._waiting_outcome()
             accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
             accept = sync_diff.without_held(self.st, stamp, accept)
@@ -974,7 +1022,7 @@ class Run:
                 return self.install(stamp, accepted_set, accept, orca_extra={build.get("orca_live_hash")}, updates_only=True)
             self.secondaries(stamp)
             if self.uploaded:
-                return self.finish("uploaded", f"build {stamp} is installed; the server has your latest presets")
+                return self.finish("uploaded", self._uploaded_words(stamp))
             return self.finish("up_to_date", f"build {stamp} is installed")
 
         if self.f is None:
@@ -988,7 +1036,7 @@ class Run:
                 return self._waiting_outcome()
             return self.install(stamp, set(), sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=False, orca_on=self.orca_on))
 
-        accepted = sync_diff.accepted_hashes(self.st, here)
+        accepted = self._accepted("live", here)
         if build.get("live_hash") not in accepted:
             if self.request(here):
                 return self.finish("rebuild_requested", f"build {stamp} predates your latest {sync_slicers.format_apps(True, self.orca_on)} presets; asked for a rebuild")
@@ -1308,7 +1356,9 @@ class Run:
                 sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on),
             )
         if self.request(here):
-            return self.finish("rebuild_requested", f"build {stamp} is installed without your Orca Slicer presets; they were sent and a rebuild asked for")
+            words = ("they stay on this PC while uploads are paused; a rebuild was asked for"
+                     if "orca" in sync_io.paused_trees(self.st) else "they were sent and a rebuild asked for")
+            return self.finish("rebuild_requested", f"build {stamp} is installed without your Orca Slicer presets; {words}")
         return self._waiting_outcome()
 
     def _other_pc(self, why: str) -> str:

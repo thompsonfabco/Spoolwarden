@@ -23,7 +23,8 @@ export function entAuthErrorText(err) {
   const code = (err && err.data && (err.data.code || err.data.error)) || (err && err.message) || "";
   if (code === "ent_db_unavailable") {
     const busy = ["pool_exhausted", "conflict"].includes(err?.data?.reason);
-    return SW.t(busy ? "ent_db_busy" : "ent_db_unavailable_banner");
+    if (busy) return SW.t("ent_db_busy");
+    return err.data?.message || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
   }
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
   if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");

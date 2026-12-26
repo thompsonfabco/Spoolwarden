@@ -230,6 +230,16 @@ class PrintersListTest {
         assertEquals(listOf(SlotLook("2B2B2E", false), SlotLook("", true)), vm.state.value.swatches["A"])
     }
 
+    @Test fun aSlotThePrinterSaysNothingAboutHasNoColour() = runTest(dispatcher) {
+        val up = printer("A")
+        backend.list = listOf(up)
+        // an empty external holder as a Hub that still cuts 00000000 to six digits sends it
+        backend.details["A"] = detail(up, AmsSlot(0, "Ext", "", "000000"))
+        val vm = PrintersViewModel(backend)
+        vm.refresh(); runCurrent()
+        assertEquals(listOf(SlotLook("", false, unknown = true)), vm.state.value.swatches["A"])
+    }
+
     @Test fun aWaitingSlotKeepsItsColourAndIsMarked() = runTest(dispatcher) {
         val up = printer("A")
         backend.list = listOf(up)

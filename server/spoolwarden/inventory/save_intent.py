@@ -11,7 +11,7 @@ import json
 import logging
 import threading
 
-from .. import config, datastore_mode, demo, event_sink, intake_history, save_identity, tags
+from .. import config, datastore_mode, demo, event_sink, intake_history, save_identity, spool_reuse, tags
 from ..inventory_client import InventoryError
 from ..inventory_identity import client_authority
 from . import mutations, save_records as records, save_replay
@@ -361,7 +361,8 @@ def _report(sm, intent: dict, scope: str, save_id: str, result: AddResult, histo
         spool = inventory_provider(sm).get_spool(sid)
         at = datetime.datetime.fromisoformat(intent["spool_registered"])
         saved = [{"values": item or _values(spool), "spool_ids": [sid],
-                  "filament_id": (spool.get("filament") or {}).get("id")}]
+                  "filament_id": (spool.get("filament") or {}).get("id"),
+                  "registered": spool_reuse.registered_of([{**spool, "id": sid}])}]
         result.history_id = intake_history.record_save(saved, save_key=key, at=at.astimezone().isoformat(timespec="seconds"),
                                                        **history)
         subject, data = event_sink.spool_event("spool.added", spool, sid, after_location=spool.get("location"),

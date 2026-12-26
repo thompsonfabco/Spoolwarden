@@ -523,6 +523,22 @@ def _stage_artifact_atomic(src: Path, dest: Path) -> None:
         raise
 
 
+def drop_copy(dirs: SubmitDirs, rec: SubmitRecord) -> None:
+    """Delete the queue's own copy of one item. The row stays, and the file it was copied from is never touched."""
+    name = Path(rec.staged_path).name
+    if name.startswith(f"{rec.queue_id}_"):  # only a name this queue made, in its own folder
+        with contextlib.suppress(OSError):  # held by another program: a later round deletes it
+            store.win_long_path(dirs.staged_dir / name).unlink()
+
+
+def drop_sent_copies(dirs: SubmitDirs, records: list[SubmitRecord]) -> None:
+    """Delete the copies of the items that were sent, and of replaced or removed ones whose content the Hub has;
+    also those an older version kept."""
+    for rec in records:
+        if rec.status == "submitted" or (rec.status == "superseded" and rec.artifact_id):
+            drop_copy(dirs, rec)
+
+
 def stage_submission(
     dirs: SubmitDirs,
     source_path: Path,
@@ -541,9 +557,14 @@ def stage_submission(
     artifact_id: str | None = None,
     now: float | None = None,
     once: bool = False,
+    artifact_path: str = "",
+    replaces: str = "",
 ) -> SubmitRecord:
     """Atomically stage an artifact copy and append an immutable journal entry. With `once`, an item still open for the
-    same content, project and destination is returned instead: looked for under the lock that appends."""
+    same content, project and destination is returned instead: looked for under the lock that appends.
+
+    `artifact_path` is the user's file when `source_path` is not it. The item `replaces` names is marked superseded in
+    the write that appends the new one, after the new copy is made."""
     if destination_kind not in VALID_DESTINATION_KINDS:
         raise ValueError(f"invalid destination_kind {destination_kind!r}")
     dirs.ensure()
@@ -559,16 +580,17 @@ def stage_submission(
                              idempotency_key=idempotency_key, admission_context_id=admission_context_id,
                              admission_epoch=admission_epoch, context_issued_at=context_issued_at,
                              project_id=project_id, destination=destination, destination_kind=destination_kind,
-                             max_items=max_items, max_bytes=max_bytes, artifact_id=artifact_id, now=now)
+                             max_items=max_items, max_bytes=max_bytes, artifact_id=artifact_id, now=now,
+                             artifact_path=artifact_path, replaces=replaces)
 
 
 def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, size_bytes: int, idempotency_key: str,
                   admission_context_id: str, admission_epoch: str, context_issued_at: str, project_id: str,
                   destination: str, destination_kind: str, max_items: int, max_bytes: int,
-                  artifact_id: str | None, now: float | None) -> SubmitRecord:
+                  artifact_id: str | None, now: float | None, artifact_path: str, replaces: str) -> SubmitRecord:
     """stage_submission's work; the caller holds the journal lock."""
     records = [SubmitRecord(**row) for row in _load_journal_raw(dirs)]
-    _check_quota(records, size_bytes, max_items, max_bytes)
+    _check_quota([r for r in records if r.queue_id != replaces], size_bytes, max_items, max_bytes)
 
     queue_id = str(uuid.uuid4())
     safe_name = Path(source_path).name
@@ -587,7 +609,7 @@ def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, 
     ts = utc_now_iso(now)
     record = SubmitRecord(
         queue_id=queue_id,
-        artifact_path=str(source_path),
+        artifact_path=artifact_path or str(Path(source_path).absolute()),  # read again from any folder
         staged_path=str(staged_file),
         filename=safe_name,
         size_bytes=size_bytes,
@@ -607,6 +629,9 @@ def _stage_locked(dirs: SubmitDirs, source_path: Path, *, artifact_sha256: str, 
         artifact_id=artifact_id,
     )
     rows = _load_journal_raw(dirs)
+    for row in rows:
+        if row.get("queue_id") == replaces:  # its artifact_id lets a later round delete a copy that stayed
+            row.update(status="superseded", artifact_id=row.get("artifact_id") or artifact_id, updated_at=ts)
     rows.append(asdict(record))
     try:
         _save_journal_raw(dirs, rows)
@@ -639,6 +664,8 @@ def _update_locked(dirs: SubmitDirs, queue_id: str, mutator: Callable[[SubmitRec
         before = SubmitRecord(**row)
         after = SubmitRecord(**row)
         mutator(after)
+        if before.status == "superseded" and after.status != "submitted":  # a send that ended late reopens nothing
+            after.status = "superseded"
         for field_name in IMMUTABLE_IDENTITY_FIELDS:
             if getattr(after, field_name) != getattr(before, field_name):
                 raise ImmutableRecordError(f"cannot mutate immutable field {field_name}")

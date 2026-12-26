@@ -555,13 +555,14 @@ def _snapshot(r: dict) -> list[str]:
     for u in st.get("ams") or []:
         for s in u.get("slots") or []:
             spool = s.get("spool") or {}
-            what = spool.get("name") or s.get("type") or ("empty" if not s.get("present", True) else "unknown")
+            what = spool.get("name") or s.get("type") or ("empty" if s.get("present") is False else "unknown")
             if s.get("pending"):
                 what += f" (waiting: spool {s['pending'].get('spool_id')})"
             rows.append([s.get("label", ""), what,
                          spools_cli.grams(spool["remaining_weight"]) if spool.get("remaining_weight") is not None else ""])
     if rows:
         lines += [""] + output.table(["Slot", "Filament", "Left"], rows, long=1, right=(2,))
+    lines += [f"Note: {text}" for text in st.get("reused") or []]
     return lines
 
 

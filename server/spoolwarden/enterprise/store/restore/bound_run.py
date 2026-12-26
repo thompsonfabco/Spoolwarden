@@ -60,12 +60,14 @@ def _drains_excluded():
 
 def _no_unresolved_folders() -> None:
     """Refused while an earlier file restore has left its old or new folders: their data is kept (D189)."""
+    here = dict(restore_flow.roots())  # name in the backup -> folder on this machine
     try:
         with contextlib.ExitStack() as held:
-            restore_flow._restore_slots(dict(restore_flow.roots()), SimpleNamespace(items=[]), held)
+            restore_flow._restore_slots(here, SimpleNamespace(items=[]), held)
     except (restore_flow.BackupError, OSError):
-        raise Refused("folders", "unresolved or unverified folders of an earlier restore; keep them for recovery "
-                      "and clear them first. Nothing was changed") from None
+        raise Refused("folders", restore_flow._leftover_advice(here) or (
+            "unresolved or unverified folders of an earlier restore; keep them for recovery "
+            "and clear them first. Nothing was changed")) from None
 
 
 def _admit(connect: Connect, record, *, disaster: bool = False) -> int:

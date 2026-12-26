@@ -113,6 +113,11 @@ internal suspend fun spoolById(api: Api, id: Int): JsonObject = with(api) {
     spool(call(request(ApiEndpoints.spool(id)).get()))
 }
 
+/** The spool of a number-only label: the Hub answers 404 for a number that another spool had before. */
+internal suspend fun spoolByLabelNumber(api: Api, id: Int): JsonObject = with(api) {
+    spool(call(request(ApiEndpoints.spool(id)) { addQueryParameter("label", "number") }.get()))
+}
+
 internal suspend fun search(api: Api, q: String, sealedOnly: Boolean): List<JsonObject> = with(api) {
     val req = request(ApiEndpoints.SPOOLS) {
         addQueryParameter("q", q)

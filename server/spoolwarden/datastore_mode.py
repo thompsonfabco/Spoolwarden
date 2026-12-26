@@ -2067,6 +2067,10 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
         if held:
             lines.append(f"restore: {held}")
             ok = False
+        elif cur.mode == ENTERPRISE_PG and not cur.reason and p == record_path():
+            said = _binding_lines(cur)
+            lines += said
+            ok = ok and not any(line.startswith("fix:") for line in said)
         return ok, lines
     facts = gather_facts(probe=probe, roots=roots)
     want, why = decide_root(facts)
@@ -2094,6 +2098,31 @@ def verify(*, path: Path | None = None, probe: Callable[[Path], tuple[str, str]]
         lines.append("fix: sudo spoolwarden modules apply (or restart spoolwarden-datastore-check)")
         ok = False
     return ok, lines
+
+
+_BINDING_SAID = {       # why the database is not the record's -> (what `datastore verify` found, the way on)
+    "identity_mismatch": ("it is not the one this Hub is bound to",
+                          "check which database database.xml names, name this Hub's database there, then run this again"),
+    "stale_dataset": ("it is older than the one this Hub last used",
+                      "name the newer database in database.xml again; or, when this older one is the intended one, "
+                      "sudo spoolwarden datastore rebind"),
+    "cutover_unreadable": ("the record of the move cannot be read from it", ACTIONS["cutover_unreadable"]),
+    "database_unreachable": ("it does not answer", "make the database answer, then run this again"),
+}
+
+
+def _binding_lines(state: ModeState) -> list[str]:
+    """`verify` on PostgreSQL asks the database itself: the record alone cannot show a wrong or older one."""
+    from . import config
+    database_xml = config.paths().etc / "enterprise" / "database.xml"
+    if not os.path.lexists(database_xml):
+        return []
+    from .enterprise.store import datastore_probe   # psycopg lives only under enterprise/store/
+    reason = datastore_probe.bound_reason(database_xml, state)
+    if not reason:
+        return ["database: it answers and is the one this Hub is bound to"]
+    found, way = _BINDING_SAID.get(reason, (reason, "sudo spoolwarden datastore show"))
+    return [f"database: {found}", f"fix: {way}"]
 
 
 def show_lines(state: ModeState) -> list[str]:

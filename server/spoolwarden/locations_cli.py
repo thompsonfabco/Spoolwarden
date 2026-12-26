@@ -553,8 +553,13 @@ class StorageEditor:
     # ----- state
     def load(self) -> None:
         """The saved list. How full each place is comes from Spoolman, asked the first time a screen needs it (the main
-        list of `config` shows only the number of locations)."""
-        self.before = storage_api._base()
+        list of `config` shows only the number of locations). A reload the database does not answer keeps the list held."""
+        try:
+            self.before = storage_api._base()
+        except storage.Unanswered:
+            if not hasattr(self, "before"):    # nothing read yet: there is no list to keep
+                raise
+            return
         self._spools, self._taken = None, Counter()
         self.offline = None
         self.counts_refusal = None  # Safe diagnostic retained until the next explicit save or reload.

@@ -198,6 +198,7 @@ _copied: dict = {}                                                              
 
 def _scratch() -> Path:
     global _copy_root
+    moved_store.release_shared()    # as in _pg_live
     with _copy_lock:
         if _copy_root is None or not _copy_root.is_dir():
             _copy_root = Path(tempfile.mkdtemp(prefix="spoolwarden-profiles-"))
@@ -240,6 +241,7 @@ def _safe_stored(rel: str) -> None:
 
 def _pg_live() -> Path:
     """The copy of the live trees and meta.json, made again when the meta row changed."""
+    moved_store.release_shared()    # the lock's holder may be waiting for a connection
     with _copy_lock:
         folder = _scratch() / "live"
         with moved_store.read() as tx:
@@ -293,6 +295,7 @@ def _store_live(sub: str, tree: Path, meta: dict) -> None:
 
 def _pg_build(stamp: str) -> Path:
     """The copy of build `stamp`; a folder that does not exist when no such build is stored."""
+    moved_store.release_shared()    # the lock's holder may be waiting for a connection
     with _copy_lock:
         folder = _scratch() / "builds" / stamp
         with moved_store.read() as tx:
@@ -309,9 +312,14 @@ def _pg_build(stamp: str) -> Path:
             files += [(f"{updates_mod.HELD}/{r['tree']}/{r['name']}",
                        _checked(r, f"builds/{stamp}/held/{r['tree']}/{r['name']}"))
                       for r in _BUILD_HELD.rows(tx, {"stamp": stamp})]
+            stored = {r["stamp"] for r in _BUILD.rows(tx)}
         _copied.pop(folder, None)
         _copy_out(folder, files, ["base", generate.ORCA] if row["has_orca"] else ["base"])
         _copied[folder] = row["created_at"]
+        for old in folder.parent.iterdir():     # copies of builds since removed would stay until a restart
+            if STAMP_RE.fullmatch(old.name) and old.name not in stored:     # never the builder's *.tmp work
+                _copied.pop(old, None)
+                _rmtree(old)
         return folder
 
 
@@ -2191,6 +2199,11 @@ def _pc_view(o: str | None, meta: dict, ups: list) -> dict | None:
 
 def status() -> dict:
     """`GET /api/profiles/status` without the library part (the API adds it)."""
+    with moved_store.shared():    # many small reads and no write
+        return _status()
+
+
+def _status() -> dict:
     try:
         n_lines = len(lines_mod.load())
     except lines_mod.LineStoreError:

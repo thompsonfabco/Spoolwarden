@@ -5,10 +5,13 @@ a stub in the page, the Hub's own are tested here in Python). The same skip rule
 (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
+import datetime
+import functools
 import json
 import re
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -19,6 +22,9 @@ from spoolwarden import newnames
 from spoolwarden import camera_ticket, config, modules, setup_page, trusted
 from spoolwarden.bridge import camera, family, loading, mapping, pending, registry, usage
 from spoolwarden.bridge.connection import NoReply, PrinterOffline
+from spoolwarden.bridge.klipper import usage as klipper_usage
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.inventory import queries, with_spools
 from spoolwarden.setup_console import printer_live_tab
 from spoolwarden.spoolman import Spoolman
 
@@ -92,7 +98,7 @@ class StubKlipper:
         self.asked.append(("clear", pid, label, dry))
         return {"slot": label, "spool": None, "moved_back": None, "waiting_ended": False, "printer_cleared": not dry, "dry_run": dry}
 
-    def usage(self, pid, days):
+    def usage(self, pid, days, *, evidence=False):
         return [{"id": "k-1", "at": "2026-11-17T10:00:00+00:00", "job": "x", "grams": 5, "spool_id": None, "slot": "T0", "observe": False, "undone": False}]
 
 
@@ -150,7 +156,7 @@ def stub(env, helper, tmp_path, monkeypatch):  # noqa: F811
                         {"spool": {"id": 7, "location": "Rack 1"}, "moved_back": [{"id": 7, "location": "Rack 1"}], "dry_run": dry, "waiting_ended": True})
     monkeypatch.setattr(pending, "clear_slot", lambda m, sm, serial, label, dry, **kw: seen.append(("clear", serial, label, dry)) or
                         {"slot": label, "spool": None, "moved_back": None, "waiting_ended": True, "printer_cleared": False, "dry_run": dry})
-    monkeypatch.setattr(usage, "entries", lambda serial, days: [{"id": "e1", "at": "2026-11-17T10:00:00+00:00", "job": "benchy", "grams": 12.5, "spool_id": 7,
+    monkeypatch.setattr(usage, "entries", lambda serial, days, **_: [{"id": "e1", "at": "2026-11-17T10:00:00+00:00", "job": "benchy", "grams": 12.5, "spool_id": 7,
                                                                   "slot": "A1", "observe": False, "undone": False, "days": days}])
     monkeypatch.setattr(printer_live_tab.inventory, "with_spools", lambda entries, sm: [{**e, "spool": {"id": 7, "name": "PLA"}} for e in entries])
     monkeypatch.setattr(usage, "undo", lambda entry_id, sm: seen.append(("undo", entry_id)) or {"id": entry_id, "undone": True})
@@ -261,6 +267,18 @@ def test_usage_is_open_and_its_undo_needs_the_code_and_a_klipper_entry_cannot_be
     assert post(stub.c, "usage/e1/undo").json() == {"entry": {"id": "e1", "undone": True}} and stub.seen == [("undo", "e1")]
     r = post(stub.c, "usage/k-5/undo")
     assert r.status_code == 409 and r.json()["code"] == "recorded_by_moonraker" and stub.seen == [("undo", "e1")]
+
+
+def test_a_print_keeps_its_spools_name_on_the_setup_page_when_the_printers_clock_is_behind(stub, monkeypatch):
+    added = datetime.datetime.now(datetime.timezone.utc)
+    new = {"id": 7, "registered": added.strftime("%Y-%m-%dT%H:%M:%SZ"), "filament": {}}
+    klipper_usage._write(stub.k, [{"id": "k-1", "job": "1", "file": "a.gcode", "status": "completed", "source": "moonraker",
+                                   "ended": added.timestamp() - 3600, "spool_id": 7, "spool_registered": new["registered"]}])
+    monkeypatch.setattr(stub.printers.klipper, "usage", functools.partial(KlipperFamily.usage, None))
+    monkeypatch.setattr(printer_live_tab.inventory, "with_spools", with_spools)
+    monkeypatch.setattr(queries, "inventory_provider", lambda sm: SimpleNamespace(get_spool=lambda _id: new))
+    entry = get(stub.c, f"printers/{stub.k}/usage?days=30").json()["entries"][0]
+    assert entry["spool"]["id"] == 7 and "spool_registered" not in entry
 
 
 def test_settling_an_entry_needs_the_code_and_a_clear_answer(stub, monkeypatch):

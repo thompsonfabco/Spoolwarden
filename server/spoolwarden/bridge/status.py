@@ -173,8 +173,9 @@ def _ams(p: dict, spools: list[dict], printer_name: str, lay) -> list[dict]:
                 if spool is None and sl.alias:      # an older label of this holder ("Ext" -> "Ext-L")
                     spool = by_location.get(location(printer_name, sl.alias))
             t = sl.raw
+            colour = _s(t.get('tray_color'))
             slots.append({'slot': sl.tray_id, 'label': sl.label, 'say': list(sl.say),
-                          'type': _s(t.get('tray_type')), 'color_hex': _s(t.get('tray_color'))[:6],
+                          'type': _s(t.get('tray_type')), 'color_hex': '' if colour == '00000000' else colour[:6],  # no colour held
                           'preset_id': _s(t.get('tray_info_idx')),
                           'active': now == f"{u.ams_id}:{sl.tray_id}",
                           'present': sl.present, 'reading': sl.reading, 'rfid': _rfid(t),

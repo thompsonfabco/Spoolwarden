@@ -25,6 +25,7 @@ from starlette.responses import Response, StreamingResponse
 
 from .. import alerts_api, audit_read, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
 from ..enterprise.sessions import session_token
+from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..inventory import AddFailed
 from ..inventory_client import InventoryError
 from ..profiles.errors import ProfileError
@@ -263,7 +264,9 @@ def routes(page) -> list[tuple]:
             res = await anyio.to_thread.run_sync(_call_undo, page, event_id, actor)
         except LookupError as e:
             raise Refused(404, str(e) or say("hub_no_such_event")) from None
-        except SpoolmanError:
+        except SpoolmanError as e:
+            if e.unsure:        # the change may be stored (D706)
+                raise Refused(500, say("ent_db_unconfirmed"), code=UNCONFIRMED_CODE) from None
             raise Refused(502, say("hub_undo_spoolman_down")) from None
         except Exception as e:
             status = getattr(e, "status", None)

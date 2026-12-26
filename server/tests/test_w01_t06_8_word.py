@@ -15,6 +15,7 @@ from test_w01_t06_8_trail import _activate, _ago, _keep, _new_database, _stored,
 from spoolwarden.enterprise.store import conversion_validate as cv, event_import, trail_word
 from spoolwarden.import_adapters import events
 from spoolwarden.events.sqlite_backend import EventStore
+from spoolwarden.inventory import import_look
 
 CODE = re.compile(r"--trail-word ([0-9A-F]{5}-[0-9A-F]{5})")    # the word the stop message prints
 
@@ -270,3 +271,22 @@ def test_a_start_the_database_already_lacked_is_an_older_versions(history, super
     history.filed()
     history.on()
     assert re.search(rf"events \d+ to {ids[0]} \(\d+ ids\) are missing; an earlier version", _notes(history))
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "release"])
+def test_the_look_leaves_out_a_file_event_that_was_passed_over(history, superuser, tmp_path, recorded):
+    history.off()
+    history.on()
+    history.off()
+    history.filed()
+    superuser.execute("UPDATE audit.chain_head SET last_id = last_id + 20000")
+    with pytest.MonkeyPatch.context() as release:
+        if not recorded:    # a release's switch on passed the event over and wrote no record
+            release.setattr(event_import, "append_pruned", lambda *_a, **_kw: None)
+        history.on()
+    history.off()
+    history.filed()
+    history.convert()
+    asked = tuple(q for q in import_look.QUESTIONS if q.name == "events")
+    found = import_look.look(history.connection, history.source, run_id=RUN, questions=asked, work=tmp_path / "look")
+    assert found.ok, found.differences

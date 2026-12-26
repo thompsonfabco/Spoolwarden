@@ -972,6 +972,7 @@ def test_a_backup_larger_than_the_limit_names_spoolwarden(kit, monkeypatch):
     z = backup.create()
     for mod in (backup.policy, _verify_mod()):
         monkeypatch.setattr(mod, "MAX_TOTAL", 1)
+    monkeypatch.setattr(_verify_mod(), "_free_bytes", lambda: 0)      # and no room for more
     with pytest.raises(backup.BackupError, match="larger than Spoolwarden restores"):
         backup.verify(z)
 

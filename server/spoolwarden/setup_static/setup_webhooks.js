@@ -13,12 +13,13 @@ const FOLLOW_MS = 100; // how often the page's permission is looked at while a w
 function webhookPanel(host) {
   const { h, t, btn, check, field } = globalThis.SW;
   const body = h("div", {}), result = h("p", { role: "status" });
-  const panel = h("details", { class: "inventory-health" }, h("summary", {}, t("hook_title")), body, result);
+  const saved = h("p", { role: "status" }); // what the last save answered: a new key is shown only this once
+  const panel = h("details", { class: "inventory-health" }, h("summary", {}, t("hook_title")), body, saved, result);
   let generation = 0; // Closing or locking invalidates pending reads and saves.
   function clear() {
     generation++;
     body.replaceChildren();
-    result.textContent = "";
+    saved.textContent = result.textContent = "";
   }
   function onLock() {
     if (!panel.isConnected || globalThis.SW.lock?.state === "locked" || !canManageWebhooks()) {
@@ -50,12 +51,15 @@ function webhookPanel(host) {
       const save = async payload => {
         if (!active(token)) return;
         let response;
+        result.textContent = "";
         try {
           response = await api("webhooks", { ...payload, code: theCode() });
         } catch (e) { return refusal(e, token); }
+        if (!active(token)) return;
+        saved.textContent = response.signing_key ? t("hook_key", { key: response.signing_key }) : t("hook_disabled");
+        url._control.value = ""; editing = null; // a form left by a failed read must not add the same rule again
         // load handles its own refusal and may invalidate this token before throwing to the guard.
-        if (!await load(token) || !active(token)) return;
-        result.textContent = response.signing_key ? t("hook_key", { key: response.signing_key }) : t("hook_disabled");
+        await load(token);
       };
       body.replaceChildren(h("p", {}, t("hook_help")), h("ul", {}, ...data.rules.map(r => h("li", {},
         h("p", {}, r.url, " · ", r.kinds.join(", ")),

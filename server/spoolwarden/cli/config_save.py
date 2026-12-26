@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import copy
 
-from .. import (alerts_api, config, datastore_mode, datastore_status, library, locations_cli, modules, output, safe_fs, storage,
-                storage_api, voice_cli)
+from .. import (alerts_api, config, datastore_mode, datastore_status, library, locations_cli, modules, moved_store, output,
+                safe_fs, storage, storage_api, voice_cli)
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
 from ..inventory_backends import configured_client
@@ -43,7 +43,7 @@ class _ConfigSaveMixin:
                     body[field] = value
             try:
                 alerts_api.save(body)
-            except (alerts_api.AlertsRefused, OSError) as e:
+            except (alerts_api.AlertsRefused, OSError, safe_fs.LockWaitExpired) as e:
                 self.ui.error(f"nothing was saved: {str(e).rstrip('.')}. Your changes are still here.")
                 return "", False
             for iid in rules:
@@ -62,7 +62,7 @@ class _ConfigSaveMixin:
             try:
                 saved = self.storage_editor().save_rows(self.staged["storage"])
             except (datastore_mode.DatastoreRefused, storage_api.StorageRefused, storage.StorageError,
-                    ValueError, SpoolmanError, OSError) as e:
+                    ValueError, SpoolmanError, OSError, safe_fs.LockWaitExpired) as e:
                 refused = datastore_mode.refusal_from(e)
                 if refused is not None:
                     action = datastore_status.refusal_fields(refused)["action"]
@@ -132,7 +132,12 @@ class _ConfigSaveMixin:
         if not self.staged:
             self.ui.say("Nothing to save.")
             return
-        now = config.load()
+        try:
+            now = config.load()
+        except (moved_store.Unreachable, safe_fs.LockWaitExpired) as e:
+            why = "the database does not answer" if isinstance(e, moved_store.Unreachable) else str(e).rstrip(".")
+            self.ui.error(f"nothing was saved: {why}. Your changes are still here.")
+            return
         self._resolve_save_conflicts(now)
         self.cfg = now
         if not self.staged:
@@ -162,7 +167,7 @@ class _ConfigSaveMixin:
             return
         try:
             new = config.save_changes(now, new)    # only the staged fields, over what is stored by now
-        except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+        except (GroupMissing, ValueError, library.LibraryError, OSError, safe_fs.LockWaitExpired) as e:
             self.ui.error(f"nothing was saved: {str(e).rstrip('.')}. Your changes are still here.")
             return
         done: list[str] = []
@@ -172,7 +177,7 @@ class _ConfigSaveMixin:
             if self._put_back(new, now):
                 self._secret_refused(exc, done)
             return
-        except (GroupMissing, ValueError, library.LibraryError, OSError) as e:
+        except (GroupMissing, ValueError, library.LibraryError, OSError, safe_fs.LockWaitExpired) as e:
             if not self._put_back(new, now):
                 return
             kept = f" ({', '.join(_ITEMS[i].label for i in done)} had already been written)" if done else ""

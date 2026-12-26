@@ -1415,8 +1415,9 @@ def _master_key_rows(master_key: str | None) -> Iterator[Row]:
 
 def backup_rows() -> Iterator[Row]:
     """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
-    result when it is a failure, and a nightly that has stopped writing. No result at all is a note on the first day."""
-    if not _converted():
+    result when it is a failure, and a nightly that has stopped writing. No result at all is a note on the first day.
+    Nothing while a move runs or the database is held: the events cannot be read then, and the mode's row says why."""
+    if datastore_mode.windows() or datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
         return
     from . import events
     from .backup.restore_flow import UPLOAD_REFUSED
