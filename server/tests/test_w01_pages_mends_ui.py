@@ -70,3 +70,27 @@ return {shown:$(".spools-shown").textContent,want:T("spools_shown",{shown:60,tot
 def test_show_more_leaves_no_spool_out_on_a_page_opened_past_the_first_fifty(hub, tmp_path):  # noqa: F811
     out = drive(hub, tmp_path, "spools_past_fifty", FIFTY_MORE)
     assert out["shown"] == out["want"], out
+
+
+# ----- N6
+KEY_KEPT = WEBHOOKS + r"""
+await unlockWithCode();
+const hooks=panel({enabled:false});
+document.body.append(hooks);
+hooks.open=true;
+await until(()=>btnIn(hooks,T("hook_save")),"the webhook form");
+typeInto($("input",hooks),"https://example.org/new");
+window.__fake["GET "+path]=()=>({status:500,json:{error:"List unavailable"}});
+btnIn(hooks,T("hook_save")).click();
+await until(()=>hooks.textContent.includes("List unavailable"),"the failed read");
+const shown=hooks.textContent.includes("temporary-key");
+btnIn(hooks,T("hook_save")).click();
+await until(()=>calls("POST "+path).length===2,"the second save");
+hooks.scrollIntoView();
+return {shown,first:JSON.parse(calls("POST "+path)[0].body).url,second:JSON.parse(calls("POST "+path)[1].body).url};
+"""  # page script: a new webhook saved, the list not read again, Save pressed once more
+
+
+def test_a_new_webhooks_key_is_shown_when_the_list_cannot_be_read_again(hub, tmp_path):  # noqa: F811
+    out = drive(hub, tmp_path, "webhook_key_kept", KEY_KEPT)
+    assert out == {"shown": True, "first": "https://example.org/new", "second": ""}
