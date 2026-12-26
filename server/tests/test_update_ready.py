@@ -28,10 +28,13 @@ from test_updates import Runner, Servers, _cfg, env, key, srv, systemd  # noqa: 
 posix = pytest.mark.skipif(os.name != "posix", reason="a scratch venv and bash of a Unix host")  # real pip runs
 
 
-def _wheel(name: str, version: str, requires: str = "") -> bytes:
-    """A real pure-Python wheel; `requires` is the dependency of its `station` extra."""
+def _wheel(name: str, version: str, requires: str = "", python: str = "", lock: str = "") -> bytes:
+    """A real pure-Python wheel; `requires` is the dependency of its `station` extra, `python` its Requires-Python,
+    `lock` the release's pins file."""
     dist = f"{name}-{version}.dist-info"
     meta = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+    if python:
+        meta += f"Requires-Python: {python}\n"
     if requires:
         meta += f"Provides-Extra: station\nRequires-Dist: {requires} ; extra == 'station'\n"
     buf = io.BytesIO()
@@ -40,19 +43,21 @@ def _wheel(name: str, version: str, requires: str = "") -> bytes:
         z.writestr(f"{dist}/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         z.writestr(f"{dist}/RECORD", "")
         z.writestr(f"{name}/__init__.py", "")
+        if lock:
+            z.writestr(f"{name}-{version}/enterprise-requirements.txt", lock)
     return buf.getvalue()
 
 
 STUB = "filament" + "_kit"  # the stub dist's name
 
 
-def _tarball(version: str, script: str = "#!/bin/bash\n") -> bytes:
+def _tarball(version: str, script: str = "#!/bin/bash\n", program: bytes | None = None) -> bytes:
     """A release with a program wheel that needs `probedep`, and the stub wheel."""
     top = f"spoolwarden-{version}"
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for name, data in (("install.sh", script.encode()),
-                           (f"spoolwarden-{version}-py3-none-any.whl", _wheel("spoolwarden", version, "probedep")),
+                           (f"spoolwarden-{version}-py3-none-any.whl", program or _wheel("spoolwarden", version, "probedep")),
                            (f"{STUB}-{version}-py3-none-any.whl", _wheel(STUB, version))):
             info = tarfile.TarInfo(f"{top}/{name}")
             info.size, info.mode = len(data), 0o755
@@ -140,6 +145,83 @@ def test_a_package_the_index_does_not_have_is_named(env, srv, systemd, index, ca
     finally:
         server.shutdown()
         server.server_close()
+
+
+@posix
+@pytest.mark.parametrize("status", [500, 502, 503, 401, 403, 407, 429])
+def test_an_index_that_refuses_is_not_a_missing_package(env, srv, systemd, index, capsys, status):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(status)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        index.at(server.server_address[1])
+        err = _refused(env, srv, capsys)
+        assert "did not answer or refused" in err and "probedep" not in err
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@posix
+@pytest.mark.parametrize("program, said", [
+    ({"requires": "probedep", "python": ">=99"}, "requires a different Python"),
+    ({"requires": "probedep==1.0", "lock": "probedep==2.0\n"}, "ResolutionImpossible")])
+def test_another_pip_failure_quotes_its_last_error(env, srv, systemd, index, tmp_path, capsys, program, said):
+    index.full()
+    (tmp_path / "links" / "probedep-2.0-py3-none-any.whl").write_bytes(_wheel("probedep", "2.0"))
+    srv.add("1.0.0", tarball=_tarball("1.0.0"))
+    srv.add("1.1.0", tarball=_tarball("1.1.0", program=_wheel("spoolwarden", "1.1.0", **program)))
+    assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=Runner()) == 1
+    err = capsys.readouterr().err
+    assert "pip's last error: " in err and said in err and "nothing was changed" in err
+    assert "did not answer" not in err and "http" not in err
+
+
+def _installed(env, tmp_path, *, dependency: bool = True, python: str = ""):
+    """The installed program: a real venv with release 1.0.0 and, with `dependency`, its package, and the marker
+    install.sh leaves; `python` overrides the system Python the marker names."""
+    venv = env / "opt" / "venv"
+    subprocess.run(["python3", "-m", "venv", str(venv)], check=True)
+    wheels = []
+    for name, data in ((("probedep-1.0", _wheel("probedep", "1.0")),) if dependency else ()) + (
+            ("spoolwarden-1.0.0", _wheel("spoolwarden", "1.0.0")), (f"{STUB}-1.0.0", _wheel(STUB, "1.0.0"))):
+        wheels.append(tmp_path / f"{name}-py3-none-any.whl")
+        wheels[-1].write_bytes(data)
+    subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "-q", "--no-index", "--no-deps",
+                    *map(str, wheels)], check=True)
+    made_by = python or subprocess.run(["python3", "--version"], capture_output=True, text=True, check=True).stdout
+    (env / "opt" / (".fk" + "-installed")).write_text(f"spoolwarden-1.0.0.whl\n{made_by.strip()}\n")
+
+
+@posix
+def test_update_and_rollback_with_the_index_closed_and_every_package_installed(env, srv, systemd, index, tmp_path,
+                                                                              capsys, monkeypatch):
+    _installed(env, tmp_path)
+    index.away()
+    _releases(srv)
+    cfg = _cfg(env)
+    run = Runner()
+    assert updates.update(cfg, fetcher=srv.fetcher(), run=run) == 0
+    assert "already installed" in capsys.readouterr().out
+    monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
+    assert updates.rollback(cfg, run=run) == 0
+    assert run.installed == ["spoolwarden-1.1.0", "spoolwarden-1.0.0"]
+    assert "already installed" in capsys.readouterr().out
+
+
+@posix
+@pytest.mark.parametrize("state", [{"dependency": False}, {"python": "Python 2.7.0"}])
+def test_the_index_is_still_needed_for_a_missing_package_or_a_new_python(env, srv, systemd, index, tmp_path, capsys,
+                                                                         state):
+    _installed(env, tmp_path, **state)
+    index.away()
+    assert "did not answer" in _refused(env, srv, capsys)
 
 
 @posix

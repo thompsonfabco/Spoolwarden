@@ -26,9 +26,13 @@ BACKUP_MAX_AGE = 86400  # A verified inventory recovery point must be within the
 RESERVE = 64 << 20  # Leave room for installation bookkeeping after extracting the signed package.
 DATABASE_ROOM_MB = 256  # free room a schema migration needs when the release's schema.xml declares none
 PIP_LIMIT = 15 * 60  # seconds for the scratch venv and the package download together
+DRY_LIMIT = 120  # seconds for asking the installed venv, without the index, whether it already has every package
 # what pip's log says when the index itself does not answer (a missing package gives none of these, or a 404)
-_NO_INDEX = re.compile(r"connection error:|: timed out - skipping|confirming the ssl certificate|\b5\d\d Server Error")
+_NO_INDEX = re.compile(r"connection error:|: timed out - skipping|confirming the ssl certificate|\b5\d\d Server Error"
+                       r"|too many (?:429|5\d\d) error responses|\b(?:401|403|407|429) (?:Client )?Error|ProxyError")
 _NO_PACKAGE = re.compile(r"No matching distribution found for ([A-Za-z0-9._\[\]<>=!~,-]+)")  # pip's name for what it lacks
+_PIP_ERROR = re.compile(r"\bERROR: (.+)")  # an error line of pip's log; the last one is quoted in the refusal
+_URL = re.compile(r"(?: for help visit)?\s*\S*https?://\S*")  # never quoted: the Updates tab shows the refusal
 
 
 class Unready(release.ReleaseError):
@@ -92,8 +96,26 @@ def _pins(wheel) -> list[str]:
     return re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*==[^\s;\\]+(?:\s*;[^\\\n]*)?)", text, re.M)
 
 
+def _already_installed(wheel, stub, pins) -> bool:
+    """True when the installed venv can take the new program without the index: install.sh keeps that venv (it was
+    made by this system Python) and a dry run of the install, which changes nothing, finds every package in it."""
+    opt = config.paths().opt
+    py = opt / "venv" / "bin" / "python"
+    try:
+        made_by = (opt / ".fk-installed").read_text(encoding="utf-8", errors="replace").splitlines()
+        system = subprocess.run(["python3", "--version"], capture_output=True, text=True, timeout=DRY_LIMIT)
+        if (system.stdout + system.stderr).strip() not in made_by or not py.is_file():
+            return False
+        return not _child([str(py), "-m", "pip", "install", "--dry-run", "--no-index", "--upgrade", "-q", "--no-input",
+                           "--disable-pip-version-check", "-c", str(pins), f"{wheel}[station,web]",
+                           *([str(stub)] if stub else [])], time.monotonic() + DRY_LIMIT)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _download_packages(wheel, stub, scratch) -> None:
-    """`pip download` of what install.sh installs, with a scratch venv: the installed one is not touched."""
+    """`pip download` of what install.sh installs, with a scratch venv: the installed one is not touched. A download
+    that fails is no refusal when the installed venv already has every package."""
     deadline = time.monotonic() + PIP_LIMIT
     pins, log, venv = scratch / "pins", scratch / "pip.log", scratch / "venv"
     pins.write_text("\n".join(_pins(wheel)) + "\n", encoding="utf-8")
@@ -104,20 +126,29 @@ def _download_packages(wheel, stub, scratch) -> None:
                      "--disable-pip-version-check", "--log", str(log), "-d", str(scratch / "files"), "-c", str(pins),
                      f"{wheel}[station,web]", *([str(stub)] if stub else [])], deadline)
     except subprocess.TimeoutExpired:
-        raise Unready(f"the package index did not answer within {PIP_LIMIT // 60} minutes; "
-                      "nothing was changed") from None
-    if not rc:
+        rc = None
+    if rc == 0:
         return
+    if _already_installed(wheel, stub, pins):
+        print("the packages could not be downloaded, and every one of them is already installed; going on")
+        return
+    if rc is None:
+        raise Unready(f"the package index did not answer within {PIP_LIMIT // 60} minutes; nothing was changed")
     text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-    missing = None if _NO_INDEX.search(text) else _NO_PACKAGE.search(text)
+    refused = _NO_INDEX.search(text)
+    missing = None if refused else _NO_PACKAGE.search(text)
     if missing:
         raise Unready(f"the update needs the package {missing[1]}, which the package index does not offer; "
                       "nothing was changed")
     if "No space left on device" in text:
         raise Unready(f"the disk filled up while the update's packages were downloaded to {scratch.parent}; "
                       "nothing was changed")
-    raise Unready("the package index did not answer, so the update's packages could not be downloaded "
-                  "(is the network up?); nothing was changed")
+    if refused:
+        raise Unready("the package index did not answer or refused the request, so the update's packages could not be "
+                      "downloaded (is the network up?); nothing was changed")
+    errors = _PIP_ERROR.findall(text)
+    said = _URL.sub("", errors[-1]).strip() if errors else "nothing"
+    raise Unready(f"the update's packages could not be downloaded; pip's last error: {said}; nothing was changed")
 
 
 def program_ready(root, work) -> None:

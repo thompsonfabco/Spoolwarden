@@ -369,11 +369,17 @@ program_space_check() {
     [ "$free" -ge "$need" ] || die "not enough free space for the new program on the disk of $VENV: $((free / 1024)) MB free, $(((need + 1023) / 1024)) MB needed; nothing was changed"
 }
 
+# The installed marker names this system Python: the venv is kept, not made again.
+venv_stays() {
+    [ -f "$FK_MARKER" ] && grep -qxF "$PYVER" "$FK_MARKER"
+}
+
 # With `--migrate`, and over a whole program unless the updater asked already, before anything of it is touched: download the program wheel and
 # everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
 # two-wheel release) into a scratch folder, with a pip of a scratch venv. With the package index out of reach pip fails
 # here and the run ends as "nothing was changed" (the units it stopped are started again) instead of after the program
-# was replaced. The folder is removed on a pass, a failure and a kill.
+# was replaced. Without `--migrate` a failed download is passed when the venv stays (same system Python) and a dry run
+# without the index finds every package in it. The folder is removed on a pass, a failure and a kill.
 migrate_pip_probe() {
     local probe py
     probe=$(mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
@@ -382,8 +388,13 @@ migrate_pip_probe() {
     program_pins python3 "$probe/pins" || : > "$probe/pins"         # no pins: install_program says so and goes on
     py="$probe/venv/bin/python"
     python3 -m venv "$probe/venv" || die "no scratch venv could be made; nothing was changed"
-    "$py" -m pip download -q -d "$probe/files" -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} ||
-        die "pip could not download the program and its packages from the package index (is the network up?); nothing was changed"
+    "$py" -m pip download -q -d "$probe/files" -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} || {
+        { [ "${MIGRATE:-0}" -ne 3 ] && venv_stays 2>/dev/null &&
+            "$VENV/bin/python" -m pip install --dry-run --no-index --upgrade -q --disable-pip-version-check \
+                -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} >/dev/null 2>&1; } ||
+            die "pip could not download the program and its packages from the package index (is the network up?); nothing was changed"
+        echo "the packages could not be downloaded, and every one of them is already installed; going on"
+    }
     trap - EXIT TERM HUP INT
     rm -rf "$probe"
 }
@@ -1342,7 +1353,7 @@ for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
 done
 begin_program_files
 rebuild=0    # 1: no whole program of this Python is here, so the venv is made again
-if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then rebuild=1; fi
+venv_stays || rebuild=1
 # What a half-written program cannot answer, kept beside it while it is whole: the oldest release a PostgreSQL Hub's
 # database allows (get.sh reads it) and the release now being put in place (status names it in its repair).
 if [ -f "$FK_MARKER" ]; then

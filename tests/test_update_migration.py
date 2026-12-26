@@ -1091,7 +1091,7 @@ def _wheel(path: Path, name: str, version: str, requires: str = "", lock: str = 
     return path
 
 
-def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
+def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None, shell: str = ""):
     """`migrate_pip_probe` cut out of install.sh (with the pin reader when the script has one) and run against a real pip:
     the release wheel needs `probedep` for its `station` extra, which only the given environment can supply."""
     wheel = _wheel(tmp_path / "spoolwarden-0.8.0-py3-none-any.whl", "spoolwarden", "0.8.0", "probedep", pins)
@@ -1101,7 +1101,7 @@ def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
     script = tmp_path / "probe.sh"
     script.write_text("#!/bin/bash" + chr(10) + "set -euo pipefail" + chr(10)
                       + "die() { printf 'error: %s' \"$*\" >&2; exit 1; }" + chr(10)
-                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
+                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + shell + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
     env = {**box.env, "PIP_RETRIES": "0", "PIP_TIMEOUT": "5", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CACHE_DIR": str(tmp_path / "cache"), **(index or {})}
     box.opt.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen([BASH, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
@@ -1137,6 +1137,28 @@ def test_the_download_probe_passes_with_every_package_at_hand_and_holds_to_the_p
     proc, _ = _probe_run(box, tmp_path, pins=f"probedep==1.0{chr(10)}", index=held)
     out, err = proc.communicate(timeout=120)
     assert proc.returncode == 0, (out, err)
+    assert _left_over(box) == []
+
+
+@unix
+@pytest.mark.parametrize("migrate, python, dependency, passes", [
+    (0, "Python 3.12.3", True, True), (0, "Python 3.12.3", False, False),
+    (0, "Python 3.13.0", True, False), (3, "Python 3.12.3", True, False)])
+def test_the_probe_with_the_index_away_asks_the_installed_venv(box, tmp_path, migrate, python, dependency, passes):
+    """without `--migrate`, a venv that stays and has every package needs no index."""
+    venv = box.root / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    if dependency:
+        dep = _wheel(tmp_path / "probedep-1.0-py3-none-any.whl", "probedep", "1.0")
+        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "-q", "--no-index", str(dep)], check=True)
+    mark = box.root / "marker"
+    mark.write_text("spoolwarden-0.7.7.whl" + chr(10) + "Python 3.12.3" + chr(10))
+    shell = (f"MIGRATE={migrate}; VENV={venv}; " + "FK" + f"_MARKER={mark}; PYVER='{python}'" + chr(10)
+             + _function("venv_stays", "# With `--migrate`"))
+    proc, _ = _probe_run(box, tmp_path, index=_closed_index(tmp_path), shell=shell)
+    out, err = proc.communicate(timeout=180)
+    assert (proc.returncode == 0) is passes, (out, err)
+    assert ("already installed" in out) if passes else ("nothing was changed" in err)
     assert _left_over(box) == []
 
 
