@@ -367,7 +367,7 @@ def test_journal_seal_during_audit_stops_dispatch_and_reconciliation(state, monk
     journal = rule_journal.RuleJournal(store=SimpleNamespace(last_id=lambda: 1))
     entry = {"status": "pending", "rule": "extra.rule", "action": "extra.action", "event_id": 1, "arguments": []}
     operational_state.write(path, {"version": 1, "cursor": 1, "pending": [entry]})
-    monkeypatch.setattr(journal, "_still_matches", lambda *args: True)
+    monkeypatch.setattr(journal, "_still_matches", lambda *args: None)
     with pytest.raises(dm.DatastoreRefused):
         journal.execute_one(authorize=lambda intent: True, execute=lambda intent: pytest.fail("dispatched"),
                             audit=lambda intent, status: _seal(path))
