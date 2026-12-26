@@ -584,6 +584,10 @@ database would be refused because `max_locks_per_transaction` is too low, and wh
 - **PostgreSQL server log (local):** `/var/log/postgresql/postgresql-<major>-spoolwarden.log`.
 - **Maintenance timer:** `filament-kit-db-maint.timer` runs `sudo spoolwarden enterprise db maintain` as root every 15 minutes. Each pass drains the root audit spool, calls `render.ensure_partitions()` (keeping 3 months ahead), applies monthly partition retention, batch-deletes expired flow rows and setup-code grants (<= 1,000 per batch), checks disk usage and dead-tuple bloat, runs weekly `ANALYZE` and runs the monthly restore drill.
 
+### Reserved filament in stock advice
+
+A print job that is assigned to a printer reserves filament on the spools it will use. The stock advice on the Hub page (**Spools** → **Spool recommendations**) subtracts the total reserved on each spool from its physical weight, including reservations marked `uncertain`, for everyone who may read the inventory. It does not show the job, owner, project or printer behind a total. A reservation belongs to one inventory and one registration of a spool number.
+
 ### Cleaning up old print files
 
 Print Management keeps every print file until you set `print_files.keep_days`: `sudo spoolwarden config set print_files.keep_days 90`, or **Days since a file was last used** under **Production > Print files** on the Hub page (the right that changes Print Management's settings, `production.settings.manage`). `0`, the default, keeps files for ever; other values are 7 to 3650 days. A file's days count from its upload or from the latest job that used it, whichever is later.

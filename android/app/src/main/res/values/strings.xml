@@ -7483,6 +7483,9 @@
     <string name="adv_swap">Allow manual spool swaps</string>
     <string name="adv_rank">Find compatible spools</string>
     <string name="adv_stock">Advisory physical stock. Job commitments are unavailable.</string>
+    <string name="adv_stock_net">Stock without the filament reserved for print jobs.</string>
+    <!-- 1=grams -->
+    <string name="adv_reserved">%1$s g reserved for print jobs</string>
     <string name="adv_order">Ranked by exact product, opened-spool preference, earliest known expiry and age, preferred location, usable mass, then spool ID.</string>
     <!-- 1=expiry 2=age -->
     <string name="adv_dates">Expiry %1$s · Age reference %2$s</string>

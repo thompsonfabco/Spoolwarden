@@ -29,3 +29,14 @@ def unassign(tx, plate, attempt, revision, reason):
 def page(tx, after=None, limit=50):
     tx.cur.execute("SELECT ctx.production_reservations(%s,%s)",(after,limit))
     return tx.cur.fetchone()[0]
+
+
+def commitments(authority):
+    """(spool number, registration mark, reserved grams, uncertain count) of each spool of one inventory with filament
+    reserved for print jobs. Totals only."""
+    from .. import get
+    with get("service").read.task("status") as tx:
+        tx.cur.execute("SET LOCAL statement_timeout = '3s'")
+        tx.cur.execute("SELECT spool_id,registration_marker,outstanding_g,uncertain_count "
+                       "FROM ctx.production_commitments(%s)", (authority,))
+        return tx.cur.fetchall()

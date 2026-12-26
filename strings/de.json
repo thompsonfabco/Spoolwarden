@@ -5950,6 +5950,8 @@
   "adv_swap": "Manuellen Spulenwechsel erlauben",
   "adv_rank": "Passende Spulen suchen",
   "adv_stock": "Physischer Bestand. Reservierungen für Aufträge sind unbekannt.",
+  "adv_stock_net": "Bestand ohne das für Druckaufträge reservierte Filament.",
+  "adv_reserved": "{grams} g für Druckaufträge reserviert",
   "adv_order": "Sortierung nach Produkt, geöffneter Spule, Verfall, Alter, Standort, nutzbarer Masse und Spulennummer.",
   "adv_dates": "Verfall {expiry} · Bezugsdatum {age}",
   "adv_combined": "Mit manuellem Wechsel stehen über diese Spulen {grams} g zur Verfügung.",

@@ -5950,6 +5950,8 @@
   "adv_swap": "Allow manual spool swaps",
   "adv_rank": "Find compatible spools",
   "adv_stock": "Advisory physical stock. Job commitments are unavailable.",
+  "adv_stock_net": "Stock without the filament reserved for print jobs.",
+  "adv_reserved": "{grams} g reserved for print jobs",
   "adv_order": "Ranked by exact product, opened-spool preference, earliest known expiry and age, preferred location, usable mass, then spool ID.",
   "adv_dates": "Expiry {expiry} · Age reference {age}",
   "adv_combined": "A manual spool change can cover this demand using {grams} g across the listed spools.",
