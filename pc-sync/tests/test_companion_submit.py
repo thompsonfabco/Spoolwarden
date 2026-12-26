@@ -117,7 +117,7 @@ class MockSubmitHub(ThreadingHTTPServer):
             entry = self.uploads[uid]
             offset = int(headers.get("Upload-Offset", "0"))
             if offset != len(entry["buf"]):
-                return 409, {"error": "offset_mismatch"}
+                return 409, {"error": "offset_conflict"}
             entry["buf"].extend(body)
             return 200, {"offset": len(entry["buf"])}
 

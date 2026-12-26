@@ -208,6 +208,23 @@ def _mirror_tree(src: Path, dst: Path) -> None:
                 p_lp.unlink()
 
 
+_HELD_WAIT = 2.0  # seconds a file step is tried again on Windows while another program holds the file
+_HELD_STEP = 0.05  # seconds between two of those tries
+
+
+def when_free(step):
+    """Run one file step. Windows refuses it while another program has the file open (a copy, antivirus, backup), so
+    there a PermissionError is tried again for _HELD_WAIT seconds before it is raised."""
+    end = time.monotonic() + _HELD_WAIT
+    while True:
+        try:
+            return step()
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= end:
+                raise
+            time.sleep(_HELD_STEP)
+
+
 def _write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
     """Write data to a temp file next to path, then replace path with it."""
     parent_lp = win_long_path(path.parent, tree=True)  # the temp name is longer than the folder
@@ -221,7 +238,7 @@ def _write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
             os.fsync(f.fileno())
         if sys.platform != "win32":
             os.chmod(tmp_lp, mode)
-        os.replace(tmp_lp, win_long_path(path))
+        when_free(lambda: os.replace(tmp_lp, win_long_path(path)))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_lp)

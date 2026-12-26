@@ -307,7 +307,7 @@ def _file_lock(path: Path, wait: float, busy: Exception):
         import fcntl
     while True:
         with _trouble(path):
-            f = open(store.win_long_path(path), "a+b")
+            f = store.when_free(lambda: open(store.win_long_path(path), "a+b"))
         try:
             if sys.platform == "win32":
                 f.seek(0)
@@ -377,7 +377,7 @@ def content_lock(dirs: SubmitDirs, account: str, sha256: str, project: str):
                     store.win_long_path(path).unlink()
     if sys.platform == "win32":  # refused while another process has it open, which then keeps it
         with contextlib.suppress(OSError):
-            store.win_long_path(path).unlink()
+            store.when_free(store.win_long_path(path).unlink)
 
 
 def _load_journal_raw(dirs: SubmitDirs) -> list[dict]:
