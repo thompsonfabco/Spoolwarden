@@ -67,3 +67,15 @@ def test_marked_empty_spool_of_another_registration_is_refused(client, tmp_path)
     archive(other, 2)
     refuse(other, mismatch=True)
     assert not other.moves
+
+
+def test_rename_left_by_082_names_discard(client):
+    """0.8.2 recorded no inventory identity, so saving again can never finish its plan."""
+    storage.set_rename_plan({"renames": [["Box ", "Annex  ", True]],
+                             "spools": [[i, old, new] for i, (old, new) in enumerate(zip(OLD, NEW), 1)]})
+    assert storage_api.unfinished_rename() == {"rename_unfinished": "save"}
+    for said in (storage_api.job_state()["error"], storage_api.say("storage_fix_rename_unfinished")):
+        assert "Discard rename" in said
+    with pytest.raises(storage_api.StorageRefused) as error:
+        storage_api.save(client, request_body(client))
+    assert "Discard rename" in str(error.value) and not client.moves
