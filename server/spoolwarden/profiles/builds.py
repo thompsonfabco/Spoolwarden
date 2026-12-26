@@ -52,7 +52,8 @@ a temp dir while counting the real bytes, and every live `.json` must parse. A s
 One sync PC (Decision): the first paired device that uploads becomes the owner; other devices get 409
 `other_pc` until the owner is unpaired (it is then no longer in `pairing.devices()`). When the owner changes, the
 old PC's installed.json, deleted.json and meta `partial` are dropped (the new PC starts like a first install), and
-an installed.json written for another device than the owner is never read.
+an installed.json written for another device than the owner is never read. An install report from a device that is
+not the owner in meta.json starts from an empty record.
 
 Builds (Decision "build trigger and retention"): `run_build` holds build.lock, builds into builds/<stamp>.tmp,
 renames it, saves the lines, writes deleted.json and then current.json. The installed build (and the partial one,
@@ -1876,7 +1877,8 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
         check_owner(device_id, paired=not database)
         if database:
             _still_paired(tx, device_id)
-        prev = _installed() or {}
+        # a report from a device that is not the owner yet starts empty: nothing of a forgotten PC's install is its own
+        prev = (_installed() or {}) if _meta().get("owner") == device_id else {}
         seen = [i for i in prev.get("install_ids") or [] if isinstance(i, str)]
         if install_id is not None and install_id in seen:
             return _installed_view()
