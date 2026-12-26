@@ -177,7 +177,7 @@ Keys kept in the database:
 | `intake`, `local_intake`, `label_reader` | Label intake, the local reader and correction sharing. |
 | `web_instructions`, `appearance` | Page text and the default theme. |
 | `events` | Event retention. |
-| `security`, `trusted` | Wrong setup codes allowed, and the days a computer stays trusted. |
+| `security`, `trusted` | Wrong setup codes allowed, the connector sign-in's limits, and the days a computer stays trusted. |
 | `inventory_printer_edits` | Whether printers may change inventory through the listener. |
 | `backup`, `updates`, `telemetry`, `operational_rules`, `print_management`, `setup` | Settings of those parts. |
 
@@ -189,7 +189,7 @@ way):
 | Keys | Changed with |
 |---|---|
 | `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
-| `security.code_tries`, `trusted.days` | `config set`, the setup page under Settings > Security |
+| `security.code_tries`, `security.passphrase_required`, `security.login_tries`, `security.connector_days`, `trusted.days` | `config set`, the setup page under Settings > Security |
 | `locations`, `placement` | `spoolwarden locations` |
 | `printers` | `spoolwarden printer` |
 | `intake.model` | not used; the label model is `model` |

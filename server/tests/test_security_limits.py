@@ -1,6 +1,7 @@
 """The two limits of the setup code the owner can change (security_limits.py): wrong codes per address
 (`security.code_tries`) and the days a computer stays trusted (`trusted.days`). Their page is in
-test_hub_security_group.py."""
+test_hub_security_group.py. The connector sign-in's three settings are read, saved and refused here too; what the web
+unit does with them is in test_web_sign_in_limits.py."""
 from __future__ import annotations
 
 import json
@@ -16,13 +17,18 @@ from spoolwarden.cli import cmd_config, context
 from spoolwarden.helper import access as helper_access
 from test_setup_page import CODE, client, env, helper, make, manager, post  # noqa: F401
 
+auth = pytest.importorskip("spoolwarden.web.auth")    # the web unit's numbers, for the table test
+
 ROOT = Path(__file__).resolve().parents[2]    # the repository
 DAY = 24 * 3600                               # seconds
 WRONG = "00000000"                            # a setup code that is not CODE
 ADDRESS = "192.0.2.20"                        # a computer on the home network
 # per key: a value that must be refused, as JSON to the page and as typed to `config set`
 REFUSED = {"security.code_tries": ([True, "5", 2, 21, -1], ["true", "2", "21", "-1"]),
-           "trusted.days": ([True, "5", 0, 366, -1], ["true", "0", "366", "-1"])}
+           "trusted.days": ([True, "5", 0, 366, -1], ["true", "0", "366", "-1"]),
+           "security.passphrase_required": ([1, 0, "off", None], ["maybe", "2"]),
+           "security.login_tries": ([True, "5", 21, -1], ["true", "21", "-1"]),
+           "security.connector_days": ([True, "5", 0, 366, -1], ["true", "0", "366", "-1"])}
 
 
 @pytest.fixture
@@ -130,7 +136,7 @@ def test_a_value_out_of_range_is_refused_and_counts_as_the_default(app, monkeypa
     typed_json, typed_words = REFUSED[key]
     section, name = key.split(".")
     default = config.DEFAULTS[section][name]
-    read = security_limits.code_tries if section == "security" else security_limits.trusted_days
+    read = getattr(security_limits, "trusted_days" if section == "trusted" else name)
     before = config.load()
     c = client(app)
     for value in typed_json:
@@ -168,12 +174,16 @@ def test_settings_that_cannot_be_read_keep_the_default_and_renew_nobody(env, mon
 
 def test_config_set_saves_and_config_get_prints(env, monkeypatch, capsys):
     monkeypatch.setattr(context, "_no_systemd", lambda: True)
-    for key, word in (("trusted.days", "30"), ("security.code_tries", "0")):
+    for key, word, printed in (("trusted.days", "30", "30"), ("security.code_tries", "0", "0"),
+                               ("security.passphrase_required", "off", "false"), ("security.login_tries", "0", "0"),
+                               ("security.connector_days", "7", "7")):
         assert cmd_config.cmd_config_set(key, word) == 0
         capsys.readouterr()
         assert cmd_config.cmd_config_get(key) == 0
-        assert capsys.readouterr().out.strip() == word
+        assert capsys.readouterr().out.strip() == printed
     assert security_limits.trusted_days() == 30 and security_limits.code_tries() == 0
+    assert security_limits.passphrase_required() is False and security_limits.login_tries() == 0
+    assert security_limits.connector_days() == 7
 
 
 def test_the_code_holds_the_numbers_of_the_security_table():
@@ -186,6 +196,18 @@ def test_the_code_holds_the_numbers_of_the_security_table():
     assert [int(days.get(a)) for a in ("default", "min", "max")] == [
         config.DEFAULTS["trusted"]["days"], security_limits.TRUSTED_DAYS_MIN, security_limits.TRUSTED_DAYS_MAX]
     assert setup_code.LOCK_MAX == config.DEFAULTS["security"]["code_tries"]
+    tries, days, needed = rows["login_tries"], rows["connector_days"], rows["passphrase_required"]
+    assert [r.get("key") for r in (tries, days, needed)] == [
+        "security.login_tries", "security.connector_days", "security.passphrase_required"]
+    assert [int(tries.get(a)) for a in ("default", "min", "max", "off")] == [
+        config.DEFAULTS["security"]["login_tries"], security_limits.LOGIN_TRIES_OFF, security_limits.LOGIN_TRIES_MAX,
+        security_limits.LOGIN_TRIES_OFF]
+    assert [int(days.get(a)) for a in ("default", "min", "max")] == [
+        config.DEFAULTS["security"]["connector_days"], security_limits.CONNECTOR_DAYS_MIN,
+        security_limits.CONNECTOR_DAYS_MAX]
+    assert needed.get("default") == "true" and config.DEFAULTS["security"]["passphrase_required"] is True
+    assert auth.LOCK_MAX == config.DEFAULTS["security"]["login_tries"]
+    assert auth.REFRESH_TTL == config.DEFAULTS["security"]["connector_days"] * DAY
 
 
 @pytest.mark.parametrize("lang", ["en", "de", "ru"])

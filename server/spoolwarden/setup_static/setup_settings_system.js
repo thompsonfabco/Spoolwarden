@@ -227,6 +227,10 @@ export function groupSecurity({ g, trust }) {
     body.push(heading("settings_security_web"));
     if (g.web_on) body.push(secRow(SW.check({ name: "web.printer_changes", label: SW.t("settings_security_public_changes_label"), desc: SW.t("settings_security_public_changes_explain"), checked: v["web.printer_changes"] === true }), "public_changes"));
     if (g.web_on) body.push(secRow(SW.check({ name: "web.push", label: SW.t("settings_security_push_label"), desc: SW.t("settings_security_push_explain"), checked: v["web.push"] === true }), "push"));
+    if (g.web_on) body.push(
+      secRow(SW.check({ name: "security.passphrase_required", label: SW.t("settings_security_passphrase_required_label"), desc: SW.t("settings_security_passphrase_required_explain"), checked: v["security.passphrase_required"] !== false }), "passphrase_required"),
+      secRow(secNumber(v, "security.login_tries", "settings_security_login_tries_label", "settings_security_login_tries_explain", "0", "20"), "login_tries"),
+      secRow(secNumber(v, "security.connector_days", "settings_security_connector_days_label", "settings_security_connector_days_explain", "1", "365"), "connector_days"));
     pass = secPassphrase(); body.push(pass.row);
   }
   body.push(heading("settings_security_backups"), secBackup(), secUpdates());
@@ -238,7 +242,8 @@ export function groupSecurity({ g, trust }) {
   const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
-  const send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, "security.code_tries": secWhole, "trusted.days": secWhole });
+  const send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, "security.code_tries": secWhole, "trusted.days": secWhole,
+    "security.login_tries": secWhole, "security.connector_days": secWhole });
   o.send = async (key, value) => {
     const reply = await send(key, value);
     if (key === "trusted.days") await loadTrust();      // the unlock dialog names the days, and fewer can end this browser's trust
@@ -248,6 +253,10 @@ export function groupSecurity({ g, trust }) {
   o.before = async (keys) => {
     if (keys.includes("security.code_tries") && secWhole(el.elements["security.code_tries"].value) === 0      // no limit for one address
       && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_code_tries_confirm_title"), text: SW.t("settings_security_code_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
+    if (keys.includes("security.passphrase_required") && !el.elements["security.passphrase_required"].checked
+      && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_passphrase_required_confirm_title"), text: SW.t("settings_security_passphrase_required_warn"), confirm: SW.t("common_turn_off") }))) return false;
+    if (keys.includes("security.login_tries") && secWhole(el.elements["security.login_tries"].value) === 0      // no limit on guesses
+      && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_login_tries_confirm_title"), text: SW.t("settings_security_login_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
     return !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
       || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
   };

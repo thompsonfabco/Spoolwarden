@@ -58,6 +58,22 @@ Shown when **Web access** or **Remote access** is on in **Features**.
   characters), then **Save** the group. Left empty, the passphrase stays as it is. The row shows only while **Web
   access** or **Remote access** is on, so set the passphrase after you turn one of them on.
 
+### Connector sign-in
+
+Shown when **Web access** is on in **Features**. A change counts at the next sign-in or renewal, without a restart.
+
+- **Ask for the passphrase to allow a connector.** On (the default): allowing a connector on the sign-in page takes the
+  web passphrase. Off: the **Allow** button is enough, so anyone on your home network can allow a connector, also by
+  opening a link someone sent (the page asks first). The page still answers only your home network, and with multi-user
+  sign-in on an administrator still signs in. On the Hub: `sudo spoolwarden config set security.passphrase_required off`.
+- **Wrong passphrases before a wait.** How many wrong passphrases the sign-in page takes in 10 minutes, from all
+  addresses together: 1 to 20, 5 unless you change it, or 0 for no limit (the page asks first). Refused administrator
+  sign-ins on that page are counted with them, so 0 lifts that limit there too; the Hub's own account lockout still
+  applies to administrators. On the Hub: `sudo spoolwarden config set security.login_tries 3`.
+- **Days a connector stays allowed without use.** 1 to 365, 60 unless you change it. After that many days without a
+  renewal the connector has to be allowed again. Fewer days count at once; more count from the connector's next
+  renewal. On the Hub: `sudo spoolwarden config set security.connector_days 30`.
+
 ### Backups and updates
 
 - **Backups.** Says whether backups are encrypted, with a link to **Backups and restore**, where you set the backup

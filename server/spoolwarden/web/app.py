@@ -35,7 +35,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from .. import __version__, config, datastore_mode, event_sink
+from .. import __version__, config, datastore_mode, event_sink, security_limits
 from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..spoolman import Spoolman
 from . import auth, event_outbox, mcp_tools, slots
@@ -159,11 +159,14 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     mcp = MCPServer("spoolwarden", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
                     version=__version__, auth_server_provider=auth.Provider(
                         store, public, admin_required=enterprise_login_required,
+                        connector_days=security_limits.connector_days,
                         approver_ok=functools.partial(hub_approver_ok, lambda: tools.kit())),
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
     routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
+                                 tries=security_limits.login_tries,
+                                 passphrase_needed=security_limits.passphrase_required,
                                  admin_required=enterprise_login_required,
                                  admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
               *IntakeApp(tools, public_url=public, lan_cidrs=lan,

@@ -160,6 +160,18 @@ def _trusted_days(value) -> int:
     return _whole(value, limits.TRUSTED_DAYS_MIN, limits.TRUSTED_DAYS_MAX)
 
 
+def _login_tries(value) -> int:
+    from spoolwarden import security_limits as limits
+    if not limits.login_tries_ok(value):
+        raise ValueError(f"must be 0, or a whole number from {limits.LOGIN_TRIES_MIN} to {limits.LOGIN_TRIES_MAX}")
+    return value
+
+
+def _connector_days(value) -> int:
+    from spoolwarden import security_limits as limits
+    return _whole(value, limits.CONNECTOR_DAYS_MIN, limits.CONNECTOR_DAYS_MAX)
+
+
 def _schedule(value) -> str:
     from spoolwarden import updates
     if not isinstance(value, str) or value not in updates.SCHEDULES:
@@ -188,6 +200,9 @@ GENERAL = {
     "updates.schedule": (_schedule, None),       # read at each timer run
     "security.code_tries": (_code_tries, None),  # read at each try
     "trusted.days": (_trusted_days, None),       # read at each use of a trusted computer
+    "security.passphrase_required": (_bool, None),       # read by the web unit at each sign-in
+    "security.login_tries": (_login_tries, None),        # read at each sign-in
+    "security.connector_days": (_connector_days, None),  # read at each token
 }
 
 

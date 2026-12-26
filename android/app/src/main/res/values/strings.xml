@@ -2328,7 +2328,7 @@
     <string name="settings_security_hosts_label">Names for this page</string>
     <string name="settings_security_lan_explain">Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.</string>
     <string name="settings_security_lan_label">Home network ranges</string>
-    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. It cannot be turned off: without a passphrase no connector can be approved.</string>
+    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. Needed there unless the passphrase is switched off above.</string>
     <string name="settings_security_passphrase_label">Web passphrase</string>
     <string name="settings_security_public_changes_explain">Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.</string>
     <string name="settings_security_public_changes_label">Allow printer changes from the public address</string>
@@ -2355,6 +2355,16 @@
     <string name="settings_security_code_tries_explain">How many wrong codes one address may try in 10 minutes: 3 to 20, or 0 for no limit per address. After 30 wrong codes from all addresses together, everybody still waits.</string>
     <string name="settings_security_code_tries_warn">With 0, one address can go on guessing until 30 wrong codes from all addresses together make everybody wait.</string>
     <string name="settings_security_code_tries_confirm_title">Remove the limit for one address?</string>
+    <string name="settings_security_passphrase_required_label">Ask for the passphrase to allow a connector</string>
+    <string name="settings_security_passphrase_required_explain">On: allowing a connector on the sign-in page takes the web passphrase. Off: the Allow button is enough.</string>
+    <string name="settings_security_passphrase_required_warn">Without it, anyone on your home network can allow a connector, also by opening a link someone sent. A connector can read and change your spool inventory and slicer presets.</string>
+    <string name="settings_security_passphrase_required_confirm_title">Stop asking for the passphrase?</string>
+    <string name="settings_security_login_tries_label">Wrong passphrases before a wait</string>
+    <string name="settings_security_login_tries_explain">How many wrong passphrases the sign-in page takes in 10 minutes, from all addresses together: 1 to 20, or 0 for no limit.</string>
+    <string name="settings_security_login_tries_warn">With 0, the passphrase can be guessed without any wait, and refused administrator sign-ins on that page are not limited there either. The Hub\'s own account lockout still applies to administrators.</string>
+    <string name="settings_security_login_tries_confirm_title">Remove the limit on wrong passphrases?</string>
+    <string name="settings_security_connector_days_label">Days a connector stays allowed without use</string>
+    <string name="settings_security_connector_days_explain">1 to 365 days without use, then it has to be allowed again. Fewer days count at once; more count from the connector\'s next renewal.</string>
     <string name="settings_security_trusted_label">Trusted computers</string>
     <string name="settings_security_trusted_see">See trusted computers</string>
     <string name="settings_security_trusted_unknown">Could not read whether trusted computers are on.</string>

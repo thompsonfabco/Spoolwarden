@@ -143,6 +143,17 @@ def _trusted_days(value, _cfg) -> None:
           f"a whole number of days from {limits.TRUSTED_DAYS_MIN} to {limits.TRUSTED_DAYS_MAX}")
 
 
+def _login_tries(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.login_tries_ok(value), f"0, or a whole number from {limits.LOGIN_TRIES_MIN} to {limits.LOGIN_TRIES_MAX}")
+
+
+def _connector_days(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.connector_days_ok(value),
+          f"a whole number of days from {limits.CONNECTOR_DAYS_MIN} to {limits.CONNECTOR_DAYS_MAX}")
+
+
 def _policy_decides(cfg: dict) -> bool:
     """Whether a saved Enterprise policy sets how long records are kept: one is saved, and the settings are in the
     database, or in files beside it with the Enterprise module on."""
@@ -255,6 +266,9 @@ KEYS: dict[str, SettingKey] = {       # every database key with no command of it
     "print_management.extensions": _key("json", _print_management("extensions"), "a list, as JSON", NOW),
     "security.code_tries": _key("int", _code_tries, "a whole number", NOW),
     "trusted.days": _key("int", _trusted_days, "a whole number of days", NOW),
+    "security.passphrase_required": _key("bool", _is_bool, "on or off", NOW),
+    "security.login_tries": _key("int", _login_tries, "a whole number", NOW),
+    "security.connector_days": _key("int", _connector_days, "a whole number of days", NOW),
 }
 
 OTHER_WAYS: dict[str, str] = {        # database keys `config set` does not take: where each is changed instead

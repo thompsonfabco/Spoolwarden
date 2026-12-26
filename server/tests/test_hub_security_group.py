@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from spoolwarden import config
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, T, TEXTS, hub  # noqa: F401
@@ -92,7 +94,8 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
+    assert page["rows"] == ["code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push",
+                            "passphrase_required", "login_tries", "connector_days", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -440,3 +443,64 @@ out.yes = sent();
     assert page["ask"] == {"title": T("settings_security_code_tries_confirm_title"), "body": T("settings_security_code_tries_warn")}
     assert page["no"] == 0 and page["yes"] == [["general", {"security.code_tries": 0}]]
 
+
+def test_the_connector_sign_in_rows_show_what_is_set_and_save_it(hub, tmp_path):
+    cfg = config.load()
+    cfg["security"] = {"passphrase_required": False, "login_tries": 3, "connector_days": 7}
+    config.save(cfg)
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp(), names = ["security.login_tries", "security.connector_days"];
+const box = sec.elements["security.passphrase_required"];
+out.shown = [box.checked, ...names.map((n) => sec.elements[n].value)];
+box.click();
+type(sec, "security.login_tries", "10");
+type(sec, "security.connector_days", "30");
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => calls.slice(before).some((c) => c[0] === "general"), "the save");
+out.asked = !!$("dialog[open]");
+out.saved = calls.slice(before).filter((c) => c[0] === "general");
+""")
+    assert page["shown"] == [False, "3", "7"]
+    assert page["asked"] is False            # switching the passphrase on and counting tries lower nothing
+    assert page["saved"] == [["general", {"security.passphrase_required": True, "security.login_tries": 10,
+                                          "security.connector_days": 30}]]
+
+
+@pytest.mark.parametrize("change,question,value", [
+    ('sec.elements["security.passphrase_required"].click();', "passphrase_required",
+     {"security.passphrase_required": False}),
+    ('type(sec, "security.login_tries", "0");', "login_tries", {"security.login_tries": 0}),
+])
+def test_lowering_the_connector_sign_in_is_asked_first_and_no_saves_nothing(hub, tmp_path, change, question, value):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+%s
+const before = calls.length;
+const sent = () => calls.slice(before).filter((c) => c[0] === "general");
+$("#set-security [type=submit]").click();
+let dlg = await until(() => $("dialog[open]"), "the question");
+out.ask = { title: text($(".dialog__title", dlg)), body: text($(".dialog__text", dlg)) };
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(300);
+out.no = sent().length;
+$("#set-security [type=submit]").click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('[data-action="confirm"]', dlg).click();
+await until(() => sent().length, "the save");
+out.yes = sent();
+""" % change)
+    assert page["ask"] == {"title": T(f"settings_security_{question}_confirm_title"),
+                           "body": T(f"settings_security_{question}_warn")}
+    assert page["no"] == 0 and page["yes"] == [["general", value]]
+
+
+def test_the_connector_sign_in_rows_are_not_there_with_web_access_off(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.web = false; plan.remote = true;
+await redraw();
+out.rows = rows();
+""")
+    assert "passphrase" in page["rows"]      # the group is there, for remote access
+    assert not {"passphrase_required", "login_tries", "connector_days", "public_changes"} & set(page["rows"])

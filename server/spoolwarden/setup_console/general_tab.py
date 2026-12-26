@@ -44,6 +44,9 @@ def _view() -> dict:
     values = {k: helper.general_value(cfg, k) for k in helper.GENERAL}
     values["security.code_tries"] = security_limits.code_tries(cfg)     # what the Hub counts with, not a bad stored value
     values["trusted.days"] = security_limits.trusted_days(cfg)
+    values["security.passphrase_required"] = security_limits.passphrase_required(cfg)
+    values["security.login_tries"] = security_limits.login_tries(cfg)
+    values["security.connector_days"] = security_limits.connector_days(cfg)
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off

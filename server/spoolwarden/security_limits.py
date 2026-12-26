@@ -1,5 +1,5 @@
-"""The two limits of the setup code that the owner can change (Settings > Security, `config set`), their ranges and how
-they are read. A value that is missing, of the wrong type or out of range counts as its default (security_table.xml
+"""The limits of the setup code and of the connector's sign-in that the owner can change (Settings > Security,
+`config set`), their ranges and how they are read. A value that is missing, of the wrong type or out of range counts as its default (security_table.xml
 holds the same numbers)."""
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ from . import config
 CODE_TRIES_OFF = 0                        # no limit for one address; the ceiling over all addresses stays
 CODE_TRIES_MIN, CODE_TRIES_MAX = 3, 20    # wrong setup codes one address may try in the window, when it is counted
 TRUSTED_DAYS_MIN, TRUSTED_DAYS_MAX = 1, 365   # days after its last use that a computer stays trusted
+LOGIN_TRIES_OFF = 0                       # no limit on wrong connector passphrases
+LOGIN_TRIES_MIN, LOGIN_TRIES_MAX = 1, 20  # wrong connector passphrases in the window, when they are counted
+CONNECTOR_DAYS_MIN, CONNECTOR_DAYS_MAX = 1, 365   # days without use after which a connector must be approved again
 
 
 def code_tries_ok(value) -> bool:
@@ -16,6 +19,18 @@ def code_tries_ok(value) -> bool:
 
 def trusted_days_ok(value) -> bool:
     return type(value) is int and TRUSTED_DAYS_MIN <= value <= TRUSTED_DAYS_MAX
+
+
+def login_tries_ok(value) -> bool:
+    return type(value) is int and (value == LOGIN_TRIES_OFF or LOGIN_TRIES_MIN <= value <= LOGIN_TRIES_MAX)
+
+
+def passphrase_required_ok(value) -> bool:
+    return type(value) is bool
+
+
+def connector_days_ok(value) -> bool:
+    return type(value) is int and CONNECTOR_DAYS_MIN <= value <= CONNECTOR_DAYS_MAX
 
 
 def _value(cfg: dict, section: str, key: str, ok) -> int:
@@ -37,6 +52,27 @@ def code_tries(cfg: dict | None = None) -> int:
     default."""
     cfg = _saved() if cfg is None else cfg
     return config.DEFAULTS["security"]["code_tries"] if cfg is None else _value(cfg, "security", "code_tries", code_tries_ok)
+
+
+def _security(cfg: dict | None, key: str, ok) -> int:
+    """One key of `security`: as saved, or its default when it or the settings cannot be read."""
+    cfg = _saved() if cfg is None else cfg
+    return config.DEFAULTS["security"][key] if cfg is None else _value(cfg, "security", key, ok)
+
+
+def login_tries(cfg: dict | None = None) -> int:
+    """Wrong connector passphrases allowed in the window; 0 means no limit."""
+    return _security(cfg, "login_tries", login_tries_ok)
+
+
+def passphrase_required(cfg: dict | None = None) -> bool:
+    """Whether allowing a connector needs the passphrase. Anything unreadable: it does."""
+    return _security(cfg, "passphrase_required", passphrase_required_ok)
+
+
+def connector_days(cfg: dict | None = None) -> int:
+    """The days without use after which a connector must be approved again."""
+    return _security(cfg, "connector_days", connector_days_ok)
 
 
 def trusted_days(cfg: dict | None = None) -> int | None:
