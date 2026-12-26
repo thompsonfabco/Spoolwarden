@@ -22,3 +22,13 @@ test("unknown failures use the protected report flow without exposing supplied t
   assert.match(storage, /--directory \/path\/to\/test-directory --samples 2000 --batch-size 16/);
   assert.doesNotMatch(storage, /"button"/);
 });
+
+test("a failed storage locations check names its own steps without a command or a telemetry step", () => {
+  const h = (tag, props, ...children) => ({ tag, props, children, append(...kids) { this.children.push(...kids); } });
+  globalThis.SW = { h, t: key => key };
+  const guide = JSON.stringify(guidedSteps({ key: "hub.storage-locations", state: "fail" }, true));
+  assert.match(guide, /guide_locations/);
+  assert.doesNotMatch(guide, /"code"|guide_qualifier|guide_storage|guide_unknown/);
+  assert.equal(troubleshootingGuide("hub.storage-locations", "ok", true), null);
+  assert.equal(troubleshootingGuide("hub.invented", "fail", true).step, "guide_unknown");
+});

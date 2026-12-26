@@ -353,6 +353,7 @@
   "guide_inventory": "Prüfen Sie die konfigurierte Inventaradresse. Suchen Sie im Dienstprotokoll nach Start- oder Verbindungsfehlern.",
   "guide_fields": "Prüfen Sie den ausgewählten Inventardienst und seine Zusatzfelder. Vergleichen Sie die angezeigten fehlenden Felder vor einer Schemaänderung.",
   "guide_storage": "Öffnen Sie die Speicherübersicht dieser Prüfung. Vergleichen Sie den freien Platz und die größten Verzeichnisse.",
+  "guide_locations": "Führen Sie den Schritt aus, den diese Prüfung nennt. Öffnen Sie dann Einstellungen, Lagerorte, vergleichen Sie die Liste mit Ihren Regalen und Boxen und speichern Sie sie erneut.",
   "guide_certificate": "Prüfen Sie Systemzeit, Zertifikatsablauf und Hostnamen des Hubs. Vergleichen Sie sie mit der Clientadresse.",
   "guide_reader": "Prüfen Sie Verbindung und letzten Status des Lesers unter Geräte. Vergleichen Sie die Zeit der letzten Lesung mit dem letzten bekannten Scan.",
   "guide_presets": "Öffnen Sie die Profile und vergleichen Sie die letzten Erstellungs- und Synchronisationsergebnisse. Prüfen Sie Client und Ziel des Fehlers.",

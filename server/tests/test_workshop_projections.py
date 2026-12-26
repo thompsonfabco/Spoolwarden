@@ -1,6 +1,8 @@
 import datetime as dt
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from spoolwarden import printer_observations as observations, workshop_digest as digest
 
 
@@ -105,3 +107,21 @@ def test_actual_hub_digest_reopens_the_same_card_after_app_restart(tmp_path, mon
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json() and first.json()["summary"]["grams"] == "30"
     assert first.json()["id"] == digest.settings("local-setup")["inbox"]
+
+
+def test_a_reader_without_a_verified_context_is_refused_before_the_record_is_opened(monkeypatch):
+    from spoolwarden import audit_read
+
+    opened = []
+    monkeypatch.setattr(observations, "intervals", lambda pid: opened.append(pid) or [])
+    now = dt.datetime.now(dt.timezone.utc)
+    with pytest.raises(PermissionError):
+        observations.scoped_intervals("P", now - dt.timedelta(days=1), now, audit_read.decide(None, unlocked=True))
+    assert opened == []
+
+
+def test_without_a_decision_every_recorded_row_comes_back_as_it_was_kept(monkeypatch):
+    kept = [[50, 90, "idle"], [10, 40, "busy"], [90, 95, "online"], [95, 99, "fault"], [99, 120, "offline"]]
+    monkeypatch.setattr(observations, "intervals", lambda pid: kept)
+    now = dt.datetime.now(dt.timezone.utc)
+    assert observations.scoped_intervals("P", now, now, None) == kept

@@ -353,6 +353,7 @@
   "guide_inventory": "Check that the configured inventory address matches the inventory service. Review its service log for startup or connection errors.",
   "guide_fields": "Check the selected inventory service and its extra fields. Compare the missing field names shown by this check before changing the schema.",
   "guide_storage": "Open the storage breakdown for this check. Compare the free space and the directories that account for the most use.",
+  "guide_locations": "Do the step this check names. Then open Settings, Storage locations, compare the list with your shelves and boxes, and save it again.",
   "guide_certificate": "Check the Hub clock, certificate expiry and configured host name. Compare them with the address the client uses.",
   "guide_reader": "Check the reader connection and its last reported status in Devices. Compare the last read time with the last known tag scan.",
   "guide_presets": "Open Presets and compare the most recent build and sync results. Check which client and target the failure affects.",

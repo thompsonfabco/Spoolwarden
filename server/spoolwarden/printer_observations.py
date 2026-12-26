@@ -120,7 +120,9 @@ def scoped_intervals(pid, start, end, decision):
         elif kind == "printer.online" and offline is not None:
             out.append([offline, when, "offline"])
             offline = None
-    return out
+    # Only the recorder's idle spans are added, after the read above admitted the caller: they name no print, while its
+    # other kinds could be one this caller may not see. Time with no record stays unknown.
+    return sorted(out + [row for row in intervals(pid) if row[2] == "idle"])
 
 
 def segments(rows, left, right):
