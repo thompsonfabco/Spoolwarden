@@ -136,6 +136,19 @@ def test_off_no_computer_is_trusted_without_the_typed_code(app):
     assert trusted.listing() == [] and _change(c).status_code == 403
 
 
+def test_off_a_new_code_is_neither_offered_nor_taken_without_the_typed_code(app):
+    _set(False)
+    c = client(app)
+    for code in ("", WRONG):
+        assert post(c, "setup-code/new", {}, code=code).status_code == 403
+    r = post(c, "setup-code/use", {"new": "8765-4321", "expires": 2_000_000_000, "proof": "0" * 64}, code="")
+    assert r.status_code == 403, r.text
+    offer = post(c, "setup-code/new", {}, code=CODE)
+    assert offer.status_code == 200, offer.text
+    taken = {k: offer.json()[k] for k in ("new", "expires", "proof")}
+    assert post(c, "setup-code/use", taken, code=CODE).status_code == 200
+
+
 @pytest.mark.parametrize("modules_have_enterprise", [False, True])
 def test_with_enterprise_on_a_stored_off_does_not_count(env, monkeypatch, modules_have_enterprise):
     _set(False)

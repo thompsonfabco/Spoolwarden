@@ -64,7 +64,7 @@ TRUST_OFF = "trusted computers are turned off (Devices)"
 TYPE_THE_CODE = "type the setup code: a trusted computer does not stand in for this"   # refusal of a trusted cookie
 # what needs the typed setup code also while the code is not asked: a computer trusted without it would keep its access
 # after the switch is on again (the operation that makes a new code belongs here too)
-_TYPED_CODE_OPS = frozenset({"trust_add"})
+_TYPED_CODE_OPS = frozenset({"trust_add", "setup_code_new", "setup_code_use"})
 REQUIRE_CODE_KEY = "security.require_code"    # the switch; turning it off needs the typed code like the operations above
 LOCKED = ("too many wrong setup codes: wait 10 minutes (longer after many from everywhere), or make a new code "
           "at the Hub, which also lifts the lock: sudo spoolwarden setup-code --new")
