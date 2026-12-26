@@ -108,6 +108,15 @@ class AppUpdaterWiringTest {
         assertEquals(1, github.infoCalls.get())
     }
 
+    @Test fun switchingGitHubOffTakesItsOfferAway() {
+        val u = updater()
+        waitFor("GitHub's offer") { u.state.value.checked }
+        runBlocking { prefs.setUpdateGitHub(false) }
+        waitFor("the offer to go") { !u.state.value.fromGitHub }
+        assertEquals(null, u.state.value.offeredVersion)
+        assertEquals(1, github.infoCalls.get())
+    }
+
     @Test fun withAutomaticChecksOffOnlyCheckForUpdatesAsks() {
         runBlocking { prefs.setUpdateCheck(false) }
         val u = updater()

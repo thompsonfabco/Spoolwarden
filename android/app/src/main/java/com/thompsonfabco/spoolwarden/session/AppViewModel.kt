@@ -281,7 +281,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 /**
  * The app's update checker, wired to this phone's two update switches ([prefs]): the paired Hub ([hub]) first and
  * GitHub Releases ([github]) after it while "Use GitHub when the Hub can't answer" is on, the Hub alone while it is off;
- * checks by itself while "Look for app updates by itself" is on. Both are read at each check.
+ * checks by itself while "Look for app updates by itself" is on. Both are read at each check; switching GitHub off also
+ * takes GitHub's offer away at once.
  */
 internal fun appUpdater(
     app: Application,
@@ -301,4 +302,5 @@ internal fun appUpdater(
     onProblem = onProblem,
     words = { app.getString(it.text) },
     autoCheck = prefs::checksByItself,
+    gitHubOn = prefs.updateGitHub,
 )
