@@ -32,6 +32,7 @@ from .systemd_units import (
     spoolman_open,
     write_avahi,
     write_hub_dropin,
+    write_hub_open_dropin,
 )
 
 __all__ = [
@@ -58,4 +59,5 @@ __all__ = [
     "step_names",
     "write_avahi",
     "write_hub_dropin",
+    "write_hub_open_dropin",
 ]

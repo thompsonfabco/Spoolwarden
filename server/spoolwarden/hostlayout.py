@@ -87,6 +87,7 @@ STATION_DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"  
 HUB_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"   # Hub egress allow-list
 LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"   # sync egress
 UNIT_DROPIN_TEMPLATE = "/etc/systemd/system/{unit}.d/{name}"     # a drop-in of any unit, by unit and file name
+HUB_OPEN_DROPIN_NAME = "15-any-address.conf"         # drop-in file name: the Hub may reach any address
 KEY_DROPIN_NAME = "30-enterprise-master-key.conf"    # drop-in file name: the Enterprise master key credential
 DB_DROPIN_NAME = "40-enterprise-db.conf"             # drop-in file name: the Enterprise database settings
 DB_REMOTE_DROPIN_NAME = "41-enterprise-db-remote.conf"   # drop-in file name: a remote Enterprise database

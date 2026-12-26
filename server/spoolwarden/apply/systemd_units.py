@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .. import backup_io, config, envnames, hostlayout, hubport, safe_fs
+from .. import backup_io, config, envnames, hostaddr, hostlayout, hubport, safe_fs
 from ..core.constants import FileMode
 from ..modules import ModuleError
 from ..station import voice
@@ -29,6 +29,7 @@ SETUP_TMPFILES = "/etc/tmpfiles.d/filament-kit-setup.conf"
 SETUP_TMPFILES_TEXT = "d /run/filament-kit-setup 0750 root filament-kit -\n"
 DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
+HUB_OPEN_DROPIN = hostlayout.unit_dropin(hostlayout.HUB_UNIT, hostlayout.HUB_OPEN_DROPIN_NAME)  # the Hub may reach any address
 ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
 # the root LDAP sync unit (filament-kit-ldap-sync.service): the directory's addresses only (I8)
 LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"
@@ -303,6 +304,27 @@ def write_hub_dropin(ex: _Exec, port: int) -> None:
                 pass
         return
     ex.write(hubport.HUB_DROPIN, text.encode("utf-8"), int(FileMode.PUBLIC_FILE), "")
+
+
+def write_hub_open_dropin(ex: _Exec) -> None:
+    """The Hub unit's any-address drop-in: written while `hostaddr.hub_open`, removed in every other case, so the
+    packaged unit's address filter stands. Takes effect at the next daemon-reload."""
+    if hostaddr.hub_open(config.load()):
+        ex.write(HUB_OPEN_DROPIN, b"[Service]\nIPAddressAllow=any\n", int(FileMode.PUBLIC_FILE), "")
+    else:
+        remove_hub_open_dropin(_under(ex.root, HUB_OPEN_DROPIN))
+
+
+def remove_hub_open_dropin(path: Path) -> None:
+    """Remove the any-address drop-in at `path`, and its folder when nothing else is in it."""
+    if not path.exists():
+        return
+    path.unlink()
+    safe_fs.fsync_dir(path.parent)     # a power cut must not open the Hub again
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass                           # another drop-in, the administrator's own included
 
 
 def mdns_on(cfg: dict) -> bool:

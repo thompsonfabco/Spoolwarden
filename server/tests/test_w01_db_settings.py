@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import cli, config, helper, intake, library, local_intake_install, modules, remote, setting_keys, status
+from spoolwarden import cli, config, helper, hostaddr, intake, library, local_intake_install, modules, remote, setting_keys, status
 from spoolwarden import rule_execution, rules, tagsources, updates, watch
 from spoolwarden.api import context as api_context
 from spoolwarden.apply import systemd_units
@@ -28,6 +28,7 @@ DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "datastore
 # per key: a value as typed, what it is read as, and a value that must be refused
 SAMPLES = {
     "web.push": ("on", True, "maybe"),
+    "security.private_only": ("off", False, "maybe"),
     "security.mdns": ("off", False, "maybe"),
     "remote.hostname": ("hub.example.com", "hub.example.com", "Not A Host"),
     "remote.email": ("owner@example.com", "owner@example.com", "owner"),
@@ -319,6 +320,7 @@ def test_source_and_exposure_keys_warn(capsys):
     for key in setting_keys.KEYS:
         assert setting_keys.KEYS[key].warn == (key == "web.push" or key.startswith(("remote.", "updates.", "local_intake."))
                                                and key != "updates.schedule"), key
+        assert setting_keys.KEYS[key].warn_off == (key == "security.private_only"), key     # turning it off opens
     for typed in ("../..", "a/..", "./b"):
         assert "a repository" in _refused(capsys, "updates.repo", typed)
 
@@ -388,6 +390,7 @@ def _web(held):
 # per key: what the program does with it. Run on parts built before the change and on parts built after.
 PROBES = {
     "web.push": lambda h: h["intake"].printers.push_on,
+    "security.private_only": lambda h: hostaddr.hub_open(config.load()),
     "security.mdns": lambda h: systemd_units.mdns_on(config.load()),
     "remote.hostname": _remote("hostname"),
     "remote.email": _remote("email"),

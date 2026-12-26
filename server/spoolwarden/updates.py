@@ -382,8 +382,20 @@ def _remove_units_left_behind(before: set[str], version: str, run: Callable[[lis
         print(f"Removed {', '.join(removed)}: Spoolwarden {version} does not have them.")
 
 
+def _close_hub() -> None:
+    """Remove the Hub's any-address drop-in; the saved setting stays, so the next apply that knows it opens again."""
+    from .apply.systemd_units import remove_hub_open_dropin
+    path = Path(UNIT_DIR) / f"{hostlayout.HUB_UNIT}.d" / hostlayout.HUB_OPEN_DROPIN_NAME
+    try:
+        remove_hub_open_dropin(path)
+    except OSError as e:
+        raise ReleaseError(f"could not remove {path}, which would leave the Hub open to any address: {e}") from None
+
+
 def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
-    """`_install` going back to `version`, then the unit files only the version it replaced had are removed."""
+    """`_install` going back to `version`, then the unit files only the version it replaced had are removed. The Hub
+    is closed first (`security.private_only`): an older version does not know the drop-in and would leave it."""
+    _close_hub()
     before = _shipped_units()
     ok = _install(cfg, version, run, put_back=put_back)
     if ok:

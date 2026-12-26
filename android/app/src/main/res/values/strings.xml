@@ -2320,6 +2320,11 @@
     <string name="settings_security_mdns_label">Announce the Hub on the home network</string>
     <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. It cannot be turned off: without a passphrase no connector can be approved.</string>
     <string name="settings_security_passphrase_label">Web passphrase</string>
+    <string name="settings_security_private_only_confirm_title">Allow public addresses?</string>
+    <string name="settings_security_private_only_enterprise">Enterprise is on and keeps this on.</string>
+    <string name="settings_security_private_only_explain">On, the Hub exchanges data only with your home network and the AI service. Off, the Hub may send to and receive from any address.</string>
+    <string name="settings_security_private_only_label">Private addresses only</string>
+    <string name="settings_security_private_only_warn">Any address your router lets through can reach the Hub\'s sign-in and pairing. The Hub page and the web app stay limited to the home network ranges.</string>
     <string name="settings_security_public_changes_explain">Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.</string>
     <string name="settings_security_public_changes_label">Allow printer changes from the public address</string>
     <string name="settings_security_push_confirm_title">Turn on alerts through the internet?</string>
