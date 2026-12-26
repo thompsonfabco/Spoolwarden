@@ -558,6 +558,24 @@ class IntakeStateMixin:
         # the Hub's own reading of the trusted proxies needs the Hub's database role: give it the ones just read
         return not SetupPage._admin_ip_allowed(request, allowlist, proxies=network.get("trusted_proxies") or [])
 
+    async def _unsigned_refusal(self, request: Request, refused, unavailable) -> Response | None:
+        """With sign-in for several users off whoever comes here can change the Hub, so the admin address list holds
+        every caller but this computer. `refused` and `unavailable(exc)` make this route's answers."""
+        from ...setup_page import SetupPage
+
+        def denied() -> bool:
+            # the web unit's database role reads the policy only in a signed-in session
+            if self._store_process == "web" or SetupPage._client_key(request) == "loopback":
+                return False
+            return self._admin_allowlist_denied(request)
+
+        try:
+            return refused() if await anyio.to_thread.run_sync(denied) else None
+        except Exception as exc:  # noqa: BLE001
+            if self._is_store_unavailable(exc):
+                return unavailable(exc)
+            raise
+
     @datastore_mode.one_settings_reading
     async def _check_page_access(self, request: Request) -> tuple[dict | None, Response | None]:
         if not self._lan(request):
@@ -571,6 +589,11 @@ class IntakeStateMixin:
         user = None
         if pub is not None and "multiuser_login" in pub.toggles_on:
             user, denied = await self._check_enterprise_page_user(request)
+            if denied is not None:
+                return None, denied
+        elif pub is not None:
+            denied = await self._unsigned_refusal(
+                request, lambda: self._refusal(request, reason="admin IP not allowed"), self._db_unavailable_page)
             if denied is not None:
                 return None, denied
         try:
