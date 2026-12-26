@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
+import contextlib
 import contextvars
 import json
 import os
@@ -35,6 +36,10 @@ LIBRARY_UNIT = "filament-kit-library.service"  # the catalog update's unit, aske
 LIBRARY_TIMER = "filament-kit-library.timer"   # its timer: when the next try is
 # unit -> what systemd said of it, held while one `collect` runs
 _ASKED_UNITS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = contextvars.ContextVar("asked_units", default=None)
+UNITS_KEEP_S = 15.0    # how long the Hub keeps the job units' answer that holds no failed unit
+_KEEP_UNITS: contextvars.ContextVar[bool] = contextvars.ContextVar("keep_units", default=False)    # set in kept_unit_answers
+# (units asked, properties) -> (when asked, on time.monotonic(); the answer of each unit)
+_unit_answers: dict[tuple[frozenset[str], tuple[str, ...]], tuple[float, dict[str, dict[str, str]]]] = {}
 
 
 @dataclass(frozen=True)
@@ -638,6 +643,32 @@ def _show(units: tuple[str, ...], names: tuple[str, ...]) -> list[dict[str, str]
     return [dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in blocks]
 
 
+@contextlib.contextmanager
+def kept_unit_answers() -> Iterator[None]:
+    """For the Hub's requests: a `systemctl show` answer of the job units with none failed serves for UNITS_KEEP_S."""
+    token = _KEEP_UNITS.set(True)
+    try:
+        yield
+    finally:
+        _KEEP_UNITS.reset(token)
+
+
+def _job_units(units: tuple[str, ...], names: tuple[str, ...]) -> list[dict[str, str]]:
+    """`_show`, or inside kept_unit_answers the kept answer. A failed unit, and no answer, is never kept."""
+    if not _KEEP_UNITS.get():
+        return _show(units, names)
+    key, now = (frozenset(units), names), time.monotonic()
+    held = _unit_answers.get(key)
+    if held is not None and now - held[0] < UNITS_KEEP_S:
+        return [held[1][unit] for unit in units]
+    answers = _show(units, names)
+    if all(a.get("ActiveState") not in (None, "failed") for a in answers):
+        _unit_answers[key] = now, dict(zip(units, answers))
+    else:
+        _unit_answers.pop(key, None)
+    return answers
+
+
 def _unit_failure(unit: str) -> tuple[float, float] | None:
     """When systemd holds `unit` as failed (its last run ended with an error): when that run started and when it failed,
     in epoch seconds (0.0: systemd does not say). None when it is not failed."""
@@ -648,7 +679,7 @@ def _unit_failure(unit: str) -> tuple[float, float] | None:
     else:
         if unit not in asked:      # one report: both job units in one call
             units = tuple(dict.fromkeys((unit, LIBRARY_UNIT, BUILD_UNIT)))
-            asked.update(zip(units, _show(units, names)))
+            asked.update(zip(units, _job_units(units, names)))
         values = asked[unit]
     if values.get("ActiveState") != "failed":
         return None

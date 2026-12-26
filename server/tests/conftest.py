@@ -102,6 +102,15 @@ HOST_NAME = "workshop-hub"
 
 
 @pytest.fixture(autouse=True)
+def _no_kept_answers_of_another_test():
+    """The Hub keeps some good answers for a short time, for the life of the process. Each test starts without them."""
+    yield
+    status = sys.modules.get("spoolwarden.status")
+    if status is not None:
+        status._unit_answers.clear()
+
+
+@pytest.fixture(autouse=True)
 def _made_up_host_name(monkeypatch):
     """No test sees this machine's real host name (it is owner data, and a test that asserted it passed on one PC
     only): every lookup the server code uses answers `workshop-hub`. A test that needs another name sets its own."""
