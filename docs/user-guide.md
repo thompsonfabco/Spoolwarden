@@ -1556,7 +1556,9 @@ says **Played on the Weigh Station.**
 - **The Hub page** needs the setup code, or a trusted computer, for each change and for **Test**. With the Weigh
   Station off on this Hub, the group says **The Weigh Station is switched off on this machine.**
 - **The web app** changes them on the home network. At the web app's public address the group is read only unless
-  **Allow changes from the public address** is on (see [Security settings](security-settings.md)). Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
+  **Allow changes from the public address** is on (see [Security settings](security-settings.md)). With Enterprise roles on, the web app shows no voice group to a
+  signed-in person who may not change stations, such as a viewer or an operator, at home or away, and to nobody at the
+  public address when there is no sign-in. Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
   that has a Weigh Station, and the app's controls are disabled while the phone cannot reach the Hub.
 - **The command line** checks each value before it sends it and refuses one out of range, for example
   `volume must be a whole number from 0 to 100.` **Voice** there offers **Piper (natural; a 60-80 MB download)** and

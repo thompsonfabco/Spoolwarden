@@ -3,11 +3,14 @@ with that person's session, and the Hub judges them by the person's right. The w
 from __future__ import annotations
 
 import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
 
 import enterprise_seal
-from spoolwarden import config, station_client
-from spoolwarden.enterprise import policy, rbac, users
+from spoolwarden import config, mcp_tools, station_client
+from spoolwarden.enterprise import policy, rbac, sessions, users
 from spoolwarden.web import slots
+from spoolwarden.web.intake import IntakeApp
 from test_r88_voice_routes import StubStation
 from test_w01_save_records_r2_pg import (PASSWORD, PUBLIC, _unit_api, client, connection, hub, pg,  # noqa: F401
                                          served, moved_pg)
@@ -78,6 +81,18 @@ def test_no_valid_session_changes_nothing(voice, connection, cookie):  # noqa: F
     for method, path, body in WRITES:
         assert _send(visitor, method, path, body).status_code == 401, path
     assert _writes(stub) == 0
+
+
+@pytest.mark.parametrize("role", ["viewer", "operator"])
+def test_at_home_too_the_group_is_not_shown_without_the_right(voice, hub, role):  # noqa: F811
+    page, _url, _stub = voice
+    _roles_on(multiuser_login=True, rbac=True)
+    tools = mcp_tools.Tools(hub, kit_api=page.kit, kit_writes=True, hub_saves=True)
+    app = Starlette(routes=IntakeApp(tools, lan_cidrs=["127.0.0.0/8"], kit_api=page.kit).routes())  # the home page
+    visitor = TestClient(app, base_url="https://fkhost", client=("127.0.0.1", 50000))
+    visitor.cookies.set(sessions.SESSION_COOKIE, _person(role))
+    shown = visitor.get("/intake/api/voice")
+    assert shown.status_code == 200 and shown.json()["may_change"] is False, shown.text
 
 
 def test_roles_without_a_sign_in_are_refused_as_before(voice):
