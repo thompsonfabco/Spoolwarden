@@ -387,6 +387,7 @@ ORCA = "OrcaSlicer"
 ORCA_CONF = "OrcaSlicer.conf"
 ORCA_EXE = "orca-slicer.exe"
 LIBRARY_OPC = "OrcaFilamentLibrary.opc"
+BBL_OPC = "BBL.opc"          # Orca 2.5's packed Bambu presets, in the user's system folder
 _UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 _UNINSTALL_WOW = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
 
@@ -399,6 +400,12 @@ class OrcaFolders:
     system_bbl: Path            # Orca's unpacked BBL system presets (system\BBL\filament)
     install: Path | None
     library_opc: Path | None
+    system_opc: Path | None = None  # <root>\system\BBL.opc; never the install folder's copy (not installed there)
+
+
+def _system_opc(root: Path) -> Path | None:
+    path = root / "system" / BBL_OPC
+    return path if win_long_path(path).is_file() else None
 
 
 def _conf_preset_folder(root: Path) -> str | None:
@@ -565,7 +572,8 @@ def locate_orca(appdata: Path | None, pin: dict | None = None, *, program_files:
             opc = cand
             break
     return OrcaFolders(root=root, user_id=user_id, user_filament=user_filament,
-                       system_bbl=root / "system" / "BBL" / "filament", install=install, library_opc=opc)
+                       system_bbl=root / "system" / "BBL" / "filament", install=install, library_opc=opc,
+                       system_opc=_system_opc(root))
 
 
 # --- Linux: where the slicers keep their folders -------------------------------------------------

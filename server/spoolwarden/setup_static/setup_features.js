@@ -255,11 +255,15 @@ async function previewDrawer(o) {
   return r;
 }
 
+// tells the shell that an Apply was sent: the Hub may restart before anything has noticed
+const applySent = () => document.dispatchEvent(new CustomEvent("sw:applied"));
+
 // after a saved change: the region is read again, the change is said as a toast, the job strip follows the apply
 async function featureSaved(opener, reply, turningOnReader = false) {
   if (turningOnReader) watchReaderApply();
   else { clearReaderWatch(); window.__swReaderLeftEarly = false; }
   const row = opener.closest ? opener.closest("[data-key]") : null;
+  applySent();
   await refreshHook(opener.isConnected ? opener : undefined);
   SW.toast(SW.t("common_saved_applying"));
   followApply(true, reply, "apply");
@@ -466,8 +470,8 @@ async function showTrail(place, box) {
       const typed = field._control.value.trim().toUpperCase();
       SW.fieldError(field, typed === word[1] ? "" : SW.t("features_trail_wrong"));
       if (typed !== word[1]) return;
-      const r = await change(box, "apply", { trail_word: typed }, () => say(box, SW.t("features_applying_again"), "info"));
-      if (r) { place.replaceChildren(); followApply(true, r); refreshHook(); }
+      const r = await change(box, "apply", { trail_word: typed }, () => say(box, SW.t("features_applying_again"), "info"), null, null, applySent);
+      if (r) { place.replaceChildren(); followApply(true, r); applySent(); refreshHook(); }
     } })));
 }
 
@@ -478,8 +482,8 @@ export function applyCard() {
   showTrail(trail, box);
   return h("div", { class: "features__apply" }, trail, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
     h("div", { class: "actions" }, SW.btn(SW.t("features_apply_again"), { cls: "btn--ghost", run: async () => {
-      const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"));
-      if (r) { followApply(true, r); refreshHook(); }
+      const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"), null, null, applySent);
+      if (r) { followApply(true, r); applySent(); refreshHook(); }
     } })), box);
 }
 

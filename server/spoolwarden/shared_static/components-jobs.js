@@ -288,6 +288,7 @@ export function create(o) {
     const since = Date.now(), shown = strip.dataset.state === "running";
     const sh = shellEl();
     if (sh) sh.dataset.state = "restarting";
+    doc.dispatchEvent(new CustomEvent("sw:restart", { detail: false }));      // the top bar says the same; true: too long
     writes(true);
     paint({ st: "restarting", word: "running", title: t("restart_title"), line: t("restart_line"), value: null, job: false });
     strip.hidden = false; chip.hidden = false;
@@ -302,6 +303,7 @@ export function create(o) {
       if (!r) {
         if (!lateShown && Date.now() - since > JOB_RESTART_LATE_MS) {
           lateShown = true;
+          doc.dispatchEvent(new CustomEvent("sw:restart", { detail: true }));
           paint({ st: "late", word: "needs_look", title: t("restart_timeout_title"), line: parts(t("restart_timeout_line")), value: null, job: false });
         }
         restartTimer = setTimeout(ask, JOB_RESTART_POLL_MS);

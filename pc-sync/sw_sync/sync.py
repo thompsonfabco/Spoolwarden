@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from . import installer, statexml, store, studio, sync_diff, sync_io, sync_slicers, zips
+from . import installer, orca_opc, statexml, store, studio, sync_diff, sync_io, sync_slicers, zips
 from .client import ApiError, CertChanged, Offline, hub_text
 from .studio import OrcaFolders, StudioFolders
 from .treehash import left_out_for, tree_hash
@@ -465,10 +465,17 @@ class Run:
             keys = ("orca_live", "orca_system")
             trees = ([(self.o.user_filament, ""), (self.o.system_bbl, "BBL/filament/")]
                      if self.orca_on and self.o is not None else [])
+        pack = self.st.get("orca_pack") if app == ORCA and trees else None
+        if pack and self.o.system_opc is None:
+            pack = None
+        if pack:    # the system presets come out of BBL.opc (or it cannot be read): the folder is not sent
+            trees[1] = (None, "")
         generated = self._generated()
         mine = [f'{LABELS[key]}: "{_shown(rel)}"' + (f' ("{_shown(other)}" was sent in its place)' if other else "")
                 for key, (root, prefix) in zip(keys, trees) if root is not None
                 for rel, other in left_out_for(root, prefix, generated)]
+        if pack:
+            mine += [f'{LABELS["orca_system"]}: "{_shown(name)}"' for name in pack["left_out"]]
         before = self.st.get("left_out") or []
         others = [n for n in before if not n.startswith(tuple(f"{LABELS[key]}: " for key in keys))]
         new = [n for n in mine if n not in before]
@@ -478,6 +485,30 @@ class Run:
         if now != before:
             self.st["left_out"] = now
             self.save()
+
+    def _pack_orca_system(self, stat: str, server_hash) -> tuple[bytes, str] | None:
+        """(zip, hash) of Orca's system presets, keeping in the state what BBL.opc gave. A pack that cannot be
+        read: None, so the Hub keeps the last good upload; a Hub that has none yet gets the library's list alone."""
+        info: dict = {}
+        was = self.st.get("orca_pack")
+        try:
+            packed = zips.orca_system(self.o, SYSTEM_MAX, info=info)
+        except orca_opc.OpcError as e:
+            why = f"{self.o.system_opc.name} cannot be read: {e}"
+            if not was or was.get("stat") != stat:
+                self.log(f"Orca Slicer's Bambu presets not uploaded: {why}")
+            self.st["orca_pack"] = {"stat": stat, "error": why, "left_out": []}
+            self.save()
+            if server_hash or self.o.library_opc is None:
+                return None
+            return zips.orca_system(self.o, SYSTEM_MAX, bambu=False)
+        now = None if info["left_out"] is None else {"stat": stat, "error": None, "left_out": info["left_out"]}
+        if now != was:
+            self.st.pop("orca_pack", None)
+            if now is not None:
+                self.st["orca_pack"] = now
+            self.save()
+        return packed
 
     def upload_live(self) -> None:
         unread = None  # Bambu Studio's failure, raised once Orca Slicer is done
@@ -591,8 +622,12 @@ class Run:
                         and isinstance(rec.get("local"), str)
                         and (server_osys == rec["local"] or (rec.get("server") and rec.get("server") == server_osys))
                     )
-                    if not cached_ok:
-                        osys_zip, osys = zips.orca_system(self.o, SYSTEM_MAX)
+                    bad = self.st.get("orca_pack") or {}     # an unreadable pack is read again once it changes
+                    held = bool(server_osys and bad.get("error") and bad.get("stat") == osys_fp)
+                    packed = None if cached_ok or held else self._pack_orca_system(osys_fp, server_osys)
+                    if packed is not None:
+                        self._note_left_out(ORCA)  # the pack's names are known only now
+                        osys_zip, osys = packed
                         if self._needs_upload("orca_system", osys, server_osys):
                             self._orca_system_fp = osys_fp
                             orca.append(("orca_system", osys_zip, osys))

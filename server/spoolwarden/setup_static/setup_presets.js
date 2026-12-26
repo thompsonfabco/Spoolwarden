@@ -172,7 +172,7 @@ function buildCard(v) {
     pcFailureLine(v.pc),
     v.pc ? h("p", {}, SW.status("ok"), " ", SW.t("presets_sync_ok"))
       : h("p", {}, SW.status("note", { text: SW.t("status_not_configured") }), " ", SW.t("presets_sync_not_set"), " ", h("a", { href: "#devices" }, SW.t("presets_sync_link"))),
-    v.problems.length ? h("ul", { class: "problems" }, ...v.problems.map((p) => h("li", {}, SW.status("failed", { text: p })))) : null,
+    v.problems.length ? h("ul", { class: "problems" }, ...v.problems.map((p) => h("li", {}, SW.status("failed", { text: p === v.orca_no_bambu ? SW.t("presets_orca_no_bambu") : p })))) : null,
     v.stale.length || v.orca_stale.length ? h("h3", { class: "detail__heading" }, SW.t("presets_stale_title")) : null,
     ...v.stale.map((n) => h("p", { class: "muted" }, SW.t("presets_stale_bambu", { name: n }))),
     ...v.orca_stale.map((n) => h("p", { class: "muted" }, SW.t("presets_stale_orca", { name: n }))),

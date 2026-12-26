@@ -938,7 +938,7 @@ def _device_kind(device: str | None, scope: str | None) -> str:
     return "legacy"
 
 
-def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None) -> bool:
+def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None, request_state=None) -> bool:
     if not _auth_on():
         return False
     from .. import enterprise
@@ -946,11 +946,14 @@ def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None 
     from ..enterprise.store.errors import StoreUnavailable
 
     try:
-        toggles = enterprise.policy.load_policy().get("toggles") or {}
+        pol = enterprise.policy.load_policy()
     except StoreUnavailable:
         if break_glass.is_active():
             return False
         raise
+    if request_state is not None:
+        request_state.device_policy = pol    # for this request's address list check
+    toggles = pol.get("toggles") or {}
     if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens"))):
         return False
     return _device_kind(device, scope) in _LEGACY_KINDS
@@ -1075,7 +1078,7 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     from .. import enterprise
     from ..setup_page import SetupPage
 
-    pol = enterprise.policy.load_policy()
+    pol = getattr(request.state, "device_policy", None) or enterprise.policy.load_policy()
     allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
     if not allowlist:
         return None
@@ -1093,6 +1096,19 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     if not SetupPage._admin_ip_allowed(request, allowlist):
         return _err(403, "admin_ip_denied", "admin IP not allowed")
     return None
+
+
+def _unsigned_address_denied(request: Request) -> JSONResponse | None:
+    """The admin address list for an older unscoped pairing while sign-in for several users is off: it can then change
+    what an administrator changes. This computer stays open."""
+    from .. import enterprise
+    from ..setup_page import SetupPage
+
+    pol = getattr(request.state, "device_policy", None) or enterprise.policy.load_policy()
+    toggles = pol.get("toggles") or {}
+    if toggles.get("multiuser_login") or SetupPage._client_key(request) == "loopback":
+        return None
+    return _admin_allowlist_denied_global(request)
 
 
 async def _in_account_gate(login_gate, place, fn):
@@ -1293,7 +1309,7 @@ async def _pc_user_device(request: Request, session_id: str) -> tuple[str | None
 async def _check_device_scope(request: Request, device: str, scope: str, path: str) -> JSONResponse | None:
     if scope == pairing.PC_SYNC_SCOPE and path not in _PC_SYNC_PATHS:
         return _err(403, "forbidden", "the PC pairing token is for the sync routes only")
-    if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope):
+    if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope, request.state):
         return _err(403, "legacy_tokens_disabled", "Enterprise multi-user mode requires user authentication")
     if scope == "station" and not path.startswith(STATION_PREFIX):
         return _err(403, "forbidden", "the intake station's token is for the station's routes only")
@@ -1378,6 +1394,12 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
                     )
                     return _err(403, "forbidden", "this device's role is administrator-class, which its kind may not hold")
                 denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
+                if denied_ip is not None:
+                    return denied_ip
+            # full rights only: not Home Assistant, not PC sync, and not a pairing that only removes itself
+            elif (caller["kind"] == "legacy" and scope != pairing.PC_SYNC_SCOPE
+                  and not (request.method == "DELETE" and path == "/api/pair")):
+                denied_ip = await run_in_threadpool(_unsigned_address_denied, request)
                 if denied_ip is not None:
                     return denied_ip
             denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)

@@ -289,6 +289,11 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
                 user, denied = await self._authorize_api_user(request)
                 if denied is not None:
                     return denied
+            elif pub is not None:
+                denied = await self._unsigned_refusal(
+                    request, lambda: JSONResponse({"error": "admin_ip_denied"}, 403), self._db_unavailable_json)
+                if denied is not None:
+                    return denied
             try:
                 await anyio.to_thread.run_sync(self._need_settings)
                 if user is not None:

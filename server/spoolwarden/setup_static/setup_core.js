@@ -6,6 +6,9 @@ export let S = null;
 export const getState = () => S;
 // An unlocked follow-up can complete the same refresh with a second state object.
 const supplementalStates = new WeakSet();
+let applyOpen = false;      // an Apply was sent and neither an answer nor its restart has come since: no "cannot reach" banner
+document.addEventListener("sw:applied", () => { applyOpen = true; });
+document.addEventListener("sw:restart", () => { applyOpen = false; });
 export let stateRevision = 0; // counts page refreshes: a refresh with its follow-up is one
 // A hidden address and a local station both have a blank Network field.
 export function stationAddress() {
@@ -85,7 +88,7 @@ async function _apiImpl(path, body, steppedUp = false) {
   let r;
   try { r = await fetch("/setup/api/" + path, init); } catch (e) {
     clearTimeout(timer);
-    hooks.hubJobs().down();
+    if (!applyOpen) hooks.hubJobs().down();
     if (e && (e.name === "AbortError" || e.name === "TimeoutError") || ctrl.signal.aborted) {
       throw Object.assign(new Error(SW.t("common_timeout")), { timeout: true });
     }
@@ -103,7 +106,7 @@ async function _apiImpl(path, body, steppedUp = false) {
   }
   clearTimeout(timer);
   if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) hooks.hubJobs().down();
-  else hooks.hubJobs().up();
+  else { applyOpen = false; hooks.hubJobs().up(); }
   if (r.status === 403 && data && data.code === "step_up_required" && !steppedUp && path !== "auth/step-up/verify"
       && typeof hooks.entStepUpDialog === "function" && await hooks.entStepUpDialog(data)) {
     return api(path, body, true);

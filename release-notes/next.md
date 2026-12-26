@@ -51,6 +51,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - On Windows, PC Sync starts `tasklist` and `schtasks` from the Windows system folder, never a program of the same name in the folder you run it from.
 - The presets it backed up stay safe when the Bambu Studio folder changes. A change that is stopped part-way is finished on the next run.
 - Long Windows folder and file names work.
+- Orca Slicer 2.5 and later is read, including its packed Bambu Lab presets. Update Slicer Sync to get Orca Slicer presets for Bambu Lab printers.
 - It sees PrusaSlicer's console program as an open PrusaSlicer, and a refused preset install names the slicer to close.
 - It no longer stops working when the Hub does not accept the report of an install. It keeps the report, pauses only that slicer's uploads until the Hub takes it, and `spoolwarden-sync status` says so: `spoolwarden-sync retry-report` sends it again, `spoolwarden-sync dismiss-report` gives it up. The settings window has a button for each.
 - Changes you made to presets are kept when the Hub never heard of the install before.

@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from sw_sync import __version__, client, installer, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
+from sw_sync import __version__, client, installer, orca_opc, statexml, store, studio, sync, sync_io, timer, zips  # absolute: PyInstaller runs this file as a script
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
@@ -595,6 +595,20 @@ def _task_registered() -> bool | None:
     return r.returncode == 0
 
 
+def _orca_bambu(o) -> str:
+    """Status: where Orca Slicer's Bambu presets come from and how many there are, or why none are sent."""
+    try:
+        pack = zips.bambu_pack(o)
+        if pack is not None:
+            return f"{len(pack[0])} from {o.system_opc.name} {store.plain_text(pack[2])}"
+        count = sum(rel.casefold().endswith(".json") for rel, _ in zips.preset_files(o.system_bbl))
+    except (orca_opc.OpcError, OSError) as e:
+        return f"not sent: {o.system_opc.name if o.system_opc else 'BBL'} cannot be read: {store.plain_text(e)}"
+    if not count:
+        return "none (Orca Slicer has no Bambu Lab presets on this PC)"
+    return f"{count} from the folder {o.system_bbl}"
+
+
 def cmd_status(dirs: store.AppDirs, appdata: Path | None,
                layout: studio.LinuxLayout | studio.MacLayout | None = None) -> int:
     cfg, err, locked = {}, None, False
@@ -681,6 +695,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         _out(f"Orca folder:     {o.user_filament}")
         _out(f"Orca install:    {o.install or 'not found'}"
              + ("" if o.library_opc else " (no OrcaFilamentLibrary.opc: its presets are not uploaded)"))
+        _out(f"Bambu presets:   {_orca_bambu(o)}")
         note = (st.get("orca") or {}).get("note")
         if note:
             _out(f"Orca Slicer:     {note}")
