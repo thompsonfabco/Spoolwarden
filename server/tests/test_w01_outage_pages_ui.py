@@ -41,3 +41,19 @@ return {signin,again,wanted:T("ent_signin_title")};
 def test_an_open_page_offers_sign_in_and_reads_again_after_an_outage(hub, tmp_path):
     result = drive(hub, tmp_path, "outage_boxes", BOXES)
     assert result["wanted"] in result["signin"] and result["again"] == 1
+
+
+REPORTED = r"""
+await pageUp();
+await unlockWithCode();
+location.hash="#presets";
+const head=await until(()=>$(".page-head__meta")?.innerText.includes("Shed PC")&&$(".page-head__meta"),"the PC in the head");
+const times=document.querySelectorAll('time[datetime="2026-12-01T10:00:00Z"]').length;
+return {head:head.innerText,times};
+"""  # REPORTED: page script that reads who reported in on the Slicer presets section
+WHO = r"""window.__patch["GET /setup/api/presets"]=j=>({...j,pc:{name:"Shed PC",last_upload:"2026-12-01T10:00:00Z"}});"""  # WHO: the PC
+
+
+def test_slicer_presets_shows_the_pcs_name_and_time(hub, tmp_path):
+    result = drive(hub, tmp_path, "presets_who", REPORTED, WHO)
+    assert "Shed PC" in result["head"] and result["times"] == 2

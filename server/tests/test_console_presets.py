@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from spoolwarden import cli, config, modules
+from spoolwarden import cli, config, modules, pairing
 from spoolwarden.profiles import builds
 from spoolwarden.profiles import lines as lines_mod
 
@@ -203,3 +203,14 @@ def test_the_page_serves_the_script(app):
     assert "/setup/setup_presets.js" in c.get("/setup").text
     assert c.get("/setup/setup_presets.js").status_code == 200
     assert CODE and H
+
+
+def test_the_view_names_the_sync_pc(app, monkeypatch):
+    real = builds.status
+
+    def status():
+        return {**real(), "pc": {"device_id": "secretdevice", "last_upload": None}}
+    monkeypatch.setattr(builds, "status", status)
+    monkeypatch.setattr(pairing, "device_name", lambda device: "Shed PC" if device == "secretdevice" else None)
+    r = client(app).get("/setup/api/presets")
+    assert r.json()["pc"]["name"] == "Shed PC" and "secretdevice" not in r.text
