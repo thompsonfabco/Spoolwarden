@@ -501,10 +501,10 @@ def test_the_second_command_says_the_file_is_already_being_sent(pc, hub):
     pc.until(lambda: pc.queued() == ["a.gcode"], "queued", watch)
 
 
-COMMANDS = (("list",), ("retry",), ("reconcile",), ("new-order", "no-such-id", "--yes"), ("watch", "FOLDER", "--once"))  # all of submit-queue
+COMMANDS = (("list",), ("retry",), ("reconcile",), ("new-order", "no-such-id", "--yes"), ("remove", "no-such-id", "--yes"), ("watch", "FOLDER", "--once"))  # all of submit-queue
 NEEDS = {  # the commands (and `submit`) that read each queue file, so that they must name it
-    "journal.json": {"list", "retry", "reconcile", "new-order", "watch", "submit"},
-    "journal.lock": {"list", "retry", "reconcile", "new-order", "watch", "submit"},
+    "journal.json": {"list", "retry", "reconcile", "new-order", "remove", "watch", "submit"},
+    "journal.lock": {"list", "retry", "reconcile", "new-order", "remove", "watch", "submit"},
     "uploads.json": {"watch", "submit"},
     "submit_config.json": {"retry", "reconcile", "new-order", "watch", "submit"},
 }
