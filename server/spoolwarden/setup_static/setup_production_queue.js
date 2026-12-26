@@ -245,7 +245,20 @@ async function openReadinessModal(printerId, plate, opener, onDone) {
     ["area_safe", SW.t("prod_check_area_safe")],
   ].map(([name, label]) => SW.check({ name, label }));
   const body = h("div", {}, ...checks);
-  await SW.ask({
+  const url = `production/fleet/${encodeURIComponent(printerId)}/readiness`;
+  let given;    // the server's own values for this plate: what it does not give is not sent
+  try {
+    given = await api(url, { review_plate_id: plate.plate_id || plate.id });
+  } catch (e) {
+    if (e.status !== 404) return SW.toast(e.message, "bad");
+    given = {};
+  }
+  const lacks = v => v === undefined || v === null || v === "";
+  const missing = ["plate_revision", "qualification_id", "idle_generation", "circuit_id", "circuit_revision"]
+    .filter(name => lacks(given[name])).map(name => SW.t("prod_value_" + name));
+  const unset = ["configuration", "tool", "slot", "mapping", "physical_revision"].filter(name => lacks(given.snapshot?.[name]));
+  if (unset.length) missing.push(`${SW.t("prod_value_snapshot")} (${unset.join(", ")})`);
+  const asked = SW.ask({
     kind: "entry",
     title: SW.t("prod_readiness_title"),
     text: SW.t("prod_readiness_text", { printer: printerId }),
@@ -253,32 +266,23 @@ async function openReadinessModal(printerId, plate, opener, onDone) {
     confirm: SW.t("prod_action_confirm_readiness"),
     opener,
     run: async (_vals, { result }) => {
+      if (missing.length) return false;
       if (checks.some(c => !c._control.checked)) {
         SW.result(result, "bad", SW.t("prod_readiness_all_required"));
         return false;
       }
       const checklist = Object.fromEntries(checks.map(c => [c._control.name, true]));
-      const plateId = plate.plate_id || plate.id;
-      await api(`production/fleet/${encodeURIComponent(printerId)}/readiness`, {
-        plate_id: plateId,
-        plate_revision: Number(plate.revision || 1),
-        qualification_id: plate.qualification_id || plateId,
-        idle_generation: Number(plate.idle_generation || 1),
-        snapshot: plate.snapshot || {
-          configuration: plate.configuration || "default",
-          tool: plate.tool || "T0",
-          slot: plate.slot || "0",
-          mapping: plate.mapping || "direct",
-          physical_revision: String(plate.physical_revision || 1),
-        },
-        circuit_id: plate.circuit_id || plateId,
-        circuit_revision: Number(plate.circuit_revision || 1),
-        checklist,
-      });
+      const { plate_id, plate_revision, qualification_id, idle_generation, snapshot, circuit_id, circuit_revision } = given;
+      await api(url, { plate_id, plate_revision, qualification_id, idle_generation, snapshot, circuit_id, circuit_revision, checklist });
       SW.toast(SW.t("prod_readiness_done"), "ok");
       if (onDone) await onDone();
     },
   });
+  if (missing.length) {
+    SW.disable(body.closest("dialog").querySelector('[data-action="confirm"]'),
+      SW.t("prod_readiness_missing", { values: missing.join(", ") }));
+  }
+  await asked;
 }
 
 async function openStartModal(job, plate, attempt, opener, onCommand) {
