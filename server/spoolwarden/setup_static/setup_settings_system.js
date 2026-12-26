@@ -159,7 +159,7 @@ const secUnused = (off) => h("p", { class: "muted settings__sec-unused", hidden:
 // Turning it off takes the typed setup code, also on an unlocked or trusted computer.
 function askCodeOff(g, opener) {
   const code = SW.field({ type: "secret", name: "code", label: SW.t("unlock_field_label"), hint: SW.t("unlock_field_hint"), short: true, mono: true, attrs: { inputmode: "numeric" } });
-  const open = g.remote_on || g.lan_public;     // reached from more than the home network
+  const open = g.lan_public;     // a home range that is not private: the page is reached from outside too
   return SW.ask({ kind: "entry", title: SW.t("settings_security_require_code_confirm_title"),
     text: [SW.t("settings_security_require_code_warn"), open ? " " + SW.t("settings_security_require_code_warn_open") : ""].join(""),
     fields: [code], confirm: SW.t("common_turn_off"), style: "btn--danger btn--solid", opener,

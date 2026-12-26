@@ -46,7 +46,7 @@ globalThis.fetch = async (input, init = {}) => {
   const path = url.slice(prefix.length);
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
-  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}) }); }
+  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}), ...(plan.lanPublic ? { lan_public: true } : {}) }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
     const { days } = await (await realFetch(input, init)).json();
@@ -556,3 +556,24 @@ out.policy = [!!box(), text($('#set-security [data-row="require_code"]'))];
     assert page["back"] == [True, 0, False]
     assert page["note"] == T("settings_security_require_code_on_note", command="spoolwarden")
     assert page["policy"][0] is False and T("settings_security_require_code_policy") in page["policy"][1]
+
+
+def test_the_turn_off_question_names_outside_only_for_a_range_that_is_not_private(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const ask = async () => {
+  await redraw();
+  $('#set-security [data-row="require_code"] input[role="switch"]').click();
+  const dlg = await until(() => $("dialog[open]"), "the question");
+  const said = text($(".dialog__text", dlg));
+  $('[data-action="cancel"]', dlg).click();
+  await until(() => !$("dialog[open]"), "the question to close");
+  return said;
+};
+plan.remote = true;
+out.remote = await ask();
+plan.lanPublic = true;
+out.open = await ask();
+""")
+    warn = T("settings_security_require_code_warn")
+    assert page["remote"] == warn
+    assert page["open"] == warn + " " + T("settings_security_require_code_warn_open")

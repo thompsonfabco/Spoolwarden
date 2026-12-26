@@ -14,8 +14,9 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 ### Changes on the Hub page
 
 - **Ask for the setup code.** On unless you turn it off. Off, the Hub page asks no code and has no lock: anyone who
-  reaches it from your home network (and from the public address, if remote access is on) can change settings, printers
-  and backups and see printer addresses. A computer or app given access meanwhile keeps it after the code is on again.
+  reaches it from your home network (and from outside it, if a local network range is not private) can change settings,
+  printers and backups and see printer addresses. A computer or app given access meanwhile keeps it after the code is on
+  again.
   Turning it off takes the typed code, also on a trusted computer; turning it on needs none. Trusting a computer still
   needs the code, and a restore still asks for its confirmation word. Whoever used the Hub while it was off may know the
   code, so make a new one with `sudo spoolwarden setup-code --new`. With Enterprise on there is no switch: the Enterprise
