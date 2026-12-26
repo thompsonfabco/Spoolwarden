@@ -4473,6 +4473,7 @@
   "devices_settings_change": "{name}: {from} auf {to}",
   "devices_setting_number": "Gib eine Zahl von {min} bis {max} ein.",
   "devices_setting_number_any": "Gib eine Zahl ein.",
+  "devices_setting_as_on_reader": "Wie am Lesegerät eingestellt",
   "settings_reader_cert_fp": "Zertifikat-Fingerabdruck",
   "settings_reader_cert_changed": "Das Zertifikat des Etikettenlesers hat sich geändert.",
   "settings_reader_cert_old": "Alter Fingerabdruck",

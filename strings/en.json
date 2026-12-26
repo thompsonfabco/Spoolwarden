@@ -4473,6 +4473,7 @@
   "devices_settings_change": "{name}: {from} to {to}",
   "devices_setting_number": "Enter a number from {min} to {max}.",
   "devices_setting_number_any": "Enter a number.",
+  "devices_setting_as_on_reader": "As set on the reader",
   "settings_reader_cert_fp": "Certificate fingerprint",
   "settings_reader_cert_changed": "The Label Reader's certificate changed.",
   "settings_reader_cert_old": "Old fingerprint",

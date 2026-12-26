@@ -128,3 +128,31 @@ def test_the_hub_pages_sign_in_keeps_the_servers_repair_command(hub, tmp_path): 
 def test_the_web_apps_banner_keeps_the_servers_repair_command(served_web, tmp_path):  # noqa: F811
     out = drive_web(served_web.url, tmp_path, BANNER, BANNER_ARM)
     assert REPAIR in out["text"], out
+
+
+# ----- C14
+BUZZER = r"""
+await pageUp();
+await unlockWithCode();
+location.hash="#devices/reader-__TID__";
+const select=await until(()=>$("select[name=buzzer_low]"),"the reader's settings");
+const form=select.closest("form");
+const first=select.selectedOptions[0].textContent;
+const posts=()=>calls("/settings").filter(c=>c.key.startsWith("POST")).map(c=>JSON.parse(c.body).buzzer_low);
+select.value="off";select.dispatchEvent(new Event("input",{bubbles:true}));select.dispatchEvent(new Event("change",{bubbles:true}));
+btnIn(form,T("devices_settings_save")).click();
+const dlg=await maybe(()=>$$("dialog[open]").find(d=>!d.contains(form)&&btnIn(d,T("devices_settings_save"))),30);
+if(dlg)btnIn(dlg,T("devices_settings_save")).click();
+await maybe(()=>posts().length===1&&!$$("dialog[open]").some(d=>!d.contains(form)),30);
+await maybe(()=>select.options.length===2,50);
+select.scrollIntoView();
+return {first,posts:posts(),after:[...select.options].map(o=>o.value)};
+"""  # page script: the reader's buzzer polarity as shown, then Off saved
+
+
+def test_a_buzzer_setting_with_no_value_is_not_shown_as_off_and_off_can_be_sent(hub, tmp_path):  # noqa: F811
+    tid, _ = reader_tokens.TokenStore().issue("Workshop")
+    out = drive(hub, tmp_path, "buzzer_low", BUZZER.replace("__TID__", tid))
+    assert out["first"] == T("devices_setting_as_on_reader"), out
+    assert out["posts"] == [False] and out["after"] == ["on", "off"], out
+    assert {s["id"]: s["value"] for s in reader_config.listing(tid)}["buzzer_low"] is False
