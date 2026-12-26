@@ -108,6 +108,29 @@ def test_enterprise_web_unit_keeps_nothing_and_says_when_the_hub_is_away(tmp_pat
     assert not (tmp_path / "web").exists()                # no file, no folder
 
 
+def test_a_hub_not_yet_updated_is_asked_by_address_after_the_auth_is_checked_here(monkeypatch):
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
+    held = {sub("a")["endpoint"]: {"info": sub("a")}}  # what the old Hub keeps
+    removed: list = []  # the address lists it was asked to remove
+
+    class OldKit:
+        def post(self, path, body):
+            if path == push.HUB_PATHS["subs"]:
+                return {"subs": held}
+            if "endpoints" not in body:
+                raise SlotError("endpoints must be a list", code="invalid", http=400)
+            removed.append(body["endpoints"])
+            return {"ok": True}
+
+    store = push.HubStore(OldKit())
+    monkeypatch.setattr(store, "_guard", lambda: None)
+    store.unsubscribe(sub("a", {"p256dh": "other", "auth": "not-a1"}))
+    store.unsubscribe(sub("b"))
+    assert removed == []
+    store.unsubscribe(sub("a"))
+    assert removed == [[sub("a")["endpoint"]]]
+
+
 def test_routes_are_the_web_units_alone():
     paths = {p for _, p in middleware.PUSH_WEB_ROUTES}
     assert paths == {s.path for s in routes_push.ROUTES} == set(push.HUB_PATHS.values())

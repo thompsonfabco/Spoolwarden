@@ -401,7 +401,16 @@ class HubStore:
         self._ask("remove", self._who(person, {"endpoints": list(endpoints)}))
 
     def unsubscribe(self, info: dict, *, person=None) -> None:
-        self._ask("remove", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}}))
+        from .slots import SlotError
+        try:
+            self._ask("remove", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}}))
+        except SlotError as e:
+            if e.http != 400:
+                raise
+            # a Hub not yet updated takes only addresses: the `auth` is checked here instead
+            sub = self.subs(person=person).get(info["endpoint"])
+            if sub and _same_auth(sub["info"]["keys"], info["keys"]):
+                self.remove(info["endpoint"], person=person)
 
 
 class Subscriptions:
