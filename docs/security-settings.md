@@ -83,7 +83,8 @@ Shown when **Web access** or **Remote access** is on in **Features**.
 - **Allow changes from the public address** (`web.public_changes`). Shown only when **Web access** itself is on. Off (the
   default): the web app at the public address shows printers, alerts and voice but changes none of them. On: it may add,
   change and forget printers, change the alert settings the web app offers at home, and send voice requests as at home.
-  At home it always can. Nothing else opens: sign-in, roles, the address list and module switches stay as they are.
+  At home it always can. Nothing else opens: sign-in, roles, the address list and feature switches stay as they are.
+  With Enterprise roles on, a voice change or test at the public address needs a signed-in person who may change stations.
   A Hub that had the earlier **Allow printer changes** turned on reads **On for printers only**: alerts and voice stay
   off until you choose **Allow alerts and voice too**, and **Turn off** switches off all three. The earlier name
   `web.printer_changes` is still taken by `config set` for one release: `on` means printers only, `off` means both off.

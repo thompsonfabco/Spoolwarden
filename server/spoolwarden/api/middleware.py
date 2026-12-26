@@ -1014,7 +1014,7 @@ WEB_UNIT_HOP = "x-spoolwarden-web-unit"
 APPROVAL_CLIENT = "mcp-approval"
 # the routes where the web unit may vouch for the browser's address
 _WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout",
-                                 "/api/web/add"})
+                                 "/api/web/add", "/api/voice", "/api/voice/test"})
 
 
 def _own_address(request: Request):

@@ -445,3 +445,4 @@ test_w01_label_scan.py
 test_w01_page_faults_address.py
 test_print_management_command_hidden.py
 test_public_changes.py
+test_public_voice_person.py

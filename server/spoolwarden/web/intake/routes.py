@@ -534,8 +534,21 @@ class IntakeRoutesMixin:
             res = {**res, "public_changes": await anyio.to_thread.run_sync(self._public_state)}
         return res
 
+    def _may_change_voice(self, request: Request) -> bool:
+        """Whether the Hub and this page would take a voice change from this visitor (Enterprise roles)."""
+        user = getattr(request.state, "user", None)
+        if user is not None:
+            return not self._rbac_denied(user, "PATCH", "/intake/api/voice", functools.partial(self._session_tx, request))
+        if self.origin is None:
+            return True
+        pub = self._public_policy()      # nobody is signed in: with roles on the Hub refuses the web unit itself
+        return pub is None or "rbac" not in pub.toggles_on
+
     async def voice_get(self, request: Request):
-        return await self._hub_get_changeable(self.VOICE_API)
+        res = await self._hub_get_changeable(self.VOICE_API)
+        if isinstance(res, dict) and not await anyio.to_thread.run_sync(self._may_change_voice, request):
+            res = {**res, "may_change": False}
+        return res
 
     async def _voice_send(self, request: Request, send, path: str):
         state = "on" if self.origin is None else await anyio.to_thread.run_sync(self._public_state)
@@ -548,9 +561,22 @@ class IntakeRoutesMixin:
                 403,
             )
         b = await self._body(request)
+        person = None
+        if self.origin is not None and path.startswith(self.VOICE_API):   # voice is judged by the signed-in person
+            person = await anyio.to_thread.run_sync(self._person, request)
+
+        def forward():
+            if person is None:
+                return send(path, b)
+            token, client = person      # this unit's own token vouches for the browser's address
+            return send(path, b, bearer=token,
+                        headers={"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": self.kit._token()})
+
         try:
-            return await anyio.to_thread.run_sync(send, path, b)
+            return await anyio.to_thread.run_sync(forward)
         except SlotError as e:
+            if person is not None and e.http == 401:
+                return JSONResponse({"error": e.code or "session_expired", "message": str(e)}, 401)
             return self._kit_refusal(e)
 
     async def voice_patch(self, request: Request):

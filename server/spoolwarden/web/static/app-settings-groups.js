@@ -83,7 +83,7 @@ export function voiceGroup(group) {
   }
   function away() {
     waiting = true;
-    if (vs.last && vs.last.station === true) { draw(vs.last, true); return; }
+    if (vs.last && vs.last.station === true && vs.last.may_change !== false) { draw(vs.last, true); return; }
     if (vs.last) return;
     box.replaceChildren(note("warn", SW.t("shell_hub_cannot_be_reached")), h("p", {}, SW.btn(SW.t("common_try_again"), { action: "try-again", run: () => read() })));
     sec.hidden = false;
@@ -96,7 +96,7 @@ export function voiceGroup(group) {
       vs.last = null; waiting = false; sec.hidden = true; box.replaceChildren(); return;
     }
     waiting = false; vs.last = v; vs.at = Date.now();
-    if (!v || v.station !== true) { sec.hidden = true; box.replaceChildren(); return; }
+    if (!v || v.station !== true || v.may_change === false) { sec.hidden = true; box.replaceChildren(); return; }
     draw(v, false);
   }
   vs.again = () => { if (waiting && sec.isConnected) read(); };
