@@ -26,6 +26,8 @@ class Hub(client.Client):
     def __init__(self,older): self.calls,self.older=[],older
     def state(self):
         state=profiles_api._state_view("a")
+        if self.older:
+            state.pop("installed_trees",None)      # 0.8.2 keeps no install record per slicer
         self.calls.append(["state",(state.get("build") or {}).get("stamp")])
         return state
     def upload(self,kind,data,**kw):

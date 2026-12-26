@@ -63,6 +63,11 @@ def disable_rule(tx: Any, rid: str) -> None:
     tx.cur.execute("UPDATE delivery.webhook_rule SET enabled = false, version = version + 1 WHERE id = %s", (rid,))
 
 
+def disabled_ids(tx: Any) -> list[str]:
+    tx.cur.execute("SELECT id FROM delivery.webhook_rule WHERE NOT enabled")
+    return [str(row[0]) for row in tx.cur.fetchall()]
+
+
 def revoke_pending(tx: Any, rid: str | None = None) -> int:
     """Stop the unsent deliveries of one rule (all rules: None). A claim in flight then cannot record its result."""
     tx.cur.execute("UPDATE delivery.webhook_delivery SET state = 'revoked' WHERE state IN ('ready', 'sending')"

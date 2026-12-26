@@ -279,11 +279,12 @@ roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHER
 | `sw_helper_r` | yes | `root` (helper, CLI) | Direct read access for the root setup helper and root CLI |
 | `sw_helper_w` | yes | `root` (helper, CLI, maintenance timer) | Direct writes to root-owned tables (accounts, credentials, policy, roles, seals, local PKCE) plus `auth.session_mint` and `api.event_append` |
 | `sw_backup` | yes | `root` (backup, restore, drill) | Read-only `SELECT` across backup-eligible schemas (`ctx` excluded) |
-| `sw_inventory_r` | yes | `spoolwarden-inventory` | Read-only role of the inventory service; today it reads only the start-up checks and the dataset identity row |
-| `sw_inventory_w` | yes | `spoolwarden-inventory` | Write role of the inventory service; it has no inventory tables to write yet |
+| `sw_inventory_r` | yes | `spoolwarden-inventory` | Read-only role of the inventory service; on a converted Hub it reads the inventory records, before that only the start-up checks and the dataset identity row |
+| `sw_inventory_w` | yes | `spoolwarden-inventory` | Write role of the inventory service; on a converted Hub it writes the inventory records, before that there are none to write |
 
-The inventory service still keeps its records in its own SQLite file. The two inventory roles prepare the move to PostgreSQL
-and nothing connects with them yet.
+Until you convert the Hub, the inventory service keeps its records in its own SQLite file; the two inventory roles only
+prepare the move. On a converted Hub (Checks shows the database mode PostgreSQL) the records are in PostgreSQL, in the
+`inventory` schema, and the inventory service connects with both roles.
 
 The table `sw_meta.datastore_singleton` identifies a PostgreSQL dataset that a Hub has made its active database. It is empty
 on every Hub that has not made that move. Triggers refuse `DELETE` and `TRUNCATE` for every role, and a dump that holds a row
@@ -1067,7 +1068,7 @@ If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
 - `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
 - The preset build and the Filament Catalog update do not start a database that was stopped by hand: they end with an error, and `status` says what failed, when, and what happens next. A preset build still waiting is started again by the Hub when the database is back (in its 5-minute round) and when the Hub restarts.
 - The daily Filament Catalog update never gets the master key: it is the job that talks to the internet. For a stored GitHub token and for its event log entries it asks the Hub over `jobs.sock` in the Hub unit's runtime directory (`0600`, the service account and root only), which opens that one token and records `catalog.changed` events and nothing else. While the Hub is stopped or restarting, a public catalog still updates, a private one fails and says the token was not used, the next daily run tries again, and the run's event log entries are said to be lost (they are not queued). `sudo spoolwarden catalog update` and the Hub page have the key and do not use the socket.
-- Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
+- Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running. The Hub page does not open: it answers `503` with "Enterprise database is unavailable. Sign-in and changes are paused until it returns.", so its Checks cannot be read there. `spoolwarden status` and `sudo spoolwarden enterprise db status` show the `enterprise_db` row.
 - Alerts from the Checks wait for whatever cannot be read (all of them while the database does not answer, a restore is unfinished, the schema does not fit or no connection is free; one row or step when only that read fails): none is raised or cleared, `status` has a row that says so, and the Hub's log has one line when the wait begins and one when it ends.
 
 ### Recover access at the root terminal

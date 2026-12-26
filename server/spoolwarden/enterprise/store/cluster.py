@@ -855,6 +855,54 @@ def run_bootstrap(
     )
 
 
+# PostgreSQL 17 gave pg_logical_emit_message another signature: a dump that names the old one's rights does not load
+_EMIT_RIGHT_SQL = (    # %s: "GRANT ... TO" or "REVOKE ... FROM"
+    "DO $$ DECLARE f regprocedure; BEGIN FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p "
+    "WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = 'pg_logical_emit_message' "
+    "LOOP EXECUTE format('%s EXECUTE ON FUNCTION %%s %s PUBLIC', f); END LOOP; END $$;\n"
+)
+
+
+_EMIT_OPEN_SQL = (    # "t" when PUBLIC may run pg_logical_emit_message in the database asked
+    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, "
+    "pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a "
+    "WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = 'pg_logical_emit_message' "
+    "AND a.grantee = 0);\n"
+)
+
+
+def set_emit_message_public(port: int, allowed: bool, databases: list[str], *, socket_dir: Path | str = SOCKET_DIR,
+                            run: Callable[..., Any] | None = None) -> None:
+    """Give PUBLIC its built-in EXECUTE on pg_logical_emit_message back (`allowed`) in every database of the local
+    cluster that lacks it (bootstrap.sql takes it; a restore's kept copy has it taken too), and add each one to
+    `databases`; or take it again in those `databases` only. A database closed to connections is opened for this and
+    closed again. As the postgres superuser."""
+    def psql(database: str, sql: str) -> str:
+        cmd = ["runuser", "-u", "postgres", "--", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1",
+               "-h", Path(socket_dir).as_posix(), "-p", str(int(port)), "-d", database, "-f", "-"]
+        res = _call_run(run, cmd, check=True, capture=True, input_text=sql)
+        return getattr(res, "stdout", "") or ""
+
+    statement = _EMIT_RIGHT_SQL % (("GRANT", "TO") if allowed else ("REVOKE", "FROM"))
+    rows = psql("postgres", "SELECT datallowconn, datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n")
+    for row in rows.splitlines():
+        opens, _, name = row.partition("|")
+        if not name or (not allowed and name not in databases):
+            continue
+        quoted = '"' + name.replace('"', '""') + '"'
+        if opens != "t":
+            psql("postgres", f"ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS true;\n")
+        try:
+            if not allowed:
+                psql(name, statement)
+            elif psql(name, _EMIT_OPEN_SQL).strip() != "t":
+                databases.append(name)
+                psql(name, statement)
+        finally:
+            if opens != "t":
+                psql("postgres", f"ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS false;\n")
+
+
 def local_host(socket_dir: Path | str, host: str = "") -> str:
     """The libpq host for the local cluster, by store.conninfo's rule: the socket folder, or TCP loopback (127.0.0.1)
     where the socket folder is not an absolute POSIX path (Windows)."""

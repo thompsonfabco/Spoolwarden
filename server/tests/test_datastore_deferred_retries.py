@@ -69,6 +69,7 @@ def worker(monkeypatch):
     k.add_listener = Mock()
     k._loads_init()
     k.sm = Mock()
+    k.sm.list_spools.return_value = []      # no spool is at any slot's location
     k._conn = lambda pid: SimpleNamespace(state="offline")
     k._location = lambda pid, label: "Printer-" + label
     k.forget_spools = Mock()
@@ -76,6 +77,7 @@ def worker(monkeypatch):
     printer = loads.registry.Printer("p", name="Printer", family="klipper", configured=True)
     monkeypatch.setattr(loads.registry, "load", lambda: {"p": printer})
     monkeypatch.setattr(loads, "inventory_provider", lambda sm: sm)
+    monkeypatch.setattr(loads.loading, "inventory_provider", lambda sm: sm)
     k.sm.get_spool.return_value = {
         "id": 7, "location": "Shelf", "remaining_weight": 750, "extra": {},
         "filament": {"id": 3, "name": "Grey", "material": "PLA", "weight": 1000},

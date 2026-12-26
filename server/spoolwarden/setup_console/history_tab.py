@@ -25,6 +25,7 @@ from starlette.responses import Response, StreamingResponse
 
 from .. import alerts_api, audit_read, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
 from ..enterprise.sessions import session_token
+from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..inventory import AddFailed
 from ..inventory_client import InventoryError
 from ..profiles.errors import ProfileError
@@ -268,6 +269,8 @@ def routes(page) -> list[tuple]:
             refused = inventory_refusal(e)
             if refused is not None:
                 raise refused from None
+            if e.unsure:        # the change may be stored (D706)
+                raise Refused(500, say("ent_db_unconfirmed"), code=UNCONFIRMED_CODE) from None
             raise Refused(502, say("hub_undo_spoolman_down")) from None
         except Exception as e:
             status = getattr(e, "status", None)

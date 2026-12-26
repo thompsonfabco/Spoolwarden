@@ -124,6 +124,23 @@ def inventory_provider(client) -> InventoryProvider:
     return SpoolmanInventory(client)
 
 
+def unlisted_spool(read, spool_id: int) -> dict | None:
+    """The record of a planned spool that the list of spools leaves out (marked empty); None when the inventory has
+    no such spool."""
+    from . import storage
+    from .inventory_client import InventoryError
+
+    try:
+        row = read(spool_id)
+    except InventoryError as exc:
+        if exc.status == 404:
+            return None
+        raise
+    if not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] != spool_id:
+        raise storage.InventoryChanged()
+    return row
+
+
 def peek_bound_spools(client, plan: dict) -> list[dict]:
     """Observe a bound list rename for display or preview without establishing a new identity."""
     from . import demo, storage
@@ -187,8 +204,18 @@ def peek_bound_spools(client, plan: dict) -> list[dict]:
                 if row["registered"] != registrations[sid]:
                     raise storage.InventoryMismatch()
             result.append(ObservedSpool(row, expected) if expected is not None else row)
-        if not seen.issuperset(registrations):
-            raise storage.InventoryChanged()
+        read = ((lambda sid: transport.get(f"spool/{sid}")) if transport is not provider
+                else provider.get_spool)
+        for sid in registrations.keys() - seen:     # checked like the listed ones, but not counted
+            row = unlisted_spool(read, sid)
+            if row is None:
+                if expected is None:
+                    raise storage.InventoryChanged()
+                continue
+            storage.check_rename_registration(row.get("registered"))
+            if row["registered"] != registrations[sid]:
+                raise storage.InventoryMismatch()
+        verify()
         return result
     except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
         raise storage.InventoryChanged() from exc

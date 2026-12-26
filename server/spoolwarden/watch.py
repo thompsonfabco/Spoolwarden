@@ -820,6 +820,7 @@ class Loop:
         self.telemetry = None  # optional Hub-owned durable history
         self.rule_journal = None  # optional Hub-owned operational intent journal
         self.hardware_readers = None  # trusted module polling registry
+        self.klipper_catch_up = None  # in the Hub: records the jobs of Klipper printers that wait for a catch-up
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
         self.build_wake = None  # builds.wake_pending in the Hub: called in every round the database answers
@@ -862,6 +863,7 @@ class Loop:
                  ("idle devices", self._expire_devices),     # before "devices": a removed station is cleared at once
                  ("devices", self._check_devices),
                  ("humidity", self._check_humidity),
+                 ("klipper jobs", lambda: self.klipper_catch_up() if self.klipper_catch_up else None),    # before "checks"
                  ("checks", lambda: left.update(check_rows(self.sink, self._rows())) if self._rows else None),
                  ("prune", self._prune),
                  ("hardware", self._check_hardware),

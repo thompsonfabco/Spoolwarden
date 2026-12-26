@@ -109,6 +109,7 @@ class Api(
     suspend fun lookupInventoryLabel(ref: String): InventoryLabelSnapshot = lookupInventoryLabel(this, ref)
 
     suspend fun spoolById(id: Int): JsonObject = spoolById(this, id)
+    suspend fun spoolByLabelNumber(id: Int): JsonObject = spoolByLabelNumber(this, id)
     suspend fun search(q: String, sealedOnly: Boolean): List<JsonObject> = search(this, q, sealedOnly)
     suspend fun filaments(q: String): List<FilamentChoice> = filaments(this, q)
     suspend fun filamentPage(q: String, limit: Int): FilamentPage = filamentPage(this, q, limit)

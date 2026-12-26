@@ -221,6 +221,24 @@ def test_a_web_unit_token_is_held_to_its_role(sm):
     assert r.status_code == 403 and r.json()["message"] == "permission denied: printers.control required", r.text
 
 
+def test_a_web_unit_without_the_alerts_right_is_told_the_cure(sm, caplog, monkeypatch):
+    """B9: the 403 on the web unit's own routes and a Hub warning name the missing right and how to put it back."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    _toggles(multiuser_login=True)
+    _device_roles(web_role="operator")
+    monkeypatch.setattr(api, "_web_right_warned", [None])
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    cure = "sudo spoolwarden enterprise devices --role web=device-web"
+    for path in ("/api/push/web/subs", "/api/push/web/recipients", "/api/oauth/web/state", "/api/web/station/info"):
+        r = c.post(path, headers=_h(web), json={})
+        assert r.status_code == 403, (path, r.text)
+        message = r.json()["message"]
+        assert message.startswith("permission denied: devices.alerts required") and cure in message, message
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and cure in r.getMessage()]
+    assert len(warned) == 1 and "devices.alerts" in warned[0], warned     # once, however often the unit asks
+
+
 class _ClientKit(slots.KitApi):
     """The connector's kit API client, answering through a TestClient of the kit app instead of the network."""
 

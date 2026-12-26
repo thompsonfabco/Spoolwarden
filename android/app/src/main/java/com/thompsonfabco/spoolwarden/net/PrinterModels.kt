@@ -228,6 +228,7 @@ data class PrinterStatus(
     val temps: Temps = Temps(),
     val ams: List<AmsUnit> = emptyList(),
     val hms: List<HmsAlert> = emptyList(),
+    val reused: List<String> = emptyList(),  // slots whose spool number another spool had before, in the Hub's words
     val light: String? = null,
     @Serializable(with = LenientNullableLong::class) val updated: Long? = null,
 )

@@ -36,6 +36,7 @@ _SWEEP_TICK_STATEMENTS = 16  # most SQL statements a tick of a sweep may send, b
 _SWEEP_PRINTER_STATEMENTS = 6  # most SQL statements a sweep may send for each printer
 _STREAM_CPU_LIMIT = 10.0  # most CPU seconds this process may spend until a stream's first snapshot has arrived
 _STREAM_HANG = 120.0  # wall seconds after which a stream that never answers ends the test
+_BUSY_LIMIT = 20  # most "busy" answers the 20 users may get between them, each one asked again
 _DISABLED_STAGE_3_TO_6_ROUTES = (
     ("GET", "plates/{}/candidates"),
     ("GET", "rules"),
@@ -115,24 +116,29 @@ def _percentile(samples: list[float], pct: float) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
 
 
-async def _get(client, url: str, headers: dict):
-    """A read as a client makes it: a busy database says 503 "try again", and it does."""
+async def _get(client, url: str, headers: dict, busy: list, walls: list):
+    """A read as a client makes it: a busy database says 503 "try again", and it does. Each such answer goes into `busy`,
+    the wall seconds of the read with its retries into `walls`."""
+    began = time.monotonic()
     for _again in range(20):
         reply = await client.get(url, headers=headers)
         if reply.status_code != 503 or reply.json().get("error") != "ent_db_unavailable":
             break
+        busy.append(url)
         await asyncio.sleep(0.1)
+    walls.append(time.monotonic() - began)
     return reply
 
 
-async def _sse_once(app, url: str, token: str) -> bytes:
+async def _sse_once(app, url: str, token: str, busy: list) -> bytes:
     """Open one stream as a client does: a busy database says 503 "try again", or ends the stream before the first
-    snapshot, and the client asks again."""
+    snapshot, and the client asks again. Each such answer goes into `busy`."""
     for _again in range(20):
         status, body = await _sse_attempt(app, url, token)
         ended_early = status == 200 and b"event: snapshot" not in body
         if not ended_early and not (status == 503 and b"ent_db_unavailable" in body):
             break
+        busy.append(url)
         await asyncio.sleep(0.1)
     assert status == 200, (status, body)
     return body
@@ -333,23 +339,27 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
 
     registered = 0
     tier_latencies = {}
+    sweep_walls = {}  # tier -> wall seconds of its slowest sweep, printed only
     for tier in _TIERS:
         _register_batch(all_printers[registered:tier])
         registered = tier
         ticks_per_sweep = math.ceil(tier / 32)
-        samples = []
+        samples, walls = [], []
         for _ in range(2):
             now = time.time()
             for pid in all_printers[:tier]:
                 reports.reports[pid]["updated"] = now
             sent = len(statements)
             t0 = time.thread_time()     # CPU time: waiting for a shared CPU is not a slower sweep
+            began = time.monotonic()
             for _ in range(ticks_per_sweep):
                 producer.tick()
             samples.append(time.thread_time() - t0)
+            walls.append(time.monotonic() - began)
             sent = len(statements) - sent  # the database's own time is not in the CPU time, so count its work too
             assert sent <= ticks_per_sweep * _SWEEP_TICK_STATEMENTS + tier * _SWEEP_PRINTER_STATEMENTS, (tier, sent)
         tier_latencies[tier] = (_percentile(samples, 50), _percentile(samples, 95))
+        sweep_walls[tier] = round(max(walls), 2)
         # Target 100-printer sweep p95 must stay under the CPU limit (about 1.5 s of CPU nominal);
         # 250-printer exploratory must not evict sources.
         if measure == "time" and tier <= 100:
@@ -397,6 +407,8 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
         # Concurrent 20-user API + SSE load across /jobs, /events cursor pagination, and /gateway/endpoints.
         api_latencies = []  # CPU seconds this process spent while each read was open: a shared CPU does not add to them
 
+        busy, read_walls = [], []  # each "busy" answer's URL; wall seconds of each read with its retries
+
         async def _user_workload(dept: str, u_idx: int, tok: str):
             hdr = {"Authorization": "Bearer " + tok}
             ep_id = user_endpoints[(dept, u_idx)]
@@ -404,30 +416,31 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
                 for step in range(3):
                     t0 = time.process_time()
-                    r_jobs = await _get(ac, "/api/production/v1/jobs?limit=3&offset=0", hdr)
+                    r_jobs = await _get(ac, "/api/production/v1/jobs?limit=3&offset=0", hdr, busy, read_walls)
                     api_latencies.append(time.process_time() - t0)
                     assert r_jobs.status_code == 200
                     assert r_jobs.json()["count"] == 5
 
                     t0 = time.process_time()
-                    r_ev1 = await _get(ac, "/api/production/v1/events?limit=20", hdr)
+                    r_ev1 = await _get(ac, "/api/production/v1/events?limit=20", hdr, busy, read_walls)
                     api_latencies.append(time.process_time() - t0)
                     assert r_ev1.status_code == 200
                     cur_tok = r_ev1.json()["cursor"]
 
                     t0 = time.process_time()
-                    r_ev2 = await _get(ac, f"/api/production/v1/events?limit=20&cursor={cur_tok}", hdr)
+                    r_ev2 = await _get(ac, f"/api/production/v1/events?limit=20&cursor={cur_tok}", hdr, busy, read_walls)
                     api_latencies.append(time.process_time() - t0)
                     assert r_ev2.status_code == 200
 
                     t0 = time.process_time()
-                    r_st = await _get(ac, f"{route}/{ep_id}/status", hdr)
+                    r_st = await _get(ac, f"{route}/{ep_id}/status", hdr, busy, read_walls)
                     api_latencies.append(time.process_time() - t0)
                     assert r_st.status_code == 200
 
-                    assert (await _get(ac, f"{route}/{other_ep}/status", hdr)).status_code == 404
+                    other = await _get(ac, f"{route}/{other_ep}/status", hdr, busy, read_walls)
+                    assert other.status_code == 404
                     if step == 0:
-                        chunk = await _sse_once(app, f"{route}/{ep_id}/events", tok)
+                        chunk = await _sse_once(app, f"{route}/{ep_id}/events", tok, busy)
                         assert b"event: snapshot" in chunk
 
         async def _run_20_users():
@@ -438,7 +451,14 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             ]
             await asyncio.gather(*tasks)
 
+        began = time.monotonic()
         asyncio.run(_run_20_users())
+        load_wall = time.monotonic() - began
+        print(  # wall times are printed, not limited (they follow the box's other work); read them with -rP
+            f"\nAT-027 {measure}: busy answers {len(busy)} of at most {_BUSY_LIMIT}; wall seconds: 20-user load "
+            f"{load_wall:.1f}, read p50 {_percentile(read_walls, 50):.2f}, p95 {_percentile(read_walls, 95):.2f}, "
+            f"slowest {max(read_walls):.2f}; slowest sweep by printers {sweep_walls}")
+        assert len(busy) <= _BUSY_LIMIT, (len(busy), busy[:5])
         api_p50 = _percentile(api_latencies, 50)
         api_p95 = _percentile(api_latencies, 95)
         if measure == "time":

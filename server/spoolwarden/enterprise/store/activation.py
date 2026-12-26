@@ -29,6 +29,7 @@ HEAD_MERGE = ("ON CONFLICT (singleton) DO UPDATE SET last_id = greatest(chain_he
               " greatest(chain_head.pruned_below, excluded.pruned_below), pruned_anchor_hash = CASE WHEN"
               " excluded.pruned_below > chain_head.pruned_below THEN excluded.pruned_anchor_hash ELSE"
               " chain_head.pruned_anchor_hash END")
+WAITING_BATCH = 16                                  # waiting rows held at once; a print file's chunk is over 1 MiB
 HEAD = "audit.chain_head"                           # seeded: its one row is replaced, not added
 CONDITION = "audit.condition"                       # one row per key: a later event of the key replaces it
 
@@ -58,6 +59,16 @@ def _check_seals(run: Any, seals: tuple[dict[str, str], ...], recorded: list) ->
             raise FreezeRefused("seal", f"{store} is not sealed for this run: run `sudo spoolwarden datastore migrate --resume`")
 
 
+def _waiting(connection: Any, run_id: str, only: str) -> Any:
+    """(table, payload) of the waiting rows, read a batch at a time through a cursor the server holds: they are the
+    whole Hub's print files and events, and do not fit in memory."""
+    with connection.cursor(name="sw_waiting") as rows:
+        rows.itersize = WAITING_BATCH
+        rows.execute("SELECT target_table, payload FROM sw_meta.import_pending WHERE run_id = %s"
+                     " AND starts_with(target_table, %s) ORDER BY seq", (run_id, only))
+        yield from rows
+
+
 def _release_waiting(cur: Any, run_id: str, only: str = "") -> None:
     """Insert the waiting rows in the order they were made. A row the table holds already stays as it is: the check
     before the seals passed only identical rows and collisions the owner answered with "existing"."""
@@ -70,9 +81,7 @@ def _release_waiting(cur: Any, run_id: str, only: str = "") -> None:
     # and a commit that fails leave it shut. The head's row lock first, as a writer takes it
     cur.execute("SELECT last_id FROM audit.chain_head FOR UPDATE")
     event_import.open_trail(cur.connection)
-    cur.execute("SELECT target_table, payload FROM sw_meta.import_pending WHERE run_id = %s"
-                " AND starts_with(target_table, %s) ORDER BY seq", (run_id, only))
-    for table, payload in cur.fetchall():
+    for table, payload in _waiting(cur.connection, run_id, only):
         schema, name = table.split(".")
         row = _decode(json.loads(payload))
         if table not in kinds:

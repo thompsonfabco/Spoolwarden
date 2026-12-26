@@ -106,6 +106,14 @@
     <string name="prod_check_area_safe">Work area clear and safe</string>
     <string name="prod_readiness_all_required">All five physical readiness checks must be confirmed.</string>
     <string name="prod_readiness_done">Readiness confirmed.</string>
+    <!-- 1=values -->
+    <string name="prod_readiness_missing">The server gave no value for: %1$s. Readiness cannot be confirmed.</string>
+    <string name="prod_value_plate_revision">plate revision</string>
+    <string name="prod_value_qualification_id">qualification</string>
+    <string name="prod_value_idle_generation">idle generation</string>
+    <string name="prod_value_circuit_id">circuit</string>
+    <string name="prod_value_circuit_revision">circuit revision</string>
+    <string name="prod_value_snapshot">printer setup</string>
     <string name="prod_start_title">Confirm start</string>
     <string name="prod_start_text">Review the execution preview before dispatching to the printer.</string>
     <string name="prod_start_digest">Artifact digest suffix</string>
@@ -5077,9 +5085,9 @@
     <string name="storage_reason_frame">%1$s (%2$s, since no location was given)</string>
     <string name="storage_error_inventory_identity">The Hub could not verify the inventory or the affected spools.</string>
     <string name="storage_error_inventory_mismatch">The inventory or a spool no longer matches the recorded rename.</string>
-    <string name="storage_fix_review_inventory">Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.</string>
+    <string name="storage_fix_review_inventory">Ask an administrator to compare the original inventory and spool records with the current locations before saving. If the rename cannot be finished, use Discard rename in Checks: the spools stay where they are.</string>
     <string name="storage_error_rename_unfinished">A rename of storage locations is not finished.</string>
-    <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first.</string>
+    <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first. If that fails, use Discard rename in Checks: the spools stay where they are.</string>
     <!-- 1=reason -->
     <string name="storage_error_resume_failed">The unfinished rename of storage locations could not be finished (%1$s).</string>
     <string name="storage_fix_resume_failed">Check that the inventory is running, then save again. Nothing else was saved.</string>
@@ -5712,6 +5720,7 @@
     <!-- 1=min 2=max -->
     <string name="devices_setting_number">Enter a number from %1$s to %2$s.</string>
     <string name="devices_setting_number_any">Enter a number.</string>
+    <string name="devices_setting_as_on_reader">As set on the reader</string>
     <string name="settings_reader_cert_fp">Certificate fingerprint</string>
     <string name="settings_reader_cert_changed">The Label Reader\'s certificate changed.</string>
     <string name="settings_reader_cert_old">Old fingerprint</string>
@@ -8152,6 +8161,8 @@
     <!-- 1=why -->
     <string name="cli_ent_db_apply_failed">The Enterprise database did not take the change: %1$s.</string>
     <string name="cli_ent_db_apply_failed_fix">Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply</string>
+    <!-- 1=unit -->
+    <string name="cli_ent_db_start_failed">The Enterprise database did not start. See why with: sudo journalctl -u %1$s Then run: sudo spoolwarden enterprise db start</string>
     <string name="cli_ent_db_fix_connect">Ask the database administrator to let it connect (GRANT CONNECT ON DATABASE &lt;database> TO &lt;role>), then try again.</string>
     <string name="cli_ent_db_fix_role_names">Check the role names in /etc/filament-kit/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate</string>
     <string name="cli_ent_db_fix_other">Correct what it names, in /etc/filament-kit/enterprise/database.xml or on the database server, then try again.</string>
@@ -8219,6 +8230,7 @@
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
     <string name="ent_db_busy">Enterprise database is busy. Try again.</string>
+    <string name="ent_web_unit_right_missing">Set the web unit\'s role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web</string>
     <string name="inventory_maintenance">The inventory is being maintained. Try again in a minute.</string>
     <string name="ent_db_unconfirmed">The database did not confirm the change. It may have been stored: check before you try again.</string>
     <string name="save_unconfirmed">The database did not confirm the change. Send it again: it will not add the spools twice.</string>
@@ -8680,7 +8692,7 @@
     <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
     <!-- 1=count -->
     <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
-    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
     <string name="check_build_unit_failed">the build service stopped with an error</string>
     <!-- 1=time -->
     <string name="check_failed_at">Failed %1$s.</string>
@@ -8695,10 +8707,20 @@
     <string name="check_catalog_next_none">No next try is planned (the update timer is not running); now: sudo spoolwarden catalog update</string>
     <!-- 1=count -->
     <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
-    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice</string>
+    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs go-on</string>
+    <string name="check_klipper_go_on">Record what is left</string>
+    <string name="check_klipper_going_on">The Hub records what Moonraker still holds within a few minutes. Jobs it no longer holds stay out of the usage history; check those spools\' weights.</string>
+    <string name="check_klipper_none_waiting">No Klipper jobs are waiting.</string>
+    <string name="check_klipper_seen_done">Marked as seen. Checks no longer counts those jobs.</string>
+    <string name="check_klipper_none_counted">Checks counts no Klipper job.</string>
+    <!-- 1=version -->
+    <string name="update_rollback_questions">These deductions wait for your answer, and %1$s does not show them:</string>
+    <string name="update_rollback_questions_do">They come back when you update again; answer them then, or weigh those spools now. Until then they may show more filament than they hold.</string>
+    <!-- 1=reason 2=version -->
+    <string name="update_rollback_questions_unread">The deductions that wait for your answer could not be read (%1$s). %2$s does not show them: check your spools\' weights.</string>
     <!-- 1=count -->
     <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
-    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
     <!-- 1=tag 2=id 3=at -->
     <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
     <!-- 1=number -->
@@ -8746,6 +8768,9 @@
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->
     <string name="check_failed_usage">%1$d usage reports could not be written to the inventory</string>
+    <!-- 1=count -->
+    <string name="check_open_usage">%1$d deductions are not confirmed yet</string>
+    <string name="check_open_usage_fix">do not add these grams by hand; answer the question in the printer\'s usage list in the web app or on the Hub page; one without a question finishes by itself</string>
     <string name="start_line_inventory_unknown">The inventory did not answer.</string>
     <string name="start_line_inventory_done">The inventory has spools.</string>
     <string name="start_line_inventory_open">The inventory has no spools yet.</string>

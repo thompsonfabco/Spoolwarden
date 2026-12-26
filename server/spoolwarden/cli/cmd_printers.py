@@ -137,6 +137,8 @@ def cmd_printer_show(arg: str) -> int:
         output.out("No slot data while offline." if hub.up else "No slot data while the Hub is not running.")
     else:
         output.out_lines(output.table(["Slot", "Filament", "Colour", "Left"], _slot_rows(slots), long=1, right=(3,)))
+        for text in hub.reused(row["serial"]) if klipper else []:
+            output.out(f"Note: {text}")
     return 0
 
 

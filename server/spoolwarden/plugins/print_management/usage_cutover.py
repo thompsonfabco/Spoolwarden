@@ -52,7 +52,7 @@ def _same_rows(cur, capture) -> None:
         for source, staged in zip_longest(expected, cur.fetchall()):
             if source is None or staged is None or tuple(source[:-1]) != tuple(staged[:-1]):
                 raise ValueError(f"{table} IDs or relationships differ from source snapshot")
-            if not _same_fields(source[-1], staged[-1]):
+            if not _same_fields(source[-1], staged[-1], table == "spool"):
                 raise ValueError(f"{table} {source[0]} fields differ from source snapshot")
 
 

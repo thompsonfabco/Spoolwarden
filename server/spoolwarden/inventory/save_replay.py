@@ -24,7 +24,7 @@ import logging
 import threading
 import time
 
-from .. import datastore_mode, demo, event_sink, intake_history, moved_store, save_identity, tags
+from .. import datastore_mode, demo, event_sink, intake_history, moved_store, save_identity, spool_reuse, tags
 from ..bridge.settlement import DEFINITE_REFUSALS
 from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import client_authority
@@ -526,7 +526,8 @@ def _written(rec: dict, stock: Stock) -> tuple[list[dict], list[dict]]:
             values = {k: v for k, v in it.items() if k not in ("_i", "duplicate_product")}
             added.append(values)
             saved.append({"values": values, "spool_ids": [spool["id"] for _, spool, _ in mine],
-                          "filament_id": mine[0][2]["filament_id"]})
+                          "filament_id": mine[0][2]["filament_id"],
+                          "registered": spool_reuse.registered_of([spool for _, spool, _ in mine])})
     return added, saved
 
 

@@ -287,16 +287,15 @@ def test_many_writers_all_the_time(kit, quiet_on):
     outcome(kit, sent)
 
 
-@pytest.mark.parametrize("role", ["sw_service_w", "sw_service_r", "sw_helper", "sw_web", "sw_backup"])
+@pytest.mark.parametrize("role", ["sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup",
+                                  "sw_inventory_r", "sw_inventory_w"])    # bootstrap.sql's logins but the owner
 def test_who_may_open_or_close_the_trail(kit, pg_db, pg_cluster, role):
     kit.settings(False)
     kit.carry()
-    try:
-        conn = psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user=role), autocommit=True)
-    except psycopg.Error as exc:
-        pytest.skip(f"{role}: {exc}")
+    conn = psycopg.connect(pg_cluster.conninfo(dbname=pg_db, user=role), autocommit=True)    # a failed login fails
     allowed = []    # the statements the role got through
     with conn:
+        conn.execute("SET default_transaction_read_only = off")    # any role may; the refusal must not rest on it
         for query in ("DROP FUNCTION audit.event_closed() CASCADE",
                       "DROP TRIGGER event_closed ON audit.event",
                       "ALTER TABLE audit.event DISABLE TRIGGER event_closed",

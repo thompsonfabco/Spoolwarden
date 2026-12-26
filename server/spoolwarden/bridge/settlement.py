@@ -207,6 +207,11 @@ def _plans(serial: str) -> list[dict]:
     return sorted(found, key=lambda plan: plan['at'])
 
 
+def open_questions() -> list[dict]:
+    """The entry of every deduction, of any printer, that waits for the owner's answer."""
+    return [entry for serial in _serials() for entry in waiting(serial) if entry.get('error') == usage.UNCERTAIN]
+
+
 def _serials() -> list[str]:
     """Every printer with a log, set up or not."""
     if usage_ledger.active():

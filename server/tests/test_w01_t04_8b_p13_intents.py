@@ -98,6 +98,7 @@ def test_the_keeper_writes_history_and_event_from_the_spool(client, monkeypatch)
     assert save_replay.recover(client) is False and save_replay.recover(client) is False
     assert len(histories) == 1 and len(events) == 1
     assert histories[0][0][0]["values"]["name"] == ITEM["name"] and histories[0][1]["tag"] == UID
+    assert list(histories[0][0][0]["registered"]) == [str(histories[0][0][0]["spool_ids"][0])]      # which spool it was
 
 
 def test_an_unwritten_history_leaves_the_intent_for_the_keeper(client, monkeypatch):

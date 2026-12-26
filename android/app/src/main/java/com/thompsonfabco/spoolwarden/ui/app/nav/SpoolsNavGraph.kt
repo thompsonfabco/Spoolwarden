@@ -89,7 +89,7 @@ private fun NavGraphBuilder.spoolsScanRoute(env: NavGraphEnv) {
                             val record = env.currentApi().lookupInventoryLabel(ref)
                             verified = listOfNotNull(record.id.content, record.name, record.material, record.location).joinToString(" · ")
                         } else {
-                            env.currentApi().spoolById(requireNotNull(id))
+                            env.currentApi().spoolByLabelNumber(requireNotNull(id))
                         }
                     }
                     when (found) {

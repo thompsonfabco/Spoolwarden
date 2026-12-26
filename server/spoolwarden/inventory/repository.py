@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Callable, ContextManager, Iterator, Protocol, runtime_checkable
 
 SAVE_MARK = "_sw_save"  # the payload key that says which save made a spool; no answer of the service shows it
+PRIVATE_PREFIX = "_sw_"  # a key of a spool's record with this start is the Hub's own: no answer shows it, no client sets it
 
 
 @dataclass(frozen=True)

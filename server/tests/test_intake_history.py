@@ -13,7 +13,7 @@ from spoolwarden import config, intake_history, inventory, pairing
 from spoolwarden.api import create_app
 from spoolwarden.intake import read_labels
 from spoolwarden.profiles import statexml
-from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 JPEG2 = b"\xff\xd8\xff\xe0" + b"y" * 120
@@ -642,3 +642,35 @@ def test_a_save_with_an_id_says_that_its_record_failed(sm, monkeypatch):
     with pytest.raises(OSError):
         _keyed(r.saved)
     assert intake_history.record_save(r.saved, source="phone") is None       # without an id the save goes on, as before
+
+
+def test_undo_refuses_when_the_number_belongs_to_another_spool_by_now(sm, monkeypatch):
+    """The record is older than the spool that has its number: nothing is written."""
+    monkeypatch.setattr(intake_history, "_now", lambda: "2020-01-01T00:00:00Z")
+    r = inventory.add_and_link(sm, [{**{k: ITEM[k] for k in ("vendor", "name", "material", "color_hex", "net", "tare",
+                                                             "density")}, "count": 1}], RULES, False, None)
+    hid = intake_history.record_save([{k: v for k, v in s.items() if k != "registered"} for s in r.saved],
+                                     source="phone")        # a record from before the spools' `registered` was kept
+    intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    before = sm.get(f"spool/{r.spool_ids[0]}")
+    with pytest.raises(intake_history.HistoryError) as e:
+        intake_history.undo(sm, hid, None)
+    assert e.value.code == "spool_changed"
+    assert sm.get(f"spool/{r.spool_ids[0]}") == before
+    assert not intake_history.get(hid)["revisions"][-1].get("undone")
+
+
+def test_undo_goes_on_for_the_spools_of_the_entry_when_one_was_deleted(sm, monkeypatch):
+    r, hid = add(sm, count=2)
+    intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    provider = type(intake_history.inventory_provider(sm))
+    real = provider.get_spool
+
+    def get_spool(self, number):
+        if number == r.spool_ids[0]:
+            raise InventoryError("deleted", 404)
+        return real(self, number)
+
+    monkeypatch.setattr(provider, "get_spool", get_spool)
+    intake_history.undo(sm, hid, None)
+    assert intake_history.get(hid)["revisions"][-1]["undone"]

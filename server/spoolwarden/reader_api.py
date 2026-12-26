@@ -433,7 +433,8 @@ class Reader:
                 return JSONResponse({"status": "error", **datastore_mode.refusal_fields(exc)},
                                     status_code=503, headers={"Cache-Control": "no-store"})
             except moved_store.Unreachable:     # ENTERPRISE_PG: no answer from the database is no token check (not 401)
-                return JSONResponse({"status": "error", "error": "The Hub's database does not answer; try again"},
+                text = "The Hub's database does not answer; try again"    # the reader's screen shows `message`
+                return JSONResponse({"status": "error", "error": text, "message": text},
                                     status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "30"})
             except slots.SlotError as e:
                 return _kit_error(e)

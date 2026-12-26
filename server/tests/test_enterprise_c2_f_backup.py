@@ -587,7 +587,7 @@ ATTRIBUTES = {
             "enterprise_archive_status", "disarm_restored_webhooks", "disarm_webhook_copy",
             "production_artifact_snapshot", "verify_isolated_production_blobs",
             "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file",
-            "enterprise_dump", "enterprise_dump_holds_inventory", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element",
+            "enterprise_dump", "enterprise_dump_holds_inventory", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element", "enterprise_seal_dump", "free_bytes",
             "enterprise_restore", "enterprise_restore_next_step", "enterprise_restore_unfinished", "env", "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on",
             "folder_owner_mode", "fstat", "id_name", "indent", "is_dir", "is_encrypted", "is_file", "is_root",
             "list_dir_files", "list_regular", "listdir_fd", "lstat", "make_dirs", "member", "names", "open_read",

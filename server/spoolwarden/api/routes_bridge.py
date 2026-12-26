@@ -382,7 +382,8 @@ async def usage_list(request: Request):
             got = extension(serial, days)
         else:
             kf = _klipper_of(ctx.printers, serial)
-            got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days, evidence=by is not None)
+            got = (kf.usage(serial, days, evidence=by is None) if kf is not None        # evidence: to name the spools
+                   else usage.entries(serial, days, evidence=True))
         return {"months": usage.by_month(got)} if by == "month" else {"entries": inventory.with_spools(got, ctx.sm)}
 
     return JSONResponse(await run_in_threadpool(build))

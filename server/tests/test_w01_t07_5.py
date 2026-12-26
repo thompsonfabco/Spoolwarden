@@ -241,3 +241,14 @@ def test_putting_the_old_version_back_is_not_refused(hub, tmp_path, monkeypatch,
     else:
         with pytest.raises(updates.ReleaseError, match="cannot verify"):
             updates._install({}, "1.0.0", lambda argv: 0)
+
+
+@pytest.mark.parametrize("mode", [dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_no_backup_row_while_the_events_cannot_be_read(hub, monkeypatch, mode):
+    hub(mode, False)
+
+    def refused(**_kw):
+        raise dm.DatastoreRefused("migrating")
+
+    monkeypatch.setattr(events, "read", refused)
+    assert not list(status.backup_rows())

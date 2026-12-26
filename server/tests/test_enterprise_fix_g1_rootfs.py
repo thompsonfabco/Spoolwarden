@@ -672,7 +672,7 @@ def test_x05_the_nightly_is_written_by_the_kits_own_walk():
     service users' folders."""
     text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
     lines = [ln.strip() for ln in text.splitlines() if not ln.strip().startswith("#")]
-    assert any(ln.startswith('"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$work"') for ln in lines)
+    assert any(ln.startswith('"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$DEST"') for ln in lines)
     assert not any(ln.startswith("tar ") or "--exclude" in ln or "-links +1" in ln for ln in lines), lines
 
 

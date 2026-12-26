@@ -28,6 +28,7 @@ def test_klipper_workers_report_recovery_without_traceback(caplog, refused):
     worker._follow_q.get.side_effect = ["first", "second", None]
     worker._follow_q.empty.return_value = True
     worker._follow_check = Mock(side_effect=[refused, None])
+    worker._conn = Mock(return_value=None)      # no connection: no number waits to be cleared
     with caplog.at_level(logging.WARNING, logger=loads.__name__):
         worker._record_job_safe("first")
         worker._follow_run()
@@ -37,6 +38,35 @@ def test_klipper_workers_report_recovery_without_traceback(caplog, refused):
     assert all(not r.exc_info and "sealed_source" in r.message and dm.ACTIONS["sealed_source"] in r.message
                for r in messages)
     assert "/private/store" not in caplog.text
+
+
+def _clearing_worker():
+    """A follow worker of a connected printer with two numbers still to be cleared."""
+    worker = loads.LoadsMixin()
+    worker.add_listener = Mock()
+    worker._loads_init()
+    worker._follow_clock = lambda: 10.0
+    worker._follow_q = Mock()
+    worker._follow_q.get.side_effect = ["p", None]
+    worker._follow_q.empty.return_value = True
+    worker._conn = Mock(return_value=Mock(state="connected"))
+    worker._reused["p"] = {"T0": 7, "T1": 8}
+    worker._uncleared["p"] = {"T0": (0.0, 0.0), "T1": (0.0, 0.0)}
+    return worker
+
+
+@pytest.mark.parametrize("in_follow", [True, False])
+def test_a_refusal_is_logged_once_per_printer_with_numbers_to_clear(caplog, refused, in_follow):
+    worker = _clearing_worker()
+    worker._target = Mock(side_effect=refused)
+    worker._follow_move = Mock(side_effect=refused)
+    worker._follow_check = (lambda pid: worker._follow_slot(pid, "T2", 9)) if in_follow else Mock()
+    with caplog.at_level(logging.DEBUG, logger=loads.__name__):
+        worker._follow_run()
+    messages = [r.getMessage() for r in caplog.records if r.name == loads.__name__ and r.levelno >= logging.WARNING]
+    assert len(messages) == 1 and "sealed_source" in messages[0]
+    assert "/private/store" not in caplog.text
+    assert set(worker._uncleared["p"]) == {"T0", "T1"}       # both are tried again later
 
 
 def test_follow_refusal_retains_backoff_and_skips_failure_detail(caplog, refused):
@@ -79,3 +109,16 @@ def test_catalog_summary_and_key_refuse_without_disclosing_path(monkeypatch):
     guard.assert_called_once_with("S08", config_menu.config.paths().etc / config_menu.KEY_FILE)
     text = menu.row_value(config_menu._ITEMS["apikey"])
     assert exc.reason in text and exc.action in text and "/private/store" not in text
+
+
+def test_a_refused_clear_waits_before_it_is_tried_again(caplog):
+    worker = _clearing_worker()
+    worker._target = Mock(side_effect=dm.DatastoreRefused("sealed_source", "/private/store", mode=dm.HOME))
+    worker._follow_check = Mock()                            # no change on the printer: only the clears
+    with caplog.at_level(logging.WARNING, logger=loads.__name__):
+        for _ in range(8):
+            worker._follow_q.get.side_effect = ["p", None]
+            worker._follow_run()
+    assert worker._target.call_count == 2                   # once for each slot, then both wait
+    assert all(until > 10.0 for until, _ in worker._uncleared["p"].values())
+    assert len([r for r in caplog.records if r.name == loads.__name__]) == 2

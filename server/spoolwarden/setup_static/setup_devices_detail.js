@@ -43,7 +43,11 @@ function devReaderLine() {
 function devSettingField(s) {
   const o = { row: true, label: s.label, name: s.id, attrs: { "aria-required": "false" } };
   if (s.readonly) Object.assign(o, { disabled: true, hint: s.note || null });
-  if (s.kind === "switch") return SW.field({ ...o, type: "select", value: s.value ? "on" : "off", options: [{ value: "on", label: SW.t("status_on") }, { value: "off", label: SW.t("status_off") }] });
+  if (s.kind === "switch") {
+    const unset = s.value == null; // no value here: the reader keeps what its USB setup says
+    return SW.field({ ...o, type: "select", value: unset ? "" : s.value ? "on" : "off", options: [...(unset ? [{ value: "", label: devT("devices_setting_as_on_reader") }] : []),
+      { value: "on", label: SW.t("status_on") }, { value: "off", label: SW.t("status_off") }] });
+  }
   if (s.kind === "choice") {
     const options = (s.choices || []).map((c) => (typeof c === "object" ? { value: String(c.value), label: c.label || c.text || String(c.value) } : { value: String(c), label: String(c) }));
     return SW.field({ ...o, type: "select", value: String(s.value), options });
@@ -75,6 +79,7 @@ function devSettingsForm(row, list, redo) {
   const g = SW.formGroup(form, { title: devT("devices_settings_title"), send: async (key) => {
     if (!plan) plan = api(path, { ...Object.fromEntries(g.changed().map((k) => [k, value(k)])), code: theCode() });
     try { await plan; } catch (e) { plan = null; e.text = () => hubText(e.message); throw e; }
+    ctl.get(key).querySelector('option[value=""]')?.remove(); // a saved value cannot be taken back to none here
     was.set(key, shown(key));
     return {};
   } });

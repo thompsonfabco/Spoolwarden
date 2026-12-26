@@ -165,11 +165,12 @@ case "${1:-}" in
     update-migrate | klipper-compat | datastore) run_as_root "$@" ;;
 esac
 # `inventory import` and `old-data remove` write the root-owned request and the old data's archive, and `api-clients
-# add`, `remove` and `role` write the root-owned client list; the other `inventory` commands read as the user below.
+# add`, `remove` and `role` write the root-owned client list; `klipper-jobs go-on|seen` are root's; the other `inventory` commands read as the user below.
 if [ "${1:-}" = inventory ]; then
     case "${2:-}" in
         import) run_as_root "$@" ;;
         end-save) run_as_root "$@" ;;
+        klipper-jobs) [ -n "${3:-}" ] && run_as_root "$@" ;;
         old-data) [ "${3:-}" = remove ] && run_as_root "$@" ;;
         api-clients)
             case "${3:-}" in

@@ -7,7 +7,7 @@ from .hostlayout import BUILD_UNIT, HUB_USER, INVENTORY_UNIT, LIBRARY_UNIT, WEB_
 
 ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Add --out <file.svg>.',
-    'Ask an administrator to compare the original inventory and spool records with the current locations before saving. Keep the unfinished rename for review.',
+    'Ask an administrator to compare the original inventory and spool records with the current locations before saving. If the rename cannot be finished, use Discard rename in Checks: the spools stay where they are.',
     'At a root terminal on the Hub, run sudo spoolwarden enterprise reset-password <username> or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.',
     'Bring them back: sudo spoolwarden enterprise key-export --out FILE, then sudo spoolwarden enterprise key-import FILE',
     'Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply',
@@ -26,7 +26,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Press Test in Settings > Label Reader to trust the new certificate.',
     'Put right what the reason names on that machine, then restart the Weigh Station.',
     'Reload the page',
-    'Save the storage locations again; the Hub finishes the rename first.',
+    'Save the storage locations again; the Hub finishes the rename first. If that fails, use Discard rename in Checks: the spools stay where they are.',
     'Save the tag source again to trust the new certificate.',
     'Send {locations: [...]}, every location in fill order.',
     'Set it again: sudo spoolwarden config set remote.acme_window 03:30',
@@ -42,6 +42,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'a Containers location takes --count.',
     'add --yes to accept the cascade, or switch the others first.',
     'add the grams by hand in the web app or the console',
+    'do not add these grams by hand; answer the question in the printer\'s usage list in the web app or on the Hub page; one without a question finishes by itself',
     'change the rows and apply again.',
     'change the selection and apply again (q leaves).',
     'change them later with: sudo spoolwarden locations',
@@ -193,8 +194,8 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing',
     "to have an unpairing in the log, unpair devices on the Hub's web page",
     'Check that PostgreSQL is running, then try again.',
-    "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on",
-    "Moonraker took the filament off; check those spools' weights; the Hub's log names each job",
+    "Moonraker took the filament off; check those spools' weights, and that Moonraker's [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen",
+    "Moonraker took the filament off; check those spools' weights; the Hub's log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen",
     "check that the Hub's database answers and its state folder is writable, then run it again.",
     "check that the Hub's database answers and its state folder is writable; the Hub then finishes the save by itself",
     'look at the unfinished saves with: spoolwarden status',
@@ -208,5 +209,5 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'start PostgreSQL, then run the command again',
     'the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory not-sent seen',
     "the Hub's database did not answer; look again when it answers",
-    'they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice',
+    'they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs go-on',
 })

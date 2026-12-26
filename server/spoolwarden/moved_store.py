@@ -61,12 +61,97 @@ def _reachable() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def read(process: str | None = None) -> Iterator[Any]:
-    """A read transaction. The web unit passes `process="web"`."""
+def _own_read(name: str) -> Iterator[Any]:
     with _reachable():
         from .enterprise import store
-        with store.get(_process(process)).read.plain() as tx:
+        with store.get(name).read.plain() as tx:
             yield tx
+
+
+class _Shared:
+    """The one read transaction of a `shared` block, opened by its first read."""
+
+    __slots__ = ("process", "cm", "tx", "busy")
+
+    def __init__(self, process: str) -> None:
+        self.process = process    # the process name whose read role it runs under
+        self.cm: Any = None       # the open `_own_read`, None while nothing is held
+        self.tx: Any = None       # its transaction
+        self.busy = False         # a `read` block is using it now
+
+    def end(self, exc: BaseException | None = None) -> None:
+        """Give the connection back. With `exc`, raise it as a read of its own would (translated)."""
+        cm, self.cm, self.tx = self.cm, None, None
+        if cm is None:
+            if exc is not None:
+                raise exc
+        elif exc is None:
+            cm.__exit__(None, None, None)
+        elif not cm.__exit__(type(exc), exc, exc.__traceback__):
+            raise exc
+
+
+_SHARED: contextvars.ContextVar[_Shared | None] = contextvars.ContextVar("moved_store_shared", default=None)  # see shared
+
+
+@contextlib.contextmanager
+def shared(process: str | None = None) -> Iterator[None]:
+    """The `read` calls made inside use one read transaction. For a block that only reads and does not wait on anything
+    but the database. A write never joins it, and any other checkout first ends it (`release_shared`). READ
+    COMMITTED: each statement still sees what was committed before it."""
+    name = _process(process)
+    if _SHARED.get() is not None or name == "helper":    # the helper has one connection and no pool
+        yield
+        return
+    held = _Shared(name)
+    token = _SHARED.set(held)
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+        held.end()
+
+
+def _cut(tx: Any) -> bool:
+    """Whether the server ended the idle connection of `tx` (its idle limit, a restart): libpq reads what has arrived,
+    without a round trip, and marks the connection closed at the end of the stream."""
+    conn = tx.cur.connection
+    with contextlib.suppress(Exception):    # it raises where it meets that end
+        conn.pgconn.consume_input()         # the server's last words
+        conn.pgconn.consume_input()         # and the end behind them
+    return conn.closed
+
+
+def release_shared() -> None:
+    """End the shared read transaction of this context when nothing is using it. Called before a connection is taken
+    from a pool, and before a lock whose holder may be waiting for one."""
+    held = _SHARED.get()
+    if held is not None and not held.busy:
+        held.end()
+
+
+@contextlib.contextmanager
+def read(process: str | None = None) -> Iterator[Any]:
+    """A read transaction, or the one of the `shared` block around it. The web unit passes `process="web"`."""
+    name = _process(process)
+    held = _SHARED.get()
+    if held is None or held.busy or held.process != name:
+        with _own_read(name) as tx:
+            yield tx
+        return
+    if held.cm is not None and _cut(held.tx):
+        held.end()    # nothing to lose in a read: the next lines take a live connection
+    if held.cm is None:
+        cm = _own_read(name)
+        tx = cm.__enter__()
+        held.cm, held.tx = cm, tx
+    held.busy = True
+    try:
+        yield held.tx
+    except BaseException as exc:
+        held.end(exc)    # no later read sees an aborted transaction
+    finally:
+        held.busy = False
 
 
 class _Open:

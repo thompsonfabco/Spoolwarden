@@ -50,6 +50,7 @@ export function renderPrintFiles(root) {
         return days === 0 || (days >= data.min_days && days <= data.max_days) ? null : SW.t("prod_files_bad", limits);
       },
     });
+    const refused = h("p", { class: "result", role: "status" }); // why the Hub did not take the number
     const save = async days => {
       await api("production/file-retention", { keep_days: days });
       await load(true);
@@ -58,10 +59,13 @@ export function renderPrintFiles(root) {
       const wrong = field._check();
       SW.fieldError(field, wrong);
       if (wrong) return;
-      const days = Number(field._control.value);
-      if (!days || (data.keep_days && days >= data.keep_days)) { await save(days); return; }
-      const opener = e.currentTarget;
-      const { preview } = await api("production/file-retention?keep_days=" + days);
+      const days = Number(field._control.value), opener = e.currentTarget;
+      const show = err => { SW.result(refused, "bad", hubText(err.message)); }; // answers nothing: a refused preview has no reply
+      SW.result(refused, null);
+      if (!days || (data.keep_days && days >= data.keep_days)) { await save(days).catch(show); return; }
+      const reply = await api("production/file-retention?keep_days=" + days).catch(show);
+      if (!reply) return;
+      const { preview } = reply;
       await SW.ask({
         kind: "destructive",
         title: SW.t("prod_files_confirm_title", { days }),
@@ -80,6 +84,7 @@ export function renderPrintFiles(root) {
       field,
       h("div", { class: "actions" }, SW.btn(SW.t("prod_files_save"), {
         cls: "btn--primary", action: "print-files-save", run: press })),
+      refused,
       saved ? h("p", { role: "status" }, SW.t("prod_files_saved")) : "");
   }
 

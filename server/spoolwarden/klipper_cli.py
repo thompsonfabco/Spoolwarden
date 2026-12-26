@@ -562,6 +562,7 @@ def _snapshot(r: dict) -> list[str]:
                          spools_cli.grams(spool["remaining_weight"]) if spool.get("remaining_weight") is not None else ""])
     if rows:
         lines += [""] + output.table(["Slot", "Filament", "Left"], rows, long=1, right=(2,))
+    lines += [f"Note: {text}" for text in st.get("reused") or []]
     return lines
 
 

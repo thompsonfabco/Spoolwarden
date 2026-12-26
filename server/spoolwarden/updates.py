@@ -59,6 +59,9 @@ from .release import ReleaseError
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between automatic checks, by schedule name
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
 MODULE = "updates"                # the module name the automatic update is switched on under
+QUESTIONS_SINCE = "0.9.0"  # the first release that shows the deductions waiting for the owner's answer
+LOCK = ".lock"              # root-only file in releases/ that an install at work holds a shared lock on
+LOCK_WAIT = 10.0            # seconds an update waits for that lock before it goes on without it
 HW_ASSET = "bambu_hardware.xml"    # the Bambu hardware data file a release carries
 NOTES_LIMIT = 32 * 1024         # characters of a release's notes kept for the setup console
 BUSY_TEXT = "a printer is mapping or loading; try again when it is done"   # said when an update waits for a busy printer
@@ -279,6 +282,16 @@ def _take_transition_lock():
 
 
 @contextmanager
+def _releasing(lock):
+    """Let the transition lock go (again, when _install already has) however the block ends."""
+    try:
+        yield
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+@contextmanager
 def _sigterm_exits():
     """SIGTERM (systemctl stop, shutdown) and SIGHUP (an SSH session that lost its terminal) raise SystemExit, so
     the `finally` that starts the kit again runs."""
@@ -319,10 +332,12 @@ def _start_again(run, services: list[str], timers: list[str]) -> None:
             print(f"error: could not start {', '.join(group)}: {e}", file=sys.stderr)
 
 
-def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
+def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False,
+             lock=None) -> bool:
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
-    SIGTERM), the stopped units are started again before this returns or raises."""
+    SIGTERM), the stopped units are started again before this returns or raises. `lock`: the transition lock the
+    caller already holds; this lets it go."""
     event_sink.load_writer()        # before the files are swapped: the event of this install is written after it
     tarball = release.verify_dir(store() / version, version)
     work = store() / ".work"
@@ -333,7 +348,7 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
     stopped: tuple[list[str], list[str]] = ([], [])
     from . import datastore_mode
     try:
-        lock = _take_transition_lock()
+        lock = lock or _take_transition_lock()
     except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
         print(f"error: Spoolwarden {version} was not installed: {e}", file=sys.stderr)
         shutil.rmtree(work, ignore_errors=True)
@@ -420,12 +435,13 @@ def _close_hub() -> None:
         raise ReleaseError(f"could not remove {path}, which would leave the Hub open to any address: {e}") from None
 
 
-def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False) -> bool:
+def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False,
+                   lock=None) -> bool:
     """`_install` going back to `version`, then the unit files only the version it replaced had are removed. The Hub
     is closed first (`security.private_only`): an older version does not know the drop-in and would leave it."""
     _close_hub()
     before = _shipped_units()
-    ok = _install(cfg, version, run, put_back=put_back)
+    ok = _install(cfg, version, run, put_back=put_back, lock=lock)
     if ok:
         _remove_units_left_behind(before, version, run)
     return ok
@@ -439,18 +455,45 @@ def cut_short() -> bool:
 
 @contextlib.contextmanager
 def _marked_under_way():
-    """Say that this process is installing or finishing a release for as long as the block runs: a shared lock on the
-    kept releases' folder, which `status` can ask about as any user and which a killed process or a reset drops."""
+    """Say that this process is installing or finishing a release for as long as the block runs: a shared lock on a
+    root-only file in the kept releases' folder, which `under_way` can ask about and which a killed process or a reset
+    drops. Root-only, so that no other account can take the lock and hold an update up."""
     fd = None
     if fcntl is not None:
         with contextlib.suppress(OSError):    # no folder yet: nothing has been installed that could be cut
-            fd = os.open(store(), os.O_RDONLY)
-            fcntl.flock(fd, fcntl.LOCK_SH)
+            fd = os.open(store() / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+            _share_lock(fd)
     try:
         yield
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def _share_lock(fd: int) -> None:
+    """The shared lock on `fd`, waited for LOCK_WAIT seconds at most: the mark is not worth an update that never runs."""
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                output.err(f"warning: another program holds {store() / LOCK}, so `status` cannot tell that this run "
+                           "is at work; going on. To see which program: sudo lslocks")
+                return
+            time.sleep(0.1)
+
+
+def _lock_listed(path: Path) -> bool:
+    """True when the kernel lists a flock on `path`: how an account that may not open the file asks."""
+    try:
+        st = os.stat(path)
+        locks = Path("/proc/locks").read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError):
+        return False
+    file_id = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    return any(f[1] == "FLOCK" and f[5] == file_id for f in map(str.split, locks.splitlines()) if len(f) > 5)
 
 
 def _installer_runs() -> bool:
@@ -473,7 +516,10 @@ def under_way() -> bool:
     """True while an install or an update is running on this machine."""
     if fcntl is not None:
         try:
-            fd = os.open(store(), os.O_RDONLY)
+            fd = os.open(store() / LOCK, os.O_RDONLY)
+        except PermissionError:
+            if _lock_listed(store() / LOCK):
+                return True
         except OSError:
             pass
         else:
@@ -802,7 +848,15 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             return 1
         if downgrade and not _modules_fit(latest):     # after the database check: this one rewrites the settings
             return 1
-        with printers_idle(), update_preflight.admission(cfg, latest, older=downgrade) as still_held:
+        # before the idle check and before anything is written down: an update that starts while a `features apply`
+        # has the installation is refused, not a failed one
+        try:
+            lock = _take_transition_lock()
+        except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
+            print(f"error: Spoolwarden {latest} was not installed: {e}", file=sys.stderr)
+            return 1
+        with _releasing(lock), printers_idle(), \
+                update_preflight.admission(cfg, latest, older=downgrade) as still_held:
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
             old_previous = st.get("previous")
             # Before anything changes: a half-done install (killed, timed out, an exception) can still roll back,
@@ -818,7 +872,8 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             try:
                 job.next("Checking its signature")
                 with output.wait(f"Updating to {latest}…", programs=True):
-                    ok = (_install_older if downgrade else _install)(cfg, latest, _start_at(run, job, "Installing"))
+                    ok = (_install_older if downgrade else _install)(cfg, latest, _start_at(run, job, "Installing"),
+                                                                     lock=lock)
             except update_preflight.Unready:      # nothing was stopped: the timer tries this release again
                 _write_state(previous=old_previous, failed=st.get("failed"))
                 raise
@@ -1214,6 +1269,26 @@ def _schema_fits(target: str) -> bool:
     return True
 
 
+def _name_questions(target: str) -> None:
+    """Before going back to a release that does not show them: the deductions that wait for the owner's answer."""
+    if release.parse_version(target) >= release.parse_version(QUESTIONS_SINCE):
+        return
+    from .bridge import settlement
+    from .station.page import catalogue_text
+    try:
+        asked = settlement.open_questions()
+    except Exception as exc:  # noqa: BLE001 - going back is not stopped by a list that cannot be read
+        output.out(catalogue_text("update_rollback_questions_unread", "The deductions that wait for your answer could not be read ({reason}). {version} does not show them: check your spools' weights.", reason=type(exc).__name__, version=target))
+        return
+    if not asked:
+        return
+    output.out(catalogue_text("update_rollback_questions", "These deductions wait for your answer, and {version} does not show them:", version=target))
+    for entry in asked:
+        grams = entry.get("grams")
+        output.out(f"  {entry.get('printer_name')}: {entry.get('job')}" + (f", {grams:g} g" if isinstance(grams, (int, float)) else ""))
+    output.out(catalogue_text("update_rollback_questions_do", "They come back when you update again; answer them then, or weigh those spools now. Until then they may show more filament than they hold."))
+
+
 def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int:
     demo.stop()                  # no install and no restart in the demo
     if not _require_root():
@@ -1230,6 +1305,7 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         return 1
     if not _modules_fit(target):
         return 1
+    _name_questions(target)
     job.next(f"Installing {target}")
     try:
         with printers_idle(), update_preflight.admission(cfg, target, older=True) as still_held:

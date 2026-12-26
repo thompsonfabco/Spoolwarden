@@ -96,7 +96,9 @@ _SHAPED: dict[str, dict[str, object]] = {
 _ATTEMPT = ["attempt_id", "owner_id", "project_key"]     # how a row names the attempt it belongs to
 # what a row has to name though no key of its own says so: a key of a table that points at it does
 _ALSO_NAMES = {"production.usage_input": [(_ATTEMPT, "production.attempt", _ATTEMPT)],
-               "production.usage_source": [(_ATTEMPT[1:], "production.attempt", _ATTEMPT[1:])]}
+               "production.usage_source": [(_ATTEMPT[1:], "production.attempt", _ATTEMPT[1:])],
+               # an attempt and its claim copy this printer, and a claim is refused where the printer has no guard
+               "production.profile_qualification": [(["printer_id"], "production.printer_guard", ["printer_id"])]}
 # what a restore changes by design once the loaded tables have been compared with the archive (step 4 and the inert
 # copy): nothing comes back wider, work and sends of the old time are not taken up again. Only these may differ.
 _CHANGED_BY_A_RESTORE = frozenset((
@@ -107,7 +109,8 @@ _CHANGED_BY_A_RESTORE = frozenset((
     "production.execution_claim", "production.gateway_client_binding", "production.inventory_authority",
     "production.job", "production.lifecycle_fact", "production.material_reservation", "production.printer_guard",
     "production.readiness", "production.scope_deployment", "production.spool_guard", "production.work_guard",
-    "profiles.library_control", "sw_meta.datastore_singleton"))
+    "profiles.library_control", "sw_meta.datastore_singleton",
+    "production.command_outbox", "production.gateway_endpoint"))
 # the amounts a load with a trigger on would count twice or move on: the same after a restore as in the backup
 _AMOUNTS = ("SELECT reserved_g, reconciled_g FROM production.material_reservation ORDER BY 1, 2",
             "SELECT outstanding_g FROM production.spool_guard ORDER BY 1",
@@ -130,23 +133,26 @@ def _foreign_keys(conn, table: str) -> list[tuple[list[str], str, list[str]]]:
         "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.num), c.confrelid::regclass::text, "
         "(SELECT array_agg(a.attname::text ORDER BY k.n) FROM unnest(c.confkey) WITH ORDINALITY k(num, n) "
         "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.num) "
-        "FROM pg_catalog.pg_constraint c WHERE c.conrelid = %s::regclass AND c.contype = 'f'", (table,)).fetchall()
+        "FROM pg_catalog.pg_constraint c WHERE c.conrelid = %s::regclass AND c.contype = 'f' ORDER BY c.conname",
+        (table,)).fetchall()
 
 
 def _fill_one(conn, table: str, chooser: random.Random) -> str:
     """Put one row into `table`, trying values until its constraints take them; "" or why none was taken."""
     from psycopg import errors, sql
 
+    # every read the chooser draws from is ordered: the same rows on every PostgreSQL version
     columns, keys = _columns(conn, table), _foreign_keys(conn, table)
     checks = " ".join(row[0] for row in conn.execute(
         "SELECT pg_catalog.pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint WHERE conrelid = %s::regclass "
-        "AND contype = 'c'", (table,)).fetchall())
+        "AND contype = 'c' ORDER BY conname", (table,)).fetchall())
     literals = [text.replace("''", "'") for text in re.findall(r"'((?:[^']|'')*)'::text", checks)]
     numbers = [int(text) for text in re.findall(r"(?<![\w'.])\d{1,9}(?![\w'.])", checks)]
     shaped, parents = _SHAPED.get(table, {}), []
     for names, target, referenced in keys:
-        found = conn.execute(sql.SQL("SELECT {} FROM {} LIMIT 500").format(
-            sql.SQL(", ").join(map(sql.Identifier, referenced)), sql.SQL(target))).fetchall()
+        named = sql.SQL(", ").join(map(sql.Identifier, referenced))
+        found = conn.execute(sql.SQL("SELECT {} FROM {} ORDER BY {} LIMIT 500").format(
+            named, sql.SQL(target), named)).fetchall()
         parents.append((names, [key for key in found
                                 if all(shaped.get(name, value) == value for name, value in zip(names, key))]))
     why = "nothing was tried"

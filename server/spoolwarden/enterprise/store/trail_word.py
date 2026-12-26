@@ -173,6 +173,12 @@ def passed_over(connection: Any) -> set[int]:
     return _ids(row[0] or "") if row else set()
 
 
+def passed_at_activation(records: list | None) -> set[int]:
+    """Ids of the file events passed over that the activation is still to name: a conversion's removal records. A switch
+    on of an earlier release passed them over without a record."""
+    return {i for data in records or [] if data.get("partition") == PASSED for i in _ids(data.get("ids", ""))}
+
+
 def _old_gaps(cur: Any, last_id: int, explained: set[str], merged: set[tuple]) -> list[dict[str, str]]:
     """Gaps the database held before this version wrote to it: named as an older version's."""
     from ...import_adapters.events import id_ranges

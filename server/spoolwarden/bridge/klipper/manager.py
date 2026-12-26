@@ -819,6 +819,10 @@ class KlipperFamily(LoadsMixin):
         }
         with c.lock:
             out["spoolman_warning"] = kusage.with_connection(c.spoolman_warning, c.spoolman_connected)
+        asked = self.reused_notes(pid)
+        if asked:
+            out["notes"] = notes + asked        # the web app and the setup page show the notes
+            out["reused"] = asked               # the command line and the app show these
         from .. import auto_slot
         try:
             adapter_name = self.model(pid)[2].name
@@ -829,8 +833,23 @@ class KlipperFamily(LoadsMixin):
         return auto_slot.annotate(pid, out, adapter=adapter_name)
 
     # --- usage ---------------------------------------------------------------------------------------------------
-    def usage(self, pid: str, days: float) -> list[dict]:
-        return kusage.entries(pid, days)
+    def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
+        return kusage.entries(pid, days, evidence=evidence)
+
+    def catch_up_waiting(self) -> None:
+        """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its
+        next job end. A printer removed by the command line loses its Checks counts here."""
+        if demo.is_on():
+            return
+        gone = {pid for pid in kusage.kept_printers() if self._conn(pid) is None}
+        if gone:
+            for pid in gone - set(registry.peek()):
+                kusage.forget(pid)
+        kusage.keep_waiting()
+        for pid in sorted(kusage.waiting_printers() | set(self._conns.copy())):     # each is looked at once after a start
+            c = self._conn(pid)
+            if c is not None and c.state in ONLINE:
+                kusage.catch_up_if_waiting(pid, c.client)
 
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)
@@ -861,7 +880,7 @@ class KlipperFamily(LoadsMixin):
         if origin:
             try:
                 report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
-            except MoonrakerError:
+            except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
                 report = {}
             if report.get("match") != "same":
                 origin = {}

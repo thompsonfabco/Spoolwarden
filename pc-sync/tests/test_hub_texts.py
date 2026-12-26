@@ -272,7 +272,7 @@ def test_the_settings_window_shows_an_older_pairing_and_session_cleaned(tmp_path
     asked = []
     window = SimpleNamespace(
         controller=SimpleNamespace(dirs=dirs), busy=False, root=None, pair_btn=button, auth_btn=button,
-        hub_var=Var(), auth_var=Var(), sync_var=Var(),
+        hub_var=Var(), auth_var=Var(), sync_var=Var(), report_row=SimpleNamespace(pack_forget=lambda: None),
         messagebox=SimpleNamespace(askyesno=lambda _title, text, **_kw: asked.append(text)),
     )
     config_gui.ConfigWindow.refresh_status_banner(window)

@@ -192,3 +192,24 @@ def test_cli_refusal_names_the_open_slicer(tmp_path, monkeypatch, capsys, target
     assert cli.cmd_exports(store.AppDirs(tmp_path / "pc-sync"), target, native=True, apply=True) == 1
     assert f"close {name} before installing" in capsys.readouterr().out
     assert not list(live.iterdir())
+
+
+@pytest.mark.parametrize("status, code, words", [
+    (401, "pc_login_required", "this Hub requires a user sign-in; run 'spoolwarden-sync login'"),
+    (401, "session_expired", "your session has expired; run 'spoolwarden-sync login'"),
+    (409, "other_pc", "another PC is the sync PC for this server (the Hub's reason); unpair it on the server"),
+    (500, "internal", "Could not prepare slicer export. Check pairing")])
+def test_a_refused_export_says_what_the_other_commands_say(tmp_path, monkeypatch, capsys, status, code, words):
+    from types import SimpleNamespace
+    from sw_sync import __main__ as cli, client, store
+
+    def refuse():
+        raise client.ApiError(status, code, "the Hub's reason")
+
+    dirs = store.AppDirs(tmp_path / "app")
+    dirs.ensure()
+    store.save_config(dirs, {"host": "hub", "port": 8710, "fp": "a" * 64})
+    monkeypatch.setattr(store, "active_token", lambda _dirs: "t")
+    monkeypatch.setattr(cli, "_sync_client", lambda *_a, **_kw: SimpleNamespace(export_state=refuse))
+    assert cli.cmd_exports(dirs, None) == 1
+    assert words in capsys.readouterr().out

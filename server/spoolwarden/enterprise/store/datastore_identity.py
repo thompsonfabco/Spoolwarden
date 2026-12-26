@@ -35,19 +35,28 @@ class VerifiedTarget:
             raise dm.DatastoreRefused("stale_dataset", mode=state.mode)
 
 
-def _bound_target(cursor: Any, state: dm.ModeState) -> VerifiedTarget:
+def _server_identity(cursor: Any) -> tuple[str, str | None]:
+    """(database name, cluster identifier or None) of the server this connection reaches now."""
+    cursor.execute(
+        "SELECT pg_catalog.current_database(), pg_catalog.has_function_privilege("
+        "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE')"
+    )
+    database, can_read_system = cursor.fetchone()
+    system = None
+    if can_read_system:
+        cursor.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+        system = cursor.fetchone()[0]
+    return database, system
+
+
+def _bound_target(cursor: Any, state: dm.ModeState, identity: tuple[str, str | None] | None = None,
+                  rows: list | None = None) -> VerifiedTarget:
+    """`identity` and `rows`: what this checkout already answered; None asks now."""
     try:
-        cursor.execute(
-            "SELECT pg_catalog.current_database(), pg_catalog.has_function_privilege("
-            "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE')"
-        )
-        database, can_read_system = cursor.fetchone()
-        system = None
-        if can_read_system:
-            cursor.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
-            system = cursor.fetchone()[0]
-        cursor.execute("SELECT singleton_id, cutover_id, generation, epoch FROM sw_meta.datastore_singleton LIMIT 2")
-        rows = cursor.fetchall()
+        database, system = identity if identity is not None else _server_identity(cursor)
+        if rows is None:
+            cursor.execute("SELECT singleton_id, cutover_id, generation, epoch FROM sw_meta.datastore_singleton LIMIT 2")
+            rows = cursor.fetchall()
     except Exception as exc:
         # A missing table is a pre-cutover database. Preserve genuine connection failures as outages.
         code = getattr(exc, "sqlstate", None)
@@ -76,7 +85,21 @@ def verify_target(cursor: Any, *, holder: dm.TransitionLock | None = None) -> Ve
 
 
 def check_binding(cursor: Any) -> None:
-    """Pool checks already proved liveness. Split installations have no singleton to query."""
+    """Pool checks already proved liveness. Split installations have no singleton to query. The database's name, its
+    cluster and the cutover row are asked on every checkout: by the pool's check when it ran (`sw_binding`, one
+    statement), else here. A refusal from the check's answer is asked again before it stands."""
     state = dm.guard_store(dm.GUARD_GENERIC, backend="postgresql")
-    if state.mode == dm.ENTERPRISE_PG:
-        _bound_target(cursor, state)
+    conn = getattr(cursor, "connection", None)
+    answered = getattr(conn, "sw_binding", None)
+    if isinstance(answered, tuple):
+        conn.sw_binding = None    # one checkout's answer, used once
+    if state.mode != dm.ENTERPRISE_PG:
+        return
+    if isinstance(answered, tuple):
+        identity, rows = answered
+        try:
+            _bound_target(cursor, state, identity, rows)
+            return
+        except dm.DatastoreRefused:
+            pass    # the record may have moved since the check read the row: ask everything now
+    _bound_target(cursor, state)

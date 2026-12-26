@@ -220,7 +220,7 @@ class _TarWriter:
     def _add(self, name: str, src, like: bio.StatResult | None = None) -> None:
         st = bio.fstat(src.fileno())
         attrs = {} if like is not None else _pax_attrs(src.fileno(), False)
-        with bio.spooled(self.scratch) as tmp:
+        with bio.spooled(self.scratch) as tmp:      # a file that may change under the read: its size is taken from this
             bio.copy_stream(src, tmp)
             ti = self._info(name, like if like is not None else st, bio.REGTYPE)
             ti.size = tmp.tell()
@@ -242,7 +242,12 @@ class _TarWriter:
 
     def enterprise_db(self, src, manifest) -> None:
         self.tf.fileobj.level(0)       # compressed already: stored in the archive, not compressed again
-        self._add("enterprise/spoolwarden.dump", src)
+        # this run's own finished file: read straight into the archive, since a second copy of it may not fit
+        st = bio.fstat(src.fileno())
+        ti = self._info("enterprise/spoolwarden.dump", st, bio.REGTYPE)
+        ti.size = st.st_size
+        ti.pax_headers = _pax_attrs(src.fileno(), False)
+        self.tf.addfile(ti, src)
         self.tf.fileobj.level(9)
         meta = bio.enterprise_dump_manifest_bytes(manifest)
         ti = bio.TarInfo("enterprise/spoolwarden.dump.manifest.xml")
@@ -802,20 +807,21 @@ _NIGHTLY_END = "spoolwarden-end"  # a nightly's last member, announced in the fi
 
 
 def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> None:
-    """Write to the reserved destination. The final archive path gives the name for epoch warnings and the backups
-    folder, where the leftovers of dead runs are removed."""
+    """Write to the reserved destination, working in a folder of this run's own inside `scratch` (the backups folder:
+    /tmp may be small or in memory). The final archive path gives the name for epoch warnings and the backups folder,
+    where the leftovers of dead runs are removed."""
     if archive_path is not None:
         bio.remove_dead_scratch(Path(archive_path).parent, _SCRATCH)
         bio.remove_dead_dumps(Path(archive_path).parent)
-    with bio.open_trunc(dest) as fh:
-        w = _TarWriter(fh, scratch)
+    with bio.owned_scratch_dir(scratch, _SCRATCH) as own, bio.open_trunc(dest) as fh:
+        w = _TarWriter(fh, own)
         try:
             capture = str(int(time.time())).encode("ascii")
             stamp = bio.TarInfo("spoolwarden-capture-time")
             stamp.size = len(capture)
             stamp.pax_headers = {"comment": _NIGHTLY_END}      # GNU tar and older readers pass over it
             w.tf.addfile(stamp, bio.BytesIO(capture))
-            _capture_inventory_and_state(w, scratch, lambda _step: None, archive_path or dest)
+            _capture_inventory_and_state(w, own, lambda _step: None, archive_path or dest)
             w.tf.addfile(bio.TarInfo(_NIGHTLY_END))
         except BaseException:
             # Close gzip while its sink is still open. A second failure must

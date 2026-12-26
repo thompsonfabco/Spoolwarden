@@ -279,9 +279,9 @@ def _check_failure(fault, setup, reply, wire):
             if setup:
                 assert reply.status_code == 502 and body["error"] == "The inventory is not reachable"
             else:
-                assert reply.status_code == 503 and body["error"] == "spoolman_unreachable"
+                assert reply.status_code == 500 and body["error"] == "ent_db_unconfirmed"
                 assert body["message"] == (
-                    "The inventory does not answer; check the Hub's inventory service: sudo spoolwarden status"
+                    "The database did not confirm the change. It may have been stored: check before you try again."
                 )
 
 
@@ -459,7 +459,8 @@ def test_lost_reply_survives_restart(caller, inventory, monkeypatch):
             first = (hub.post(SETUP, json={**body, "code": "synthetic"}, headers={"Origin": "https://localhost"})
                      if setup else hub.patch(API, json=body, headers=PHONE))
             assert attempts == [280]    # one edit sent, never again to learn its outcome
-            assert first.status_code == (502 if setup else 503)
+            assert first.status_code == (502 if setup else 500)
+            assert setup or first.json()["error"] == "ent_db_unconfirmed"
             assert withheld == [(200, 280, 280)] and errors == []
     with held or nullcontext():
         if held:

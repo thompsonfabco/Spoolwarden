@@ -205,7 +205,9 @@ def test_the_web_unit_may_reach_exactly_the_new_routes():
     reached = {("GET", "/api/inventory/state"), ("GET", "/api/inventory/api-clients"), ("GET", "/api/inventory/report"), ("GET", "/api/inventory/fields/{entity}"),
                ("GET", "/api/inventory/currency"), ("PATCH", "/api/vendors/{id:int}")}
     admin_only = {("POST", "/api/inventory/fields/{entity}/{key}"), ("PUT", "/api/inventory/currency"),
-                  ("DELETE", "/api/filaments/{id:int}"), ("DELETE", "/api/vendors/{id:int}"), ("POST", "/api/demo/start")}
+                  ("DELETE", "/api/filaments/{id:int}"), ("DELETE", "/api/vendors/{id:int}"), ("POST", "/api/demo/start"),
+                  ("POST", "/api/inventory/klipper-jobs/go-on"),
+                  ("POST", "/api/inventory/klipper-jobs/seen")}
     assert reached <= set(WEB_ROUTES) and not admin_only & set(WEB_ROUTES)
     declared = {(s.method, s.path) for s in routes_inventory.ROUTES}
     assert declared == reached | admin_only

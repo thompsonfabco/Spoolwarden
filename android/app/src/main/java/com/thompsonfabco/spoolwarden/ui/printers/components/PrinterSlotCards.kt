@@ -53,6 +53,9 @@ internal fun SlotsPanel(state: PrinterUiState, onSlot: (AmsSlot) -> Unit) {
             )
         }
         units.forEach { unit -> UnitGroup(unit, onSlot) }
+        state.status?.reused.orEmpty().forEach {
+            Text(it, Modifier.padding(SpoolwardenTheme.space.s4), style = MaterialTheme.typography.bodyMedium)
+        }
         state.slotNote?.let { Box(Modifier.padding(SpoolwardenTheme.space.s3)) { SlotResult(it, state.slotAlso) } }
     }
 }

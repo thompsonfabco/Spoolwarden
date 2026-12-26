@@ -32,7 +32,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
-from . import config, hubport, modules, pairing, qr
+from . import config, hubport, modules, pairing, qr, spool_reuse
 from .inventory_client import InventoryClient, InventoryError
 
 DEFAULT_SIZE = "62x29"
@@ -80,6 +80,8 @@ TEXT_LABELS_PRINT = "Print"
 TEXT_LABELS_ADDRESS = ("The code holds this Hub's address, {address}. If the Hub is renamed or moves to another port, old "
                        "labels still open in the Spoolwarden app's scanner but not from a phone's camera.")
 TEXT_LABELS_NOT_FOUND = "Spool {number} was not found."
+TEXT_NUMBER_REUSED = ("Spool number {number} was used by another spool before, so this label does not say which one it is on. "  # said of a number-only label
+                      "Open Spools, find the spool in your hand and print it a new label.")
 TEXT_LABELS_ERROR = "Could not draw the labels. {reason}"
 TEXT_LABELS_TRY_AGAIN = "Try again"
 TEXT_LABELS_ARIA = "Label of spool {number}: {name}, {material}, {net}"
@@ -562,14 +564,32 @@ def kit_routes(sm_factory, cfg_factory=config.load) -> list[KitRoute]:
 
     async def short(request: Request) -> Response:
         number = request.path_params["id"]
+        # this route is open: no wrapper answers a refusal or a store that cannot be read
+        from .api.middleware import _datastore_refusal_response, _db_unavailable_response, _store_error_response
         try:
             spool = await anyio.to_thread.run_sync(fetch, sm_factory(), number)
             if spool is None:
                 raise not_found(number)
-        except LabelError as e:
-            return error_response(e)
-        return RedirectResponse(redirect_target(number, web_app_on(cfg_factory())), 302,
-                                headers={"Cache-Control": "no-store"})
+            # a bound label says which; this cannot
+            if await anyio.to_thread.run_sync(lambda: spool_reuse.known_reused(spool, strict=True)):
+                raise LabelError("number_reused", TEXT_NUMBER_REUSED.format(number=number), 404)
+            target = redirect_target(number, web_app_on(cfg_factory()))
+        except LabelError as e:      # its context: a database mode refusal the inventory answered `fetch` with
+            return _datastore_refusal_response(e.__context__ or e) or error_response(e)
+        except Exception as e:  # noqa: BLE001
+            refused = _datastore_refusal_response(e)
+            if refused is not None:
+                return refused
+            if isinstance(e, InventoryError):      # the usage ledger did not answer, so the number cannot be checked
+                return error_response(LabelError("inventory_unreachable", TEXT_INVENTORY_DOWN, 503))
+            refused = _store_error_response(e)
+            if refused is None:
+                raise
+            if refused.status_code == 401:      # the Hub's database role lacks a right: nobody signs in to scan
+                refused = _db_unavailable_response(e)
+                refused.headers["Cache-Control"] = "no-store"
+            return refused
+        return RedirectResponse(target, 302, headers={"Cache-Control": "no-store"})
 
     async def lookup(request: Request) -> Response:
         try:

@@ -111,7 +111,8 @@ def _say(found: list[str], admin: bool, present: bool) -> None:
             what, todo = key_anew.KINDS.get(kind, (kind, "enter it again"))
             output.out(f"  {count}  {what}: {todo}")
         output.out("They are kept as they are, so a key-import of the old key later still opens them. Ways to sign in "
-                   "that need one of them are switched off, their settings kept.")
+                   "that need one of them, and webhook rules whose signing key is among them, are switched off, their "
+                   "settings kept.")
     output.out("Unused pairing codes stop working. Accounts, passwords, second factors, passkeys, paired devices, "
                "spools, history and backups are not touched.")
     if not admin:
@@ -119,21 +120,25 @@ def _say(found: list[str], admin: bool, present: bool) -> None:
 
 
 def _set_aside(kept: key_anew.Opener | None) -> None:
-    """One transaction: the values set aside, the sign-in providers that need one switched off, one event."""
+    """One transaction: the values set aside, the sign-in providers and webhook rules that need one switched off, one
+    event."""
     from ..enterprise.store import get as get_store
-    from ..enterprise.store.repos import policy as policy_repo, secrets as secrets_repo
+    from ..enterprise.store.repos import policy as policy_repo, secrets as secrets_repo, webhook_outbox
     from ..enterprise.store.restore import lost_key
     from .enterprise_ops import _queue_enterprise_event
 
     with get_store("helper").write.helper() as tx:
         policy_repo.lock_saves(tx)
+        webhook_outbox.lock_rules(tx)    # before the sealed values, in the order a rule save takes them
         secrets_repo.lock_encrypted(tx)
         kinds = {r.kind for r in key_anew.rows(tx.cur) if kept is None or not kept(r.name, r.value)}
+        rules_off = key_anew.switch_off_webhooks(tx, kept)
         count = key_anew.mark(tx.cur, kept)
         lost_key._switch_off(tx.cur, kinds, actor="cli",
                              reason="new master key without the old one: sign-in providers off")
         _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "started_anew",
-                                                                  "changes": f"set aside: {count}"})
+                                                                  "changes": f"set aside: {count}" + (f"; webhook rules off: {rules_off}"
+                                                                            if rules_off else "")})
 
 
 def _new_key(kept: key_anew.Opener | None) -> None:

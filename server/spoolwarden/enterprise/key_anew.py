@@ -67,6 +67,29 @@ def mark(cur: Any, kept: Opener | None) -> int:
     return count
 
 
+# Sealed values nobody enters again, so they never count as waiting: push subscriptions and their signing key, and
+# connector sign-ins, are made new under other names or by themselves.
+_NEVER_ENTERED = ("sealed:O16:", "sealed:O17:", "sealed:C29:")
+
+
+def switch_off_webhooks(tx: Any, kept: Opener | None) -> int:
+    """Switch off each webhook rule whose signing key is (about to be) set aside, and stop its unsent deliveries: it
+    cannot sign, so it says it is off until it is saved again, which makes a new key. How many were switched off."""
+    from .store.repos import webhook_outbox
+    off = 0
+    for row in rows(tx.cur):
+        if row.kind != "O20" or (kept is not None and kept(row.name, row.value)
+                                 and not secrets_store.set_aside(row.value)):
+            continue
+        rid = row.where[1]
+        rule = webhook_outbox.rule(tx, rid)
+        if rule and rule["enabled"]:
+            webhook_outbox.disable_rule(tx, rid)
+            webhook_outbox.revoke_pending(tx, rid)
+            off += 1
+    return off
+
+
 def reseal(cur: Any, kek: bytes, current: bytes | None) -> None:
     """key-import: every value the imported key `kek` or the `current` one opens ends up under `kek`. A set-aside
     value either opens is taken back; one that neither opens stays as it is. Running it again changes nothing."""
@@ -147,19 +170,22 @@ def status_rows(word: str | None = None) -> list[dict[str, str]]:
 
 def _count() -> tuple[int, int, int]:
     """(set aside and not opened by the key in use, set aside though it opens, not set aside and not opened). The
-    certificate account does not count as waiting: the Hub makes it again."""
+    certificate account does not count as waiting: the Hub makes it again. Nor do push and connector rows, or the
+    keys of webhook rules that are switched off."""
     from . import store
     if datastore_mode.windows() or not store.conninfo.database_xml_path().is_file():
         return 0, 0, 0
-    from .store.repos import sealed_values
+    from .store.repos import sealed_values, webhook_outbox
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         with store.get("helper").read.helper() as tx:
             found = [(r.name, r.value) for r in rows(tx.cur)]
+            off = {f"sealed:O20:{rid}" for rid in webhook_outbox.disabled_ids(tx)}
     else:
         with store.get("service").write.task("directory") as tx:
             found = [(name, sealed_values.config_value(tx.cur, name))
                      for name in sorted(secrets_store.CONFIG_SECRET_NAMES)]
             found += sealed_values.stored_values(tx.cur)
+            off = {f"sealed:O20:{rid}" for rid in webhook_outbox.disabled_ids(tx)}
     found = [(name, value) for name, value in found if value.startswith(secrets_store.ENC_PREFIX)]
     opens = secrets_store.key_opens_here() if found else None     # None: nothing to try them with
     waiting = openable = unopened = 0
@@ -167,7 +193,7 @@ def _count() -> tuple[int, int, int]:
         opened = opens is not None and opens(name, value)
         if secrets_store.set_aside(value):
             openable += opened
-            waiting += not opened and name != "acme_account_key"
+            waiting += not (opened or name == "acme_account_key" or name.startswith(_NEVER_ENTERED) or name in off)
         else:
             unopened += opens is not None and not opened
     return waiting, openable, unopened

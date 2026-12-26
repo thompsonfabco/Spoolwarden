@@ -31,7 +31,8 @@ _CATALOG = (    # each query gives, in a fixed order, everything of one kind tha
     "SELECT schemaname, tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
     "ORDER BY 1, 2, 3",
     "SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner), "
-    "p.proacl::text, p.prosecdef, p.proconfig::text, md5(p.prosrc) FROM pg_proc p "
+    "p.proacl::text, p.prosecdef, p.proconfig::text, "
+    "sha256(convert_to(p.prosrc, 'UTF8')) FROM pg_proc p "    # not md5(): a server in FIPS mode refuses it
     "JOIN pg_namespace n ON n.oid = p.pronamespace WHERE " + _USER_SCHEMAS + " ORDER BY 1, 2, 3",
     "SELECT pg_get_userbyid(defaclrole), defaclnamespace::regnamespace::text, defaclobjtype, defaclacl::text "
     "FROM pg_default_acl ORDER BY 1, 2, 3",
