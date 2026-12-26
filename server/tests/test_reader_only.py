@@ -7,16 +7,21 @@ from contextlib import closing
 import json
 import socket
 import sqlite3
+import threading
+import time
 import types
 
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import apply, config, inventory_api_clients as clients, moonraker_takeover as takeover
+from spoolwarden import apply, config, hub_view, inventory_api_clients as clients, moonraker_takeover as takeover, status
+from spoolwarden.api import routes_inventory
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
 from spoolwarden.inventory_database import NativeInventory, import_inventory
 from spoolwarden.native_inventory_service import READER_REFUSAL, create_app
+from spoolwarden.setup_console import inventory_state
+from test_port_owner import _function, _node
 
 READER = "192.168.50.19"  # the address the policy lists as a tag reader
 OTHER = "192.168.50.18"  # a plain Klipper printer beside it
@@ -255,3 +260,156 @@ def test_the_settings_keep_the_shape_the_release_before_reads(hub):
     saved = config.load()["native_moonraker"]
     assert set(saved) == {"bind", "clients", "nfc_readers"} and takeover.Policy.parse(saved).config() == saved
     assert list(_file(hub)["reader_printers"]) == [READER]
+
+
+# ---------- what Checks and the web app say (D369.3) ----------
+
+ALONE = f"Tag readers at {READER} can look up tags and change nothing"  # the note of a reader that shares nothing
+LISTED = f"{READER} may change spools, because it is listed as a read-and-write client"  # its own client entry
+REFUSED = "Usage reports of shared are refused: the Hub has not confirmed its address"  # a printer without a proof
+
+
+@pytest.fixture
+def checks(hub, monkeypatch):
+    """`hub` with the listener on and nothing else to say; returns the tag reader rows of Checks by key."""
+    hub.api = clients.EMPTY     # the client list Checks reads
+    on = types.SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False,
+                               clients=(OTHER, READER), api_clients=0)
+    monkeypatch.setattr(takeover, "state", lambda cfg: on)
+    monkeypatch.setattr(clients, "load", lambda *a, **k: hub.api)
+    monkeypatch.setattr(status, "configured_client", lambda *a, **k: types.SimpleNamespace(ping=lambda: "1"))
+    for name in ("printers_pending", "old_data", "failed_usage"):
+        monkeypatch.setattr(inventory_state, name, lambda *a: [])
+    monkeypatch.setattr(inventory_state, "fail_closed", lambda cfg: None)
+    monkeypatch.setattr(status, "not_sent_rows", lambda: iter(()))
+    monkeypatch.setattr(status, "station_save_rows", lambda: iter(()))
+
+    def rows(every=False):
+        got = status.inventory_rows(config.load(), frozenset({"server"}))
+        return {r.key: r for r in got if every or r.key.startswith("printers.tag-readers")}
+
+    return rows
+
+
+def _said(rows):
+    return {key: (row.state, row.text) for key, row in rows.items()}
+
+
+def test_checks_names_a_reader_alone(hub, checks):
+    _apply(hub)
+    assert _said(checks()) == {"printers.tag-readers": (status.INFO, ALONE)}
+
+
+@pytest.mark.parametrize("edits", [True, False])
+def test_checks_names_the_printer_that_shares_the_readers_address(hub, checks, edits):
+    hub.printers["shared"] = _printer("shared", "shared.test")
+    hub.raw["inventory_printer_edits"] = edits
+    _apply(hub)
+    what = "report usage and edit spools" if edits else "report usage"
+    assert _said(checks()) == {"printers.tag-readers-shared": (status.INFO, (
+        f"The tag reader at {READER} shares it with shared, so it can {what} like the printer; "
+        "the certificate setup in docs/klipper.md separates them"))}
+
+
+def test_checks_says_when_the_switch_is_off(hub, checks):
+    hub.raw["inventory_reader_only"] = False
+    hub.printers["shared"] = _printer("shared", "shared.test")
+    _apply(hub)
+    assert _said(checks()) == {"printers.tag-readers": (
+        status.INFO, f"Tag readers at {READER} may change spools: Tag readers only look up tags is off")}
+
+
+def test_checks_names_a_reader_with_its_own_read_write_entry(hub, checks):
+    hub.api = clients.ClientList(clients.BIND, (clients.Client(READER, "Reader", "read-write"),))
+    _apply(hub)
+    hub.printers["shared"] = _printer("shared", "shared.test")     # not proven, but its entry lets the address write
+    assert _said(checks()) == {"printers.tag-readers": (status.INFO, LISTED)}
+
+
+def test_a_network_entry_is_not_the_readers_own(hub, checks):
+    hub.api = clients.ClientList(clients.BIND, (clients.Client("192.168.50.0/24", "Room", "read-write"),))
+    _apply(hub)
+    assert _said(checks()) == {"printers.tag-readers": (status.INFO, ALONE)}
+
+
+def test_checks_says_that_a_printers_reports_are_refused(hub, checks):
+    _apply(hub)
+    hub.printers["shared"] = _printer("shared", "shared.test")     # registered, the policy file not written again
+    rows = checks()
+    assert _said(rows) == {"printers.tag-readers": (status.INFO, ALONE), "printers.tag-readers-refused": (status.FAIL, REFUSED)}
+    assert rows["printers.tag-readers-refused"].fix == "sudo spoolwarden features apply"
+    _apply(hub)      # the fix
+    assert list(checks()) == ["printers.tag-readers-shared"]
+
+
+@pytest.mark.parametrize("answer", ["none", "hangs"])
+def test_a_name_that_is_not_answered_is_no_row_and_costs_the_wait_at_most(hub, checks, monkeypatch, answer):
+    assert takeover.READER_LOOKUP_WAIT == 4.0
+    _apply(hub)
+    hub.printers.update(silent=_printer("silent", "silent.test"), shared=_printer("shared", "shared.test"))
+    held = threading.Event()
+    found = socket.getaddrinfo
+
+    def lookup(host, port, *args, **kw):
+        if host == "silent.test" and answer == "hangs":
+            held.wait(30)
+        return found(host, port, *args, **kw)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(takeover, "READER_LOOKUP_WAIT", 0.5)
+    start = time.monotonic()
+    rows = checks()
+    held.set()
+    assert time.monotonic() - start < 5
+    assert rows["printers.tag-readers-refused"].text == REFUSED      # the printer that answered is still named
+
+
+def test_without_a_reader_checks_says_nothing_and_looks_nothing_up(hub, checks, monkeypatch):
+    hub.raw["native_moonraker"] = {"bind": "0.0.0.0", "clients": [OTHER]}
+    _apply(hub)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("looked a name up"))
+    monkeypatch.setattr(clients, "load", lambda *a, **k: pytest.fail("read the client list"))
+    monkeypatch.setattr(takeover, "_read_policy_file", lambda *a: pytest.fail("read the policy file"))
+    rows = checks(every=True)
+    assert "printers.klipper-port" in rows and not any("tag-reader" in key for key in rows)
+    assert "reader_only" not in routes_inventory._listener(config.load())
+
+
+def test_a_part_that_cannot_be_read_is_no_row(hub, checks, monkeypatch):
+    _apply(hub)
+
+    def broken(*a, **k):
+        raise clients.ClientsError("broken")
+
+    monkeypatch.setattr(clients, "load", broken)
+    assert list(checks(every=True)) == ["hub.inventory", "printers.klipper-port"]
+
+
+def test_the_hub_view_carries_the_rows_as_note_and_look(hub, checks, monkeypatch):
+    _apply(hub)
+    hub.printers["shared"] = Printer("shared", name="Voron", family="klipper", host="shared.test", port=7125, configured=True)
+    rows = list(checks().values())
+    monkeypatch.setattr(status, "collect", lambda *a, **k: rows)
+    got = hub_view.checks(config.load())
+    assert [(r["group"], r["state"]) for r in got] == [("Printers", "note"), ("Printers", "look")]
+    assert got[0]["text"] == ALONE.replace(READER, "<hidden>")      # the app views hide every address
+    assert got[1]["text"] == REFUSED.replace("shared", "Voron")
+    assert got[1]["fix"] == "sudo spoolwarden features apply"
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_web_apps_listener_state_has_the_switch(hub, checks, on):
+    hub.raw["inventory_reader_only"] = on
+    assert routes_inventory._listener(config.load())["reader_only"] is on
+
+
+def test_the_web_app_says_the_switch_only_with_a_reader(tmp_path):
+    out = _node(tmp_path, """
+const ft = (key) => key, handoff = () => "", note = (kind, text) => kind + ":" + text;
+const h = (tag, props, ...kids) => kids.join(""), group = (title, ...kids) => kids.join("|");
+""" + _function("web/static/app-inventory.js", "klipperBlock") + """
+const show = (extra) => klipperBlock({ listener: { on: true, port_holder: "listener", ...extra } });
+console.log(JSON.stringify([show({ reader_only: true }), show({ reader_only: false }), show({})]));
+""")
+    assert "inv_klipper_readers_only" in out[0] and "inv_klipper_readers_open" in out[1]
+    assert "inv_klipper_readers" not in out[2]

@@ -85,6 +85,7 @@ NOTHING_OPEN = "The printer list of the Klipper compatibility listener holds onl
 LAST_GONE = "The last Klipper printer is gone, so the Klipper compatibility listener keeps no printer."   # said when the listener keeps none
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 MARK_LEN = 16     # hex digits of the mark of the printer that proves a tag reader's address
+READER_LOOKUP_WAIT = 4.0      # seconds Checks waits for the printers' names, all look-ups together
 MARK_HEX = re.compile(rf"[0-9a-f]{{{MARK_LEN}}}")     # a whole mark as the policy file holds it
 _NOTES = threading.local()      # the sentences follow_registration left for the interface that is registering or removing
 # This legacy HTTP ingress is not an internet-facing authentication mechanism.
@@ -639,6 +640,54 @@ def _reprove(cfg: dict) -> None:
     keys = reader_keys(cfg, policy)
     if (keys["reader_printers"], keys.get("reader_only", True)) != (proofs, limit):
         apply.execute([policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=keys)])
+
+
+def reader_rights(cfg: dict) -> dict | None:
+    """What the policy file lets the tag readers admitted by address do, for Checks; None without one. `open`: every
+    reader while the switch is off; else `limited` (they only look up), `shared` ([address, the names of the printers
+    that proved it]) and `listed` (readers whose own client-list entry says read and write). Raises when a part cannot be
+    read."""
+    from . import inventory_api_clients
+    from .bridge import registry
+
+    saved = for_config(cfg)
+    if saved is None or not saved.nfc_readers:
+        return None
+    policy, _, proofs, limit = _read_policy_file(POLICY)
+    readers = policy.nfc_readers
+    if not readers:
+        return None
+    if not limit:
+        return {"open": list(readers), "limited": [], "shared": [], "listed": []}
+    api = inventory_api_clients.load()      # not `read`: a list that cannot be read is not an empty one
+    listed = [r for r in readers if api.exact_role(r) == inventory_api_clients.READ_WRITE]
+    known = _klipper_printers(registry.peek()) if proofs else {}
+    shared = [[r, [_name(pid, p) for pid, p in sorted(known.items()) if _mark(pid, p) == proofs[r]]]
+              for r in readers if r in proofs]
+    return {"open": [], "limited": [r for r in readers if r not in proofs and r not in listed], "shared": shared,
+            "listed": listed}
+
+
+def reader_refused(limited: Sequence[str]) -> list[str]:
+    """The names of the registered Klipper printers that resolve now to one of the `limited` addresses, so their usage
+    reports are refused. The look-ups run beside each other and are given up after READER_LOOKUP_WAIT; a name with no
+    answer by then is left out."""
+    from .bridge import registry
+
+    known = _klipper_printers(registry.peek())
+    found: dict = {}     # printer id -> the addresses its name gave
+
+    def look(pid, printer):
+        found[pid] = _addresses(printer)
+
+    threads = [threading.Thread(target=look, args=item, daemon=True) for item in known.items()]
+    for thread in threads:
+        thread.start()
+    end = time.monotonic() + READER_LOOKUP_WAIT
+    for thread in threads:
+        thread.join(max(0.0, end - time.monotonic()))
+    return [_name(pid, printer) for pid, printer in sorted(known.items())
+            if len(ips := found.get(pid, ())) == 1 and str(next(iter(ips))) in limited]
 
 
 def printer_edits_action(cfg: dict):

@@ -156,10 +156,20 @@ def listener(cfg: dict) -> dict | None:
                 "reader_only": moonraker_takeover.reader_only(cfg),
                 "port_reason": str(s.port_reason),
                 "printer_edits": bool(moonraker_takeover.printer_edits(cfg)),      # the one reading of the key
-                "clients": list(s.clients), "api_clients": int(s.api_clients)}
+                "clients": list(s.clients), "api_clients": int(s.api_clients), **_readers(cfg)}
     except Exception as e:      # noqa: BLE001 - one row less, not an error
         log.warning("listener state not read: %s", e)
         return None
+
+
+def _readers(cfg: dict) -> dict:
+    """`readers` for `listener`: what the tag readers admitted by address may do; no key without one or when unreadable."""
+    try:
+        got = moonraker_takeover.reader_rights(cfg)
+    except Exception as e:      # noqa: BLE001 - fewer rows, the listener's own state stays
+        log.warning("tag reader rights not read: %s", e)
+        return {}
+    return {} if got is None else {"readers": got}
 
 
 def failed_usage(limit: int = 20) -> list[dict]:

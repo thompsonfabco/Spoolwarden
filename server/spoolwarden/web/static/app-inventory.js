@@ -88,6 +88,8 @@ function klipperBlock(state) {
     taken ? note("warn", seen ? ft("inv_klipper_port_taken", "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.")
         : ft("inv_klipper_port_unconfirmed", "The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub's status page, then turn the compatibility on again."))
       : h("p", {}, l.on ? ft("inv_klipper_on", "On: Klipper printers can report their usage to this Hub.") : ft("inv_klipper_off", "Off.")),
+    l.reader_only === undefined ? null : h("p", {}, l.reader_only ? ft("inv_klipper_readers_only", "Tag readers only look up tags: on.")
+      : ft("inv_klipper_readers_open", "Tag readers only look up tags: off. They may change spools.")),
     h("p", {}, handoff(state, "klipper", ft("inv_open_console", "Open in the Hub console"))));
 }
 
