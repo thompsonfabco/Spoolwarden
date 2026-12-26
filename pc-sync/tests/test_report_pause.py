@@ -5,13 +5,14 @@ from types import SimpleNamespace
 import pytest
 from test_orca_sync import N, OINFO, OPRESET, _run, _zip
 from test_orca_sync import env  # noqa: F401  (env is a fixture)
-from test_sync import STAMP, T0
+from test_sync import PRESET, STAMP, T0
 from test_sync_receipts import NEXT, Hub, _change, _names, _new_presets, _offer, _read, _refused_install
 
 from sw_sync import __main__ as cli
 from sw_sync import client, config_gui, store, sync, sync_io, treehash
 
 DAY = 24 * 3600        # seconds in one day
+B = "Acme PETG @BBL H2D"  # a Bambu Studio preset that only the Hub's build brings
 
 
 def _row(stamp=STAMP, trees=("orca",), **more):
@@ -100,7 +101,9 @@ def _one_run(monkeypatch, c, orca, now):
 
 def test_retry_report_sends_at_once_and_the_uploads_go_on(env, monkeypatch, capsys):  # noqa: F811
     c, orca, dirs = _refused_install(env)
-    _one_run(monkeypatch, c, orca, T0)          # no wait between two tries has passed
+    st = sync_io.load_state(dirs)               # refused 10 days ago, last sent an hour ago: not due by itself
+    sync_io.save_state(dirs, {**st, "held_reports": [{**st["held_reports"][0], "since": T0 - 10 * DAY, "tried": T0 - 3600}]})
+    _one_run(monkeypatch, c, orca, T0)
     c.calls.clear()
     assert cli.cmd_retry_report(dirs, None) == 1
     assert _names(c, "refused") and "refused the install report again" in capsys.readouterr().out
@@ -156,3 +159,58 @@ def test_the_settings_window_shows_the_pause_and_dismisses_what_it_showed(env): 
     assert not _held(dirs) and said[-1] == "Install report dismissed."
     config_gui.ConfigWindow.refresh_status_banner(window, check_task=False)
     assert shown == [True, False]
+
+
+def test_an_accepted_report_takes_its_slicer_out_of_an_older_refused_one(env):  # noqa: F811
+    folders, orca, dirs = env
+    state, _ = _offer(folders, orca)
+    state.update(build=None, live_hash=None, system_hash=None, orca_live_hash=None, orca_system_hash=None)
+    c = Hub(state, refuse=("orca",))
+    r = sync.Run(c, folders, dirs, lambda: False, None, T0, None, orca)
+    r.report(STAMP, ["base", "orca"], {"base": [], "orca": []}, "a" * 32)
+    r.report(NEXT, ["base"], {"base": []}, "b" * 32)    # Orca Slicer is gone or switched off since
+    assert [(row["stamp"], row["trees"]) for row in _held(dirs)] == [(STAMP, ["orca"])]
+    _run(c, folders, orca, dirs, now=T0 + 60)
+    assert _uploaded(c) == ["live", "system"]
+
+
+def _rebuild_words(env, held, edit_bambu=False, edit_orca=False):
+    """The status words of the run that finds edits made since build STAMP went into both slicers."""
+    folders, orca, dirs = env
+    c = Hub(*_offer(folders, orca, base={B: dict(PRESET, name=B)}, orca_tree=_new_presets()))
+    assert _run(c, folders, orca, dirs) == "installed"
+    st = sync_io.load_state(dirs)
+    sync_io.save_state(dirs, {**st, "held_reports": held})
+    for on, slicer, name in ((edit_bambu, folders, f"base/{B}"), (edit_orca, orca, N)):
+        if on:
+            _change(slicer, name, nozzle_temperature=["233"])
+    c.fail["installed"] = client.ApiError(503, "busy", "later")    # the held report stays held
+    assert _run(c, folders, orca, dirs, now=T0 + 60) == "rebuild_requested"
+    return sync_io.load_state(dirs)["last"]["detail"]
+
+
+def test_edits_in_a_paused_slicer_are_not_said_to_be_sent(env):  # noqa: F811
+    words = _rebuild_words(env, [_row()], edit_orca=True)
+    assert "your Orca Slicer changes since then stay on this PC while uploads are paused" in words
+    assert "were sent" not in words
+
+
+def test_edits_in_both_slicers_with_one_paused_say_which_were_sent(env):  # noqa: F811
+    words = _rebuild_words(env, [_row()], edit_bambu=True, edit_orca=True)
+    assert "your Bambu Studio changes since then were sent" in words
+    assert "your Orca Slicer changes since then stay on this PC" in words
+
+
+def test_edits_in_the_slicer_that_is_not_paused_are_said_to_be_sent(env):  # noqa: F811
+    words = _rebuild_words(env, [_row()], edit_bambu=True)
+    assert "your Bambu Studio changes since then were sent" in words and "Orca" not in words
+
+
+def test_a_build_without_the_paused_slicers_presets_is_not_said_to_have_them_sent(env):  # noqa: F811
+    folders, orca, dirs = env
+    state, _ = _offer(folders, orca)
+    r = sync.Run(Hub(state), folders, dirs, lambda: False, None, T0, None, orca)
+    r.server, r.orca_on, r.st["held_reports"] = state, True, [_row()]
+    assert r._orca_catch_up(STAMP, {"orca_live_hash": None}, state["live_hash"], state) == "rebuild_requested"
+    words = r.st["last"]["detail"]
+    assert "they stay on this PC while uploads are paused" in words and "were sent" not in words

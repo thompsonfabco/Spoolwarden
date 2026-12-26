@@ -139,7 +139,7 @@ def test_a_newer_accepted_install_replaces_a_held_report(env):  # noqa: F811
     sync_io.save_state(dirs, st)
     r = sync.Run(Hub(_state(folders, orca)), folders, dirs, lambda: False, None, T0, None, orca)
     r.report(NEXT, ["orca"], {"orca": []}, "i" * 32)
-    assert sync_io.held_reports(sync_io.load_state(dirs)) == rows[1:]
+    assert sync_io.held_reports(sync_io.load_state(dirs)) == [{**rows[1], "trees": ["base"]}, rows[2]]
     r.report(NEXT, ["base", "orca"], {}, "j" * 32)
     assert sync_io.held_reports(sync_io.load_state(dirs)) == rows[2:]
 

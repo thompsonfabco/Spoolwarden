@@ -201,10 +201,16 @@ def forget_report(st: dict, report: dict) -> None:
 
 
 def install_known(st: dict, stamp: str, trees: list[str]) -> None:
-    """The Hub took the report of build `stamp`: older installs in the same slicers no longer matter. Another
-    refused report of the same build stays, because its names count too."""
-    set_held_reports(st, [row for row in held_reports(st) if not (
-        set(row["trees"]) <= set(trees) and stamp_key(row["stamp"]) < stamp_key(stamp))])
+    """The Hub took the report of build `stamp`: older installs in the same slicers no longer matter, so an older
+    refused report loses those slicers, and goes when none is left. Another refused report of the same build
+    stays, because its names count too."""
+    rows = []
+    for row in held_reports(st):
+        if stamp_key(row["stamp"]) < stamp_key(stamp):
+            row = {**row, "trees": [t for t in row["trees"] if t not in trees]}
+        if row["trees"]:
+            rows.append(row)
+    set_held_reports(st, rows)
     left = [row for row in _unsent_installs(st)
             if not (row["trees"][0] in trees and stamp_key(row["stamp"]) <= stamp_key(stamp))]
     if left:

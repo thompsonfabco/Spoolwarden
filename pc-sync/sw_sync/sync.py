@@ -617,6 +617,24 @@ class Run:
         return not (("base" not in unknown and sync_diff.changed_since_install(self.d, self.f, None, orca_on=False))
                     or ("orca" not in unknown and sync_diff.changed_since_install(self.d, None, self.o, orca_on=self.orca_on)))
 
+    def _edits_words(self, stamp: str) -> str:
+        """The status words once a rebuild is asked for the in-app changes made since build `stamp` went in. A
+        paused slicer's changes are not uploaded (D64), so they are not said to be sent."""
+        paused = sync_io.paused_trees(self.st)
+        if not paused:
+            apps = sync_slicers.format_apps(self.f is not None, self.orca_on)
+            return f"build {stamp} is installed; your {apps} changes since then were sent and a rebuild asked for"
+        changed = {"base": sync_diff.changed_since_install(self.d, self.f, None, orca_on=False),
+                   "orca": sync_diff.changed_since_install(self.d, None, self.o, orca_on=self.orca_on)}
+        sent, kept = (" and ".join(app for tree, app in (("base", BAMBU), ("orca", ORCA))
+                                   if changed[tree] and (tree in paused) == held) for held in (False, True))
+        words = [f"your {sent} changes since then were sent and a rebuild asked for"] if sent else []
+        if kept:
+            words.append(f"your {kept} changes since then stay on this PC while uploads are paused")
+        if not sent:
+            words.append("a rebuild was asked for")
+        return f"build {stamp} is installed; {'; '.join(words)}"
+
     def request(self, here: str | None) -> bool:
         """Ask for a rebuild unless one was requested less than REQUEST_RETRY ago for the same presets."""
         req = self.st.get("requested") or {}
@@ -982,8 +1000,7 @@ class Run:
                 changed = False                 # asked once; the edits stay here, and nothing waits for them
             if changed:
                 if self.request(here):
-                    apps = sync_slicers.format_apps(self.f is not None, self.orca_on)
-                    return self.finish("rebuild_requested", f"build {stamp} is installed; your {apps} changes since then were sent and a rebuild asked for")
+                    return self.finish("rebuild_requested", self._edits_words(stamp))
                 return self._waiting_outcome()
             accept = sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on)
             accept = sync_diff.without_held(self.st, stamp, accept)
@@ -1327,7 +1344,9 @@ class Run:
                 sync_diff.accepted_updates_for_stamp(server, stamp, has_bambu=self.f is not None, orca_on=self.orca_on),
             )
         if self.request(here):
-            return self.finish("rebuild_requested", f"build {stamp} is installed without your Orca Slicer presets; they were sent and a rebuild asked for")
+            words = ("they stay on this PC while uploads are paused; a rebuild was asked for"
+                     if "orca" in sync_io.paused_trees(self.st) else "they were sent and a rebuild asked for")
+            return self.finish("rebuild_requested", f"build {stamp} is installed without your Orca Slicer presets; {words}")
         return self._waiting_outcome()
 
     def _other_pc(self, why: str) -> str:
