@@ -67,6 +67,7 @@ const isEntDbUnavailable = (e) => e instanceof SW.HubError && e.status === 503
   && (e.error === "ent_db_unavailable" || e.data?.error === "ent_db_unavailable");
 const DB_BUSY_REASONS = ["pool_exhausted", "conflict"]; // reasons of a database that answers but is busy
 export const entDbBannerText = (fallback = "", reason = "") => {
+  if (reason && fallback && !DB_BUSY_REASONS.includes(reason)) return fallback; // the server's sentence names the repair command
   const key = DB_BUSY_REASONS.includes(reason) ? "ent_db_busy" : "ent_db_unavailable_banner";
   return window.SW_TEXT && window.SW_TEXT[key] ? SW.t(key) : fallback;
 };

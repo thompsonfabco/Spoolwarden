@@ -94,3 +94,37 @@ return {shown,first:JSON.parse(calls("POST "+path)[0].body).url,second:JSON.pars
 def test_a_new_webhooks_key_is_shown_when_the_list_cannot_be_read_again(hub, tmp_path):  # noqa: F811
     out = drive(hub, tmp_path, "webhook_key_kept", KEY_KEPT)
     assert out == {"shown": True, "first": "https://example.org/new", "second": ""}
+
+
+# ----- N18
+REPAIR = "Run sudo spoolwarden enterprise policy repair."  # a server's sentence with its repair command
+SIGN_IN_DOWN = r"""
+await pageUp();
+const {entAuthErrorText}=await import("/setup/setup_enterprise_auth.js");
+const say=(data)=>entAuthErrorText(Object.assign(new Error("x"),{data}));
+const out={down:say({code:"ent_db_unavailable",message:"__REPAIR__"}),bare:say({code:"ent_db_unavailable"}),
+  busy:say({code:"ent_db_unavailable",reason:"pool_exhausted",message:"__REPAIR__"}),
+  want:{bare:T("ent_db_unavailable_banner"),busy:T("ent_db_busy")}};
+$("main").prepend(Object.assign(document.createElement("p"),{textContent:out.down}));
+return out;
+""".replace("__REPAIR__", REPAIR)  # page script: the sign-in sentence for a database that is down, silent and busy
+BANNER_ARM = r"""
+window.__fake["GET /intake/api/storage"]=()=>({status:503,json:{error:"ent_db_unavailable",reason:"policy_missing",message:"__REPAIR__"}});
+""".replace("__REPAIR__", REPAIR)  # transport control: one page read finds the access rules missing
+BANNER = r"""
+api("storage").catch(()=>{});
+await until(()=>$(".ent-db-banner"),"the database banner");
+return {text:$(".ent-db-banner").textContent};
+"""  # page script: the database banner of the web app
+
+
+def test_the_hub_pages_sign_in_keeps_the_servers_repair_command(hub, tmp_path):  # noqa: F811
+    out = drive(hub, tmp_path, "sign_in_down", SIGN_IN_DOWN)
+    assert out["down"] == REPAIR, out
+    assert out["bare"] == out["want"]["bare"] and out["busy"] == out["want"]["busy"], out
+
+
+@pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
+def test_the_web_apps_banner_keeps_the_servers_repair_command(served_web, tmp_path):  # noqa: F811
+    out = drive_web(served_web.url, tmp_path, BANNER, BANNER_ARM)
+    assert REPAIR in out["text"], out
