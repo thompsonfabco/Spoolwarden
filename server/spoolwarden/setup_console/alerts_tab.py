@@ -24,6 +24,7 @@ from ..spoolman import Spoolman, SpoolmanError
 
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
+    from .spools_tab import inventory_refusal
 
     def number(q, name, kind=int):
         raw = q.get(name)
@@ -121,6 +122,9 @@ def routes(page) -> list[tuple]:
             try:
                 return alerts_api.low_view(configured_client(config.load(), default=Spoolman))
             except SpoolmanError as e:
+                refused = inventory_refusal(e)
+                if refused is not None:
+                    raise refused from None
                 raise Refused(502, str(e)) from None
         return await anyio.to_thread.run_sync(run)
 

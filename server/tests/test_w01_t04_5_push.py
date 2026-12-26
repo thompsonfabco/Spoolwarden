@@ -173,7 +173,7 @@ def test_a_phone_reaches_only_its_own_subscription(moved_pg, monkeypatch):
     assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("b", {"p256dh": "k2", "auth": "a2"}),
                                                **page}).status_code == 200
     wrong = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("b"), "updates": {}, **page})  # a's keys
-    assert wrong.status_code == 400 and wrong.json()["error"] == "invalid"
+    assert wrong.status_code == 400 and wrong.json()["error"] == "unknown_subscription"
     mine = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("a"), "updates": {}, **page})
     assert mine.status_code == 200 and set(mine.json()) == {"schedule", "conditions"}
     assert c.post(push.HUB_PATHS["remove"], json={"endpoints": [sub("a")["endpoint"]], **page}).status_code == 200

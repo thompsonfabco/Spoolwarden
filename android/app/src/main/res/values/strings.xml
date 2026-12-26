@@ -3038,6 +3038,7 @@
     <string name="printer_set_not_pinned">Not pinned</string>
     <string name="printer_set_readonly">Read-only here: printer changes from the public address are off. Open this page on the home address to add, change or forget a printer, or allow them on the Hub page under Settings.</string>
     <string name="settings_alerts_blocked">Notifications are blocked for this site. Allow them in the phone\'s settings.</string>
+    <string name="settings_alerts_forgotten">The Hub no longer knows this browser\'s notifications. Switch them on again.</string>
     <string name="settings_alerts_default_title">Printer</string>
     <string name="settings_alerts_on">On: this phone gets alerts.</string>
     <string name="settings_alerts_sent">Sent.</string>

@@ -91,7 +91,7 @@ def test_find_spools(tools, sm):
     assert f["vendor"] == "SUNLU" and f["name"] == "PLA+ Grey" and f["net_g"] == 1000 and f["tare_g"] == 213
     assert [s["spool_id"] for s in f["spools"]] == [a, b]
     assert f["spools"][0] == {"spool_id": a, "location": "Sealed stock", "remaining_g": 1000, "sealed": True,
-                              "lot": None, "tagged": False}
+                              "lot": None, "tagged": False, "emptied": False}
     assert tools.find_spools("petg")["filaments"][0]["spools"][0]["sealed"] is False
     assert tools.find_spools("", sealed_only=True)["matches"] == 1
     assert tools.find_spools("", location="shelf")["filaments"][0]["spools"][0]["spool_id"] == c

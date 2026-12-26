@@ -21,12 +21,13 @@ from spoolwarden.inventory_backends import configured_client
 
 import anyio
 
-from .. import config, datastore_mode, demo, storage, storage_api
+from .. import config, demo, storage, storage_api
 from ..spoolman import Spoolman, SpoolmanError
 
 
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
+    from .spools_tab import inventory_refusal
 
     def sm() -> Spoolman:
         return configured_client(config.load(), default=Spoolman)
@@ -35,12 +36,15 @@ def routes(page) -> list[tuple]:
         try:
             return fn(*a)
         except storage_api.StorageRefused as e:
+            refused = inventory_refusal(e)      # a save that finishes a rename says why the inventory refused it
+            if refused is not None:
+                raise refused from None
             extra = {"inventory_reason": e.inventory_reason} if e.inventory_reason is not None else {}
             raise Refused(e.status, e.shown, errors=e.errors, **extra) from None
         except storage.StorageError as e:
             raise Refused(500, str(e).replace("\n", " ")) from None
         except SpoolmanError as e:
-            refused = datastore_mode.refusal_from(e)
+            refused = inventory_refusal(e)
             if refused is not None:
                 raise refused from None
             raise Refused(502, storage_api.say("storage_error_spoolman_unreachable") if e.status is None

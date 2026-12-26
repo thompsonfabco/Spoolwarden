@@ -2510,6 +2510,7 @@
   "printer_set_not_pinned": "Nicht hinterlegt",
   "printer_set_readonly": "Hier schreibgeschützt: Druckeränderungen über die öffentliche Adresse sind deaktiviert. Öffne diese Seite über die Heimadresse, um Drucker hinzuzufügen, zu ändern oder zu entfernen, oder erlaube sie auf der Hub-Seite unter „Einstellungen“.",
   "settings_alerts_blocked": "Benachrichtigungen sind für diese Website blockiert. Erlaube sie in den Smartphone-Einstellungen.",
+  "settings_alerts_forgotten": "Der Hub kennt die Benachrichtigungen dieses Browsers nicht mehr. Schalte sie erneut ein.",
   "settings_alerts_default_title": "Drucker",
   "settings_alerts_on": "Ein: Dieses Smartphone erhält Benachrichtigungen.",
   "settings_alerts_sent": "Gesendet.",

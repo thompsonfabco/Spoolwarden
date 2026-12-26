@@ -74,7 +74,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   chip.hidden = true;
   document.querySelector(".topbar__tools").prepend(chip);
   let down = false, lanRefused = false, banner = null, timer = 0, probing = false, answered = Date.now(), tick = 0;
-  let dbDown = false, dbBanner = null, dbMessage = "", dbReason = "";
+  let dbDown = false, dbBanner = null, dbMessage = "", dbReason = "", dbRefusals = 0;
   const sentence = () => (lanRefused ? SW.t("common_offline_text") : navigator.onLine === false ? SW.t("shell_banner_no_network") : `${SW.t("shell_banner_offline")} ${SW.t("shell_banner_retrying")}`);
   const reasonOf = (b) => SW.t(b.dataset.needsHub === "reach" ? "shell_hub_cannot_be_reached" : "shell_needs_hub");
 
@@ -93,7 +93,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     dbBanner.classList.add("ent-db-banner");
     document.getElementById("main").prepend(dbBanner);
   }
-  function dbUnavailable(msg, reason = "") { if (down) hubUp(); dbDown = true; dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
+  function dbUnavailable(msg, reason = "") { dbRefusals++; if (down) hubUp(); dbDown = true; dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
   function dbRestored() { if (!dbDown) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
   const seen = new MutationObserver(() => marks());
   function marks() {
@@ -115,6 +115,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   async function probe() {
     if (probing) return;
     probing = true;
+    const refusedBefore = dbRefusals;
     const stop = new AbortController(), cut = setTimeout(() => stop.abort(), 8000);
     try {
       const resp = await fetch(BASE + "/api/vendors", { credentials: "same-origin", cache: "no-store", signal: stop.signal });
@@ -127,7 +128,10 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
         let isLan = false; try { const d = await resp.clone().json(); isLan = !!(d && d.error === "home network only"); } catch {}
         if (isLan) { lanRefused = true; if (!down) hubDown(); else paintOffline(); later(); return; }
       }
-      lanRefused = false; dbRestored(); hubUp();
+      lanRefused = false;
+      // a "database busy" that came in while this probe was on its way is newer than its answer: ask again later
+      if (dbRefusals === refusedBefore) dbRestored(); else later();
+      hubUp();
     } catch { lanRefused = false; if (down) later(); else hubDown(); }
     finally { clearTimeout(cut); probing = false; }
   }
