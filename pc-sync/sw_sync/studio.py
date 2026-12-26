@@ -27,6 +27,7 @@ else the same `<root>/system` copy. "Running" is read from /proc, and when /proc
 The caller passes `appdata` (and the Program Files folders) or a LinuxLayout; only sw_sync.__main__ reads the real
 environment.
 """
+import ctypes
 import json
 import os
 import re
@@ -232,12 +233,25 @@ def folder_key(f: StudioFolders) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", f"{f.variant}-{f.user_id}")
 
 
+def system_tool(name: str) -> str:
+    """The full path of one of Windows' own tools. Started by its bare name, a program of that name in the current
+    folder would run instead. OSError when Windows gives no system folder."""
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:      # not Windows: only a test that says it is gets here
+        return name
+    folder = ctypes.create_unicode_buffer(260)      # MAX_PATH
+    length = windll.kernel32.GetSystemDirectoryW(folder, len(folder))
+    if not 0 < length < len(folder):
+        raise OSError("Windows gave no system folder")
+    return f"{folder.value}\\{name}.exe"
+
+
 def _tasklist(image: str = "bambu-studio.exe") -> str:
     """tasklist's output. A tasklist that failed (non-zero exit, or could not start) is unsure: answered as if
     `image` were listed, so the sync waits rather than write presets under an open slicer."""
     try:
         r = subprocess.run(
-            ["tasklist", "/fo", "csv", "/nh", "/fi", f"IMAGENAME eq {image}"],
+            [system_tool("tasklist"), "/fo", "csv", "/nh", "/fi", f"IMAGENAME eq {image}"],
             capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except OSError:

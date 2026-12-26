@@ -36,6 +36,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **Printers and printing.** Printer readings stay correctly aged when the Hub's clock is changed, sensor reports are accepted again after a clock correction, Orca progress starts at 0, current heater targets are shown, large print files get more time to be checked, and a forgotten printer's address no longer gets spools.
 - **Spools.** A spool is found by its number, also when it is empty. A tag reserved for a save is not taken by another action, and unclear results of imports and saves are said plainly.
 - **Android app.** Field drafts are kept, a weight save is safe when the reply is late or lost, and late preset replies are ignored.
+- **Sensor history.** The daily clean-up also works when a Hub without PostgreSQL has a full history with long location names. Before, it failed every five minutes and old readings stayed on the disk.
 - **Order history.** Order imports that run at the same time no longer lose orders. A damaged history is kept, the import names the file, and the page offers to replace it.
 - **Root commands.** The backup that runs as root copies the databases with the service account's rights, and webhook events from root commands are queued with those rights.
 - **Uninstall.** A purge that stopped can be finished, and the setup socket is removed.
@@ -43,6 +44,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ### PC Sync
 
+- On Windows, PC Sync starts `tasklist` and `schtasks` from the Windows system folder, never a program of the same name in the folder you run it from.
 - The presets it backed up stay safe when the Bambu Studio folder changes. A change that is stopped part-way is finished on the next run.
 - Long Windows folder and file names work.
 - It sees PrusaSlicer's console program as an open PrusaSlicer, and a refused preset install names the slicer to close.
@@ -54,6 +56,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - With only Orca Slicer on the PC, presets are built and synced, even if Bambu Studio was never installed there (presets for Bambu printers need `presets_orca` turned on), and the Hub records the install: Slicer Sync no longer shows as failed, and accepted updates leave the list once they are written. This needs the Hub updated too.
 - A PC with only Orca Slicer is now told when Orca Slicer presets are off on the Hub, and why a Bambu AMS slot cannot be set without Bambu Studio.
 - The updated Hub also takes the install report of a very large preset library.
+- A PrusaSlicer or SuperSlicer preset install that was stopped, or whose preset folder moved, can be cleared with `spoolwarden-sync recover --target prusa --reconcile`, and the messages say what is wrong.
 
 ## Going back
 
