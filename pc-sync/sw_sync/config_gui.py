@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from sw_sync import paths_config, store, studio, sync_io
+from sw_sync import paths_config, store, studio, sync, sync_io
 
 _KIND_LABELS = {
     "bambu": "Bambu Studio",
@@ -343,7 +343,16 @@ class ConfigWindow:
         banner = self.ttk.LabelFrame(parent, text="Sync Status", padding=8)
         banner.pack(fill="x", pady=(0, 8))
 
-        banner_info = self.ttk.Frame(banner)
+        # shown only while a refused install report pauses uploads; packed under the rest of the banner
+        self.report_row = self.ttk.Frame(banner)
+        self.report_label = self.ttk.Label(self.report_row, wraplength=620, justify="left")
+        self.report_label.pack(anchor="w", pady=(6, 4))
+        self.retry_btn = self.ttk.Button(self.report_row, text="Send Report Again", command=self.on_retry_report)
+        self.retry_btn.pack(side="left", padx=(0, 6))
+        self.dismiss_btn = self.ttk.Button(self.report_row, text="Dismiss Report", command=self.on_dismiss_report)
+        self.dismiss_btn.pack(side="left")
+
+        self.banner_info = banner_info = self.ttk.Frame(banner)
         banner_info.pack(side="left", fill="x", expand=True)
         for var in (self.hub_var, self.sync_var, self.task_var, self.auth_var):
             self.ttk.Label(banner_info, textvariable=var).pack(anchor="w")
@@ -406,7 +415,7 @@ class ConfigWindow:
         """Enable/disable banner action buttons while a background operation runs."""
         self.busy = val
         state = "disabled" if val else "normal"
-        for btn in (self.sync_btn, self.pair_btn, self.auth_btn):
+        for btn in (self.sync_btn, self.pair_btn, self.auth_btn, self.retry_btn, self.dismiss_btn):
             btn.configure(state=state)
         if msg:
             self.status_var.set(msg)
@@ -449,6 +458,13 @@ class ConfigWindow:
             self.auth_btn.configure(text="Sign In...")
 
         st = sync_io.load_state(self.controller.dirs)
+        self.report_rows = [] if cfg.get("role") == "secondary" else sync_io.held_reports(st)  # the ones shown
+        if self.report_rows:
+            words = sync.paused_words(self.report_rows)
+            self.report_label.configure(text=words[0].upper() + words[1:] + ".")
+            self.report_row.pack(side="bottom", fill="x", before=self.banner_info)
+        else:
+            self.report_row.pack_forget()
         w = st.get("waiting")
         failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
         last = st.get("last") or {}
@@ -496,6 +512,36 @@ class ConfigWindow:
     def _on_sync_done(self, rc: int) -> None:
         """Handle completion of a background Sync Now run."""
         self.set_busy(False, "Sync complete." if rc == 0 else f"Sync finished with code {rc}.")
+        self.refresh_status_banner(check_task=False)
+
+    def on_retry_report(self) -> None:
+        """Send the refused install report again, off the UI thread."""
+        if self.busy:
+            return
+        self.set_busy(True, "Sending the install report again...")
+
+        def _work() -> None:
+            rc = _cli().cmd_retry_report(self.controller.dirs, self.controller.appdata, self.controller.layout, quiet=True)
+            self.root.after(0, self._on_report_done,
+                            "Uploads go on." if rc == 0 else "Not accepted. Uploads stay paused.")
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def on_dismiss_report(self) -> None:
+        """Give up the refused install report that is shown, after a question."""
+        rows = self.report_rows
+        if self.busy or not rows or not self.messagebox.askyesno(
+            "Dismiss Report",
+            "Dismiss the refused install report? The Slicer presets stay installed, the Hub keeps no record of that install, "
+            "and uploads go on.",
+            parent=self.root, default="no",
+        ):
+            return
+        rc = _cli().cmd_dismiss_report(self.controller.dirs, yes=True, shown=rows)
+        self._on_report_done("Install report dismissed." if rc == 0 else "Not dismissed: a sync is running.")
+
+    def _on_report_done(self, message: str) -> None:
+        self.set_busy(False, message)
         self.refresh_status_banner(check_task=False)
 
     def on_pair_or_unpair(self) -> None:

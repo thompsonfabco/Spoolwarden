@@ -417,6 +417,61 @@ def _exit_code(dirs: store.AppDirs, outcome: str, role: str = "auto") -> int:
     return 1 if outcome == "refused" and last.get("code") == "empty_build" else 0
 
 
+def cmd_retry_report(dirs: store.AppDirs, appdata: Path | None,
+                     layout: studio.LinuxLayout | studio.MacLayout | None = None, quiet: bool = False) -> int:
+    """Send the refused install reports now: make them due and run one sync, which sends them first."""
+    echo = (lambda _msg: None) if quiet else _out
+    dirs.ensure()
+    try:
+        with store.single_instance(dirs):
+            st = sync_io.load_state(dirs)
+            rows = sync_io.held_reports(st)
+            if not rows:
+                echo("No refused install report is waiting.")
+                return 0
+            sync_io.set_held_reports(st, [{k: v for k, v in row.items() if k != "tried"} for row in rows])
+            sync_io.save_state(dirs, st)
+    except store.AlreadyRunning:
+        echo("Another sync run is in progress; try again in a moment.")
+        return 1
+    cmd_run(dirs, appdata, quiet, layout)
+    left = sync_io.held_reports(sync_io.load_state(dirs))
+    if not left:
+        echo("No refused install report is waiting any more; uploads go on.")
+        return 0
+    if any("tried" in row for row in left):
+        echo(f"The Hub refused the install report again ({left[-1].get('error')}). Uploads stay paused.")
+    else:
+        echo("The install report was not sent this time; the next run sends it. Uploads stay paused.")
+    return 1
+
+
+def cmd_dismiss_report(dirs: store.AppDirs, yes: bool = False, *, shown: list[dict] | None = None) -> int:
+    """Give up the refused install reports, so that uploads go on. `shown`: the ones the user was asked about."""
+    dirs.ensure()
+    rows = sync_io.held_reports(sync_io.load_state(dirs)) if shown is None else shown
+    if not rows:
+        _out("No refused install report is waiting.")
+        return 0
+    if not yes:
+        _out(f"Now {sync.paused_words(rows)}.")
+        if _ask("Dismiss? The Slicer presets stay installed, the Hub keeps no record of that install, and uploads go on. "
+                "[y/N]").lower() not in ("y", "yes"):
+            _out("Not dismissed. Uploads stay paused.")
+            return 1
+    try:
+        with store.single_instance(dirs):
+            st = sync_io.load_state(dirs)
+            sync_io.dismiss_reports(st, rows)
+            sync_io.save_state(dirs, st)
+    except store.AlreadyRunning:
+        _out("Another sync run is in progress; try again in a moment.")
+        return 1
+    store.log(dirs, f"the refused install report of build {', '.join(row['stamp'] for row in rows)} was dismissed")
+    _out("Install report dismissed. The next run uploads again.")
+    return 0
+
+
 def cmd_watch(dirs: store.AppDirs, appdata: Path | None,
               layout: studio.LinuxLayout | studio.MacLayout | None = None, *,
               interval: float = 2.0, once: bool = False, secondary: bool = False,
@@ -630,9 +685,8 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     for kind, rec in (st.get("rejected") or {}).items():
         if isinstance(rec, dict):
             _out(f"Upload refused:  the Hub refused the {kind} upload: {rec.get('error')}. It is tried again later.")
-    for row in sync_io.held_reports(st):
-        _out(f"Report refused:  build {row['stamp']} is installed here, but the Hub refused its install report: "
-             f"{row.get('error')}. It is sent again for {sync.HELD_REPORT_DAYS} days; update Spoolwarden on the Hub if it is older than this PC's.")
+    if cfg.get("role") != "secondary" and sync_io.held_reports(st):
+        _out(f"Uploads paused:  {sync.paused_words(sync_io.held_reports(st))}")
     for tree, rec in (installer.read_record(dirs) or {"edits": {}})["edits"].items():
         doubt = rec.get("unproven") or {}
         if doubt:
@@ -1214,7 +1268,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"{APP} {__version__}")
     p.add_argument("--appdata", help=argparse.SUPPRESS)
     p.add_argument("--localappdata", help=argparse.SUPPRESS)
-    cmds = ("pair,login,run,watch,status,unpair,config,apply-updates,exports,recover,"
+    cmds = ("pair,login,run,watch,status,retry-report,dismiss-report,unpair,config,apply-updates,exports,recover,"
             "submit-enroll,submit,submit-queue" + (",install-timer,uninstall-timer" if _linux() else ""))
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --slicer-sync')")
@@ -1231,6 +1285,9 @@ def _parser() -> argparse.ArgumentParser:
     w.add_argument("--once", action="store_true", help="exit after the first sync triggered by a slicer closing")
     w.add_argument("--secondary", action="store_true", help="run in secondary (pull-only) mode")
     w.add_argument("--quiet", action="store_true", help="print nothing (the log still gets every line)")
+    sub.add_parser("retry-report", help="send an install report that the Hub refused again, now")
+    dr = sub.add_parser("dismiss-report", help="give up a refused install report, so that uploads go on")
+    dr.add_argument("-y", "--yes", action="store_true", help="dismiss without asking")
     sub.add_parser("status", help="show the Hub, the Bambu Studio folders (the one uploaded and the others it "
                                   "installs into) and Orca Slicer's, a wait for a slicer to close, the last run "
                                   "and the installed build")
@@ -1440,6 +1497,10 @@ def _dispatch(args: argparse.Namespace, dirs: store.AppDirs, appdata: Path | Non
                          secondary=args.secondary, quiet=args.quiet)
     if args.cmd == "status":
         return cmd_status(dirs, appdata, layout)
+    if args.cmd == "retry-report":
+        return cmd_retry_report(dirs, appdata, layout)
+    if args.cmd == "dismiss-report":
+        return cmd_dismiss_report(dirs, yes=args.yes)
     if args.cmd == "recover":
         return cmd_recover(dirs, args.target, args.restore, apply=args.apply)
     if args.cmd == "exports":
