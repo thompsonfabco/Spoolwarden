@@ -56,6 +56,7 @@ function listState(id) {
   const g = setSeen.g, v = g && g.values, lib = setSeen.lib;
   if (id === "appearance") return SW.t("settings_state_appearance", { mode: SW.t("appearance_" + shellHooks.appearanceNow()),
     theme: SW.t("theme_" + (document.documentElement.getAttribute("data-look") || "console") + "_name") });
+  if (id === "security" && setSeen.tr?.governed) return SW.t("settings_security_governed");
   if (id === "security") return setSeen.tr ? SW.t(setSeen.tr.enabled ? "settings_security_state_trusted_on" : "settings_security_state_trusted_off") : "";
   if (id === "network") return S.web.public_set ? SW.t("status_set") : SW.t("settings_state_no_public");
   if (id === "backups") return S.backup && S.backup.last ? SW.t("settings_state_backups", { time: S.backup.last })

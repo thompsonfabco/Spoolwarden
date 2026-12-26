@@ -317,6 +317,7 @@ test_w01_e11_moves.py
 test_w01_f122_pg_release.py
 test_w01_key_anew.py
 test_w01_keys.py
+test_w01_pages3_governed.py
 test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py

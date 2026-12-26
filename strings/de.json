@@ -1915,6 +1915,7 @@
   "settings_security_enterprise_open": "Enterprise öffnen",
   "settings_security_at_home": "Das ist nur zu Hause zu sehen.",
   "settings_security_governed": "Durch die Enterprise-Richtlinie festgelegt",
+  "ent_security_open": "Einstellungen > Sicherheit öffnen",
   "settings_security_hosts_explain": "Weitere Namen, auf die diese Seite antwortet, durch Leerzeichen getrennt. Die eigenen Namen und Adressen des Hubs sowie ein lokaler Name, der auf diesen Hub zeigt, funktionieren immer. Leer: nur diese.",
   "settings_security_hosts_label": "Namen für diese Seite",
   "settings_security_lan_explain": "Nur diese Adressbereiche dürfen die Hub-Seite und die Web-App öffnen, durch Leerzeichen getrennt. Die Liste darf nicht leer sein, und eine Änderung, die Ihre eigene Adresse aussperren würde, wird abgelehnt.",
