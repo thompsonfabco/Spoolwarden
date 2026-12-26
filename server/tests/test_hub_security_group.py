@@ -31,7 +31,7 @@ const jsonResp = (status, data) => new Response(JSON.stringify(data), { status, 
 const coded = (path, body) => { const ok = !!body && body.code === "__CODE__"; codes.push([path, ok]);
   if (!ok) return { err: jsonResp(403, { error: "wrong code", field: "code" }) }; const { code, ...rest } = body; return { rest }; };
 const trust = { enabled: true };
-const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false, idle: null };
+const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false, idle: null, trusted: false };
 const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
 const withModules = (list) => [...list.filter((m) => !(m.name in modules)), ...Object.entries(modules).map(([name, on]) =>
   ({ name, title: name, description: "", needs: [], optional_ai: false, on }))];
@@ -47,7 +47,7 @@ globalThis.fetch = async (input, init = {}) => {
     values: plan.idle === null ? g.values : { ...g.values, "security.device_idle_days": plan.idle } }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
-    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null });
+    return jsonResp(200, { enabled: trust.enabled, trusted: !!plan.trusted, id: plan.trusted ? "t1" : null, name: null, expires: null });
   }
   if (path === "trust/enabled") { const r = coded(path, body); if (r.err) return r.err; calls.push(["trust/enabled", r.rest]); trust.enabled = r.rest.enabled; return jsonResp(200, {}); }
   if (path === "backups/list") {
@@ -236,6 +236,41 @@ out.mismatch = { calls: calls.length - before, error: text($(".field__error", se
 """)
     assert page["short"] == {"calls": 0, "error": T("settings_passphrase_new_error", count=5)}
     assert page["mismatch"] == {"calls": 0, "error": T("field_error_passphrase_mismatch")}
+
+
+def test_a_wrong_current_code_on_a_trusted_computer_is_said_at_the_field(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.trusted = true;
+SW.setLock("trusted", { trustId: "t1", until: "2027-01-01" });
+const open = () => [...document.querySelectorAll("dialog[open]")];
+const press = () => $('#set-security [data-row="setup_code_new"] [data-action="new-setup-code"]').click();
+const send = async (code) => {
+  const c = $("dialog[open] [name=current]");
+  c.value = code; c.dispatchEvent(new Event("input", { bubbles: true }));
+  $('dialog[open] [data-action="confirm"]').click();
+  await sleep(100);
+  await until(() => !$('dialog[open] [aria-busy="true"]'), "the answer");
+  await sleep(100);
+  return open().map(text).join(" | ");
+};
+press();
+await until(() => $("dialog[open] [name=current]"), "the question for the current code");
+out.wrong = await send("__WRONG__");
+out.dialogs = open().length;
+out.state = SW.lock.state;
+await send("__CODE__");
+await until(() => $("dialog[open] [data-new-code]"), "the new code");
+$('dialog[open] [data-action="cancel"]').click();
+await until(() => !$("dialog[open]"), "the dialog closed");
+press();
+await until(() => $("dialog[open] [name=current]"), "the question again");
+for (let i = 0; i < 5; i++) out.last = await send("__WRONG__");
+out.end = [open().length, SW.lock.state];
+""".replace("__WRONG__", "00000000"))
+    assert T("unlock_error_tries", count=4).split("`")[0] in page["wrong"]
+    assert page["dialogs"] == 1 and page["state"] == "trusted"
+    assert T("unlock_error_lockout", time="|").split("|")[0] in page["last"]
+    assert page["end"] == [1, "trusted"]
 
 
 def test_the_trusted_switch_asks_before_off_and_sends_trust_enabled(hub, tmp_path):
@@ -428,7 +463,6 @@ type(sec, "again", "remote only phrase");
 const before = calls.length;
 $("#set-security [type=submit]").click();
 await until(() => calls.some((c) => c[0] === "passphrase"), "the passphrase save");
-await sleep(300);
 out.calls = calls.slice(before).filter((c) => c[0] !== "backups/list");
 out.codes = codes;
 """)

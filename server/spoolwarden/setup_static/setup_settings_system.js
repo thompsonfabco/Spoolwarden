@@ -210,13 +210,22 @@ function secNewCode() {
   const run = () => coded(box, async () => {
     SW.result(box, null);
     let code = theCode();
-    if (!code) {
-      const typed = await SW.ask({ kind: "entry", title: SW.t("settings_security_new_code_label"), confirm: SW.t("settings_security_new_code_label"),
-        fields: [SW.field({ type: "secret", name: "current", label: SW.t("settings_security_new_code_current"), attrs: { autocomplete: "off" } })] });
-      if (!typed) return;
-      code = typed[0].trim();
-    }
-    const offer = await api("setup-code/new", { code });
+    // The typed code is tried while its dialog is open: a refusal stays at the field, as in unlock(). Left to the guard, it
+    // would open the unlock dialog over a trusted computer.
+    const current = code ? null : SW.field({ type: "secret", name: "current", label: SW.t("settings_security_new_code_current"), attrs: { autocomplete: "off" } });
+    const offer = !current ? await api("setup-code/new", { code }) : await SW.ask({ kind: "entry", title: SW.t("settings_security_new_code_label"),
+      confirm: SW.t("settings_security_new_code_label"), fields: [current],
+      run: async ([typed]) => {
+        code = typed.trim();
+        SW.fieldError(current, null);
+        try { return await api("setup-code/new", { code }); } catch (e) {
+          const d = e.data || {}, at = d.retry_at && !d.tries_left ? d.retry_at.slice(11) : "";
+          SW.fieldError(current, at ? SW.t("unlock_error_lockout", { time: at }) : d.tries_left != null ? SW.t("unlock_error_tries", { count: d.tries_left }) : hubText(e.message));
+          current._control.focus();
+          return false;
+        }
+      } });
+    if (!offer) return;
     await showNewCode(box, code, offer);
   });
   return secRow(h("div", { class: "settings__sec-info" },
