@@ -70,13 +70,17 @@ await pageUp();
 asUser({ "production.fleet.view": 1, "production.jobs.view": 1, "production.fleet.ready": 2 });
 location.hash = "#production?view=tasks";
 await until(() => $("[data-task-id]"), "the tasks view");
+location.hash = "#production?view=queue";
+await until(() => $("nav.subnav a[aria-current=page]"), "the queue view");
 const links = $$("nav.subnav a");
 const boxes = links.map((a) => a.getBoundingClientRect());
 return { count: links.length, styled: links.every((a) => a.classList.contains("subnav__link")),
   padded: links.every((a) => parseFloat(getComputedStyle(a).paddingLeft) > 0),
   apart: boxes.every((b, i) => !i || b.top >= boxes[i - 1].bottom || b.left >= boxes[i - 1].right),
-  wide: document.documentElement.scrollWidth - innerWidth };
-"""  # Production's tabs: their class, padding, that no two run together, and the page's overflow
+  wide: document.documentElement.scrollWidth - innerWidth, rows: new Set(boxes.map((b) => Math.round(b.top))).size,
+  nav: getComputedStyle($("nav.subnav")).display + " " + getComputedStyle($("nav.subnav")).flexWrap,
+  marked: links.filter((a) => getComputedStyle(a).boxShadow !== "none").map((a) => a.getAttribute("aria-current")) };
+"""  # Production's tabs: class, padding, apart, overflow, how many rows, and which are drawn as the current one
 
 
 @pytest.mark.parametrize("width", WIDTHS)
@@ -106,3 +110,5 @@ def test_the_production_tabs_have_their_spacing(hub, tmp_path, width):
     out = drive(hub, tmp_path, f"w01_tabs_{width}", TABS_DRIVE, PROD_ARM, width)
     assert out["count"] > 1 and out["styled"] and out["padded"] and out["apart"], out
     assert out["wide"] <= 0, out
+    assert out["nav"] == "flex wrap" and out["marked"] == ["page"], out
+    assert width < 1280 or out["rows"] == 1, out

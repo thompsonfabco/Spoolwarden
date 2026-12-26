@@ -138,3 +138,8 @@ img.qr { display: block; width: var(--qr); height: var(--qr); max-width: 100%; p
 /* the icon sprite is inline at the top of <body>; taken out of the flow here too, in case components.css loads late */
 svg.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 
+/* Production's tabs: a row that wraps, the links as Settings shows its groups on a tablet */
+.subnav.subnav--row { position: static; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); width: auto; margin-bottom: var(--s3); }
+.subnav--row .subnav__link { border: var(--hairline) solid var(--border); }
+.subnav--row .subnav__link[aria-current="page"] { background: var(--surface); color: var(--text); font-weight: var(--fw-title);
+                                                   box-shadow: inset 0 calc(var(--hairline) * -2) 0 var(--accent-text); }

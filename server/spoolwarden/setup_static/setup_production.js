@@ -70,7 +70,7 @@ function subnav(active, st) {
   }
   if (filesVisible()) tabs.push(["files", SW.t("prod_nav_files"), link({ view: "files" })]);
   const current = active === "job" || active === "command" ? "queue" : active;
-  return h("nav", { class: "subnav", "aria-label": SW.t("prod_subnav") },
+  return h("nav", { class: "subnav subnav--row", "aria-label": SW.t("prod_subnav") },
     tabs.map(([key, label, href]) => h("a", {
       class: "subnav__link subnav__tab",
       href,
