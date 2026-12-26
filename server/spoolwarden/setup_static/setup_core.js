@@ -18,6 +18,7 @@ export const setState = (next) => {
   const previous = stationAddress();
   if (!supplementalStates.has(next)) stateRevision++;
   S = next;
+  if (typeof next?.code_asked === "boolean") SW.setCodeOff(!next.code_asked);   // the switch may have changed elsewhere
   if (stationAddress() !== previous) document.dispatchEvent(new Event("sw:station-changed"));
   return S;
 };

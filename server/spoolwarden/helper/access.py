@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import secrets
 
-from spoolwarden import setup_code, trusted
+from spoolwarden import security_limits, setup_code, trusted
 from spoolwarden.core.hooks import DefaultAuthorizationProvider, get_providers
 from spoolwarden.core.plugins import AccessRule
 
@@ -61,6 +61,11 @@ from .tx import (
 WRONG = "wrong setup code"
 TRUST_GONE = "this computer is no longer trusted: type the setup code"
 TRUST_OFF = "trusted computers are turned off (Devices)"
+TYPE_THE_CODE = "type the setup code: a trusted computer does not stand in for this"   # refusal of a trusted cookie
+# what needs the typed setup code also while the code is not asked: a computer trusted without it would keep its access
+# after the switch is on again (the operation that makes a new code belongs here too)
+_TYPED_CODE_OPS = frozenset({"trust_add"})
+REQUIRE_CODE_KEY = "security.require_code"    # the switch; turning it off needs the typed code like the operations above
 LOCKED = ("too many wrong setup codes: wait 10 minutes (longer after many from everywhere), or make a new code "
           "at the Hub, which also lifts the lock: sudo spoolwarden setup-code --new")
 NO_CODE = "no setup code is set on this Hub yet; make one at the Hub: sudo spoolwarden setup-code"
@@ -116,7 +121,8 @@ _BUILTIN_ADMIN_OPS = frozenset({
 
 def _check_code(text, client) -> None:
     client = client if isinstance(client, str) else "?"
-    lock = setup_code.Lockout(setup_code.lockout_file())
+    tries = security_limits.code_tries()
+    lock = setup_code.Lockout(setup_code.lockout_file(), max_fails=tries)
     ticket = lock.attempt(client)
     if ticket is None:
         _, again = lock.standing(client)
@@ -127,7 +133,7 @@ def _check_code(text, client) -> None:
         raise Refused(503, NO_CODE)
     if not ok:
         left, again = lock.standing(client)
-        raise Refused(403, WRONG, tries_left=left, field="code", **({"retry_at": setup_code.local_minute(again)} if again else {}))
+        raise Refused(403, WRONG, **({"tries_left": left} if tries else {}), field="code", **({"retry_at": setup_code.local_minute(again)} if again else {}))
     lock.release(ticket, ok=True)
 
 
@@ -421,6 +427,13 @@ def _delegate_provider_access(op: str, req: dict, ent_on: bool) -> None:
             raise Refused(403, reason)
 
 
+def _turns_code_off(op, req: dict) -> bool:
+    if op == "general":
+        return req.get("key") == REQUIRE_CODE_KEY and req.get("value") is not True
+    values = req.get("values") if op == "general_group" else None
+    return isinstance(values, dict) and values.get(REQUIRE_CODE_KEY, True) is not True
+
+
 def _access(req: dict, rule: AccessRule | None = None) -> None:
     """Enterprise session, or the code, or a trusted computer's token in its place."""
     op = req.get("op")
@@ -466,6 +479,11 @@ def _access(req: dict, rule: AccessRule | None = None) -> None:
             return
         if not isinstance(code, str) or not code.strip():
             raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
+    if _turns_code_off(op, req):
+        if isinstance(code, str) and code.startswith(trusted.PREFIX):
+            raise Refused(403, TYPE_THE_CODE, field="code")
+    elif op not in _TYPED_CODE_OPS and not security_limits.code_asked(ent_on):
+        return      # the switch is off: what was sent is neither checked, counted nor used
     if isinstance(code, str) and code.startswith(trusted.PREFIX):
         d = trusted.use(code[len(trusted.PREFIX):], req["client"] if isinstance(req.get("client"), str) else "?")
         if d is None:

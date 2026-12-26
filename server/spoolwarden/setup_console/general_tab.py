@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, datastore_mode, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, share_corrections
+from .. import config, datastore_mode, demo, getting_started, helper, hubport, lan, local_intake_install, local_reader, logging_cfg, modules, moonraker_takeover, redact, remote, security_limits, share_corrections
 from . import voice_tab
 from .texts import say
 
@@ -42,6 +42,12 @@ def _view() -> dict:
     cfg = config.load()
     on = modules.enabled(cfg)
     values = {k: helper.general_value(cfg, k) for k in helper.GENERAL}
+    values["security.require_code"] = security_limits.code_asked(False, cfg)     # the switch, whatever Enterprise says
+    values["security.code_tries"] = security_limits.code_tries(cfg)     # what the Hub counts with, not a bad stored value
+    values["trusted.days"] = security_limits.trusted_days(cfg)
+    values["security.passphrase_required"] = security_limits.passphrase_required(cfg)
+    values["security.login_tries"] = security_limits.login_tries(cfg)
+    values["security.connector_days"] = security_limits.connector_days(cfg)
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     values["inventory_printer_edits"] = moonraker_takeover.printer_edits(cfg)       # as the policy reads it: absent is on, false or not a bool is off
@@ -50,7 +56,10 @@ def _view() -> dict:
     except datastore_mode.DatastoreRefused as exc:
         # Only the history hint is unavailable. The other settings remain usable.
         history = {"available": False, **datastore_mode.refusal_fields(exc)}
-    return {"values": values, "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,
+    from .. import enterprise
+    return {"values": values, "code_by_policy": enterprise.auth_enabled(on="enterprise" in on),   # no switch then
+            "lan_public": lan.beyond_private(lan.parse_lan((cfg.get("web") or {}).get("lan") or ())),
+            "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,
             "ai_intake_on": "ai_intake" in on, "local_intake_on": "local_intake" in on,
             "local_intake_installed": local_intake_install.installed(),
             "reader_install_pending": getting_started.reader_install_pending(cfg),

@@ -6,9 +6,10 @@ temp file and a rename) holds only the token's hash, with a name the owner can c
 address and when it runs out. Only the root helper reads or writes it, as with the setup code's hash, so the service user can't
 add a computer of its own.
 
-90 days, renewed on use. Turning the feature off, or revoking, takes effect at the next request; off also forgets every computer,
-so turning it on again trusts nothing by surprise. It stands in for the code and nothing else: what asks for a second
-confirmation still asks. Nothing here logs or prints a token.
+90 days after its last use, or what `trusted.days` says (security_limits.py), renewed on use. Turning the feature off, or
+revoking, takes effect at the next request; off also forgets every computer, so turning it on again trusts nothing by
+surprise. It stands in for the code and nothing else: what asks for a second confirmation still asks. Nothing here logs
+or prints a token.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from xml.sax.saxutils import quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from . import config, newnames, setup_code
+from . import config, newnames, security_limits, setup_code
 
 try:
     import fcntl
@@ -38,7 +39,8 @@ FILE = "setup_trusted.xml"
 PREFIX = "trusted:"             # what stands in for the code in a request to the helper; a code is digits
 COOKIE = newnames.TRUSTED_COOKIE   # the trusted-computer cookie's new name, set beside the old one
 LEGACY_COOKIE = "fk_setup_trusted"   # the name before the rename: still set beside the new one, and read first
-LIFETIME = 90 * 24 * 3600
+DAY = 24 * 3600                   # seconds
+COOKIE_AGE = security_limits.TRUSTED_DAYS_MAX * DAY   # the longest a computer can be trusted: the record decides, not the cookie
 SEEN_GAP = 3600                 # a computer in steady use rewrites the file at most this often, or when its address changes
 MAX_DEVICES = 50
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -106,7 +108,7 @@ def set_cookie(resp, token: str, cookies=None) -> None:
         names.append(name)
         _delete(resp, [other for _, other, held in own if held != token])
     for name in names:
-        resp.set_cookie(name, token, max_age=LIFETIME, path="/setup", secure=True, httponly=True, samesite="strict")
+        resp.set_cookie(name, token, max_age=COOKIE_AGE, path="/setup", secure=True, httponly=True, samesite="strict")
 
 
 def clear_cookie(resp, cookies=None, lost: str | None = None) -> None:
@@ -176,8 +178,14 @@ def _save(st: dict) -> None:
     setup_code._write(_path(), data, 0o600, None)
 
 
-def _live(st: dict, now: float) -> list[dict]:
-    return [d for d in st["devices"] if d["expires"] > now]
+def _end(d: dict, days: int | None) -> float:
+    """When the computer runs out: its stored end, or earlier when `days` after its last use is over before that.
+    None (the settings cannot be read): the stored end."""
+    return d["expires"] if days is None else min(d["expires"], d["last_seen"] + days * DAY)
+
+
+def _live(st: dict, now: float, days: int | None) -> list[dict]:
+    return [d for d in st["devices"] if _end(d, days) > now]
 
 
 def clean_name(text) -> str:
@@ -200,24 +208,26 @@ def enabled() -> bool:
 def add(name: str, address: str, now: float | None = None) -> tuple[str, str] | None:
     """(id, token), or None when the feature is off. The token leaves here once, for the cookie."""
     now = time.time() if now is None else now
+    days = security_limits.trusted_days()      # read before the lock, so a slow database holds up nobody else
     with _locked():
         st = _load()
         if not st["enabled"]:
             return None
-        devices = sorted(_live(st, now), key=lambda d: d["last_seen"])[-(MAX_DEVICES - 1):]    # the longest unused goes first
+        devices = sorted(_live(st, now, days), key=lambda d: d["last_seen"])[-(MAX_DEVICES - 1):]    # the longest unused goes first
         token, did = secrets.token_urlsafe(32), secrets.token_hex(6)
         devices.append({"id": did, "hash": _hash(token), "name": clean_name(name) or "A computer", "created": now, "last_seen": now,
-                        "last_address": address, "expires": now + LIFETIME})
+                        "last_address": address,
+                        "expires": now + security_limits.shown_trusted_days() * DAY})
         _save({**st, "devices": devices})
         return did, token
 
 
-def _find(st: dict, token, now: float) -> dict | None:
+def _find(st: dict, token, now: float, days: int | None) -> dict | None:
     if not isinstance(token, str) or not TOKEN.fullmatch(token) or not st["enabled"]:
         return None
     want = _hash(token)
     found = None
-    for d in _live(st, now):
+    for d in _live(st, now, days):
         if hmac.compare_digest(d["hash"], want):
             found = d
     return found
@@ -226,31 +236,35 @@ def _find(st: dict, token, now: float) -> dict | None:
 def use(token, address: str, now: float | None = None) -> dict | None:
     """The computer this token belongs to, with its time renewed, or None: unknown, revoked, run out or the feature off."""
     now = time.time() if now is None else now
+    days = security_limits.trusted_days()
     with _locked():
         st = _load()
-        d = _find(st, token, now)
+        d = _find(st, token, now, days)
         if d is None:
             return None
         moved = address != d["last_address"]
         if moved:
             log.info("setup: trusted computer %s seen at a new address: %s", d["id"], address)
-        if moved or now - d["last_seen"] >= SEEN_GAP:
-            d.update(last_seen=now, last_address=address, expires=now + LIFETIME)
-            _save({**st, "devices": _live(st, now)})
+        # a changed number of days is written at the next use; with the settings away nothing is renewed
+        if days is not None and (moved or now - d["last_seen"] >= SEEN_GAP or d["expires"] != d["last_seen"] + days * DAY):
+            d.update(last_seen=now, last_address=address, expires=now + days * DAY)
+            _save({**st, "devices": _live(st, now, days)})
         return d
 
 
 def status(token, now: float | None = None) -> dict:
     now = time.time() if now is None else now
-    st = _load()
-    d = _find(st, token, now)
+    st, days = _load(), security_limits.trusted_days()
+    d = _find(st, token, now, days)
     return {"enabled": st["enabled"], "trusted": d is not None, "id": d["id"] if d else None, "name": d["name"] if d else None,
-            "expires": d["expires"] if d else None}
+            "expires": _end(d, days) if d else None, "days": security_limits.shown_trusted_days()}
 
 
 def listing(now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
-    return [{k: d[k] for k in ("id", "name", "created", "last_seen", "last_address", "expires")} for d in _live(_load(), now)]
+    days = security_limits.trusted_days()
+    return [{**{k: d[k] for k in ("id", "name", "created", "last_seen", "last_address")}, "expires": _end(d, days)}
+            for d in _live(_load(), now, days)]
 
 
 def revoke(did: str) -> bool:

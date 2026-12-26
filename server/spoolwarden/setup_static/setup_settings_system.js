@@ -151,8 +151,67 @@ const SEC_ALWAYS = ["settings_security_always_origin", "settings_security_always
   "settings_security_always_secrets", "settings_security_always_audit", "settings_security_always_sandbox", "settings_security_always_headers"];
 const secEnterpriseOn = () => !!(S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));
 
+let codeOnNote = false;     // the setup code was turned on again here: the note about a new code stays for this page
+
+// the lines under what has no effect while the setup code is off
+const secUnused = (off) => h("p", { class: "muted settings__sec-unused", hidden: !off, textContent: SW.t("settings_security_require_code_unused") });
+
+// Turning it off takes the typed setup code, also on an unlocked or trusted computer.
+function askCodeOff(g, opener) {
+  const code = SW.field({ type: "secret", name: "code", label: SW.t("unlock_field_label"), hint: SW.t("unlock_field_hint"), short: true, mono: true, attrs: { inputmode: "numeric" } });
+  const open = g.lan_public;     // a home range that is not private: the page is reached from outside too
+  return SW.ask({ kind: "entry", title: SW.t("settings_security_require_code_confirm_title"),
+    text: [SW.t("settings_security_require_code_warn"), open ? " " + SW.t("settings_security_require_code_warn_open") : ""].join(""),
+    fields: [code], confirm: SW.t("common_turn_off"), style: "btn--danger btn--solid", opener,
+    run: async () => {
+      const digits = code._control.value.replace(/\D/g, "");
+      const no = (text) => { SW.fieldError(code, text); code._control.focus(); return false; };
+      if (!digits) return no(SW.t("unlock_error_empty"));
+      try { await api("settings/general", { key: "security.require_code", value: false, code: digits }); } catch (e) { return no(hubText(e.message)); }
+      return true;
+    } });
+}
+
+function secRequireCode(g, lines) {
+  if (g.code_by_policy) {
+    return h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_require_code_label") }), " ",
+      h("span", { textContent: SW.t("settings_security_require_code_policy") }), " ", h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") }));
+  }
+  const row = SW.toggle({ label: SW.t("settings_security_require_code_label"), hint: SW.t("settings_security_require_code_explain"), checked: g.values["security.require_code"] !== false });
+  const input = row._control, res = row._result;
+  const note = h("p", { class: "settings__sec-note", hidden: !codeOnNote, textContent: SW.t("settings_security_require_code_on_note") });
+  const show = (on) => {
+    input.checked = on; input._paint();
+    codeOnNote = on;
+    note.hidden = !on;
+    for (const line of lines) line.hidden = on;
+    g.values["security.require_code"] = on;
+    if (S) S.code_asked = on;
+    SW.setCodeOff(!on);
+  };
+  input.addEventListener("change", async () => {
+    const on = input.checked;
+    input._paint();
+    if (!on) {
+      if (await askCodeOff(g, input)) { show(false); SW.result(res, "ok", SW.t("settings_security_require_code_off_done")); }
+      else { input.checked = true; input._paint(); }
+      return;
+    }
+    input.setAttribute("aria-busy", "true");
+    SW.result(res, "run", SW.t("common_saving"));
+    try {
+      await api("settings/general", { key: "security.require_code", value: true });
+      show(true);
+      SW.result(res, "ok", SW.t("settings_security_require_code_on_done"));
+    } catch (e) { input.checked = false; input._paint(); SW.result(res, "bad", hubText(e.message)); }
+    input.removeAttribute("aria-busy");
+  });
+  row.append(note);
+  return row;
+}
+
 function secTrust(trust) {
-  return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain"), checked: !!trust.enabled,
+  return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain", { count: trust.days }), checked: !!trust.enabled,
     confirm: (on) => (on ? null : { ...destroy("devices_off_title", "devices_off_body", "common_turn_off") }),
     apply: async (on) => {
       try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) { throw new SW.HubError({ message: e.message, locked: e.locked }); }
@@ -203,11 +262,25 @@ function secSchedule(v) {
     options: Object.entries(names).map(([value, label]) => ({ value, label })) }), "update_schedule");
 }
 
+// a number typed as text goes as a number; anything else goes as typed, and the Hub refuses it
+const secWhole = (x) => (/^\s*\d+\s*$/.test(x) ? Number(x) : x);
+
+function secNumber(v, key, label, explain, min, max) {
+  return plainField({ name: key, type: "number", mono: true, label: SW.t(label), value: String(v[key] == null ? "" : v[key]), hint: SW.t(explain), attrs: { min, max, inputmode: "numeric" } });
+}
+
 export function groupSecurity({ g, trust }) {
+  const off = !g.code_by_policy && g.values["security.require_code"] === false, unused = [secUnused(off), secUnused(off), secUnused(off)];
   const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [
     heading("settings_security_changes"),
+    secRow(secRequireCode(g, unused), "require_code"),
+    secRow(secNumber(v, "security.code_tries", "settings_security_code_tries_label", "settings_security_code_tries_explain", "0", "20"), "code_tries"),
+    unused[0],
     secRow(trust ? secTrust(trust) : h("p", { class: "muted", textContent: SW.t("settings_security_trusted_unknown") }), "trusted"),
+    unused[1],
     h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })),
+    secRow(secNumber(v, "trusted.days", "settings_security_trusted_days_label", "settings_security_trusted_days_explain", "1", "365"), "trusted_days"),
+    unused[2],
     heading("settings_security_reach"),
     secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
     secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
@@ -218,6 +291,10 @@ export function groupSecurity({ g, trust }) {
     body.push(heading("settings_security_web"));
     if (g.web_on) body.push(secRow(SW.check({ name: "web.printer_changes", label: SW.t("settings_security_public_changes_label"), desc: SW.t("settings_security_public_changes_explain"), checked: v["web.printer_changes"] === true }), "public_changes"));
     if (g.web_on) body.push(secRow(SW.check({ name: "web.push", label: SW.t("settings_security_push_label"), desc: SW.t("settings_security_push_explain"), checked: v["web.push"] === true }), "push"));
+    if (g.web_on) body.push(
+      secRow(SW.check({ name: "security.passphrase_required", label: SW.t("settings_security_passphrase_required_label"), desc: SW.t("settings_security_passphrase_required_explain"), checked: v["security.passphrase_required"] !== false }), "passphrase_required"),
+      secRow(secNumber(v, "security.login_tries", "settings_security_login_tries_label", "settings_security_login_tries_explain", "0", "20"), "login_tries"),
+      secRow(secNumber(v, "security.connector_days", "settings_security_connector_days_label", "settings_security_connector_days_explain", "1", "365"), "connector_days"));
     pass = secPassphrase(); body.push(pass.row);
   }
   body.push(heading("settings_security_backups"), secBackup(), secUpdates());
@@ -229,9 +306,24 @@ export function groupSecurity({ g, trust }) {
   const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
   const own = pass ? { passphrase: async (value) => { try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); } return {}; }, again: async () => ({}) } : {};
   const o = { send: null };
-  o.send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs });
-  o.before = async (keys) => !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
-    || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
+  const send = sender(() => el, () => o.group, own, { "setup.hosts": cidrs, "web.lan": cidrs, "security.code_tries": secWhole, "trusted.days": secWhole,
+    "security.login_tries": secWhole, "security.connector_days": secWhole });
+  o.send = async (key, value) => {
+    const reply = await send(key, value);
+    if (key === "trusted.days") await loadTrust();      // the unlock dialog names the days, and fewer can end this browser's trust
+    return reply;
+  };
+  o.send.reset = send.reset;
+  o.before = async (keys) => {
+    if (keys.includes("security.code_tries") && secWhole(el.elements["security.code_tries"].value) === 0      // no limit for one address
+      && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_code_tries_confirm_title"), text: SW.t("settings_security_code_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
+    if (keys.includes("security.passphrase_required") && !el.elements["security.passphrase_required"].checked
+      && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_passphrase_required_confirm_title"), text: SW.t("settings_security_passphrase_required_warn"), confirm: SW.t("common_turn_off") }))) return false;
+    if (keys.includes("security.login_tries") && secWhole(el.elements["security.login_tries"].value) === 0      // no limit on guesses
+      && !(await SW.ask({ kind: "confirm", title: SW.t("settings_security_login_tries_confirm_title"), text: SW.t("settings_security_login_tries_warn"), confirm: SW.t("common_turn_off") }))) return false;
+    return !(keys.includes("web.push") && el.elements["web.push"].checked)     // turning alerts on lowers protection
+      || !!(await SW.ask({ kind: "confirm", title: SW.t("settings_security_push_confirm_title"), text: SW.t("settings_security_push_explain"), confirm: SW.t("features_turn_on") }));
+  };
   wireGroup(el, "security", o);
   return el;
 }

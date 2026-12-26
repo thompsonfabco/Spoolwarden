@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import modules, trusted
+from .. import modules, security_limits, trusted
 
 
 def _auth_on(cfg: dict) -> bool:
@@ -34,18 +34,23 @@ def routes(page) -> list[tuple]:
             raise Refused(404, "no such trusted computer")
         return did
 
+    async def closed():
+        """The answer that offers nothing; it still names the days, which the page's texts show."""
+        days = await anyio.to_thread.run_sync(security_limits.shown_trusted_days)
+        return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None, "days": days}
+
     async def state(request, body):
         cfg = await anyio.to_thread.run_sync(auth_settings)
         if _auth_on(cfg):
             pub = await anyio.to_thread.run_sync(_public_policy)
             toggles = _toggles_from_public(pub) if pub is not None else {}
             if bool(toggles.get("multiuser_login")):
-                return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
+                return await closed()
         token = trusted.cookie_token(request.cookies)
         try:
             return await page._helper({"op": "trust_status", "token": token if isinstance(token, str) else None})
         except Refused:            # no helper yet: the page still works, with the code
-            return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
+            return await closed()
 
     def _code(body) -> str:
         code = body.get("code", "")

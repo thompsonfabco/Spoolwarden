@@ -326,7 +326,8 @@ and the full list: [Install the Hub, The Hub page](install-server.md#the-setup-p
 `sudo spoolwarden setup-code` shows the page's address and its 8-digit setup code (at a Terminal);
 `sudo spoolwarden setup-code --new` makes a new one. Viewing needs no code; every change does, unless the computer
 is trusted: after the code works once, the page offers **Trust this computer** (v0.4.3), and that browser then needs
-no code for 90 days after its last use (a question like "Roll back?" is still asked). **Devices** lists the trusted
+no code for 90 days after its last use (**Settings > Security** changes the number, 1 to 365) (a question like "Roll back?" is still asked). **Settings > Security** can also turn the code off
+for the whole page: [Security settings](security-settings.md#changes-on-the-hub-page). **Devices** lists the trusted
 computers, with Rename, Revoke and Revoke all, and a switch that turns the feature off and forgets them all. A new
 setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revoke-trusted` forgets them, alone or
 with `--new`.
@@ -1804,7 +1805,8 @@ network. Elsewhere they say that they only work on the home network. Claude's se
 (`/mcp` and the token exchange) from the internet, so sign Claude in from home once. The home network is the
 `192.168.0.0/16` and `10.0.0.0/8` by default (not `172.16.0.0/12`, where Docker's bridges live); set your own
 on the Hub page under **Settings > Security > Home network ranges** (each entry a network; a bad one is refused). Five wrong passphrases
-lock the connector's sign-in for 10 minutes.
+lock the connector's sign-in for 10 minutes; the number, whether the passphrase is asked at all and how long a
+connector stays allowed are under **Settings > Security** ([Security settings](security-settings.md#connector-sign-in)).
 
 ### The home network ranges (web.lan)
 

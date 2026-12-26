@@ -5,7 +5,7 @@ import { asking, destroy, entryField } from "./setup_form_kit.js";
 import { devRow, devCell, devStamp, devTable, devHead, devActionsHead, devRetry, devWhenOpen, devMeta, setDevTrusted } from "./setup_devices_ui.js";
 
 const SW = globalThis.SW;
-let T = { enabled: false, trusted: false, id: null, name: null, expires: null };
+let T = { enabled: false, trusted: false, id: null, name: null, expires: null, days: 90 };
 let trustKnown = false;
 let renderHook = () => {};
 let refreshHook = async () => {};
@@ -33,7 +33,8 @@ export async function loadTrust() {
   T = reply;
   const now = SW.lock.state;
   SW.lock.trustOffered = !!T.enabled;
-  SW.setLock(T.trusted ? "trusted" : now === "trusted" ? "locked" : now, { trustId: T.id, until: day(T.expires), quiet: !trustKnown });
+  SW.lock.trustDays = T.days;
+  SW.setLock(T.trusted ? "trusted" : SW.lock.off ? "unlocked" : now === "trusted" ? "locked" : now, { trustId: T.id, until: day(T.expires), quiet: !trustKnown });
   trustKnown = true;
 }
 
@@ -82,18 +83,21 @@ function buildTrustRows(r) {
 
 export function trustCard() {
   const box = boxFor("trust"), all = boxFor("trust:all");
-  const badge = h("span", { class: "devices__badge" }), off = h("p", { class: "muted" }), mine = h("div"), note = h("div", { role: "status" });
+  const badge = h("span", { class: "devices__badge" }), off = h("p", { class: "muted" }), explain = h("p", { class: "muted" }), mine = h("div"), note = h("div", { role: "status" });
   const list = h("div"), foot = h("div", { class: "row" });
+  const unused = h("p", { class: "muted", textContent: SW.t("settings_security_require_code_unused") });
   let me = 0, loaded = false, L = null;
   const paintTop = () => {
     badge.replaceChildren(SW.status(T.enabled ? "on" : "off"));
+    explain.textContent = SW.t("devices_trusted_explain", { count: T.days });
     off.hidden = T.enabled;
+    unused.hidden = S?.code_asked !== false;
     off.textContent = T.enabled ? "" : SW.t("devices_trusted_off");
     mine.replaceChildren(...(T.trusted ? [h("p", { textContent: SW.t("devices_trusted_this", { name: T.name }) }),
       h("div", { class: "row" }, SW.btn(SW.t("devices_trusted_stop"), { action: "stop-trusting", run: async () => {
         if (await asking(box, `trust/${T.id}/revoke`, destroy("devices_stop_trusting_title", "devices_stop_trusting_body", "devices_stop_trusting_confirm"))) {
           T = { ...T, trusted: false, id: null, name: null };
-          SW.setLock("locked");
+          SW.setLock(SW.lock.off ? "unlocked" : "locked");
           SW.toast(SW.t("lock_toast_untrusted"));
         }
       } }))] : []));
@@ -139,5 +143,5 @@ export function trustCard() {
     } });
   paintTop();
   devWhenOpen(list, paintList);
-  return card([SW.t("devices_trusted_title"), " ", badge], h("p", { class: "muted", textContent: SW.t("devices_trusted_explain") }), off, mine, box, note, list, foot, toggle);
+  return card([SW.t("devices_trusted_title"), " ", badge], explain, off, unused, mine, box, note, list, foot, toggle);
 }

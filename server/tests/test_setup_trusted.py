@@ -8,10 +8,11 @@ import sys
 
 import pytest
 
-from spoolwarden import config, helper as setup_helper, trusted
+from spoolwarden import config, helper as setup_helper, security_limits, trusted
 from test_setup_page import BASE, CODE, H, HOME, STATIC, client, env, helper, make, manager, post  # noqa: F401
 
 SET_COOKIE = "set-cookie"
+LASTS = 90 * trusted.DAY      # how long a computer stays trusted after its last use while nothing is set
 AGENT = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36 Edg/130.0"}
 
 
@@ -50,7 +51,7 @@ def test_trust_needs_the_typed_code_and_the_body_never_holds_the_token(app, capl
 def test_cookie_attributes(app):
     r = _trust(client(app))
     cookie = r.headers[SET_COOKIE].lower()
-    for part in ("httponly", "secure", "samesite=strict", "path=/setup", f"max-age={trusted.LIFETIME}"):
+    for part in ("httponly", "secure", "samesite=strict", "path=/setup", f"max-age={security_limits.TRUSTED_DAYS_MAX * trusted.DAY}"):
         assert part in cookie, part
 
 
@@ -71,7 +72,7 @@ def test_without_a_cookie_the_code_path_is_the_same(app, helper):
     r = _change(c, CODE)
     assert r.status_code == 200 and SET_COOKIE not in r.headers
     assert c.get("/setup/api/trust").json() == {"ok": True, "status": 200, "enabled": True, "trusted": False, "id": None, "name": None,
-                                                         "expires": None}
+                                                         "expires": None, "days": 90}
 
 
 def test_get_trust_reports_this_computers_expiry_without_the_code(app):
@@ -81,7 +82,7 @@ def test_get_trust_reports_this_computers_expiry_without_the_code(app):
     got = c.get("/setup/api/trust").json()
     listed = {d["id"]: d for d in c.post("/setup/api/trust/list", json={"code": CODE}, headers=H).json()["devices"]}
     assert got["trusted"] is True and got["expires"] == listed[r.json()["id"]]["expires"]       # the list's own value
-    assert abs(got["expires"] - (time.time() + trusted.LIFETIME)) < 60
+    assert abs(got["expires"] - (time.time() + LASTS)) < 60
 
 
 def test_a_typed_code_wins_over_the_cookie(app):
@@ -111,10 +112,10 @@ def test_a_made_up_or_malformed_cookie_is_nothing_and_counts_against_no_lockout(
 def test_it_runs_out_and_use_renews_it(env, monkeypatch):
     now = 1_000_000.0
     did, token = trusted.add("A", "192.0.2.20", now)
-    assert trusted.use(token, "192.0.2.20", now + trusted.LIFETIME - 1)["id"] == did
-    assert trusted.use(token, "192.0.2.20", now + trusted.LIFETIME + 100)["id"] == did      # renewed by the use before
-    assert trusted.use(token, "192.0.2.20", now + 3 * trusted.LIFETIME) is None
-    assert trusted.listing(now + 3 * trusted.LIFETIME) == []
+    assert trusted.use(token, "192.0.2.20", now + LASTS - 1)["id"] == did
+    assert trusted.use(token, "192.0.2.20", now + LASTS + 100)["id"] == did      # renewed by the use before
+    assert trusted.use(token, "192.0.2.20", now + 3 * LASTS) is None
+    assert trusted.listing(now + 3 * LASTS) == []
 
 
 def test_a_cookie_past_its_time_is_refused_and_cleared(app, monkeypatch):
@@ -309,7 +310,7 @@ def test_the_page_and_the_guide_say_a_new_code_keeps_trusted_computers():
     import json
     # the design, Hub page: the card's sentence is in the catalogue (the command line's --revoke-trusted is in the guide)
     texts = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text(encoding="utf-8"))
-    assert "keeps trusted computers trusted" in texts["devices_trusted_explain"]
+    assert "keeps trusted computers trusted" in texts["devices_trusted_explain"]["other"]
     guide = (Path(__file__).resolve().parents[2] / "docs" / "user-guide.md").read_text(encoding="utf-8")
     assert "Trust this computer" in guide and "--revoke-trusted" in guide and "every change does." not in guide
 

@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
+from spoolwarden import config
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import _drive, T, TEXTS, hub  # noqa: F401
 from test_hub_settings import PRELUDE
@@ -43,10 +46,11 @@ globalThis.fetch = async (input, init = {}) => {
   const path = url.slice(prefix.length);
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
-  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote }); }
+  if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}), ...(plan.lanPublic ? { lan_public: true } : {}) }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
-    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null });
+    const { days } = await (await realFetch(input, init)).json();
+    return jsonResp(200, { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null, days });
   }
   if (path === "trust/enabled") { const r = coded(path, body); if (r.err) return r.err; calls.push(["trust/enabled", r.rest]); trust.enabled = r.rest.enabled; return jsonResp(200, {}); }
   if (path === "backups/list") {
@@ -90,7 +94,8 @@ out.save = text($("#set-security .group__foot [type=submit]"));
     assert page["title"] == T("settings_group_security")
     assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
                                 T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "devices_link", "public_changes", "push", "passphrase", "backup_password",
+    assert page["rows"] == ["require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "devices_link", "public_changes", "push",
+                            "passphrase_required", "login_tries", "connector_days", "passphrase", "backup_password",
                             "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
@@ -188,7 +193,7 @@ out.on = { call: trustCalls()[1], dialog: !!$("dialog[open]"), checked: sw().che
 out.codes = codes;
 """)
     assert page["codes"] == [["trust/enabled", True], ["trust/enabled", True]]
-    assert page["start"] == {"checked": True, "label": T("settings_security_trusted_label"), "hint": T("settings_security_trusted_explain")}
+    assert page["start"] == {"checked": True, "label": T("settings_security_trusted_label"), "hint": T("settings_security_trusted_explain", count=90)}
     assert page["ask"] == {"title": T("devices_off_title"), "body": T("devices_off_body"), "confirm": T("common_turn_off")}
     assert page["cancelled"] == {"checked": True, "calls": 0}
     assert page["off"] == {"call": ["trust/enabled", {"enabled": False}], "checked": False, "result": T("devices_trusted_off_done")}
@@ -392,3 +397,183 @@ out.hash = location.hash;
 """)
     assert page["link"] == {"text": T("settings_security_devices_see"), "href": "#devices", "inputs": 0}
     assert page["after"] is True and page["hash"] == "#devices"
+
+
+def test_the_two_limits_show_what_is_set_and_no_text_says_ninety_days(hub, tmp_path):
+    cfg = config.load()
+    cfg["trusted"], cfg["security"] = {"days": 30}, {"code_tries": 0}
+    config.save(cfg)
+    page = _drive_security(hub, tmp_path, r"""
+out.fields = [grp().elements["security.code_tries"].value, grp().elements["trusted.days"].value];
+out.hint = text($('#set-security [data-row="trusted"] .toggle__hint'));
+out.group = text(grp());
+SW_LOCK.unlock(null);
+const dlg = await until(() => $("dialog[open]"), "the unlock dialog");
+out.unlock = text(dlg);
+$('[data-action="cancel"]', dlg).click();
+location.hash = "#devices";
+await until(() => document.body.innerText.includes(SW.t("devices_trusted_explain", { count: 30 })), "the trusted card");
+out.card = true;
+""")
+    assert page["fields"] == ["0", "30"]
+    assert page["hint"] == T("settings_security_trusted_explain", count=30)
+    assert T("unlock_trust", count=30) in page["unlock"] and page["card"]
+    assert not re.search(r"\b90\b", page["group"] + page["unlock"])
+
+
+def test_no_limit_for_one_address_is_asked_first_and_no_saves_nothing(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+type(sec, "security.code_tries", "0");
+const before = calls.length;
+const sent = () => calls.slice(before).filter((c) => c[0] === "general");
+$("#set-security [type=submit]").click();
+let dlg = await until(() => $("dialog[open]"), "the question");
+out.ask = { title: text($(".dialog__title", dlg)), body: text($(".dialog__text", dlg)) };
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(300);
+out.no = sent().length;
+$("#set-security [type=submit]").click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('[data-action="confirm"]', dlg).click();
+await until(() => sent().length, "the save");
+out.yes = sent();
+""")
+    assert page["ask"] == {"title": T("settings_security_code_tries_confirm_title"), "body": T("settings_security_code_tries_warn")}
+    assert page["no"] == 0 and page["yes"] == [["general", {"security.code_tries": 0}]]
+
+
+def test_the_connector_sign_in_rows_show_what_is_set_and_save_it(hub, tmp_path):
+    cfg = config.load()
+    cfg["security"] = {"passphrase_required": False, "login_tries": 3, "connector_days": 7}
+    config.save(cfg)
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp(), names = ["security.login_tries", "security.connector_days"];
+const box = sec.elements["security.passphrase_required"];
+out.shown = [box.checked, ...names.map((n) => sec.elements[n].value)];
+box.click();
+type(sec, "security.login_tries", "10");
+type(sec, "security.connector_days", "30");
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => calls.slice(before).some((c) => c[0] === "general"), "the save");
+out.asked = !!$("dialog[open]");
+out.saved = calls.slice(before).filter((c) => c[0] === "general");
+""")
+    assert page["shown"] == [False, "3", "7"]
+    assert page["asked"] is False            # switching the passphrase on and counting tries lower nothing
+    assert page["saved"] == [["general", {"security.passphrase_required": True, "security.login_tries": 10,
+                                          "security.connector_days": 30}]]
+
+
+@pytest.mark.parametrize("change,question,value", [
+    ('sec.elements["security.passphrase_required"].click();', "passphrase_required",
+     {"security.passphrase_required": False}),
+    ('type(sec, "security.login_tries", "0");', "login_tries", {"security.login_tries": 0}),
+])
+def test_lowering_the_connector_sign_in_is_asked_first_and_no_saves_nothing(hub, tmp_path, change, question, value):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+%s
+const before = calls.length;
+const sent = () => calls.slice(before).filter((c) => c[0] === "general");
+$("#set-security [type=submit]").click();
+let dlg = await until(() => $("dialog[open]"), "the question");
+out.ask = { title: text($(".dialog__title", dlg)), body: text($(".dialog__text", dlg)) };
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(300);
+out.no = sent().length;
+$("#set-security [type=submit]").click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('[data-action="confirm"]', dlg).click();
+await until(() => sent().length, "the save");
+out.yes = sent();
+""" % change)
+    assert page["ask"] == {"title": T(f"settings_security_{question}_confirm_title"),
+                           "body": T(f"settings_security_{question}_warn")}
+    assert page["no"] == 0 and page["yes"] == [["general", value]]
+
+
+def test_the_connector_sign_in_rows_are_not_there_with_web_access_off(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.web = false; plan.remote = true;
+await redraw();
+out.rows = rows();
+""")
+    assert "passphrase" in page["rows"]      # the group is there, for remote access
+    assert not {"passphrase_required", "login_tries", "connector_days", "public_changes"} & set(page["rows"])
+
+
+def test_the_setup_code_switch_takes_the_code_to_go_off_and_every_window_follows(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const box = () => $('#set-security [data-row="require_code"] input[role="switch"]');
+const chip = () => $(".chip--lock");
+const unused = () => [...document.querySelectorAll("#set-security .settings__sec-unused")].filter((l) => !l.hidden).length;
+const send = async (body) => (await realFetch("/setup/api/settings/general", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status;
+const nextRead = async () => setState(await (await realFetch("/setup/api/state")).json());
+out.start = [box().checked, chip().hidden, unused()];
+box().click();
+let dlg = await until(() => $("dialog[open]"), "the question");
+out.ask = text($(".dialog__text", dlg));
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(200);
+out.no = box().checked;
+box().click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('input[name="code"]', dlg).value = "__CODE__";
+$('[data-action="confirm"]', dlg).click();
+await until(() => !$("dialog[open]"), "the save");
+await sleep(200);
+out.off = [box().checked, chip().hidden, unused()];
+location.hash = "#devices";
+await until(() => document.body.innerText.includes(SW.t("settings_security_require_code_unused")), "the trusted card");
+location.hash = "#settings/security";
+await redraw();
+out.redrawn = [box().checked, chip().hidden, unused()];
+out.on = await send({ key: "security.require_code", value: true });
+await nextRead();
+out.followsOn = chip().hidden;
+out.again = await send({ key: "security.require_code", value: false, code: "__CODE__" });
+await nextRead();
+out.followsOff = chip().hidden;
+await redraw();
+box().click();
+await until(() => !chip().hidden, "the lock to come back");
+await sleep(200);
+out.back = [box().checked, unused(), !!$("dialog[open]")];
+out.note = text($("#set-security .settings__sec-note"));
+plan.byPolicy = true;
+await redraw();
+out.policy = [!!box(), text($('#set-security [data-row="require_code"]'))];
+""")
+    assert page["start"] == [True, False, 0]
+    assert page["ask"] == T("settings_security_require_code_warn") and page["no"] is True
+    assert page["off"] == [False, True, 3] and page["redrawn"] == [False, True, 3]
+    assert (page["on"], page["followsOn"], page["again"], page["followsOff"]) == (200, False, 200, True)
+    assert page["back"] == [True, 0, False]
+    assert page["note"] == T("settings_security_require_code_on_note", command="spoolwarden")
+    assert page["policy"][0] is False and T("settings_security_require_code_policy") in page["policy"][1]
+
+
+def test_the_turn_off_question_names_outside_only_for_a_range_that_is_not_private(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const ask = async () => {
+  await redraw();
+  $('#set-security [data-row="require_code"] input[role="switch"]').click();
+  const dlg = await until(() => $("dialog[open]"), "the question");
+  const said = text($(".dialog__text", dlg));
+  $('[data-action="cancel"]', dlg).click();
+  await until(() => !$("dialog[open]"), "the question to close");
+  return said;
+};
+plan.remote = true;
+out.remote = await ask();
+plan.lanPublic = true;
+out.open = await ask();
+""")
+    warn = T("settings_security_require_code_warn")
+    assert page["remote"] == warn
+    assert page["open"] == warn + " " + T("settings_security_require_code_warn_open")
