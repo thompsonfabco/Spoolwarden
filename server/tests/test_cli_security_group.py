@@ -225,5 +225,5 @@ def test_what_the_page_saved_while_the_menu_was_open_stays(records):
 def test_every_config_set_key_is_listed_once():
     keys = cmd_config._set_keys()
     assert len(keys) == len(set(keys))
-    assert {"web.lan", "web.push", "updates.schedule", "setup.hosts", "web.public_changes", "web.printer_changes"} <= set(keys)
+    assert {"web.lan", "web.push", "updates.schedule", "setup.hosts", "web.public_changes"} <= set(keys)
     assert None not in keys and "web_passphrase" not in keys

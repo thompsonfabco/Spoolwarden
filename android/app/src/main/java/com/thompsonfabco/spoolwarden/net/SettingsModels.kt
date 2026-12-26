@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -242,7 +243,7 @@ internal object SecurityWire {
             HubSecurityRow(
                 text("id") ?: return@mapNotNull null, text("kind") ?: return@mapNotNull null,
                 text("state") ?: return@mapNotNull null, o["value"], o["off"],
-                (o["printers_only"] as? JsonPrimitive)?.content == "true",
+                (o["printers_only"] as? JsonPrimitive)?.booleanOrNull == true,
             )
         }
     }

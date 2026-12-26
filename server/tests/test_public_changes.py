@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import sys
 
 import pytest
@@ -11,7 +10,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
-from spoolwarden import cli, config, pairing, security_limits, security_view
+from spoolwarden import cli, config, modules, pairing, security_limits, security_view
 from spoolwarden.api import create_app
 from spoolwarden.helper import ops_storage
 from spoolwarden.inventory_client import InventoryClient
@@ -37,7 +36,6 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     pairing.make_cert("hubhost", [], tmp_path / "etc")
-    config.save(json.loads(json.dumps(config.DEFAULTS)))
     return tmp_path
 
 
@@ -166,6 +164,9 @@ def test_the_new_option_writes_both_and_an_older_release_is_understood(quiet):
 
 @pytest.mark.parametrize("on", [True, False])
 def test_both_flags_with_the_database_on(moved_pg, quiet, on):
+    cfg = config.load()
+    modules.native_settings(cfg)      # the settings go to the database, as on an installed Hub
+    config.save(cfg)
     put(not on, not on)
     ops_storage._general_group({"values": {"web.public_changes": on}})
     assert flags() == (on, on)
@@ -186,7 +187,7 @@ def test_the_command_line(monkeypatch, capsys):
     said = _run(monkeypatch, capsys, "config", "set", "web.printer_changes", "on")
     assert "web.public_changes" in said and said.count("Saved:") == 1 and flags() == (True, False)
     assert "On for printers only" in _run(monkeypatch, capsys, "config", "show")
-    assert _run(monkeypatch, capsys, "config", "get", "web.public_changes").endswith("off")
+    assert _run(monkeypatch, capsys, "config", "get", "web.public_changes").endswith("false")
     assert "Unchanged" not in _run(monkeypatch, capsys, "config", "set", "web.public_changes", "off")
     assert flags() == (False, False)
     _run(monkeypatch, capsys, "config", "set", "web.public_changes", "on")

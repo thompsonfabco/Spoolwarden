@@ -12,7 +12,7 @@ from pathlib import Path
 from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, security_limits, setting_keys, storage, storage_api
 from ..spoolman import SpoolmanError
 from . import common, config_security, context
-from .common import GroupMissing, _Ended, _Sentence, _changes_word, _lower_first
+from .common import GroupMissing, _Ended, _Sentence, _changes_word, _cli_text, _lower_first
 from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item, _has_readers
 from .config_menu import _ConfigMenu
 from .registry import ArgSpec, CommandSpec
