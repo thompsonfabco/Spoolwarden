@@ -6419,6 +6419,7 @@ window.SW_TEXT = Object.freeze({
   "check_damaged_records_fix": "run: sudo spoolwarden datastore discard-damaged. It lists them, keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves for a restore from a backup",
   "check_damaged_records_slot_map": "for a slot map, mapping that printer's slots again in the Hub is enough. Otherwise {fix}",
   "check_damaged_records_unfinished": "a write to {path} was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself at its next save: open the Hub's page or try again in a moment, and restore that file from a backup only if this stays. Otherwise {fix}",
+  "check_removal_unfinished": "A full removal of Spoolwarden did not finish",
   "check_damaged_unread": "Damaged records could not be looked for ({reason})",
   "check_damaged_unused": "The Hub cannot use a store a conversion reads ({reason})",
   "damaged_link_database": "a link stands at {where}: remove the link, never what it points to, and put the file itself at {where}. The link points to {target}: put a copy of that file there, and copies of the files beside it that end in -wal or -journal as {where}-wal and {where}-journal, if it is this store's own, else restore it from a backup",

@@ -205,6 +205,9 @@ def _rebind_archive(args) -> int:
         print(f"Database: {found.database} holds what the backup records (the record names {found.bound}).")
         print("Accounts and devices: as the backup had them." if found.disaster else
               "Accounts and devices: no wider than the bound database has them now.")
+        if found.disaster:
+            from ..enterprise.store.restore.command import DISASTER_KEYS_LINE
+            print(DISASTER_KEYS_LINE)
         return context._confirm("Bind this installation to the restored database? Type bind to go on:",
                                 "Re-binding the database", yes=args.yes, word="bind")
 
@@ -451,6 +454,7 @@ def _migrate(args, **_kw) -> int:
     if unsettled:
         _err_line(unsettled)
         return 1
+    unanswered: list[int] = []      # the exit status when "Go on without them?" was not answered with yes
     try:
         if args.resolve:
             chosen = conversion_recovery.resolve(args.resolve, args.keep, args.row)
@@ -468,7 +472,10 @@ def _migrate(args, **_kw) -> int:
             print(f"These {len(lines)} records will be left out, and you were not asked about them yet:")
             for line in _left_out(lines):
                 print(f"  {line}")
-            return context._confirm("Go on without them?", "Converting", yes=args.yes) is None
+            stop = context._confirm("Go on without them?", "Converting", yes=args.yes)
+            if stop is not None:
+                unanswered.append(stop)
+            return stop is None
 
         def accept(report) -> bool:
             print("These units stop until the conversion ends: " + ", ".join(report.writers))
@@ -510,8 +517,9 @@ def _migrate(args, **_kw) -> int:
         _refusal_error(e)
         return _migrate_stopped("The database mode did not allow it.")
     except FreezeRefused as e:
-        return _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked")
-                                and not getattr(e, "says_next", False))   # rows are gone
+        stopped = _migrate_stopped(e.message, resume=e.code not in ("dropping", "not_checked")
+                                   and not getattr(e, "says_next", False))   # rows are gone
+        return unanswered[0] if unanswered else stopped
     except SourceChanged:
         return _migrate_stopped("a source changed during the import")
     except ImportStopped as e:

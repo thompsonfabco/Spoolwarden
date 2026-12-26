@@ -429,11 +429,23 @@ def decide_now(connect=None) -> Verdict:
 
     if not helper_client.root_process():    # the journal and the databases are root's: no word is named, not a wrong one
         return Verdict((), why="Which restore word goes on can be told by root only")
+    failed: list[Exception] = []    # what a connection itself failed with
+
+    def asked(database_name: str, autocommit: bool) -> Any:
+        try:
+            return (connect or command.connect)(database_name, autocommit)
+        except Exception as exc:
+            failed.append(exc)
+            raise
+
     try:
-        return decide(look(connect or command.connect, open_closed=False))
+        return decide(look(asked, open_closed=False))
     except Exception as exc:  # noqa: BLE001 - whatever keeps the facts from being read, the Hub is held and told so
+        if any(isinstance(one, ImportError) for one in failed):     # no driver: nothing to start would help
+            from ..conversion_preflight import DATABASE_ACTIONS
+            return Verdict((), why=f"It cannot be told which word goes on: {DATABASE_ACTIONS['driver']}")
         return Verdict((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
-                        "cannot be told which word goes on: make it answer", unit=_unit_to_start())
+                        "cannot be told which word goes on: make it answer", unit=_unit_to_start() if failed else "")
 
 
 def advice(connect: Any = None) -> str:

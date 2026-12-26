@@ -6853,6 +6853,7 @@
   "check_damaged_records_fix": "ausführen: sudo {command} datastore discard-damaged. Der Befehl listet sie auf, behält eine Kopie jeder Datei und entfernt nur sie; eine Datei, die er nicht als Ganzes lesen kann, bleibt für eine Wiederherstellung aus einer Sicherung",
   "check_damaged_records_slot_map": "bei einer Slot-Zuordnung genügt es, die Slots dieses Druckers im Hub neu zuzuordnen. Sonst {fix}",
   "check_damaged_records_unfinished": "ein Schreibvorgang in {path} blieb unvollendet, etwa durch einen Stromausfall; der Hub schließt ihn beim nächsten Speichern selbst ab oder macht ihn rückgängig: Öffnen Sie die Seite des Hubs oder versuchen Sie es gleich noch einmal, und stellen Sie die Datei nur aus einer Sicherung wieder her, wenn dies bleibt. Sonst {fix}",
+  "check_removal_unfinished": "Eine vollständige Entfernung von {product} wurde nicht abgeschlossen",
   "check_damaged_unread": "Nach beschädigten Einträgen konnte nicht gesucht werden ({reason})",
   "check_damaged_unused": "Der Hub kann einen Speicher, den eine Umstellung liest, nicht verwenden ({reason})",
   "damaged_link_database": "bei {where} steht ein Link: nur den Link entfernen, nie sein Ziel, und die Datei selbst nach {where} legen. Der Link zeigt auf {target}: eine Kopie dieser Datei dorthin legen und Kopien der Dateien daneben, die auf -wal oder -journal enden, als {where}-wal und {where}-journal, wenn sie die eigene dieses Speichers ist, sonst aus einer Sicherung wiederherstellen",

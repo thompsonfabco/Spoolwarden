@@ -12,6 +12,7 @@ import contextvars
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -33,6 +34,10 @@ _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks
 BUILD_UNIT = "filament-kit-build.service"  # the preset build's unit, asked how its last run ended
 LIBRARY_UNIT = "filament-kit-library.service"  # the catalog update's unit, asked the same
 LIBRARY_TIMER = "filament-kit-library.timer"   # its timer: when the next try is
+# uninstall.sh's mark of a full removal under way; its folder is TRUST_DIR of enterprise/store/reverse_export.py
+_REMOVAL_MARK = Path("/etc/spoolwarden-export-trust/database-removed")
+_REMOVAL_MARK_LIMIT = 64 * 1024  # a mark above this is not read
+_ROOT_UID = 0                    # whose mark names a command; tests stand in for root
 # unit -> what systemd said of it, held while one `collect` runs
 _ASKED_UNITS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = contextvars.ContextVar("asked_units", default=None)
 
@@ -881,6 +886,28 @@ def _cut_apply_rows() -> Iterator[Row]:
                   group="Hub", key="hub.apply-cut")
 
 
+def _removal_rows() -> Iterator[Row]:
+    """A full removal that was cut off, by the mark it keeps. The command is named only from a mark that is root's
+    own plain file."""
+    try:
+        seen = os.lstat(_REMOVAL_MARK)
+    except OSError:     # no mark
+        return
+    command = ""
+    if stat.S_ISREG(seen.st_mode) and seen.st_uid == _ROOT_UID and seen.st_size <= _REMOVAL_MARK_LIMIT:
+        try:
+            fd = os.open(_REMOVAL_MARK, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as mark:
+                lines = mark.read(_REMOVAL_MARK_LIMIT).decode("utf-8").split("\n")
+            named = [line.removeprefix("finish with: ") for line in lines if line.startswith("finish with: ")]
+            if named and named[-1].isprintable():
+                command = named[-1]
+        except (OSError, UnicodeDecodeError):
+            pass
+    yield Row(FAIL, catalogue_text("check_removal_unfinished", "A full removal of {product} did not finish"),
+              command, group="Hub", key="hub.removal-unfinished")
+
+
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
          station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
          master_key: str | None = None) -> Iterator[Row]:
@@ -889,6 +916,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing.
     `waiting` False: the caller adds `waiting_rows` after the rows of its own."""
     from . import cli
+    yield from _removal_rows()      # before anything that asks the database
     cfg = cfg if cfg is not None else checks_settings()[0]
     p = config.paths()
     on = modules.enabled(cfg)
@@ -907,10 +935,15 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       group="Hub", key=f"hub.service.{svc}")
             yield _unread(row) if database_ask.short() else row
         if "server" in on:
-            ok, url = cli._api_answers(cfg["port"])
+            answer = cli._api_answers(cfg["port"])
+            ok, url = answer
             api_up = ok
             row = Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
+            if getattr(answer, "busy", False):      # it did answer: nothing is wrong with the service
+                row = UnreadRow(FAIL, catalogue_text("ent_db_busy", "Enterprise database is busy. Try again."),
+                                catalogue_text("datastore_app_action_busy", "try again in a moment"),
+                                group="Hub", key="hub.api")
             yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
