@@ -186,13 +186,16 @@ def _verify_usage():
             _cannot_read(f"the usage log of printer {key}", e)
 
 
-def known_reused(spool: dict) -> bool:
-    """Recently added or a usage log names this spool's number and means an earlier spool. moved_store.Unreachable when
-    one of them is there and cannot be read."""
+def known_reused(spool: dict, *, strict: bool = False) -> bool:
+    """Recently added or a usage log names this spool's number and means an earlier spool. `strict`
+    (a label scan): moved_store.Unreachable when one of them is there and cannot be read; else a damaged one names
+    nothing, so that it does not stop every printer from being followed."""
     number = spool.get("id")
-    _verify_records()
+    if strict:
+        _verify_records()
     if any(other_than_saved(rec, spool) for rec in records()
            if any(number in item.get("spool_ids", ()) for item in rec.get("saved") or ())):
         return True
-    _verify_usage()
+    if strict:
+        _verify_usage()
     return any(other_spool(e, spool) for e in usage_entries() if e.get("spool_id") == number)

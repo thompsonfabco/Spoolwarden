@@ -570,7 +570,8 @@ def kit_routes(sm_factory, cfg_factory=config.load) -> list[KitRoute]:
             spool = await anyio.to_thread.run_sync(fetch, sm_factory(), number)
             if spool is None:
                 raise not_found(number)
-            if await anyio.to_thread.run_sync(spool_reuse.known_reused, spool):    # a bound label says which; this cannot
+            # a bound label says which; this cannot
+            if await anyio.to_thread.run_sync(lambda: spool_reuse.known_reused(spool, strict=True)):
                 raise LabelError("number_reused", TEXT_NUMBER_REUSED.format(number=number), 404)
             target = redirect_target(number, web_app_on(cfg_factory()))
         except LabelError as e:      # its context: a database mode refusal the inventory answered `fetch` with

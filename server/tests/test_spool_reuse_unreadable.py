@@ -90,6 +90,12 @@ def test_a_log_or_record_without_permission_is_a_503(monkeypatch, caplog, make):
         path.chmod(0o600)
 
 
+@pytest.mark.parametrize("make", [_klipper, _bambu, _record])
+def test_a_damaged_log_or_record_does_not_stop_a_printer_from_being_followed(make):
+    make()[1].write_bytes(b"<broken")
+    assert spool_reuse.known_reused(spool(214)) is False
+
+
 def test_no_log_and_no_record_still_opens_the_spool(monkeypatch):
     _klipper()
     _bambu()
