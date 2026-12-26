@@ -437,7 +437,8 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         def run() -> list[dict]:
             known(serial)
             kf = klipper_of(serial)
-            got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days)
+            got = (kf.usage(serial, days, evidence=True) if kf is not None else
+                   usage.entries(serial, days, evidence=True))
             return inventory.with_spools(got, spoolman())
         return {"entries": await call(run)}
 

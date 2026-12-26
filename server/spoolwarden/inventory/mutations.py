@@ -13,7 +13,7 @@ def _pkg_fn(name: str, default):
     pkg = sys.modules.get(__package__)
     return getattr(pkg, name, default) if pkg is not None else default
 
-from .. import event_sink, placement, storage, tags
+from .. import event_sink, placement, spool_reuse, storage, tags
 from ..datastore_mode import DatastoreRefused
 from ..inventory_port import unlisted_spool
 from ..profiles import builds, lines as lines_mod
@@ -298,6 +298,7 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
         opened = it.get("sealed") is False
         comment = " | ".join(x for x in (SEALED_COMMENT if not opened else "", it.get("spool_note")) if x)
         ids: list[int | None] = []
+        mine: list[dict] = []  # the spools made for this line, as the inventory answered
         for _ in range(it["count"]):
             body = {"filament_id": f["id"], "initial_weight": it["net"], "spool_weight": tare,
                     "remaining_weight": remaining, "location": it["location"], "comment": comment}
@@ -319,9 +320,10 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
                 added = _read_back(sm, sid)
                 event_sink.emit_spool("spool.added", added, sid, after_location=it["location"], after_grams=remaining)
             ids.append(sid)
+            mine.append(stored)
         if not dry and any(ids):
             result.saved.append({"values": dict(it), "spool_ids": [i for i in ids if i is not None],
-                                 "filament_id": f.get("id")})
+                                 "filament_id": f.get("id"), "registered": spool_reuse.registered_of(mine)})
         _item_result(result, index, it, f, key in made, vn.lower() in new_vendors, [i for i in ids if i is not None])
         # a sentence a person reads (the app shows these lines as the result of Add), not a log line
         n = it["count"]

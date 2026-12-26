@@ -515,7 +515,7 @@ class Family:
             raise loading.NotFound(f"no printer {pid}")
         return inventory.return_spool(sm, spool_id, grams=grams, rules=rules, dry=dry, gross=gross)
 
-    def usage(self, pid: str, days: float) -> list[dict]:
+    def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
         return usage_entries(pid, days)
 
 
