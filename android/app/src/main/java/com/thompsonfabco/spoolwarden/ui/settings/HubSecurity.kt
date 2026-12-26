@@ -117,6 +117,7 @@ private val HUB_STATES = setOf("ok", "unknown", "governed") // the row states th
 private val HUB_HEADINGS = mapOf(
     SecurityGroup.Changes to R.string.settings_security_changes,
     SecurityGroup.Reach to R.string.settings_security_reach,
+    SecurityGroup.Devices to R.string.devices_paired_title,
     SecurityGroup.Web to R.string.settings_security_web,
     SecurityGroup.Updates to R.string.settings_security_backups,
 )

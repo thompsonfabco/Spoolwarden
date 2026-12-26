@@ -180,6 +180,14 @@ class HubSecurityTest {
         rule.onNodeWithText("Open the Hub page").assertExists()
     }
 
+    @Test fun theRemovalOfUnusedDevicesReadsUnderPairedDevices() {
+        hub.body = answer(row("trusted", "bool", "true"), row("device_idle_days", "int", "30", more = ""","off":0"""))
+        page()
+        waitFor(trusted)
+        reads("Remove devices not used for (days)", "30")
+        rule.onNodeWithText("Paired devices").assertExists()
+    }
+
     @Test fun unknownRowsDoNoHarmAndAWrongValueIsNotKnown() {
         hub.body = answer(
             row("from_a_later_hub", "bool", "true"),
