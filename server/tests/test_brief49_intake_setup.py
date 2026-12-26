@@ -101,6 +101,11 @@ async def test_fa130_intake_app_passes_stash_false_when_history_off(monkeypatch)
             return False
 
     class _FakeReq:
+        headers: dict = {}    # no Content-Length: the size limit counts the stream
+
+        async def stream(self):
+            yield b""
+
         def form(self, **kw):
             return _FakeFormCtx()
 
