@@ -101,3 +101,24 @@ def test_the_reader_gets_the_outage_sentence_as_its_message(env):  # noqa: F811
     body = json.loads(got.body)
     assert got.status_code == 503
     assert body["message"] == "The Hub's database does not answer; try again", body
+
+
+# ----- C17
+UNSURE = "The database did not confirm the change. It may have been stored: check before you try again."
+
+
+def _lost_answer(*args, **kwargs):
+    raise InventoryError("no answer", unsure=True)
+
+
+def test_the_api_tells_a_write_without_an_answer_as_unconfirmed():
+    got = middleware._to_response(InventoryError("no answer", unsure=True))
+    body = json.loads(got.body)
+    assert (got.status_code, body["error"], body["message"]) == (500, "ent_db_unconfirmed", UNSURE), body
+
+
+def test_the_hub_page_tells_an_undo_without_an_answer_as_unconfirmed(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(history_tab, "_call_undo", _lost_answer)
+    got = post(client(app), "events/1/undo", {})
+    assert got.status_code == 500, got.text
+    assert got.json() == {"error": UNSURE, "code": "ent_db_unconfirmed"}

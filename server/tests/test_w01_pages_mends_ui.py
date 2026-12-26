@@ -156,3 +156,28 @@ def test_a_buzzer_setting_with_no_value_is_not_shown_as_off_and_off_can_be_sent(
     assert out["first"] == T("devices_setting_as_on_reader"), out
     assert out["posts"] == [False] and out["after"] == ["on", "off"], out
     assert {s["id"]: s["value"] for s in reader_config.listing(tid)}["buzzer_low"] is False
+
+
+# ----- C17
+UNDO = r"""
+await pageUp();
+await unlockWithCode();
+location.hash="#logs";
+(await until(()=>$(".logs__activity [data-action=undo]"),"an undo")).click();
+const dlg=await until(()=>$("dialog[open]"),"the confirm dialog");
+btnIn(dlg,T("activity_undo")).click();
+const want=T("ent_db_unconfirmed");
+await maybe(()=>$(".logs__activity").textContent.includes(want),50);
+return {text:$(".logs__activity").textContent,want,again:!!btnIn(document.body,T("common_try_again"))};
+"""  # page script: Undo of the last change on the activity list
+
+
+def test_an_undo_without_an_answer_is_shown_as_unconfirmed(hub, monkeypatch, tmp_path):  # noqa: F811
+    def lost(*args):
+        raise InventoryError("no answer", unsure=True)
+
+    monkeypatch.setattr(history_tab, "_call_undo", lost)
+    events.write("spool.moved", {"type": "spool", "id": "1"}, "cli",
+                 {"spool": "1", "before_location": "Shelf One", "after_location": "Shelf Two"})
+    out = drive(hub, tmp_path, "undo_unsure", UNDO)
+    assert out["want"] in out["text"] and not out["again"], json.dumps(out)
