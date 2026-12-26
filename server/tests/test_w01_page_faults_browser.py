@@ -1,4 +1,5 @@
-"""runtime-2 finding 2 on the real Hub page at 320 and 1280 px: the top bar during a restart the page asked for.
+"""runtime-2 findings 2 and 3 on the real Hub page at 320 and 1280 px: the top bar during a restart the page asked for,
+and the backup password question after Enterprise when the Hub is not answering yet.
 Transport controls: the Hub's answers are put in by the test (the test Hub must not restart or turn Enterprise on)."""
 from __future__ import annotations
 
@@ -35,6 +36,35 @@ await until(() => !$(".shell[data-state=restarting]") && !bar().dataset.state, "
 return { waiting, late, back: seen() };
 """  # the top bar during the restart, after the restart's limit, and after the Hub is back
 
+PASSWORD_ARM = """
+const reply = (json) => () => ({ status: 200, json });
+window.__fake["GET /setup/api/modules/preview"] = reply({ name: "enterprise", on: true, notes: [], needs: [], after: ["server", "enterprise"], refused: null });
+window.__fake["POST /setup/api/modules"] = reply({ changed: true, modules: ["server", "enterprise"], notes: ["backups stop until a password is set"] });
+let refusals = %REFUSALS%;
+window.__fake["POST /setup/api/backups/list"] = () => (refusals-- > 0 ? { status: 503, json: { error: "ent_db_unavailable" } }
+  : { json: { backups: [], keep_days: 30, password_set: false } });
+"""  # Enterprise is turned on; the backup list is refused `%REFUSALS%` times before it answers
+
+PASSWORD_DRIVE = """
+location.hash = "#features";
+await pageUp();
+await unlockWithCode();
+const row = await until(() => $('.coll--features [data-key="enterprise"]'), "the Enterprise row");
+row.querySelector("button").click();
+const drawer = await until(() => $("dialog[open].dialog--drawer"), "the drawer");
+const apply = await until(() => { const b = btnIn(drawer, T("features_drawer_apply")); return b && b.getAttribute("aria-disabled") !== "true" ? b : null; }, "Apply");
+apply.click();
+await until(() => calls("backups/list").length, "the first read of the backup list");
+const note = () => document.body.innerText.includes("backups stop until a password is set");
+let told = false;
+if (%LATE%) {
+  const real = Date.now.bind(Date); Date.now = () => real() + 600000;      // the wait's limit has passed
+  told = !!(await maybe(note, 80));
+}
+const ask = await maybe(() => $$("dialog[open]").find((d) => d.querySelector("input[name=backup_password]")), 120);
+return { asked: !!ask, reads: calls("backups/list").length, told };
+"""  # turns Enterprise on through the Features controls and waits for the question
+
 @pytest.mark.parametrize("width", WIDTHS)
 def test_a_restart_the_page_asked_for_is_not_a_hub_that_is_away(hub, tmp_path, width):
     out = drive(hub, tmp_path, f"w01_restart_{width}", RESTART_DRIVE, RESTART_ARM, width)
@@ -42,3 +72,16 @@ def test_a_restart_the_page_asked_for_is_not_a_hub_that_is_away(hub, tmp_path, w
     assert T("topbar_hub_unreachable") not in out["waiting"]["text"], out
     assert out["late"]["state"] == "error" and T("topbar_hub_unreachable") in out["late"]["text"], out
     assert out["back"]["state"] is None and T("topbar_hub_unreachable") not in out["back"]["text"], out
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_backup_password_question_waits_for_the_hub(hub, tmp_path, width):
+    arm = PASSWORD_ARM.replace("%REFUSALS%", "3")
+    out = drive(hub, tmp_path, f"w01_password_{width}", PASSWORD_DRIVE.replace("%LATE%", "false"), arm, width)
+    assert out["asked"] and out["reads"] >= 4, out
+
+
+def test_a_hub_that_never_answers_ends_the_wait_and_keeps_the_note(hub, tmp_path):
+    arm = PASSWORD_ARM.replace("%REFUSALS%", "1000")
+    out = drive(hub, tmp_path, "w01_password_late", PASSWORD_DRIVE.replace("%LATE%", "true"), arm)
+    assert not out["asked"] and out["told"] and out["reads"] == 2, out
