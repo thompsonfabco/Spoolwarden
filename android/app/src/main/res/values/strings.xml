@@ -52,6 +52,8 @@
     <string name="prod_status_unavailable">The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.</string>
     <!-- 1=pending 2=admitted 3=uncertain -->
     <string name="prod_drain_counts">Pending: %1$s, Admitted: %2$s, Uncertain: %3$s.</string>
+    <!-- 1=runs -->
+    <string name="prod_drain_runs">Open print runs, assigned plates included: %1$s.</string>
     <string name="prod_drain_end">End drain</string>
     <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
     <string name="prod_drain_end_running">Ending the drain…</string>
@@ -8230,6 +8232,7 @@
     <string name="ent_db_check_bloat">Enterprise database has %1$s%% dead tuples</string>
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
+    <string name="ent_db_recovery_hint">Emergency access requires a root terminal on the Hub. At its keyboard or over SSH, run sudo spoolwarden datastore verify. Once the database is available, recover access with sudo spoolwarden enterprise reset-password &lt;username> or, if no administrator exists, sudo spoolwarden enterprise create-admin &lt;username>.</string>
     <string name="ent_db_busy">Enterprise database is busy. Try again.</string>
     <string name="ent_web_unit_right_missing">Set the web unit\'s role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web</string>
     <string name="inventory_maintenance">The inventory is being maintained. Try again in a minute.</string>

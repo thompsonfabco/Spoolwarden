@@ -103,13 +103,20 @@ function presetsHeadMore() {
 
 const buildNow = () => { const box = boxFor("presets"); return change(box, "presets/build", {}, () => say(box, SW.t("presets_build_asked"), true)); };
 
+// the sync PC's name and the time of its last upload (ISO 8601 UTC), whichever the Hub has
+function pcWho(pc) {
+  const d = typeof pc?.last_upload === "string" ? new Date(pc.last_upload) : null, ok = d && !Number.isNaN(d.getTime());
+  return [pc?.name || null, ok ? h("time", { datetime: pc.last_upload, textContent: d.toLocaleString() }) : null]
+    .filter(Boolean).flatMap((part, i) => [i ? ", " : " ", part]);
+}
+
 function drawHead(v) {
   if (!v.on) { pageHeadHook(); return; }
   const b = v.build, orca = v.orca_presets;
   pageHeadHook(h("p", { class: "page-head__meta" },
     h("span", { class: "mono" }, b ? (orca == null ? SW.t("presets_meta_build_plain", { stamp: b.stamp, count: v.presets })
       : SW.t("presets_meta_build", { stamp: b.stamp, count: v.presets, orca })) : SW.t("presets_build_none")),
-    v.pc ? SW.status("ok", { text: SW.t("presets_meta_sync") }) : null),
+    v.pc ? SW.status("ok", { text: SW.t("presets_meta_sync") }) : null, ...pcWho(v.pc)),
   h("div", { class: "page-head__actions" },
     SW.btn(SW.t("presets_build_now"), { cls: "btn--primary", action: "build", run: once(() => buildNow()) }), presetsHeadMore()));
 }
@@ -170,7 +177,7 @@ function buildCard(v) {
     v.waiting_text ? h("p", {}, SW.status("note", { text: v.waiting_text })) : null,
     v.orca_guidance ? h("p", {}, SW.status("note", { text: SW.t("presets_orca_guidance") })) : null,
     pcFailureLine(v.pc),
-    v.pc ? h("p", {}, SW.status("ok"), " ", SW.t("presets_sync_ok"))
+    v.pc ? h("p", {}, SW.status("ok"), " ", SW.t("presets_sync_ok"), ...pcWho(v.pc))
       : h("p", {}, SW.status("note", { text: SW.t("status_not_configured") }), " ", SW.t("presets_sync_not_set"), " ", h("a", { href: "#devices" }, SW.t("presets_sync_link"))),
     v.problems.length ? h("ul", { class: "problems" }, ...v.problems.map((p) => h("li", {}, SW.status("failed", { text: p === v.orca_no_bambu ? SW.t("presets_orca_no_bambu") : p })))) : null,
     v.stale.length || v.orca_stale.length ? h("h3", { class: "detail__heading" }, SW.t("presets_stale_title")) : null,

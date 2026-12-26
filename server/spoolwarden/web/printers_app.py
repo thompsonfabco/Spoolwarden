@@ -501,9 +501,26 @@ class PrintersApp:
             msg = "retry: 30000\ndata: " + _dump({"error": BUSY}) + "\n\n"
             return Response(msg, media_type="text/event-stream", headers=heads)
 
+        holds = self._sign_in_holds(request)
+
         async def alive():
-            return not await request.is_disconnected()
+            return not await request.is_disconnected() and await holds()
         return StreamingResponse(self.events(serial, alive), media_type="text/event-stream", headers=heads)
+
+    def _sign_in_holds(self, request: Request):
+        """What an open stream awaits between its parts: False once the sign-in that opened it has ended. Asked at most
+        every camera.STILL_SECONDS; always True where no sign-in is asked for."""
+        from ..bridge import camera
+
+        asked = time.monotonic()
+
+        async def holds() -> bool:
+            nonlocal asked
+            if getattr(getattr(request, "state", None), "user", None) is None or time.monotonic() - asked < camera.STILL_SECONDS:
+                return True
+            asked = time.monotonic()
+            return await camera._still_holds(lambda: self.intake._session_user(request) is not None)
+        return holds
 
     # ---------- camera ----------
     async def mjpeg(self, request: Request):
@@ -522,10 +539,12 @@ class PrintersApp:
             self.cameras -= 1
             up.close()      # the kit hub counts the viewer out when this connection ends
 
+        holds = self._sign_in_holds(request)
+
         async def body():
             while True:
                 chunk = await anyio.to_thread.run_sync(read, 65536)
-                if not chunk:
+                if not chunk or not await holds():
                     break
                 yield chunk
         return _Relay(body(), release, media_type="multipart/x-mixed-replace; boundary=frame",

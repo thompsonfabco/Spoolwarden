@@ -1,5 +1,5 @@
 // Region rendering, async read tracking, and focus/input preservation across redraws.
-import { h, hubText } from "./setup_core.js";
+import { h, hubText, dbAwayText } from "./setup_core.js";
 
 const SW = globalThis.SW;
 
@@ -107,8 +107,8 @@ function enterpriseReadText({ status, data }) {
   } else if (status === 503 && data.code === "ent_db_unavailable") {
     if (data.reason === "pool_exhausted" || data.reason === "conflict") return SW.t("ent_db_busy");
     reason = SW.t("ent_db_unavailable_banner");
-    // This exact message is the middleware fallback, not a site-specific detail.
-    if (data.message === "Enterprise database is unavailable. Sign-in and changes are paused until it returns.") return reason;
+    const said = data.message ? dbAwayText(data.message) : "";
+    if (said.startsWith(reason)) return said;
   } else {
     return null;
   }
@@ -118,14 +118,23 @@ function enterpriseReadText({ status, data }) {
   return reason + " " + detail;
 }
 
+const AGAIN_MS = 10000;  // how long an outage box waits before it reads again
+
 export function readFailed(el, key, e, retry) {
-  const text = key === "enterprise_error" ? enterpriseReadText(e) : null;
-  fill(el, SW.errorState({
+  const text = key === "enterprise_error" || e.data?.code === "ent_db_unavailable" ? enterpriseReadText(e) : null;
+  const box = SW.errorState({
     title: SW.t(key, { reason: "" }).trim(),
     text: text ?? hubText(e.message),
     onTry: SW.isUnconfirmed(e) ? undefined : retry,
     details: text ? `HTTP ${e.status}` : (e.path ? `/setup/api/${e.path}\n` : "") + (e.status ? `HTTP ${e.status}: ` : "") + e.message,
-  }));
+  });
+  // signed out while the page stayed open: the whole page is read again and shows the sign-in form
+  if (e.status === 401 && e.data?.login_required === true) box.append(SW.btn(SW.t("ent_signin_title"), { run: () => globalThis.refresh() }));
+  // the database is away: ask again by itself
+  if (retry && e.status === 503 && ["ent_db_unavailable", "datastore_refused"].includes(e.data?.code)) {
+    setTimeout(() => { if (box.isConnected) retry(); }, AGAIN_MS);
+  }
+  fill(el, box);
 }
 
 export function readRegion(el, section, read, show, stale) {

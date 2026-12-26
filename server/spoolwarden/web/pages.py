@@ -151,6 +151,6 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
     else:
         msg = datastore_mode.db_unavailable_text(msg)
     return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)
-            + f"<h1>{html.escape(title)}</h1><p role=alert>{datastore_status.code_html(msg)}</p>{mode}"
+            + f"<meta http-equiv=refresh content=15><h1>{html.escape(title)}</h1><p role=alert>{datastore_status.code_html(msg)}</p>{mode}"
             f"<p><a class='btn btn--primary' href=''>{html.escape(text(cat, 'common_try_again'))}</a></p>"
             "</main></body></html>")

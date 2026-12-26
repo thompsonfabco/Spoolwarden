@@ -68,14 +68,19 @@ class _Printer:
 
 
 def _attempt(paused, name, fn, *args):
-    """Keep independent work running and log only changes to a store's refusal."""
+    """Keep independent work running and log only changes to a store's refusal or to the database being away."""
+    from .enterprise.store.errors import StoreUnavailable
+
     try:
         value = fn(*args)
     except Exception as exc:
         refused = datastore_mode.refusal_from(exc)
-        if refused is None:
+        if refused is not None:
+            state = (refused.reason, refused.action)
+        elif isinstance(exc, StoreUnavailable):
+            state = (exc.reason or "unavailable", "the database cannot be reached")
+        else:
             raise
-        state = (refused.reason, refused.action)
         if paused.get(name) != state:
             log.warning("watcher: %s paused (%s): %s", name, *state)
             paused[name] = state

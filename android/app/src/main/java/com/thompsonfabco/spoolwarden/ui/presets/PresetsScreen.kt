@@ -47,11 +47,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.ProfileLine
 import com.thompsonfabco.spoolwarden.net.ProfileStatus
 import com.thompsonfabco.spoolwarden.net.UncoveredFilament
+import com.thompsonfabco.spoolwarden.session.CONNECTION_POLL_MS
 import com.thompsonfabco.spoolwarden.ui.components.DetailPresentation
 import com.thompsonfabco.spoolwarden.ui.components.HubNotice
 import com.thompsonfabco.spoolwarden.ui.components.HubNoticeKind
@@ -85,6 +89,7 @@ import com.thompsonfabco.spoolwarden.ui.printers.FormField
 import com.thompsonfabco.spoolwarden.ui.profile.SaveFailure
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsPanel
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
+import kotlinx.coroutines.delay
 
 /**
  * Slicer presets (05-android-app 11.2): the build status and Build presets now, the filaments without a preset line (add to
@@ -121,6 +126,16 @@ fun PresetsScreen(
         }
     }
     LaunchedEffect(pairing) { vm.pairedWith(pairing) }
+    // the screen left open asks again, so a failure the sync PC has since cleared does not stay
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(vm, owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(CONNECTION_POLL_MS)
+                vm.refreshStatus()
+            }
+        }
+    }
     val now = remember(nowMillis, s.status) { nowMillis ?: System.currentTimeMillis() }
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(s.status, s.lines) { refreshing = false }

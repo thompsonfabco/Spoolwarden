@@ -18,7 +18,7 @@ import anyio
 
 import functools
 
-from .. import config, demo, modules, profiles_api, redact
+from .. import config, demo, modules, pairing, profiles_api, redact
 from ..profiles import builds
 from ..profiles import lines as lines_mod
 from ..profiles.errors import ProfileError
@@ -35,7 +35,10 @@ def _view() -> dict:
     st = profiles_api._status_view()
     pc = st.get("pc")
     if isinstance(pc, dict):
+        device = pc.get("device_id")
         pc = {k: v for k, v in pc.items() if k != "device_id"}
+        if device:
+            pc["name"] = pairing.device_name(device)     # the name the Devices section shows
     known = redact.known_values()
     try:
         counts = profiles_api._preset_counts()

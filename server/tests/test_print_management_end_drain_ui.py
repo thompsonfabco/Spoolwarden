@@ -14,7 +14,7 @@ window.__patch["GET /setup/api/state"]=window.__patch["POST /setup/api/state"]=j
  mods.push({name:"print_management",title:"Print management",description:"Synthetic fleet",on:true,needs:["enterprise"]});
  return {...j,modules:mods,enterprise:{user:{id:"fixture",display_name:"Fixture"},permissions:{"production.jobs.view":1,"system.features":f.level}}};
 };
-window.__fake["GET /setup/api/production/status"]=()=>({json:{state:f.draining?"DRAINING":"ENABLED/DISARMED",draining:f.draining,admission_open:false,recovery_hold:false,profile:"manual_core",capabilities:f.capabilities||["core","manual_execution"]}});
+window.__fake["GET /setup/api/production/status"]=()=>({json:{state:f.draining?"DRAINING":"ENABLED/DISARMED",draining:f.draining,admission_open:false,recovery_hold:false,profile:"manual_core",capabilities:f.capabilities||["core","manual_execution"],active_attempts:2,uncertain_attempts:1}});
 window.__fake["GET /setup/api/production/jobs"]=()=>({json:{jobs:[],more:false}});
 window.posts=0;
 window.__fake["POST /setup/api/print-management/end-drain"]=()=>{
@@ -45,6 +45,7 @@ return {banner,viewer,posts:window.posts,after};
 def test_the_banner_names_the_command_and_ends_the_drain(hub, tmp_path):
     result = drive(hub, tmp_path, "end_drain", BODY, ARM)
     assert "print-management end-drain" in result["banner"]
+    assert "assigned plates included: 3." in result["banner"]
     assert not result["viewer"] and result["posts"] == 2
     assert "admission-anchor --open-intake" in result["after"]
 
