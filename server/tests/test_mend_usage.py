@@ -187,3 +187,35 @@ def test_the_checks_page_has_the_buttons():
 
     source = (Path(status.__file__).parent / "setup_static" / "setup_overview.js").read_text(encoding="utf-8")
     assert '"inventory/klipper-jobs/go-on"' in source and '"inventory/klipper-jobs/seen"' in source
+
+
+# ------------------------------------------------------------------------------------------------------------- D4
+
+def test_a_job_number_given_again_is_another_job_in_the_ledger(service, pg_role_conn, monkeypatch):  # noqa: F811
+    old, new = _job("1", START), _job("1", START + 5000)
+    for job in (old, new, new, old):
+        kusage.record(PRINTER, job, None, client=History(job))
+    assert _rows_in_ledger(pg_role_conn, "1") == 2
+    follower = _job("2", START + 5100)
+    _leave_waiting(monkeypatch, follower)
+    _round(monkeypatch, History(new, follower))          # the marker is the new job 1
+    assert _rows_in_ledger(pg_role_conn, "2") == 1 and not kusage.is_waiting(PRINTER)
+    assert _left(service) == 100
+
+
+def test_a_new_job_with_the_markers_number_is_not_the_marker(service, pg_role_conn, monkeypatch):  # noqa: F811
+    first = _job("7", START)
+    kusage.record(PRINTER, first, None, client=History(first))
+    _leave_waiting(monkeypatch, _job("8", START + 100))
+    assert kusage.catch_up(PRINTER, History(_job("7", START + 9000))) is False
+    assert kusage.is_waiting(PRINTER) and _rows_in_ledger(pg_role_conn) == 1
+
+
+def test_a_job_number_given_again_is_another_job_in_files_mode():
+    import time
+    now = time.time()
+    old, new = _job("1", now - 5000), _job("1", now - 1000)
+    for job in (old, new, new, old):
+        kusage.record(PRINTER, job, None)
+    assert [e["started"] for e in kusage.entries(PRINTER, 2)] == [new["start_time"], old["start_time"]]
+    assert len({e["id"] for e in kusage.entries(PRINTER, 2)}) == 2

@@ -150,6 +150,20 @@ def job_spool_id(job: dict, fallback: int | None) -> int | None:
     return aux[0] if isinstance(aux, list) and aux and type(aux[0]) is int else fallback
 
 
+def _restarted(old, new) -> bool:
+    """Both start times are known and differ: a job number seen before now names another job (Moonraker's numbers began
+    again, as after a reset of its database)."""
+    return old is not None and new is not None and abs(old - new) >= 1
+
+
+def _renumber(entry: dict, old: dict | None) -> bool:
+    """When `old`, the recorded entry of this id, is another job, the start time joins the id. Whether it did."""
+    if old is None or not _restarted(old.get("started"), entry["started"]):
+        return False
+    entry["id"] = f"{entry['id']}-{int(entry['started'])}"
+    return True
+
+
 def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: dict | None = None,
            client=None) -> dict | None:
     """Append Moonraker's history `job` (once per job id) and return the entry. In ENTERPRISE_PG the native service
@@ -188,6 +202,8 @@ def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: 
     with _lock:
         entries = _read(pid)
         old = next((x for x in entries if x["id"] == e["id"]), None)
+        if _renumber(e, old):
+            old = next((x for x in entries if x["id"] == e["id"]), None)
         if old is not None:
             return old
         entries = [x for x in (entries + [e]) if (x.get("ended") or 0) >= cutoff]
@@ -271,6 +287,12 @@ def _send(pid: str, entry: dict) -> dict:
     """One job to the native service, once under `use:<printer>:k-<job id>`: a repeat gets the same row back. A request
     kept under that key before (a send that got no answer) goes out as it was kept, never rebuilt."""
     return usage_ledger.record_kept_first(pid, entry, source_kind="moonraker")
+
+
+def _number_anew(pid: str, entry: dict) -> dict:
+    """`entry` with the id the ledger knows it by, or can take it under: see `_renumber`."""
+    _renumber(entry, next((r for r in usage_ledger.find(entry["id"]) if r.get("printer_id") == pid), None))
+    return entry
 
 
 def _refused(exc) -> bool:
@@ -361,7 +383,7 @@ def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, clien
     entry = _entry(pid, job, spool_id, spool=spool, origin=origin)
     for attempt in range(RETRIES):
         try:
-            _send(pid, entry)
+            _send(pid, _number_anew(pid, entry))
             break
         except Exception as exc:  # noqa: BLE001 - refused or away: tried again, then taken up from the marker
             if _recorded_already(exc):
@@ -421,10 +443,12 @@ def _catch_up(pid: str, client) -> bool:
         return False
     ids = [str(j.get("job_id") or "") for j in jobs]
     read = len(jobs)
-    if mark and ids and f"{KLIPPER_ENTRY}{ids[0]}" == mark["id"]:
+    known = mark or start       # the job to find again: by its number and, where both are known, its start time
+    at = next((i for i, j in enumerate(jobs) if ids[i] == str(known.get("job"))
+               and not _restarted(known.get("started"), _num(j.get("start_time")))), None)
+    if mark and at == 0:
         jobs, ids = jobs[1:], ids[1:]
-    elif not mark and start["job"] in ids:
-        at = ids.index(start["job"])
+    elif not mark and at is not None:
         jobs, ids = jobs[at:], ids[at:]
     elif not kept.get("accept"):
         log.warning("klipper usage %s: Moonraker's history does not hold the %s; waiting", pid,
@@ -438,7 +462,7 @@ def _catch_up(pid: str, client) -> bool:
             continue
         spool_id = job_spool_id(job, None)
         try:
-            _send(pid, _entry(pid, job, spool_id, spool=_spool(spool_id), origin=None))
+            _send(pid, _number_anew(pid, _entry(pid, job, spool_id, spool=_spool(spool_id), origin=None)))
         except Exception as exc:  # noqa: BLE001 - stops here; the marker is the last job that was recorded
             if _recorded_already(exc):
                 continue
