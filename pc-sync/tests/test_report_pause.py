@@ -1,5 +1,6 @@
 """D64: an install report the Hub refuses pauses the uploads of its slicer until the Hub takes it or the user dismisses
 it. Newer builds and the other slicer go on, and a Hub that is busy is not a refusal."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -174,13 +175,20 @@ def test_an_accepted_report_takes_its_slicer_out_of_an_older_refused_one(env):  
     assert _uploaded(c) == ["live", "system"]
 
 
-def _rebuild_words(env, held, edit_bambu=False, edit_orca=False):
-    """The status words of the run that finds edits made since build STAMP went into both slicers."""
+def _installed_both(env, held):
+    """Build STAMP is in both slicers and `held` are the refused reports; the Hub."""
     folders, orca, dirs = env
     c = Hub(*_offer(folders, orca, base={B: dict(PRESET, name=B)}, orca_tree=_new_presets()))
     assert _run(c, folders, orca, dirs) == "installed"
     st = sync_io.load_state(dirs)
     sync_io.save_state(dirs, {**st, "held_reports": held})
+    return c
+
+
+def _rebuild_words(env, held, edit_bambu=False, edit_orca=False):
+    """The status words of the run that finds edits made since build STAMP went into both slicers."""
+    folders, orca, dirs = env
+    c = _installed_both(env, held)
     for on, slicer, name in ((edit_bambu, folders, f"base/{B}"), (edit_orca, orca, N)):
         if on:
             _change(slicer, name, nozzle_temperature=["233"])
@@ -214,3 +222,38 @@ def test_a_build_without_the_paused_slicers_presets_is_not_said_to_have_them_sen
     assert r._orca_catch_up(STAMP, {"orca_live_hash": None}, state["live_hash"], state) == "rebuild_requested"
     words = r.st["last"]["detail"]
     assert "they stay on this PC while uploads are paused" in words and "were sent" not in words
+
+
+def _uploaded_run_words(env, c, now):
+    """The status words of a run that uploads and finds build STAMP installed."""
+    folders, orca, dirs = env
+    c.calls.clear()
+    assert _run(c, folders, orca, dirs, now=now) == "uploaded"
+    return sync_io.load_state(dirs)["last"]["detail"]
+
+
+PAUSED_ORCA_WORDS = ("the server has your latest Bambu Studio presets; "  # what a run says while Orca Slicer is paused
+                     "your Orca Slicer changes since then stay on this PC while uploads are paused")
+
+
+def test_a_preset_saved_in_both_slicers_is_not_said_to_be_on_the_server_from_the_paused_one(env):  # noqa: F811
+    folders, orca, _ = env
+    c = _installed_both(env, [_row()])
+    c.fail["installed"] = client.ApiError(503, "busy", "later")    # the held report stays held
+    for path, preset in ((folders.user_filament / "base", PRESET), (orca.user_filament, OPRESET)):
+        (path / "My own PLA.json").write_text(json.dumps(dict(preset, name="My own PLA")), encoding="utf-8")
+    words = _uploaded_run_words(env, c, T0 + 60)
+    assert _uploaded(c) == ["live"]
+    assert PAUSED_ORCA_WORDS in words
+
+
+def test_an_edit_already_asked_for_in_the_paused_slicer_is_not_said_to_be_on_the_server(env):  # noqa: F811
+    folders, orca, dirs = env
+    c = _installed_both(env, [_row()])
+    c.fail["installed"] = client.ApiError(503, "busy", "later")    # the held report stays held
+    _change(orca, N, nozzle_temperature=["233"])
+    assert _run(c, folders, orca, dirs, now=T0 + 60) == "rebuild_requested"
+    (folders.system_filament / "New system PLA.json").write_text(json.dumps(PRESET), encoding="utf-8")
+    words = _uploaded_run_words(env, c, T0 + 120 + sync.REQUEST_RETRY)
+    assert _uploaded(c) == ["system"]
+    assert PAUSED_ORCA_WORDS in words

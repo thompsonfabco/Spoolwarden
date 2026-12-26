@@ -635,6 +635,18 @@ class Run:
             words.append("a rebuild was asked for")
         return f"build {stamp} is installed; {'; '.join(words)}"
 
+    def _uploaded_words(self, stamp: str) -> str:
+        """The status words once presets were uploaded and build `stamp` is in. The server is not said to have a
+        paused slicer's presets (D64)."""
+        paused = sync_io.paused_trees(self.st)
+        synced = (("base", BAMBU, self.f is not None), ("orca", ORCA, self.orca_on))
+        sent, kept = (" and ".join(app for tree, app, on in synced if on and (tree in paused) == held)
+                      for held in (False, True))
+        if not kept:
+            return f"build {stamp} is installed; the server has your latest presets"
+        return (f"build {stamp} is installed; the server has your latest {sent} presets; "
+                f"your {kept} changes since then stay on this PC while uploads are paused")
+
     def request(self, here: str | None) -> bool:
         """Ask for a rebuild unless one was requested less than REQUEST_RETRY ago for the same presets."""
         req = self.st.get("requested") or {}
@@ -1010,7 +1022,7 @@ class Run:
                 return self.install(stamp, accepted_set, accept, orca_extra={build.get("orca_live_hash")}, updates_only=True)
             self.secondaries(stamp)
             if self.uploaded:
-                return self.finish("uploaded", f"build {stamp} is installed; the server has your latest presets")
+                return self.finish("uploaded", self._uploaded_words(stamp))
             return self.finish("up_to_date", f"build {stamp} is installed")
 
         if self.f is None:
