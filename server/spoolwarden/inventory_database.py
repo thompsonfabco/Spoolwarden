@@ -12,7 +12,7 @@ from itertools import zip_longest
 from datetime import datetime, timezone
 
 from . import datastore_mode
-from .inventory.repository import SAVE_MARK, InventoryRepository, Match, Selection, SortKey
+from .inventory.repository import PRIVATE_PREFIX, SAVE_MARK, InventoryRepository, Match, Selection, SortKey
 from .inventory.sqlite_repository import SqliteRepository
 from .inventory_client import InventoryError, names_as_text
 from .spoolman import SpoolmanError
@@ -134,6 +134,8 @@ def _record(row, relation=None, *, required=False):
         raise ValueError("invalid inventory record")
     data = dict(row)
     data.pop(SAVE_MARK, None)               # a copied spool was not made by a save of this inventory
+    if relation == "filament":              # a spool: its copy carries no private key
+        data = {name: value for name, value in data.items() if not name.startswith(PRIVATE_PREFIX)}
     key = _id(data.pop("id", None))
     related = None
     if relation:
@@ -152,13 +154,14 @@ def _record(row, relation=None, *, required=False):
     return (key, related, payload) if relation else (key, payload)
 
 
-def _same_fields(source: str, staged: str) -> bool:
+def _same_fields(source: str, staged: str, spool: bool) -> bool:
     """Two stored payloads hold the same JSON values. A spool's lengths are left out on both sides: they are worked
-    out from the weights on reading and a write of this inventory does not store them. So is the save mark, which a
-    copy of a record does not carry (`_record`)."""
+    out from the weights on reading and a write of this inventory does not store them. So are the save mark and a spool's
+    other private keys, which a copy of a record does not carry (`_record`)."""
     if source == staged:
         return True
-    first, second = ({key: value for key, value in json.loads(text).items() if key not in (*_DERIVED, SAVE_MARK)}
+    first, second = ({key: value for key, value in json.loads(text).items() if key not in (*_DERIVED, SAVE_MARK)
+                      and not (spool and key.startswith(PRIVATE_PREFIX))}
                      for text in (source, staged))  # the stored fields of each side
     return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
 
@@ -219,7 +222,7 @@ def verify_import(db: sqlite3.Connection, *, vendors, filaments, spools):
             for source, staged in zip_longest(expected, actual):
                 if source is None or staged is None or source[:-1] != staged[:-1]:
                     raise ValueError(f"{table} IDs or relationships differ from source snapshot")
-                if not _same_fields(source[-1], staged[-1]):    # JSON types exactly, key order ignored
+                if not _same_fields(source[-1], staged[-1], table == "spool"):    # JSON types exactly, key order ignored
                     raise ValueError(f"{table} {source[0]} fields differ from source snapshot")
     finally:
         db.rollback()
@@ -242,7 +245,8 @@ def _grams_per_mm(filament):
 def _document(kind, raw):
     doc = json.loads(raw)
     if kind == "spool":
-        doc.pop(SAVE_MARK, None)
+        for name in [name for name in doc if name.startswith(PRIVATE_PREFIX)]:
+            del doc[name]
         factor = _grams_per_mm(doc["filament"])
         for weight_key, length_key in (("used_weight", "used_length"), ("remaining_weight", "remaining_length")):
             doc.pop(length_key, None)
@@ -518,10 +522,10 @@ class NativeInventory:
                 raise SpoolmanError("invalid spool weights", status=422)
             remaining = round(min(initial, max(0, remaining)), 3)
             data.update(initial_weight=initial, remaining_weight=remaining, used_weight=round(initial - remaining, 3))
-            data.pop(SAVE_MARK, None)           # a client never sets it, and a change never loses it
-            if key is not None:
-                raw = self.repo.payload("spool", key)
-                mark = json.loads(raw).get(SAVE_MARK)
+            data = {n: v for n, v in data.items() if not n.startswith(PRIVATE_PREFIX)}  # a client never sets one
+            if key is not None:                 # and a change never loses one
+                stored = json.loads(self.repo.payload("spool", key))
+                data.update((n, v) for n, v in stored.items() if n.startswith(PRIVATE_PREFIX))
             if mark:
                 data[SAVE_MARK] = mark
         columns.append("payload")

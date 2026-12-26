@@ -68,6 +68,16 @@ def _beside(e: Exception) -> str:
     return f"; also, {words}"
 
 
+def _sign_in_words(dirs: store.AppDirs, e: client.ApiError) -> str | None:
+    """The words for a missing user sign-in, or None for any other answer. An expired session is cleared."""
+    if e.status != 401 or e.code not in ("pc_login_required", "session_expired"):
+        return None
+    if e.code == "pc_login_required":
+        return f"this Hub requires a user sign-in; run '{APP} login'"
+    store.clear_user_session(dirs)
+    return f"your session has expired; run '{APP} login'"
+
+
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
         encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
@@ -371,14 +381,10 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                 return _fail(dirs, echo, e.message, "no_studio", cfg, token, role=role)
             except client.ApiError as e:
                 if e.status == 401:
-                    if e.code == "pc_login_required":
-                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'{_beside(e)}", "refused", role=role)
+                    if words := _sign_in_words(dirs, e):
+                        return _fail(dirs, echo, f"{words}{_beside(e)}", "refused", role=role)
                     if e.code == "pc_repair_required":
                         return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'{_beside(e)}", "refused", role=role)
-                    if e.code == "session_expired":
-                        store.clear_user_session(dirs)
-                        return _fail(dirs, echo, f"your session has expired; run '{APP} login'{_beside(e)}",
-                                     "refused", role=role)
                     return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'{_beside(e)}",
                                  "refused", role=role)
                 if e.is_db_unavailable:
@@ -1024,7 +1030,13 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
     except SlicerOpen as exc:
         _out(f"Could not prepare slicer export: {exc}.")
         return 1
-    except (OSError, ValueError, client.Offline, client.CertChanged, client.ApiError, store.AlreadyRunning):
+    except client.ApiError as exc:
+        words = _sign_in_words(dirs, exc)
+        if exc.status == 409 and exc.code == "other_pc":
+            words = sync.other_pc_words(exc.message)
+        _out(words or "Could not prepare slicer export. Check pairing, Hub availability and the export format.")
+        return 1
+    except (OSError, ValueError, client.Offline, client.CertChanged, store.AlreadyRunning):
         _out("Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
 

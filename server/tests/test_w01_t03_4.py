@@ -356,3 +356,23 @@ def test_one_save_sent_twice_at_once_makes_one_spool(pg, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         made = list(pool.map(save, range(2)))
     assert made[0]["id"] == made[1]["id"] and sorted(bool(one.get("replayed")) for one in made) == [False, True]
+
+
+def test_every_private_key_of_a_spool_is_hidden_kept_and_never_a_clients(both):
+    for provider in both:
+        with provider.open() as repo:
+            inventory = NativeInventory(repo, compat=True)
+            inventory.create_filament({"name": "PLA"})
+            made = inventory.save_spool_once({"filament_id": 1, "_sw_sent": 1}, save="a" * 64, number=0, digest="b" * 64)
+            with repo.write():
+                stored = json.loads(repo.payload("spool", 1))
+                assert "_sw_sent" not in stored
+                stored["_sw_other"] = "kept"
+                repo.update("spool", 1, {"filament_id": 1, "payload": json.dumps(stored)})
+            answers = [made, inventory.update_spool(1, {"comment": "x", "_sw_other": "theirs", "_sw_new": 1}),
+                       inventory.record_usage(1, 1.0), inventory.get_spool(1), *inventory.list_spools(),
+                       *inventory.export_rows("spools")]
+            assert not [name for row in answers for name in row if name.startswith("_sw_")]
+            after = json.loads(repo.payload("spool", 1))
+            assert {name: value for name, value in after.items() if name.startswith("_sw_")} == {
+                "_sw_save": stored["_sw_save"], "_sw_other": "kept"}

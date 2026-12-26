@@ -112,3 +112,17 @@ def test_an_id_has_one_spelling():
         with pytest.raises(ValueError):
             save_identity.save_id(wrong)
     assert save_identity.hub_save()[0] == save_identity.HUB_SCOPE and save_identity.hub_save() != save_identity.hub_save()
+
+
+def test_a_copied_spool_carries_no_private_key(tmp_path):
+    target = tmp_path / "copy.db"
+    database.create_empty(target)
+    rows = {"vendors": [], "filaments": [{"id": 1}],
+            "spools": [{"id": 1, "filament_id": 1, database.SAVE_MARK: {"save": SAVE}, "_sw_other": 1}]}
+    with closing(sqlite3.connect(target)) as conn:
+        database.import_inventory(conn, **rows)
+        assert set(json.loads(conn.execute("SELECT payload FROM spool").fetchone()[0])) == set()
+        database.verify_import(conn, **rows)
+        with conn:
+            conn.execute("UPDATE spool SET payload = ?", (json.dumps({"_sw_other": 1, database.SAVE_MARK: 2}),))
+        database.verify_import(conn, **rows)

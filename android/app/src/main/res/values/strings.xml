@@ -106,6 +106,14 @@
     <string name="prod_check_area_safe">Work area clear and safe</string>
     <string name="prod_readiness_all_required">All five physical readiness checks must be confirmed.</string>
     <string name="prod_readiness_done">Readiness confirmed.</string>
+    <!-- 1=values -->
+    <string name="prod_readiness_missing">The server gave no value for: %1$s. Readiness cannot be confirmed.</string>
+    <string name="prod_value_plate_revision">plate revision</string>
+    <string name="prod_value_qualification_id">qualification</string>
+    <string name="prod_value_idle_generation">idle generation</string>
+    <string name="prod_value_circuit_id">circuit</string>
+    <string name="prod_value_circuit_revision">circuit revision</string>
+    <string name="prod_value_snapshot">printer setup</string>
     <string name="prod_start_title">Confirm start</string>
     <string name="prod_start_text">Review the execution preview before dispatching to the printer.</string>
     <string name="prod_start_digest">Artifact digest suffix</string>

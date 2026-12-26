@@ -309,3 +309,54 @@ def test_a_held_reservation_is_released_from_the_job_view(hub, tmp_path):
     assert result["offers"] == [["reservation-release", "reservation-keep"], ["reservation-keep"],
                                 ["reservation-release"], []]
     assert result["posted"] == [{"choice": "release", "evidence": "spool is on the shelf"}]
+
+
+@pytest.mark.parametrize("given", ["all", "no circuit", "nothing"])
+def test_readiness_sends_only_what_the_server_gave(hub, tmp_path, given):
+    """The job view asks the server for the plate's values; a missing one keeps the button off and is named."""
+    script = """
+    await until(() => window.S && window.api, "Hub ready");
+    window.S.modules.push({name:"print_management", on:true});
+    window.S.enterprise = {user:{id:"op-1", role:"administrator"},
+      permissions:{"production.jobs.view":1, "production.fleet.ready":2}};
+    const rawApi = window.api;
+    const given = "__GIVEN__", sent = [];
+    const values = {plate_id:"p-1", plate_revision:3, qualification_id:"q-9", idle_generation:7,
+      snapshot:{configuration:"c", tool:"T1", slot:"2", mapping:"ams", physical_revision:"4"},
+      circuit_id:"k-1", circuit_revision:5};
+    window.api = async (path, body) => {
+      if (!path.startsWith("production/")) return rawApi(path, body);
+      if (path === "production/fleet/unit-a/readiness") {
+        if (!body.review_plate_id) { sent.push(body); return {outcome:"ok"}; }
+        if (given === "nothing") throw Object.assign(new Error("not_found"), {status:404});
+        return given === "all" ? {outcome:"ok", ...values} : {outcome:"ok", ...values, circuit_id:null};
+      }
+      if (path === "production/jobs/j-1") return {job_id:"j-1", commands:[],
+        plates:[{plate_id:"p-1", revision:3}],
+        attempts:[{attempt_id:"a-1", plate_id:"p-1", printer_id:"unit-a", state:"not_started", revision:2}]};
+      return {state:"ENABLED", profile:"manual_core", printers:[], more:false};
+    };
+
+    location.hash = "#production?view=job&id=j-1";
+    (await until(() => document.querySelector('[data-action="readiness"]'), "job view rendered")).click();
+    const dialog = await until(() => document.querySelector("dialog[open]"), "readiness dialog");
+    const go = dialog.querySelector('[data-action="confirm"]');
+    const off = go.getAttribute("aria-disabled") === "true", why = dialog.querySelector(".btn__reason");
+    dialog.querySelectorAll('input[type="checkbox"]').forEach(box => box.click());
+    go.click();
+    if (given === "all") await until(() => sent.length, "confirmed");
+    else await new Promise(r => setTimeout(r, 300));
+    return {off, why: why ? why.textContent : "", sent};
+    """.replace("__GIVEN__", given)
+    result = _drive(hub, tmp_path, script, width=390, look="console")
+    if given == "all":
+        assert not result["off"]
+        assert result["sent"] == [{
+            "plate_id": "p-1", "plate_revision": 3, "qualification_id": "q-9", "idle_generation": 7,
+            "snapshot": {"configuration": "c", "tool": "T1", "slot": "2", "mapping": "ams", "physical_revision": "4"},
+            "circuit_id": "k-1", "circuit_revision": 5,
+            "checklist": {name: True for name in (
+                "bed_cleared", "plate_checked", "tool_checked", "filament_checked", "area_safe")}}]
+        return
+    assert result["off"] and result["sent"] == []
+    assert "circuit" in result["why"] and ("qualification" in result["why"]) == (given == "nothing")
