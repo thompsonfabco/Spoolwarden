@@ -1098,6 +1098,18 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     return None
 
 
+def _unsigned_address_denied(request: Request) -> JSONResponse | None:
+    """The admin address list for an older unscoped pairing while sign-in for several users is off: it can then change
+    what an administrator changes. This computer stays open."""
+    from .. import enterprise
+    from ..setup_page import SetupPage
+
+    toggles = enterprise.policy.load_policy().get("toggles") or {}
+    if toggles.get("multiuser_login") or SetupPage._client_key(request) == "loopback":
+        return None
+    return _admin_allowlist_denied_global(request)
+
+
 async def _in_account_gate(login_gate, place, fn):
     if not place.name or place.refuse:
         return await run_in_threadpool(fn)
@@ -1378,6 +1390,12 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
                     )
                     return _err(403, "forbidden", "this device's role is administrator-class, which its kind may not hold")
                 denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
+                if denied_ip is not None:
+                    return denied_ip
+            # full rights only: not Home Assistant, not PC sync, and not a pairing that only removes itself
+            elif (caller["kind"] == "legacy" and scope != pairing.PC_SYNC_SCOPE
+                  and not (request.method == "DELETE" and path == "/api/pair")):
+                denied_ip = await run_in_threadpool(_unsigned_address_denied, request)
                 if denied_ip is not None:
                     return denied_ip
             denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)

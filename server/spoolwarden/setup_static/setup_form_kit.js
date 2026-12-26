@@ -42,7 +42,8 @@ export function dropAllSecrets() {
 
 document.addEventListener("sw:lock", () => { if (SW.lock && SW.lock.state === "locked") dropAllSecrets(); });
 
-export async function change(box, path, body, done, clear, failed) {
+// `applied` runs once the Hub has taken the change, before the region is read again
+export async function change(box, path, body, done, clear, failed, applied) {
   let out = null;
   const sent = sentWith(document.activeElement);
   await needCode(async () => {
@@ -54,6 +55,7 @@ export async function change(box, path, body, done, clear, failed) {
       return;
     }
     for (const inp of clear || []) inp.value = "";
+    if (applied) applied();
     await refreshFn(box, sent);
     box._said = null;
     if (done) done(r); else say(box, "Saved.", true);
