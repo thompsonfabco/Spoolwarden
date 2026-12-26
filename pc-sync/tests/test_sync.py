@@ -288,6 +288,28 @@ def test_build_json_for_other_hash_is_refused(env):
     assert not [x for x in c.calls if x[0] == "installed"]
 
 
+def test_hub_with_no_sync_pc_gets_the_unchanged_folders_again(env):
+    """Forgotten and paired again: a Hub that still names its old hashes (0.8.2) has no sync PC until an upload."""
+    folders, dirs = env
+    st = _synced_state(folders)
+    st["owner"] = None
+    c = FakeClient(st)
+    _run(c, folders, dirs)
+    assert [x[1] for x in c.calls if x[0] == "upload"] == ["live", "system"]
+    assert [x[0] for x in c.calls].count("state") == 2
+
+
+def test_hub_with_no_sync_pc_is_uploaded_to_before_the_install_report(env):
+    folders, dirs = env
+    live = _hashes(folders)[0]
+    st = _synced_state(folders, build={"stamp": STAMP, "live_hash": live, "created": 1, "presets": 1, "problems": 0})
+    st["owner"] = None
+    c = FakeClient(st, _build_zip(live_hash=live))
+    assert _run(c, folders, dirs) == "installed"
+    names = [x[0] for x in c.calls]
+    assert names.index("upload") < names.index("installed")
+
+
 @pytest.mark.parametrize("where", ["state", "upload", "rebuild", "installed"])
 def test_other_pc(env, where):
     folders, dirs = env

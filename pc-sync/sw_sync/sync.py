@@ -76,6 +76,11 @@ def report_failure(dirs: store.AppDirs, c, outcome: str, role: str = "auto") -> 
             sync_io.save_state(dirs, st)
 
 
+def other_pc_words(why: str) -> str:
+    """The words for a Hub that takes its sync from another PC."""
+    return f"another PC is the sync PC for this server ({why}); unpair it on the server ('sudo spoolwarden unpair <id>') to sync from this one"
+
+
 def paused_words(rows: list[dict]) -> str:
     """What the refused install reports `rows` pause, why, and the two ways out (the log, `status`, the window). One
     refused by an older Hub pauses nothing, and is said to wait for the Hub's update."""
@@ -111,7 +116,8 @@ def _shown(name: str) -> str:
 def _readable(server: dict) -> dict:
     """The Hub's state as a run reads it. A value the run reads by name that has a shape it cannot read counts as
     missing; a key it does not read is left as it is. `owner` and `you` are only compared, so they stay. A build needs
-    a stamp that is a clean line, since the stamp is printed and kept."""
+    a stamp that is a clean line, since the stamp is printed and kept. A Hub with no sync PC holds no folder of
+    anyone's: its hashes read as missing, so this run uploads and this PC becomes the sync PC."""
     def text(value: object) -> bool:
         return value is None or isinstance(value, str)
 
@@ -119,6 +125,8 @@ def _readable(server: dict) -> dict:
     for key in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash"):
         if key in out and not text(out[key]):
             out[key] = None             # the key stays: a Hub with no `orca_live_hash` does not know Orca Slicer
+        if key in out and "owner" in out and out["owner"] is None:
+            out[key] = None
     if "installed" in out and not isinstance(out["installed"], dict):
         out["installed"] = None
     rows = out.get("installed_trees")
@@ -1008,7 +1016,7 @@ class Run:
             server = self.server = self._state()
 
         here = self.uploads(server)
-        if self.fresh_sent:
+        if self.fresh_sent or (self.uploaded and server.get("owner") is None):     # the Hub forgot the old PC's install
             server = self.server = self._state()
 
         build = server.get("build")
@@ -1377,7 +1385,7 @@ class Run:
         return self._waiting_outcome()
 
     def _other_pc(self, why: str) -> str:
-        return self.finish("other_pc", f"another PC is the sync PC for this server ({why}); unpair it on the server ('sudo spoolwarden unpair <id>') to sync from this one")
+        return self.finish("other_pc", other_pc_words(why))
 
 
 def watch_on_close(

@@ -191,6 +191,36 @@ def test_second_device_is_other_pc(c, sm):
     assert st["owner"] == device_of(a) and st["you"] == device_of(b)
 
 
+def test_paired_again_the_unchanged_folder_is_asked_for_and_a_second_pc_stays_out(c, sm):
+    old = token()
+    assert put_zip(c, old, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    built(c, old, sm)
+    assert pairing.revoke(device_of(old))
+    new, second = token(), token()
+    st = c.get("/api/sync/state", headers=auth(new)).json()
+    assert st["owner"] is None
+    assert [st[k] for k in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash")] == [None] * 4
+    h = put_zip(c, new, "live", zip_of({"base/x.json": "{}"})).json()["live_hash"]
+    st = c.get("/api/sync/state", headers=auth(second)).json()
+    assert st["owner"] == device_of(new) and st["live_hash"] == h
+    assert put_zip(c, second, "live", zip_of({"base/y.json": "{}"})).status_code == 409
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_an_install_reported_before_the_first_upload_is_kept(c, sm, forgotten):
+    """An older PC sync on a fresh PC reports its install first; its upload makes it the sync PC afterwards."""
+    old = token()
+    assert put_zip(c, old, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    stamp = built(c, old, sm)
+    if forgotten:
+        assert c.post("/api/sync/installed", json={"stamp": stamp}, headers=auth(old)).status_code == 200
+    assert pairing.revoke(device_of(old))
+    new = token()
+    assert c.post("/api/sync/installed", json={"stamp": stamp}, headers=auth(new)).status_code == 200
+    assert put_zip(c, new, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    assert c.get("/api/sync/state", headers=auth(new)).json()["installed"]["stamp"] == stamp
+
+
 def test_other_pc_refused_before_the_body_is_read(c, monkeypatch):
     a, b = token(), token()
     assert put_zip(c, a, "live", zip_of({"base/x.json": "{}"})).status_code == 200
