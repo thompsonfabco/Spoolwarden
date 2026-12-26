@@ -279,6 +279,7 @@ def test_a_wrong_password_says_once_that_nothing_changed(kit, pg_role_conn, monk
 
 
 def test_the_kept_dump_has_its_manifest_beside_it(kit):  # noqa: F811
+    backup.policy.password_path().unlink(missing_ok=True)      # with one the kept dump is sealed
     dump = kit / "spoolwarden.dump"
     dump.write_bytes(b"PGDMP the dump")
     dump.with_name("spoolwarden.dump.manifest.xml").write_bytes(b"<manifest/>")
