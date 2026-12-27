@@ -36,7 +36,7 @@ from spoolwarden.web.app import _approval_error_key
 from spoolwarden.web.intake.state import IntakeStateMixin
 from test_enterprise_auth_engine import _DummyProvider, _InMemoryHarness, isolated_registry  # noqa: F401 - fixture
 from test_enterprise_auth_engine import _client as _sign_in_client
-from test_setup_page import client, env, make, post  # noqa: F401 - env is a fixture
+from test_setup_page import app, client, env, helper, make, manager, post  # noqa: F401 - env and the rest are fixtures
 
 
 class Lost(Exception):
@@ -487,3 +487,14 @@ def _assert_busy_sign_in(registry, monkeypatch, step, error, reason):
         outcome = signin.begin_identify(proof, _sign_in_client("client", "api"))
     for response in (_format_api_outcome(outcome), _setup_sign_in_answer(outcome)):
         _assert_busy_answer(response, reason)
+
+
+def test_the_setup_page_answers_a_missing_right_as_the_databases(app, monkeypatch):
+    def lacks():
+        raise RightMissing("lacks")
+
+    monkeypatch.setattr(app.state.ctx.rule_journal, "overview", lacks)
+    response = post(client(app), "alerts/rules")
+    from spoolwarden.enterprise.store import refused
+
+    assert (response.status_code, response.json()["message"]) == (503, refused.sign_in_words())
