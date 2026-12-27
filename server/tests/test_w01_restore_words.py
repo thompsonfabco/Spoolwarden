@@ -13,7 +13,7 @@ from spoolwarden.apply.systemd_units import _unit_files
 from spoolwarden.backup import restore_flow
 from spoolwarden.enterprise.store.restore import bound_live, command, lost_key, steps
 from spoolwarden.enterprise.store.restore.journal import Refused
-from spoolwarden.hostlayout import BUILD_UNIT
+from spoolwarden.hostlayout import BUILD_UNIT, HUB_UNIT
 
 
 def test_an_empty_hub_on_postgresql_is_sent_to_the_command_that_works(tmp_path, monkeypatch):
@@ -61,18 +61,18 @@ def test_the_lost_authenticator_line_stands_again_at_the_end(monkeypatch):
 
 
 def test_only_units_this_hub_has_are_stopped(monkeypatch):
-    have = Path("/etc/systemd/system", "filament-kit.service")
+    have = Path("/etc/systemd/system", HUB_UNIT)
     monkeypatch.setattr(restore_flow, "_no_systemd", lambda: False)
     monkeypatch.setattr(bio, "exists", lambda p: Path(p) == have)
     ran: list[list[str]] = []
     assert restore_flow._stop_kit(lambda c: ran.append(c) or 0)
-    assert ran == [["systemctl", "stop", "filament-kit.service"]]
+    assert ran == [["systemctl", "stop", HUB_UNIT]]
 
 
 def test_a_mount_refusal_gives_the_fstab_edit_its_own_step(kit):  # noqa: F811
     text = restore_flow._mount_refusal([kit / "state"])
-    assert "\n  2. Comment out its line in /etc/fstab: sudo nano /etc/fstab\n  3. Unmount: sudo umount " in text, text
-    assert "\n  7. Put the line back" in text, text
+    assert "\n     Then comment its line out in /etc/fstab: sudo nano /etc/fstab\n  3. " in text, text
+    assert "\n  2. Unmount: sudo umount " in text, text
 
 
 def test_another_name_is_explained_before_the_question_and_the_display_name_after(kit, monkeypatch):  # noqa: F811

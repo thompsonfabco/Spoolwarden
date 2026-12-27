@@ -140,8 +140,8 @@ def _kit_units() -> list[str]:
 
 
 def _installed(units: Iterable[str]) -> list[str]:
-    """Those of `units` this Hub has, so a stop does not name units that are not loaded; all of them where none of
-    the kit's is found."""
+    """Those of `units` this Hub has, so a stop does not name units that are not loaded; all of them where none is
+    found."""
     here = {u for u in [*_kit_units(), *units] if bio.exists(Path("/etc/systemd/system", u))}
     return [u for u in units if u in here] if here else list(units)
 
@@ -509,7 +509,7 @@ def _mount_refusal(folders: list[Path]) -> str:
         f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder around it, "
         "which cannot be done with a mount at or inside it. Nothing was changed. Do this:"
         f"\n  1. Stop the Hub: sudo systemctl stop {units}"
-        f"\n  2. Unmount, and comment the line out in /etc/fstab: {unmount}"
+        f"\n  2. Unmount: {unmount}\n     Then comment its line out in /etc/fstab: sudo nano /etc/fstab"
         f"\n  3. Make the plain folder with the owner and the rights it has now: {made}"
         "\n  4. Run this restore again"
         "\n  5. Stop the Hub again (step 1). Mount the disk somewhere else, move its old content aside and copy the "
