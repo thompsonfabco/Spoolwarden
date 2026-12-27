@@ -33,6 +33,7 @@ syncBuiltinESMExports();
 TWO_DAYS = 2 * 24 * 3600 * 1000             # how far the sweeping run's clock is ahead, in ms
 # every driver that makes a profile the sweep looks at, with the arguments it needs to start its browser
 DRIVERS = {
+    "hub_drive.mjs": ["--url", "http://127.0.0.1:1/", "--steps", "noop.js"],
     "page_drive.mjs": ["--url", "http://127.0.0.1:1/", "--script", "noop.js"],
     "aut5_run.mjs": ["--url", "http://127.0.0.1:1/", "--views", "#a"],
     "printers_flow_run.mjs": ["--url", "http://127.0.0.1:1/", "--flow", "forget"],
@@ -275,8 +276,9 @@ def test_a_dead_profile_that_cannot_be_deleted_is_named(box):
         (profile / "Default").chmod(0o700)
 
 
-def test_a_mark_that_cannot_be_written_leaves_no_browser(box):
-    r = subprocess.run([_node(), str(TESTS / "aut5_run.mjs"), *DRIVERS["aut5_run.mjs"]], cwd=box.root, capture_output=True, text=True, timeout=60,
+@pytest.mark.parametrize("driver", ["aut5_run.mjs", "hub_drive.mjs"])
+def test_a_mark_that_cannot_be_written_leaves_no_browser(box, driver):
+    r = subprocess.run([_node(), str(TESTS / driver), *DRIVERS[driver]], cwd=box.root, capture_output=True, text=True, timeout=60,
                        env=box._env(AUT5_START_MS="60000", FAIL_SECOND_MARK="1"))
     assert r.returncode != 0, r.stdout + r.stderr
     made = [int(n) for n in box.noted.read_text(encoding="utf-8").split()]

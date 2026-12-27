@@ -62,11 +62,11 @@ async function main() {
   proc.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
   proc.on("exit", (code, signal) => { gone = signal || code; });
   proc.on("error", (e) => { gone = e.code || e.message; });
-  markBrowser(profile, proc);
   const cleanup = () => { endOwnBrowser(proc); removeProfile(profile); };      // ends the helpers that still write, then deletes
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
+    markBrowser(profile, proc);      // inside the clean-up: a mark that cannot be written must not leave the browser
     const port = await announcedPort(proc, START_MS);
     if (!port) { console.error(`the browser could not start (${exe}; ${gone === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + gone})\n${err.trim()}`); return 3; }
     const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
