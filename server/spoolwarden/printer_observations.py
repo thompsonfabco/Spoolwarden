@@ -100,10 +100,28 @@ class Recorder:
         operational_state.write(_guarded_path(pid), saved)
 
 
+def _outside(spans, taken):
+    """The parts of the `spans` `[from, until]` that no `taken` span covers."""
+    taken = sorted(taken)
+    first = 0
+    for a, b in sorted(spans):
+        while first < len(taken) and taken[first][1] <= a:
+            first += 1
+        for x, y in taken[first:]:
+            if x >= b:
+                break
+            if x > a:
+                yield a, x
+            a = max(a, y)
+        if a < b:
+            yield a, b
+
+
 def scoped_intervals(pid, start, end, decision):
     if decision is None:
         return intervals(pid)
-    # Only paired run IDs and matched network transitions already visible to this caller supply coverage.
+    # Print and network coverage comes only from paired run IDs and matched transitions already visible to this caller.
+    # Idle time has no event and names no job or person: it comes from the recorded intervals, as on a Home Hub.
     starts, offline, out = {}, None, []
     for ev in workshop_digest.scoped_events(start, end, decision):
         if (ev.get("subject") or {}).get("id") != pid:
@@ -120,7 +138,8 @@ def scoped_intervals(pid, start, end, decision):
         elif kind == "printer.online" and offline is not None:
             out.append([offline, when, "offline"])
             offline = None
-    return out
+    idle = [(a, b) for a, b, kind in intervals(pid) if kind == "idle"]   # after the events: they refuse a caller first
+    return out + [[a, b, "idle"] for a, b in _outside(idle, [(a, b) for a, b, _ in out])]
 
 
 def segments(rows, left, right):
