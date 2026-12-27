@@ -892,6 +892,20 @@ def _checkout_rows(conn: Any) -> tuple[Any, tuple | None]:
     return conn.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1").fetchone(), None
 
 
+# the server's words for SQLSTATE 53300; a refused login carries no SQLSTATE of its own
+_NO_PLACE_WORDS = ("too many connections for", "too many clients already", "remaining connection slots are reserved")
+_PLACE_PAUSE = 0.05        # seconds before the first new try for a free place
+_PLACE_PAUSE_MOST = 0.25   # the longest pause between two tries
+
+
+def _no_free_place(exc: BaseException) -> bool:
+    """A login refused because every place is taken: the only refusal that passes by waiting."""
+    if getattr(exc, "sqlstate", None) == "53300":
+        return True
+    words = str(exc)
+    return any(said in words for said in _NO_PLACE_WORDS)
+
+
 class _OnDemandConnector:
     """Single on-demand connection connector for helper / owner / backup processes."""
 
@@ -911,6 +925,7 @@ class _OnDemandConnector:
         self._conn: Any = None
         self._in_use = False
         self._closed = False
+        self._deadline = 0.0    # time.monotonic() up to which a full server is asked again, set by connection()
         self.self_check_info: SelfCheckInfo | None = None
 
     def _ensure_connected_locked(self) -> Any:
@@ -959,17 +974,26 @@ class _OnDemandConnector:
             self._role_key,
             prepare_threshold=self._prepare_threshold,
         )
-        try:
-            conn = psycopg.connect(dsn, **kwargs)
-        except Exception as exc:
-            _let_go(exc)
-            refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
-            if refusal is not None:
-                raise refusal from exc
-            translated = translate_db_error(exc)
-            if translated is not None:
-                raise translated from exc
-            raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+        pause = _PLACE_PAUSE
+        while True:
+            try:
+                conn = psycopg.connect(dsn, **kwargs)
+                break
+            except Exception as exc:
+                _let_go(exc)
+                if _no_free_place(exc):     # another process of this role ends soon: helpers live for one request
+                    if time.monotonic() + pause < self._deadline:
+                        time.sleep(pause)
+                        pause = min(pause * 2, _PLACE_PAUSE_MOST)
+                        continue
+                    raise StoreBusy() from exc
+                refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
+                if refusal is not None:
+                    raise refusal from exc
+                translated = translate_db_error(exc)
+                if translated is not None:
+                    raise translated from exc
+                raise StoreUnavailable(str(exc), reason="connect_failed") from exc
 
         try:
             info = run_self_check(conn, self._cfg, self._role_key)
@@ -1002,12 +1026,14 @@ class _OnDemandConnector:
 
     @contextmanager
     def connection(self) -> Iterator[Any]:
+        deadline = time.monotonic() + self._spec.timeout    # the wait for the lock and for a place, together
         acquired = self._lock.acquire(timeout=self._spec.timeout)
         if not acquired:
             busy = StoreBusy()
             database_ask.missed(busy)
             raise busy
         try:
+            self._deadline = deadline
             try:
                 conn = self._ensure_connected_locked()
             except StoreUnavailable as exc:
