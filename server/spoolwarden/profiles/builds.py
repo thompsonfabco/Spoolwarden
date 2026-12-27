@@ -966,6 +966,10 @@ def _orca_presets(tree: Path) -> int:
     return len(store.bbl.names()) + len(store.library)
 
 
+def _has_json(folder: Path) -> bool:
+    return any(f.suffix.casefold() == ".json" and f.is_file() for f in folder.rglob("*"))
+
+
 def _old_pc_files() -> dict[Path, bytes | None]:
     """Keep both representations of the three small records reset during an owner change. ENTERPRISE_PG: nothing;
     they change in the upload's transaction, which a refusal rolls back."""
@@ -1047,6 +1051,11 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                     make_state_dir(dest.parent)
             old = tmp / "old"
             meta = _meta()
+            if kind == "orca_system":       # a PC that cannot read BBL.opc (PC Sync 0.8.2) sends the library list alone
+                stored = _live() / "orca" / "system" / "BBL"
+                if not _has_json(tree / "BBL") and _has_json(stored):      # the stored Bambu presets stay
+                    shutil.copytree(stored, tree / "BBL", dirs_exist_ok=True)
+                    h, jsons = tree_hash(tree), _orca_presets(tree)
             changing_pc = meta.get("owner") != device_id and (
                 meta.get("owner") or _state_exists(_dir() / "installed.json"))
             if changing_pc or fresh:

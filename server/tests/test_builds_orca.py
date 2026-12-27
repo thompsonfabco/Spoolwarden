@@ -348,6 +348,21 @@ def test_state_says_orca_presets_are_stored_while_there_is_no_sync_pc(orca_cfg):
     assert view["orca_system_hash"] is None and view["orca_system_stored"] is True
 
 
+def test_the_library_list_alone_keeps_the_stored_bambu_presets(orca_cfg):
+    """PC Sync 0.8.2 on a PC paired again that has only BBL.opc: the Bambu presets stay, the list is taken."""
+    orca_synced()
+    before = set(builds.orca_store().bbl.names())
+    TB.pair("b")
+    builds.store_upload("orca_live", io.BytesIO(TB.zip_of({"keep.json": "{}"})), device_id="b", user_id=OUSER)
+    index = json.loads(TGO.ORCA_INDEX.read_bytes())
+    data = TB.zip_of({"OrcaFilamentLibrary/index.json": json.dumps(index, indent=1)})
+    h = builds.store_upload("orca_system", io.BytesIO(data), device_id="b")
+    assert before and builds.orca_store().bbl.names() == before
+    assert builds.state_view("b")["orca_system_hash"] == h
+    kept = TB.profiles_dir() / "live" / "orca" / "system" / "OrcaFilamentLibrary" / "index.json"
+    assert kept.read_bytes() == json.dumps(index, indent=1).encode()
+
+
 # ---------- fix round 1 ----------
 
 def test_new_sync_pc_without_orca_is_never_waited_for(orca_cfg):
