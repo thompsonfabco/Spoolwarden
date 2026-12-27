@@ -34,7 +34,7 @@ await pageUp();
 await until(() => $(".tiles") && S.printers.list.length, "the tiles");
 return { tiles: $(".tiles").textContent, nav: ($('a[href="#printers"] .nav__summary') || {}).textContent || "" };
 """  # OVERVIEW: page script that reads the printers tile and the Printers entry of the menu
-UNKNOWN = r"""window.__patch["GET /setup/api/state"] = (j) => ({ ...j, printers: j.printers.map((p, i) => ({ ...p, state: i === 0 ? "unknown_model" : "offline" })) });
+UNKNOWN = r"""window.__patch["GET /setup/api/state"] = (j) => ({ ...j, printers: { ...j.printers, list: j.printers.list.map((p, i) => ({ ...p, state: i === 0 ? "unknown_model" : "offline" })) } });
 """  # UNKNOWN: the state answer's first printer is reachable with no known model, the others offline
 
 

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from test_hub_page_audit import hub_app  # noqa: F401  fixture the hub fixture depends on
-from test_hub_presets_ui import T, hub  # noqa: F401
+from test_hub_presets_ui import T, _drive, hub  # noqa: F401
 from w2c01_lib import drive
 
 from spoolwarden.setup_page.shell_html import come_back
@@ -104,7 +104,7 @@ def test_the_outage_page_asks_again_at_an_address_with_a_part_after_the_hash(tmp
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Away)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        drive(f"http://127.0.0.1:{server.server_port}/", tmp_path, "come_back", "await sleep(5000); return {};")
+        _drive(f"http://127.0.0.1:{server.server_port}/", tmp_path, "await new Promise(r=>setTimeout(r,5000)); return {};")
     finally:
         server.shutdown()
         server.server_close()
