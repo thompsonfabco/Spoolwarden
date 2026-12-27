@@ -204,3 +204,29 @@ def test_the_end_of_a_run_keeps_its_whole_output_and_its_code(tmp_path):
     finally:
         p.kill()
     assert p.returncode == 1 and len(out.strip()) == 4_000_000 and err.strip() == b"last"
+
+
+@pytest.mark.skipif(not _node(), reason="needs Node 22 or later")
+def test_hub_drive_uses_a_marked_profile_and_removes_it(tmp_path):
+    temp = tmp_path / "temp"            # the driver's temp folder
+    temp.mkdir()
+    seen = tmp_path / "profile.txt"     # the profile folder and whether it carried its owner's mark at the browser's start
+    look = ("cp.spawn = (exe, args, o) => {\n  const profile = args.find((a) => a.startsWith(\"--user-data-dir=\")).slice(16);\n"
+            "  fs.appendFileSync(env.SEEN, profile + \"|\" + fs.existsSync(profile + \"/aut5-owner.json\") + \"\\n\");\n")
+    start = "cp.spawn = (exe, args, o) => {\n  const profile = args.find((a) => a.startsWith(\"--user-data-dir=\")).slice(16);\n"
+    assert start in FAULTS
+    (tmp_path / "noop.js").write_text("return 1;\n", encoding="utf-8")
+    (tmp_path / "faults.cjs").write_text(FAULTS.replace(start, look), encoding="utf-8")
+    env = {**os.environ, "NODE_OPTIONS": "--require=" + (tmp_path / "faults.cjs").as_posix(), "AUT5_BROWSER": _node(),
+           "AUT5_START_MS": "1500", "AUT5_WAIT_MS": "350", "PID_FILE": str(tmp_path / "browser.pid"), "SEEN": str(seen),
+           "TMPDIR": str(temp), "TEMP": str(temp), "TMP": str(temp)}
+    r = subprocess.run([_node(), str(TESTS / "hub_drive.mjs"), *DRIVERS["hub_drive.mjs"][0]],
+                       capture_output=True, text=True, timeout=40, cwd=tmp_path, env=env)
+    rows = [line.split("|") for line in seen.read_text(encoding="utf-8").splitlines()]
+    assert rows, r.stdout + r.stderr
+    assert all(Path(p).name.startswith("aut5-") and marked == "true" for p, marked in rows), rows
+    for _ in range(50):                 # the guard of a killed browser finishes on its own
+        if not any(temp.iterdir()):
+            break
+        time.sleep(0.1)
+    assert not list(temp.iterdir()), list(temp.iterdir())
