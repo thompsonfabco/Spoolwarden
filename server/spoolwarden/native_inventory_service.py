@@ -794,11 +794,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if found is None:
                 raise InventoryError("unknown setting", 404)
             return found
-        elif (operation == ["setting", reused_usage.KNOWN] and method == "POST" and not legacy
+        elif (operation == ["setting", "number_reuse"] and method == "POST" and not legacy
                 and not moonraker_only):      # the Hub's own note for the printers' port
-            if not (isinstance(body, dict) and set(body) == {"spools", "places"}):
-                raise InventoryError("expected spools and places", 422)
-            return meta_call(lambda db: inventory_meta.put_json(db, reused_usage.KNOWN, body), write=True)
+            def note(db):       # checked with the store open: an outage is answered as one, whatever was sent
+                if not (isinstance(body, dict) and set(body) == {"spools", "places"}):
+                    raise InventoryError("expected spools and places", 422)
+                return inventory_meta.put_json(db, reused_usage.KNOWN, body)
+            return meta_call(note, write=True)
         elif operation == ["setting", "currency"] and method == "POST":
             value = body.get("value")
             if isinstance(value, str) and value.startswith('"'):
