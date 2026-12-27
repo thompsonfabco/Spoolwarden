@@ -21,13 +21,15 @@ State, all under `state/profiles/`:
   installed.json             the build the sync PC installed {stamp, at, device_id} (+ orca_stamp, orca_at: the
                              last build whose orca/ tree went in, and when; ) (+ written, orca_written:
                              the presets the PC wrote of those builds; the rest it kept, profiles.updates)
+                             (+ hashes, orca_hashes: {folded name: hash of the values} of every preset the PC has
+                             reported, over all builds: one the current build holds unchanged stays installed)
                              (+ also_written, orca_also_written: names reported after a report without names)
                              (+ install_ids: the last installation IDs, so a repeated delivery changes nothing).
                              A PC with Orca Slicer only has no stamp and at, only the orca_ keys
   deleted.json               {deleted_before: [preset names deleted in the app]} (+ orca_deleted_before)
-  owner-edits.json           {stamp, inapp, notes} (+ orca_inapp, orca_notes): the owner's in-app record and note
-                             lines of the old PC's installed build, kept when the sync PC changes until
-                             the new PC installs
+  owner-edits.json           {stamp, inapp, notes} (+ orca_stamp, orca_inapp, orca_notes): the owner's in-app
+                             record and note lines of the old PC's installed build, kept when the sync PC
+                             changes until the new PC installs that build or a later one
   build-state.json           {last_attempt: {at, ok, error, wait?}, handled: {at, started}} (the builder's own record)
   pc-heartbeat.json          the sync PC's last heartbeat {device_id, at, outcome, waiting_since, app}:
                              sent while Bambu Studio (or Orca Slicer) stays open on the PC; status() shows the wait
@@ -694,6 +696,7 @@ def _owner_record(stamp, orca_stamp=None) -> dict | None:
         return None
     out = {"stamp": trees[0][2].name}
     for prefix, tree, folder, m in trees:
+        out[prefix + "stamp"] = folder.name
         rec = m.get(prefix + "inapp")
         if not isinstance(rec, dict):
             rec = {}
@@ -722,15 +725,24 @@ def _owner_edits() -> dict | None:
     return d or None
 
 
+def _kept_is_newer(kept: dict, tree: str, stamp) -> bool:
+    """Whether owner-edits.json `kept` holds `tree`'s record of a later build than `stamp` (which then lacks it)."""
+    mine = kept.get(_tree_key(tree, "stamp")) or kept.get("stamp")
+    return (OWNER_KEYS[tree][0] in kept and isinstance(mine, str) and bool(STAMP_RE.fullmatch(mine))
+            and isinstance(stamp, str) and _stamp_key(mine) > _stamp_key(stamp))
+
+
 def _keep_owner_record(raw: dict) -> None:
-    """Save the owner's part of the builds installed.json `raw` names to owner-edits.json, before that record goes."""
+    """Save the owner's part of the builds installed.json `raw` names to owner-edits.json, before that record goes.
+    A record kept from a later build than the one `raw` names stays."""
     rec = _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
     if rec is None:
         return
     kept = _owner_edits() or {}             # a slicer not installed yet: the owner's record kept so far (e.g.
-    for keys in OWNER_KEYS.values():        # seeded before the first install) still counts (B-I3)
-        if keys[0] not in rec:
-            rec.update({k: kept[k] for k in keys if k in kept})
+    for tree, keys in OWNER_KEYS.items():   # seeded before the first install) still counts (B-I3)
+        stamp_key = _tree_key(tree, "stamp")
+        if keys[0] not in rec or _kept_is_newer(kept, tree, rec.get(stamp_key)):
+            rec.update({k: kept[k] for k in (*keys, stamp_key) if kept.get(k) is not None})
     _write_json(_dir() / OWNER_EDITS, rec)
 
 
@@ -1360,7 +1372,9 @@ def _build_orca_target(
     osnap = _build_folder(ostamp) if ostamp is not None else None
     if osnap is not None:
         osnap = updates_mod.view(osnap, generate.ORCA, _written(installed, "orca_written"), osnap_view)
-    oe = _owner_edits() if osnap is None else None
+    oe = _owner_edits()
+    if osnap is not None and not _kept_is_newer(oe or {}, generate.ORCA, ostamp):
+        oe = None
     return generate.OrcaTarget(
         store=ostore, printers=oprinters, problems=oproblems, live=orca_live, snapshot=osnap,
         partial=(_build_folder(opart) if isinstance(opart, str) and STAMP_RE.fullmatch(opart)
@@ -1521,7 +1535,9 @@ def _build_once(sm, now: float) -> dict:
             _build_folder(part) if isinstance(part, str) and STAMP_RE.fullmatch(part)
             and statexml.exists(_build_folder(part) / "BUILD.json") and part != (installed or {}).get("stamp") else None
         )
-        owner_edits = _owner_edits() if snapshot is None else None
+        owner_edits = _owner_edits()
+        if snapshot is not None and not _kept_is_newer(owner_edits or {}, "base", base_stamp):
+            owner_edits = None
         before = _state_obj(_dir() / "deleted.json").get("deleted_before")
         deleted_before = {n for n in before if isinstance(n, str)} if isinstance(before, list) else set()
         restore_flag = _flag("restore-deleted")
@@ -1703,24 +1719,33 @@ def export_state() -> dict:
 
 
 def preset_lineage(target, name=None):
-    """Read the current target's actual generated manifest and owner installation report."""
+    """Read the current target's actual generated manifest and owner installation report. A preset is installed when
+    the PC reported one of the same name with the same values, from this build or an earlier one, and this build did
+    not find the slicer without it or with other values (SLICER.json; the PC writing it since outdates that)."""
     cur = current()
     stamp = (cur or {}).get("stamp")
     rows = []
     if stamp and target in (generate.BAMBU_STUDIO, generate.ORCA):
         installed = _installed() or {}
-        orca = target == generate.ORCA
+        tree = "base" if target == generate.BAMBU_STUDIO else generate.ORCA
         submitted = installed.get("device_id") and installed.get("device_id") == owner()
-        matching = submitted and installed.get("orca_stamp" if orca else "stamp") == stamp
-        written = _written(installed, "orca_written" if orca else "written")
-        names = {n.casefold() for n in written or []}
+        proven = _installed_hashes(installed, tree) if submitted else {}
         lineage = (statexml.read(_build_folder(stamp) / "lineage.json") or {}).get(target, {}) if name else {}
+        found = updates_mod.slicer(_build_folder(stamp)).get(tree, {}) if proven else {}
+        since: set[str] = set()                     # folded names the PC reported as written from this build
+        if proven and installed.get(_tree_key(tree, "stamp")) == stamp:
+            names = _written(installed, _tree_key(tree, "written"))
+            since = set(proven) if names is None else {updates_mod.fold(n) for n in names + (
+                _written(installed, _tree_key(tree, "also_written")) or [])}
         for row in (manifest(stamp) or {}).get("presets", []):
             if row.get("target", generate.BAMBU_STUDIO) != target:
                 continue
             if name and name != row["name"]:
                 continue
-            state = "installed" if matching and (written is None or row["name"].casefold() in names) else "unconfirmed"
+            had = proven.get(updates_mod.fold(row["name"]))
+            same = had is not None and had == updates_mod.preset_hash(_build_folder(stamp) / tree / f"{row['name']}.json")
+            other = (found.get(row["name"]) or {}).get("status") in ("new", "update")
+            state = "installed" if same and (not other or updates_mod.fold(row["name"]) in since) else "unconfirmed"
             rows.append({"name": row["name"], "state": state, **({"lineage": lineage.get(name, row.get("lineage"))} if name else {})})
     elif stamp:
         folder = _build_folder(stamp)                # outside the try: an unreachable database is not "no export"
@@ -1826,6 +1851,41 @@ def _tree_record(prev: dict, tree: str, stamp: str, at: float, names: list[str] 
     return out
 
 
+def _preset_hashes(stamp: str, tree: str) -> dict[str, str]:
+    """{folded name: hash of its values} of one tree of build `stamp` ({} when the build is gone)."""
+    if not statexml.exists(_build_folder(stamp) / "BUILD.json"):
+        return {}
+    return {updates_mod.fold(f.stem): updates_mod.preset_hash(f)
+            for f in (_build_folder(stamp) / tree).glob("*.json")}
+
+
+def _installed_hashes(rec: dict, tree: str) -> dict[str, str]:
+    """{folded name: hash} of the presets installed.json `rec` proves the PC installed, each with the values it has
+    there, over all its reports. A record from before the hashes: what its build holds of the reported names."""
+    kept = rec.get(_tree_key(tree, "hashes"))
+    if isinstance(kept, dict):
+        return kept
+    stamp = rec.get(_tree_key(tree, "stamp"))
+    if not (isinstance(stamp, str) and STAMP_RE.fullmatch(stamp)):
+        return {}
+    built = _preset_hashes(stamp, tree)
+    written = _written(rec, _tree_key(tree, "written"))
+    if written is None:                 # an older PC sync's report: every preset
+        return built
+    done = {updates_mod.fold(n) for n in written + (_written(rec, _tree_key(tree, "also_written")) or [])}
+    return {n: h for n, h in built.items() if n in done}
+
+
+def _hash_record(prev: dict, tree: str, stamp: str, names: list[str] | None) -> dict[str, str]:
+    """installed.json `hashes` after a report of build `stamp` with `names` written (None: every preset); a preset
+    the build no longer has is forgotten."""
+    built = _preset_hashes(stamp, tree)
+    done = built if names is None else {updates_mod.fold(n) for n in names}
+    out = {n: h for n, h in _installed_hashes(prev, tree).items() if n in built}
+    out.update((n, h) for n, h in built.items() if n in done)
+    return out
+
+
 def _settled(stamp: str, trees: list[str], written: dict) -> dict | None:
     """The owner's approvals without those this report of the current build carries out: the same preset with the
     values the owner accepted. None when nothing changes."""
@@ -1911,10 +1971,12 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
                  or _stamp_key(stamp) >= _stamp_key(prev[_tree_key(t, "stamp")])]      # late: already past this build
         at = time.time()
         rec = {key: value for key, value in prev.items()
-               if key not in {_tree_key(t, name) for t in trees for name in ("stamp", "at", "written", "also_written")}}
+               if key not in {_tree_key(t, name) for t in trees for name in ("stamp", "at", "written", "also_written", "hashes")}}
         rec["device_id"] = device_id
         for tree in trees:
-            rec.update(_tree_record(prev, tree, stamp, at, None if written is None else written.get(tree, [])))
+            names = None if written is None else written.get(tree, [])
+            rec.update(_tree_record(prev, tree, stamp, at, names))
+            rec[_tree_key(tree, "hashes")] = _hash_record(prev, tree, stamp, names)
         if install_id is not None:
             rec["install_ids"] = [*seen, install_id][-MAX_INSTALL_IDS:]
         settled = _settled(stamp, trees, written) if is_current and written and any(written.values()) else None
@@ -1929,8 +1991,10 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             _write_json(_live() / "meta.json", meta)
         if trees:
             kept = _owner_edits() or {}
-            left = {k: kept[k] for t in TREES if t not in trees for k in OWNER_KEYS[t] if k in kept}
-            if left:                            # a tree that did not go in: the owner's record of it still counts
+            left = {k: kept[k] for t in TREES if t not in trees or _kept_is_newer(kept, t, stamp)
+                    for k in (*OWNER_KEYS[t], _tree_key(t, "stamp")) if k in kept}
+            if any(k in left for keys in OWNER_KEYS.values() for k in keys):
+                # a tree that did not go in, or went in as an older build: the owner's record of it still counts
                 _write_json(_dir() / OWNER_EDITS, {"stamp": kept.get("stamp"), **left})
             else:                               # the installed build's own record carries them from now on
                 _drop_state(_dir() / OWNER_EDITS)
