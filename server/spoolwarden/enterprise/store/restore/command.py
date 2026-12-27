@@ -482,7 +482,7 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 certificate = _certificate_lines() if new_machine and not with_host_files else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
                                   sign_in=sign_in, disaster=disaster,
-                                  certificate=([restore_flow.OLD_HUB_LINE if manifest.host else restore_flow.MAYBE_OLD_HUB_LINE,
+                                  certificate=([restore_flow.OLD_HUB_LINE if found.host else restore_flow.MAYBE_OLD_HUB_LINE,
                                                 files.NEW_MACHINE_LINE, *certificate] if new_machine
                                                else certificate),
                                   with_host_files=with_host_files):
