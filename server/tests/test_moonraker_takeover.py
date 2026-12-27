@@ -442,6 +442,21 @@ def test_enable_puts_the_old_settings_back_when_the_listener_does_not_start(list
     assert "native_moonraker" not in listener.raw
 
 
+def test_enable_saves_nothing_when_the_settings_cannot_be_read_again(listener, monkeypatch):
+    from spoolwarden import config
+
+    _resolver(monkeypatch, {"a.test": ["192.168.50.18"]})
+    listener.printers = {"a": _klipper("a", "a.test")}
+
+    def unreadable():
+        raise OSError("read failed")
+
+    monkeypatch.setattr(config, "load", unreadable)
+    with pytest.raises(OSError, match="read failed"):
+        takeover.enable(LAN_CFG, ["a"], write_printer_config=False)
+    assert "native_moonraker" not in listener.raw and listener.actions == []
+
+
 class _Printer:
     """A Moonraker file API on 127.0.0.1: moonraker.conf kept in memory, every call logged in order."""
 

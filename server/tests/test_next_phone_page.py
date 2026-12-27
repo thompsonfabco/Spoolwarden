@@ -65,18 +65,20 @@ console.log(JSON.stringify([kept, dbDown]));
 def test_a_subscription_of_an_earlier_key_is_not_shown_as_on():
     code = _cut("web/static/printers.js", "  const stale = async", "  const test = needsHub")
     out = _node(f"""
-const b64 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0)), pj = async () => ({{ key: "new" }});
-let shown = [], dropped = [];
+const b64 = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+let shown = [], dropped = [], told = [], said = [], painted = 1;
+const pj = async (path, body) => path === "push/key" ? {{ key: "new" }} : told.push([path, body.subscription]);
+const window = {{}}, SW = {{ t: (k) => k }}, setState = (word, text) => said.push([word, text]);
 const run = async (made) => {{
-  const sub = {{ options: {{ applicationServerKey: b64(made).buffer }}, unsubscribe: async () => dropped.push(made) }};
+  const sub = {{ options: {{ applicationServerKey: b64(made).buffer }}, toJSON: () => made, unsubscribe: async () => dropped.push(made) }};
   const ownReg = async () => ({{ pushManager: {{ getSubscription: async () => sub }} }});
   const slot = {{ replaceChildren: () => shown.push(made) }}, makeToggle = () => null, paint = () => {{}};
   {code}
   await new Promise((done) => setTimeout(done, 10));
 }};
-run("old").then(() => run("new")).then(() => console.log(JSON.stringify([shown, dropped])));
+run("old").then(() => run("new")).then(() => console.log(JSON.stringify([shown, dropped, told, said])));
 """)
-    assert out == [["new"], ["old"]]
+    assert out == [["new"], ["old"], [["push/unsubscribe", "old"]], [["off", "settings_alerts_forgotten"]]]
 
 
 def test_filament_present_but_not_identified_counts_as_loaded():

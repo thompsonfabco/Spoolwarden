@@ -1245,8 +1245,8 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
         if keep:
             policy = Policy.parse({**policy.config(), "nfc_readers": keep})
         written = {**before, "native_moonraker": policy.config()}
+        saved = config.load()      # the port as it is now; read before the save, so a failed read leaves nothing changed
         config.save(written)
-        saved = config.load()      # the port as it is now: it may have changed since `cfg` was read
     try:
         readers = reader_keys(cfg, policy)
         _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write(),
