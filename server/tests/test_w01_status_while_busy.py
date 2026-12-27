@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from spoolwarden import cli, datastore_status, hub_ready, safe_fs, status, updates
+from spoolwarden import cli, database_ask, datastore_mode, datastore_status, hub_ready, safe_fs, status, updates
 from spoolwarden.enterprise.store import audit_spool
 
 
@@ -89,3 +89,24 @@ def test_a_restore_waits_for_services_that_come_back_late(stopped, monkeypatch):
     with audit_spool.restore_guard(), audit_spool.restore_marked():
         assert hub_ready.main() == 0
     assert now[0] == 3 * hub_ready.POLL_SECONDS
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="a restore's lock is a Linux Hub's")
+def test_while_a_restore_runs_no_row_offers_its_commands(stopped, monkeypatch):
+    held = datastore_mode.DatastoreRefused(datastore_mode.RESTORE_INTERRUPTED, "held", mode=datastore_mode.RECOVERY_REQUIRED)
+    why, fix = database_ask._UNREAD["restore_incomplete"]
+    made = [status._refusal_row(held, "hub.saves", "Hub"),
+            status.Row(status.FAIL, f"Print records could not be read ({why}).", fix, group="Printers",
+                       key="printers.settlement"),
+            status.Row(status.FAIL, "an Enterprise database restore has not finished: sudo spoolwarden enterprise db "
+                       "restore --resume (or --abandon)", group="Hub", key="hub.datastore-mode")]
+    monkeypatch.setattr(status, "_rows", lambda *a, **k: iter(made))
+    assert [r for r in status.rows(live_key=False)] == made    # nothing runs: the way on is offered
+    with audit_spool.restore_guard():
+        during = list(status.rows(live_key=False))
+    assert [r.key for r in during] == ["hub.busy", "hub.saves", "printers.settlement", "hub.datastore-mode"]
+    for row in during[1:]:
+        assert row.state == status.INFO and not row.fix and row.unread, row
+        assert "--resume" not in row.text and "--abandon" not in row.text, row
+    monkeypatch.setattr(updates, "install_lock_held", lambda: True)
+    assert list(status.rows(live_key=False))[-2:] == made[-2:]    # an update is no restore: the way on stays

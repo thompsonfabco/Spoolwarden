@@ -917,6 +917,7 @@ def _cut_apply_rows() -> Iterator[Row]:
 
 _STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut")  # rows a run's stops turn red
 _STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fix that starts services
+_RESTORE_OWN = re.compile(r"restore --(resume|abandon)")    # an unfinished restore's own commands
 
 
 _AS_FOUND: contextvars.ContextVar[bool] = contextvars.ContextVar("as_found", default=False)    # set in as_found
@@ -930,6 +931,13 @@ def as_found() -> Iterator[None]:
         yield
     finally:
         _AS_FOUND.reset(token)
+
+
+def _restoring() -> bool:
+    """A restore holds one of its locks."""
+    from .enterprise.store import audit_spool
+
+    return audit_spool.restore_running()
 
 
 def _busy() -> str:
@@ -951,14 +959,24 @@ def _busy() -> str:
 
 
 def _stopped_by_a_run(row: Row) -> bool:
-    """True for a row that a run's stops turn red, or whose fix would start what the run stopped."""
-    return row.state != OK and bool(row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix))
+    """True for a row that a run's stops turn red, or whose fix would start what the run stopped, or that tells of an
+    unfinished restore."""
+    return row.state != OK and bool(row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix)
+                                    or _of_a_restore(row))
+
+
+def _of_a_restore(row: Row) -> bool:
+    """True for a row that says a restore is unfinished, or names one of its commands."""
+    return (datastore_mode.REASONS[datastore_mode.RESTORE_INTERRUPTED] in row.text
+            or bool(_RESTORE_OWN.search(f"{row.text} {row.fix}")))
 
 
 def _while_busy(row: Row) -> Row:
     """`row` while a run goes on: what the run stops is no fault and no command starts it. Unread, so the watcher
     neither raises nor clears its alert."""
     text = row.text
+    if _RESTORE_OWN.search(text):
+        text = datastore_mode.REASONS[datastore_mode.RESTORE_INTERRUPTED]
     if row.key.startswith("hub.service."):
         text = catalogue_text("check_busy_service", "service {service} is stopped for now",
                               service=row.key.removeprefix("hub.service."))
@@ -975,13 +993,16 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     made = _rows(cfg, client_factory, live_key=live_key, station_pairing=station_pairing, device_names=device_names,
                  waiting=waiting, master_key=master_key)
     busy = None    # asked only when a row needs it: a healthy Hub starts nothing more for this
+    restoring = False    # whether what runs is a restore, whose own commands no row then offers
     for row in made:
         if not _AS_FOUND.get() and _stopped_by_a_run(row):
+            own = _of_a_restore(row)
             if busy is None:
                 busy = _busy()
+                restoring = bool(busy) and _restoring()
                 if busy:
                     yield Row(INFO, busy, group="Hub", key="hub.busy")
-            if busy:
+            if busy and (restoring or not own or row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix)):
                 row = _while_busy(row)
         yield row
 
