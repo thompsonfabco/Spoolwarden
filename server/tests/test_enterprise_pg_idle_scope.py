@@ -22,8 +22,8 @@ _IDLE = [[400, 1000, "idle"]]  # what both printers' records hold
 def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
-        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+        monkeypatch.setenv(f"SPOOLWARDEN_{name.upper()}", str(tmp_path / name))
+    monkeypatch.setenv("SPOOLWARDEN_NO_SYSTEMD", "1")
     config.save({"modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
     monkeypatch.setattr(printer_observations, "intervals", lambda pid: _IDLE)
