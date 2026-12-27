@@ -23,7 +23,7 @@ import sw_pg
 
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import datastore_mode as dm
-from spoolwarden import config, library, modules, moved_store, pairing
+from spoolwarden import alerts, config, library, modules, moved_store, pairing
 from spoolwarden.enterprise.store.errors import Unreachable
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the host record and the certificate are Linux's")  # Linux only
@@ -454,3 +454,24 @@ def test_the_web_unit_asking_the_hub_id_is_told_unreachable(hub, monkeypatch):
     monkeypatch.setattr(moved_store, "_NAMED", "web")    # this process now names itself the web unit
     with pytest.raises(Unreachable):
         pairing.hub_id()
+
+
+def test_the_alert_settings_lock_is_never_taken_with_a_connection_held(hub, monkeypatch):
+    client, token, _stores = hub
+    real, held_at_take, depth = alerts._lock, [], threading.local()  # the lock; per outermost take: a connection held?
+
+    class Seen:
+        def __enter__(self):
+            real.acquire()
+            depth.n = getattr(depth, "n", 0) + 1
+            if depth.n == 1:
+                shared = moved_store._SHARED.get()
+                held_at_take.append(shared is not None and shared.cm is not None)
+
+        def __exit__(self, *exc):
+            depth.n -= 1
+            real.release()
+
+    monkeypatch.setattr(alerts, "_lock", Seen())
+    assert "hub.storage" in {row["key"] for row in _get(client, token, "/api/health").json()["checks"]}
+    assert held_at_take and not any(held_at_take), held_at_take

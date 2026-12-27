@@ -214,6 +214,12 @@ def _reason(e: BaseException) -> str:
     return getattr(e, "strerror", None) or str(e) or e.__class__.__name__
 
 
+def together() -> threading.RLock:
+    """For several reads that ask the settings more than once: take them inside this, before holding a database
+    connection. Its holder may be waiting for one, so it is never taken while one is held."""
+    return _lock
+
+
 def load() -> dict:
     """The settings in force: the file's when there is a good one, else the last good ones, else the defaults.
     Windows can report the same stamp after an equal-size rewrite, so read the file again there.

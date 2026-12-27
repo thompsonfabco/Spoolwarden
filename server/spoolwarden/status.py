@@ -18,6 +18,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Iterable, Iterator
 
@@ -1003,7 +1004,9 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         from . import alerts
         disks = alerts.filesystems(rate=False)    # before the checkout: a hung mount must not keep a connection
         with moved_store.shared():    # the storage list and the alert settings
-            found = [*_marked(storage_rows(api_up), settings=True), *_marked(alerts_rows(cfg, disks), settings=True)]
+            told = _marked(alerts_rows(cfg, disks), settings=True)
+            first = [*islice(told, 1)]    # reads the alert settings: their lock before this block holds a connection
+            found = [*_marked(storage_rows(api_up), settings=True), *first, *told]
         yield from found
         yield from siem
     if "enterprise" in on or _converted():
@@ -1308,8 +1311,9 @@ def alerts_rows(cfg: dict | None = None, disks: list[dict] | None = None) -> Ite
     from . import alerts, alerts_api, datastore_mode
     say = alerts_api.say
     try:
-        bad = alerts.problem()
-        worst = alerts.worst(alerts.filesystems() if disks is None else alerts.rated(disks))
+        with alerts.together():    # one taking of the settings' lock: between the two a connection would be held
+            bad = alerts.problem()
+            worst = alerts.worst(alerts.filesystems() if disks is None else alerts.rated(disks))
     except datastore_mode.DatastoreRefused as exc:
         fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
