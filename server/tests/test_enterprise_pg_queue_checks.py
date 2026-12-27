@@ -200,3 +200,55 @@ def test_a_filter_runs_once_and_scope_off_asks_no_job(status, pg_db, pg_role_con
         assert after["artifact_blob_held"] * 2 == before["artifact_blob_held"]
     for name in ("production_scope_match", "production_scope_mode"):
         assert after.get(name, 0) < before[name], (name, before, after)
+
+
+def _commands(su, user_id: str) -> None:
+    """A finished attempt and a confirmed command for every plate of one owner, without the rows around them."""
+    with su.transaction():
+        su.execute("SET LOCAL session_replication_role = replica")  # no approval, qualification or claim is needed
+        su.execute("INSERT INTO production.printer_profile(printer_id,owner_id,project_id,registry_generation,revision) "
+                   "VALUES ('prn',%s,'p',0,1)", (user_id,))
+        su.execute("INSERT INTO production.attempt(attempt_id,plate_id,artifact_id,approval_id,owner_id,project_key,"
+                   "printer_id,qualification_id,configuration_digest,configuration_revision,state) "
+                   "SELECT gen_random_uuid(),plate_id,artifact_id,gen_random_uuid(),owner_id,project_key,'prn',"
+                   "gen_random_uuid(),'d',1,'completed' FROM production.plate")
+        su.execute("INSERT INTO production.command_intent(attempt_id,owner_id,project_key,actor_id,claim_id,"
+                   "claim_generation,operation_key,action,state,event_id) SELECT attempt_id,owner_id,project_key,"
+                   "owner_id,gen_random_uuid(),1,gen_random_uuid(),'start','confirmed',gen_random_uuid() "
+                   "FROM production.attempt")
+
+
+def test_the_page_finds_the_commands_of_a_job_by_their_attempt(pg_role_conn):
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    w = _world(owner)
+    with owner.transaction():
+        _jobs(owner, w["member_id"], "p", ("queued",) * 400)
+    su = pg_role_conn("postgres", autocommit=True)
+    _commands(su, w["member_id"])
+    su.execute("ANALYZE")
+    opener, tok = w["callers"]["administrator"]
+    svc = pg_role_conn("sw_service_r")
+    with svc.transaction(), svc.cursor() as cur:
+        cur.execute(opener, (tok,))
+        cur.execute("SELECT ctx.production_jobs_queue('all',0,50)")
+        assert any(job["latest_command"] for job in cur.fetchone()[0]["jobs"])
+        cur.execute("SELECT seq_scan FROM pg_stat_xact_user_tables "
+                    "WHERE schemaname='production' AND relname='command_intent'")
+        assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("version", [38, 81], ids=["from-0.8.2", "from-0.8.90"])
+def test_the_command_index_goes_on_a_filled_database_and_comes_off(version, pg_cluster, pg_template_db, pg_role_conn):
+    index = "SELECT to_regclass('production.command_intent_attempt_idx') IS NOT NULL"
+    with _fresh_owner_db(pg_cluster) as (db_name, owner):
+        assert migrate.run_migrations(owner, to_version=version, render=False, pre_dump=False) == version
+        with owner.transaction(), owner.cursor() as cur:
+            user = _seed_user(cur, "boss", "administrator")
+        with owner.transaction():
+            _jobs(owner, user, "p", ("queued", "held"))
+        su = pg_role_conn("postgres", dbname=db_name, autocommit=True)
+        _commands(su, user)
+        assert migrate.run_migrations(owner, pre_dump=False) == migrate.schema_requirement()[0]
+        assert owner.execute(index).fetchone()[0]
+        owner.execute((_DOWN.parent / "0083_w01_command_attempt_index.sql").read_text(encoding="utf-8").encode())
+        assert not owner.execute(index).fetchone()[0]
