@@ -35,6 +35,7 @@ READY_REASONS = {       # the reasons only the readiness check gives -> one plai
 READY_ACTIONS = {       # every reason /api/ready can add to the mode's own -> the one action that helps
     **STORE_ACTIONS,
     "database_unreachable": "check the database connection and run `sudo spoolwarden datastore verify`",
+    "database_unreachable.local": "run `sudo spoolwarden enterprise db start`",    # an action id, not a reason
     "database_binding_mismatch": dm.ACTIONS["identity_mismatch"],
     "listener_pending": LISTENER_ACTION,
     "inventory_unavailable": f"check `systemctl status {hostlayout.INVENTORY_UNIT}` and run "
@@ -106,6 +107,13 @@ def _listener_pending() -> bool:
     return moonraker_takeover.listener_pending()
 
 
+def unreachable_id() -> str:
+    """The action id for a database that does not answer: its own when the Hub can start that database."""
+    from . import database_ask
+
+    return "database_unreachable" + (".local" if database_ask.hubs_own_database() else "")
+
+
 def _probe_database() -> dict[str, str | bool]:
     mode = dm.ENTERPRISE_PG
     try:
@@ -120,7 +128,7 @@ def _probe_database() -> dict[str, str | bool]:
     except Exception as exc:  # Driver errors may contain connection details.
         _log.warning("Database readiness probe failed (%s)", type(exc).__name__)
         return {"ready": False, "mode": mode, "reason": "database_unreachable",
-                "action": READY_ACTIONS["database_unreachable"]}
+                "action": READY_ACTIONS[unreachable_id()]}
     if problem:
         return {"ready": False, "mode": mode, "reason": problem, "action": STORE_ACTIONS[problem]}
     return {"ready": True, "mode": mode}

@@ -32,6 +32,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Set it again: sudo spoolwarden config set remote.acme_window 03:30',
     'Show storage use (Hub page, Overview)',
     'Start the database cluster: sudo spoolwarden enterprise db start',
+    'Start the database: sudo spoolwarden enterprise db start',
     "The Hub uses the database's values. Change a setting on its page or with: sudo spoolwarden config set KEY VALUE. The next save takes these out of the file.",
     "Turn on an administrator's sign-in method, or make a local administrator active, then run: sudo spoolwarden enterprise db maintain",
     'Update it: on that machine run sudo spoolwarden update.',

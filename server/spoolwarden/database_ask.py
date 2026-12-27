@@ -286,6 +286,20 @@ _UNREAD = {
 }
 
 
+START_FIX = "Start the database: sudo spoolwarden enterprise db start"  # for this machine's own cluster only
+
+
+def hubs_own_database() -> bool:
+    """Whether the Hub is on PostgreSQL and database.xml says it is this machine's cluster; False when either cannot
+    be read, so a remote server is never told a start."""
+    try:
+        from .enterprise.store import conninfo
+        return (datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+                and conninfo.load_config().mode == "local")
+    except Exception:  # noqa: BLE001 - not known: no start is named
+        return False
+
+
 def say_unread(reason: str = "") -> tuple[str, str]:
     """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
     failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""
@@ -294,8 +308,10 @@ def say_unread(reason: str = "") -> tuple[str, str]:
     if held is not None and held.rights is not None and reason == getattr(held.rights, "reason", None):
         from .enterprise.store import refused
         return refused.what_of(str(held.rights)), refused.fix_of(getattr(held.rights, "check", ""))
-    if reason in ("connect_failed", "no_answer"):
+    if reason in ("connect_failed", "no_answer", "OperationalError"):    # the driver's word for a lost server too
         reason = "one_connection" if answers() else "away"
+    if reason == "away" and hubs_own_database():
+        return _UNREAD[reason][0], START_FIX
     return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
                                    "Check the database: sudo spoolwarden enterprise db status")
 

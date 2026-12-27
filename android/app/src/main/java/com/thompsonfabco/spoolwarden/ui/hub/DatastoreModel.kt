@@ -126,6 +126,7 @@ internal val DATASTORE_ACTIONS: Map<String, Int> = mapOf( // action id -> what t
     "record.sealed_source" to R.string.datastore_status_action_record_sealed_source,
     "record.stale_dataset" to R.string.datastore_status_action_record_stale_dataset,
     "database_unreachable" to R.string.datastore_status_action_database_unreachable,
+    "database_unreachable.local" to R.string.datastore_status_action_database_unreachable_local,
     "database_binding_mismatch" to R.string.datastore_status_action_database_binding_mismatch,
     "schema_mismatch" to R.string.datastore_status_action_schema_mismatch,
     "privilege_missing" to R.string.datastore_status_action_privilege_missing,

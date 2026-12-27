@@ -8045,6 +8045,7 @@
     <!-- 1=since -->
     <string name="ent_db_check_unreachable">Enterprise database unreachable since %1$s</string>
     <string name="ent_db_check_unreachable_fix">Check the database service: sudo spoolwarden enterprise db status</string>
+    <string name="ent_db_check_unreachable_local_fix">Start the database: sudo spoolwarden enterprise db start</string>
     <string name="ent_db_check_unreachable_remote_fix">Check the database service: sudo spoolwarden enterprise db status. If the server\'s CA certificate was changed: sudo spoolwarden features apply</string>
     <!-- 1=actual 2=required -->
     <string name="ent_db_check_schema_old">Enterprise database schema (%1$s) is older than this Hub requires (%2$s)</string>
@@ -8920,6 +8921,7 @@
     <string name="datastore_status_action_restore_pending">finish the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>
     <string name="datastore_status_action_write_unavailable">the database takes no writes: make it writable (a standby or a read-only setting)</string>
     <string name="datastore_status_action_database_unreachable">check the database connection and run `sudo spoolwarden datastore verify`</string>
+    <string name="datastore_status_action_database_unreachable_local">run `sudo spoolwarden enterprise db start`</string>
     <string name="datastore_status_action_database_binding_mismatch">run `sudo spoolwarden datastore verify` and follow what it says</string>
     <string name="datastore_status_action_listener_pending">wait a few seconds for the printer listener to restart with the new settings; if it stays pending, run `sudo spoolwarden modules apply`</string>
     <!-- 1=unit -->

@@ -1076,6 +1076,11 @@ def _reads_rows(cfg: dict) -> Iterator[Row]:
                   key="label-reader.reads-today")
 
 
+def _db_fix_key() -> str:
+    """The catalogue key of what to do about a database that does not answer."""
+    return "ent_db_check_unreachable_local_fix" if database_ask.hubs_own_database() else "ent_db_check_unreachable_fix"
+
+
 def waiting_rows() -> Iterator[Row]:
     """The row of a refused new connection, and the one row that says alerts wait; asked for after every row whose
     reading could make them wait."""
@@ -1120,7 +1125,10 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
             yield _refusal_row(denied, "hub.inventory", "Hub")
         else:
             why = "it could not be reached" if re.fullmatch(r"[a-z]+(_[a-z]+)+", str(e)) else e     # not a code word
-            yield Row(FAIL, f"inventory service not answering: {why}", f"sudo systemctl start {NATIVE_UNIT}",
+            fix = f"sudo systemctl start {NATIVE_UNIT}"
+            if database_ask.hubs_own_database() and not database_ask.answers():    # it waits for its database
+                fix = database_ask.START_FIX
+            yield Row(FAIL, f"inventory service not answering: {why}", fix,
                       group="Hub", key="hub.inventory")
     except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
         refused = str(e)
@@ -1210,7 +1218,7 @@ def _why_unknown(exc: Exception) -> tuple[str, str, type[Row]]:
     if not reason:      # not a refusal of the store: whatever it is, the database is not said to be away
         return (type(exc).__name__, "check the database: sudo spoolwarden enterprise db status", Row)
     why, fix = database_ask.say_unread(reason)
-    if reason in ("connect_failed", "no_answer") and not database_ask.answers():
+    if reason in ("connect_failed", "no_answer") and not database_ask.hubs_own_database() and not database_ask.answers():
         fix = catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers")
     return why, fix, UnreadRow
 
@@ -1328,7 +1336,7 @@ def alerts_rows(cfg: dict | None = None, disks: list[dict] | None = None) -> Ite
     elif why == "away":
         from .station.page import say as page_say     # these settings are in the database: no file is at fault
         yield Row(FAIL, page_say("ent_db_unavailable_banner"),
-                  page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
+                  page_say(_db_fix_key(), command="spoolwarden"), group="Hub",
                   key="hub.alerts-settings")
     elif why:
         yield _unread_row("Alert settings", "hub.alerts-settings", "Hub")
@@ -1578,7 +1586,7 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
             yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.enterprise-db")
             return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
-                  say("ent_db_check_unreachable_fix", command="spoolwarden"),
+                  say(_db_fix_key(), command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
     for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
