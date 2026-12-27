@@ -83,14 +83,16 @@ Software rollback is not an undo of the inventory migration.
 
 Moonraker deducts the filament it uses from the active spool in the inventory while it prints (its own `[spoolman]`
 support). The Hub only records each finished job in the printer's usage log; those entries cannot be undone from the
-Hub (correct the spool in the inventory instead). The printer status warns when Moonraker reports usage to another
+Hub (correct the spool in the inventory instead). One exception: a spool whose number an earlier spool had is not
+charged (the port answers 404) until it is placed on that printer in the Hub. The printer status warns when Moonraker reports usage to another
 spool server, or to none.
 
 Usage that Moonraker could not yet hand over, because the Hub was away, is held in Moonraker's memory only. If Moonraker
 restarts before the Hub is back, that usage is lost: correct the spool's weight by hand.
 
 Fluidd may say "Live updates from Spoolman aren't working. Spoolman is blocking Fluidd's browser origin...". This is
-known and harmless: the Hub takes no live-update connection from a browser page, and picking a spool in Fluidd works.
+known and harmless: the Hub takes no live-update connection from a browser page, and picking a spool in Fluidd works (a spool whose number
+was used before must first be placed on that printer in the Hub).
 
 On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_FK_TOOL_CHANGED T=<n>` does that (an alias of `_SW_TOOL_CHANGED`); add it to the end of your tool-change macro. Your own macros use this earlier name, which every version of the add-on defines, so going back to an earlier add-on keeps working. A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
 this themselves.
@@ -103,9 +105,11 @@ Orca's filament slots: for a multi-tool printer it reads Moonraker's `lane_data`
 toolchangers (`sudo spoolwarden printer lane-data <printer> auto|on|off`; never on AFC printers, AFC writes it
 itself). OrcaSlicer's own "Sync filaments" reads `lane_data` too.
 
-To install the plugin, copy `spool_sync.py` into `%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows) and enable it in
-Orca's Plugins dialog. It needs an Orca build with the preset plugin API (nightly after 2026-10-23). To use it with more
-printers, list their addresses, one per line, in `hosts.txt` in the plugin's storage folder. See the [Spool Sync guide](../integrations/orca-spool-sync/README.md).
+To install the plugin (OrcaSlicer 2.5.4 or newer), copy `spool_sync.py` into
+`%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows), choose the host type **Moonraker (Klipper)** for the printer,
+and tick **Activate** for Spool Sync under the menu **Plugins**. Restart Orca after you change the printer's host. For
+another printer, restart Orca with that printer chosen, and allow it once. See the
+[Spool Sync guide](../integrations/orca-spool-sync/README.md).
 
 ## The Klipper add-on (optional, runs on the printer)
 

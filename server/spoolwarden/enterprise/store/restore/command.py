@@ -380,7 +380,7 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
                ask: Callable[[str], str], out, sign_in: list[str] | None = None,
                certificate: list[str] | tuple[str, ...] = (), disaster: bool = False,
                with_host_files: bool = False) -> bool:
-    out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
+    out(f"{restore_flow.backup_line(found)}\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
     if with_host_files:
@@ -478,7 +478,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 certificate = _certificate_lines() if new_machine and not with_host_files else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
                                   sign_in=sign_in, disaster=disaster,
-                                  certificate=([restore_flow.OLD_HUB_LINE, files.NEW_MACHINE_LINE, *certificate] if new_machine
+                                  certificate=([restore_flow.OLD_HUB_LINE if found.host else restore_flow.MAYBE_OLD_HUB_LINE,
+                                                files.NEW_MACHINE_LINE, *certificate] if new_machine
                                                else certificate),
                                   with_host_files=with_host_files):
                     out("Nothing changed.")

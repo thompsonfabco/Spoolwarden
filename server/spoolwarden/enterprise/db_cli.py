@@ -88,9 +88,9 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
 
     db_res = dbsub.add_parser("restore", help="restore the Enterprise database from a dump file (root)")
     db_res.add_argument("dump", nargs="?", default=None,
-                        help="path to the database dump file or a Hub backup zip (omit with --resume or --abandon)")
+                        help="path to the database dump file or a Hub backup file (omit with --resume or --abandon)")
     db_res.add_argument("--password-file", default=None, metavar="FILE",
-                        help="read the password of an encrypted backup zip from FILE")
+                        help="read the password of an encrypted backup file from FILE")
     db_res.add_argument("--allow-wider", action="store_true",
                         help="skip never-wider account, credential and service-account rules (policy and roles stay carried)")
     db_res.add_argument("--disaster", action="store_true",
@@ -493,7 +493,7 @@ def _cmd_db_restore(
             except StoreError as exc:
                 return _handle_store_error(exc, err_line=err_line)
     if password_file:
-        output.error("--password-file goes with a backup zip.", "see: spoolwarden enterprise db restore -h")
+        output.error("--password-file goes with a backup file.", "see: spoolwarden enterprise db restore -h")
         return output.USAGE
 
     wider_rows: tuple[str, ...] | None = None

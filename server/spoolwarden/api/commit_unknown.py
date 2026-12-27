@@ -6,6 +6,7 @@ import json
 
 from starlette.responses import JSONResponse
 
+from ..enterprise.auth.helper_client import READ_REQUEST
 from ..enterprise.store.errors import UNCONFIRMED_CODE as CODE, unconfirmed_commits
 
 
@@ -40,6 +41,7 @@ class TellUnconfirmed:
                 await _unconfirmed(bytes(body), held["headers"])(scope, receive, send)
 
         token = unconfirmed_commits.set(noted)
+        reading = READ_REQUEST.set(scope.get("method") in ("GET", "HEAD"))
         try:
             await self.app(scope, receive, tell)
         except Exception:
@@ -49,6 +51,7 @@ class TellUnconfirmed:
             raise
         finally:
             unconfirmed_commits.reset(token)
+            READ_REQUEST.reset(reading)
 
 
 def _unconfirmed(body: bytes, headers) -> JSONResponse:

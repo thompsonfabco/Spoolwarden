@@ -25,6 +25,7 @@ BROWSER_LANE = (      # file name patterns of the tests that run on the browser 
     "test_rule_discard.py",
     "test_rule_reasons.py",
     "test_w01_pages3_governed.py",
+    "test_w01_last_lows.py",
     "test_datastore_residual_readers.py",
     "test_rows_preview_errors.py",
     "test_w00_setup_state.py",

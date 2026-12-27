@@ -47,7 +47,8 @@ async function lockOptions(chip) {
   if (ok) { setLock("locked"); toast(t("lock_toast_untrusted")); }
 }
 
-// unlock(change, run, onCancel): change names the pending change ("forget Workshop X1"), null from the chip
+// unlock(change, run, onCancel): change names the pending change ("forget Workshop X1"), null from the chip,
+// true when the code is asked only to view
 export function unlock(change, run, onCancel, opener) {
   const code = field({ type: "secret", name: "code", label: t("unlock_field_label"), hint: t("unlock_field_hint"),
     short: true, mono: true, attrs: { inputmode: "numeric" } });
@@ -56,7 +57,8 @@ export function unlock(change, run, onCancel, opener) {
     kind: "entry",
     title: t("unlock_title"),
     opener,
-    text: setting("noCode") ? t("lock_no_code") : change ? t("unlock_text_change", { change }) : t("unlock_text_chip"),
+    text: setting("noCode") ? t("lock_no_code") : change === true ? t("unlock_text_view")
+      : change ? t("unlock_text_change", { change }) : t("unlock_text_chip"),
     fields: [code],
     after: trust,
     confirm: t(run ? "unlock_continue" : "unlock_button"),

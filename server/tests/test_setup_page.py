@@ -7,6 +7,7 @@ CLI's, one audit line per change without the value, the root helper's own checks
 closing line at a terminal and without one."""
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import logging
 import re
 import socket
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,8 @@ from spoolwarden import (api, apply, cli, config, modules, pairing, reader_token
                           helper as setup_helper, setup_page)
 import shutil
 from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
+from spoolwarden import hostlayout
+from spoolwarden.api.commit_unknown import TellUnconfirmed
 from spoolwarden.bridge import registry
 from spoolwarden.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
 from spoolwarden.inventory_client import InventoryClient
@@ -1465,3 +1469,40 @@ def test_job_name_of_reads_the_old_and_the_new_header():
         assert setup_helper.job_name_of("==> filament-kit " + " ".join(argv)) == name   # a log from before the rename
     assert setup_helper.header("update").startswith("==> spoolwarden ")
     assert setup_helper.job_name_of("==> something else") is None
+
+
+def test_the_helper_socket_takes_a_pages_requests_at_once():
+    sock = (SYSTEMD / hostlayout.SETUP_SOCKET_UNIT).read_text(encoding="utf-8")
+    assert int(re.search(r"^MaxConnections=(\d+)$", sock, re.M)[1]) >= 32
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets")
+def test_a_dropped_read_never_says_a_change_was_not_confirmed(tmp_path):
+    path = str(tmp_path / "s.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)
+        server.listen(1)
+
+        def drop():                 # what systemd does over MaxConnections: take the connection and close it
+            server.accept()[0].close()
+
+        thread = threading.Thread(target=drop)
+        thread.start()
+        replies = []
+
+        async def page(scope, receive, send):       # a read of the page: its code check is what the socket dropped
+            replies.append(setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"}))
+
+        asyncio.run(TellUnconfirmed(page)({"type": "http", "method": "GET"}, None, None))
+        thread.join()
+    reply = replies[0]
+    assert reply["status"] == 503 and "confirm" not in reply["error"] and "try again" in reply["error"]
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets")
+def test_a_refused_call_names_the_start_command(tmp_path):
+    path = str(tmp_path / "s.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)       # the socket file a stopped unit leaves: nothing listens
+    reply = setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"})
+    assert reply["status"] == 503 and f"enable --now {hostlayout.SETUP_SOCKET_UNIT}" in reply["error"]

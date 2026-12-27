@@ -9,7 +9,9 @@ SocketUser=root
 SocketGroup=filament-kit
 SocketMode=0660
 Accept=yes
-MaxConnections=4
+# A limit because each connection starts a root process. A page asks several things at once (a browser runs up to six
+# requests, and several people may be on it); systemd drops a connection over the limit, so it is well above that.
+MaxConnections=32
 
 [Install]
 WantedBy=sockets.target

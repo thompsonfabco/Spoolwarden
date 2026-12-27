@@ -1,6 +1,7 @@
 """A printer that still remembers a reused spool number: the printers' port refuses its usage unless the spool is placed on that
 printer, and the Hub's usage log shows the report as not booked. Files mode and PostgreSQL."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -43,6 +44,7 @@ def hub(request, tmp_path, monkeypatch):
         with closing(sqlite3.connect(db)) as conn:
             _spool(NativeInventory(conn))
     monkeypatch.setattr(intake_history, "_ids_newest_first", lambda: [])
+    monkeypatch.setattr(takeover, "_looks", {})       # no name look-up kept from another test
     printer = registry.add_klipper("Voron", PRINTER, 7125).serial
     klipper_usage._write(printer, [{"id": "k-1", "job": "1", "file": "old.gcode", "status": "completed",
                                     "source": "moonraker", "ended": ENDED_2020, "spool_id": 1}])
@@ -142,6 +144,7 @@ def test_a_failed_name_lookup_keeps_the_printers_last_address(hub, monkeypatch):
         raise OSError("no such name")
 
     monkeypatch.setattr(reused_usage.socket, "getaddrinfo", fail)
+    monkeypatch.setattr(takeover, "LOOKUP_KEEP_S", 0.0)       # the name is looked up anew
     tell_port()
     assert use(hub.own).status_code == 200
 
@@ -162,3 +165,36 @@ def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
     klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
                                     {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
     assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
+
+
+def _silent_names(monkeypatch, seconds):
+    """A look-up of a name ending in .local takes `seconds` and finds nothing."""
+    real = reused_usage.socket.getaddrinfo
+
+    def silent(host, *a):
+        if not str(host).endswith(".local"):
+            return real(host, *a)
+        time.sleep(seconds)
+        raise OSError("no such name")
+
+    monkeypatch.setattr(reused_usage.socket, "getaddrinfo", silent)
+
+
+def test_a_rename_waits_for_no_silent_name(hub, monkeypatch):
+    registry.set_address(hub.pid, "dead-one.local")
+    registry.add_klipper("Two", "dead-two.local", 7125)
+    registry.add_klipper("Three", "dead-three.local", 7125)
+    _silent_names(monkeypatch, 3)
+    started = time.monotonic()
+    assert registry.rename(hub.pid, "Trident")
+    assert time.monotonic() - started < 1
+
+
+def test_a_spool_on_a_printer_whose_name_is_not_yet_known_is_not_refused(hub, monkeypatch):
+    registry.set_address(hub.pid, "slow-one.local")
+    other = registry.add_klipper("Two", OTHER, 7125).serial
+    hub.client.patch("spool/1", {"location": "Voron – T0"})
+    _silent_names(monkeypatch, 3)
+    tell_port()
+    assert other and use(hub.other).status_code == 404 and left(hub) == 500     # a printer that is known
+    assert use(hub.own).status_code == 200 and left(hub) < 500

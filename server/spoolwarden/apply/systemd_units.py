@@ -35,8 +35,10 @@ ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterp
 LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"
 # I13 (F-052): every unit that reads or writes enterprise secrets loads the master key as the encrypted credential
 # (enterprise/secrets_store.py) through this drop-in; the backup unit no longer reads the master key (design §11.1),
-# and the root command line decrypts it itself (systemd-creds)
-ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service")
+# and the root command line decrypts it itself (systemd-creds). The preset build opens the printers' stored access codes;
+# the library job, open to the internet, never gets the key (it asks the Hub for the token)
+ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
+                        hostlayout.BUILD_UNIT)
 _RETIRED_ENTERPRISE_KEY_UNITS = ("filament-kit-backup.service",)
 ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
 # The jobs under the service account: they read and write what the Hub keeps in the database, as the Hub does (F100).

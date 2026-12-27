@@ -1075,6 +1075,7 @@
   "unlock_field_label": "Einrichtungscode",
   "unlock_text_change": "Um {change}, geben Sie den 8-stelligen Einrichtungscode ein. Zum Ansehen ist nichts nötig; jede Änderung erfordert den Code.",
   "unlock_text_chip": "Zum Ansehen ist nichts nötig. Jede Änderung erfordert den 8-stelligen Einrichtungscode.",
+  "unlock_text_view": "Um dies anzusehen, geben Sie den 8-stelligen Einrichtungscode ein.",
   "unlock_title": "Einrichtungscode eingeben",
   "unlock_toast_trusted": {
     "one": "Entsperrt. Dieser Computer ist für {count} Tag vertrauenswürdig.",
@@ -1112,7 +1113,7 @@
   "devices_col_paired": "Gekoppelt",
   "devices_col_status": "Status",
   "devices_empty": "Noch nichts gekoppelt. Koppeln Sie ein Telefon, um darüber Spulen hinzuzufügen.",
-  "devices_last_intake": "{time} (letzte Erfassung)",
+  "devices_last_intake": "{time} (letzte Meldung)",
   "devices_link_station": "Wiegestation verknüpfen",
   "devices_link_sync": "Slicer Sync verknüpfen",
   "devices_meta_paired": {
@@ -2173,7 +2174,8 @@
   },
   "common_value_none": "keine",
   "settings_restore_summary_other_host": "Die Sicherung stammt von einem anderen Computernamen: Der Hub erhält ein neues Zertifikat, daher müssen Smartphones und Slicer Sync erneut gekoppelt werden. Für diesen Hub eingerichtete Tag-Leser müssen neu eingerichtet werden.",
-  "settings_restore_summary_other_hub": "einem anderen Hub",
+  "settings_restore_summary_maybe_old_hub": "Diese Sicherung nennt den Computer nicht, auf dem sie erstellt wurde. Stammt sie von einem anderen Hub, schalten Sie diesen aus und lassen Sie ihn aus: Zwei Hubs würden Aufträge an dieselben Drucker senden.",
+  "settings_restore_summary_unrecorded": "nicht erfasst",
   "settings_restore_summary_replaces": "Dadurch werden die Spulen, Einstellungen, Drucker und Kopplungen auf diesem Hub ersetzt. Der aktuelle Stand wird vorher als Sicherung gespeichert.",
   "settings_restore_summary_etc_files": "Konfigurationsdateien: {list}",
   "settings_restore_summary_host_files": "Hostgebundene Dateien: {list}",

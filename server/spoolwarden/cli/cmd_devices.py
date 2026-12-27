@@ -183,7 +183,7 @@ def cmd_devices(yes: bool = False, forget: str | None = None) -> int:
         return 0
     word = lambda d: {True: "answering", False: "not answering"}.get(reach.get(d["id"]), "")
     seen = lambda d: (
-        (_fmt_time(d["last_seen"]) + " (last intake)")
+        (_fmt_time(d["last_seen"]) + " (last check-in)")
         if d.get("type") == "station" and d["last_seen"]
         else _fmt_time(d["last_seen"])
     )
