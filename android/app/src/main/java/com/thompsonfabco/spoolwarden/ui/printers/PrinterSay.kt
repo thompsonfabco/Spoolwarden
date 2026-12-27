@@ -101,6 +101,7 @@ internal fun cameraErrorText(code: String): Int = when (code) {
 internal fun usageReason(code: String): Int? = when (code) {
     "file_not_found" -> R.string.printer_usage_reason_file_not_found
     "no_slice_info" -> R.string.printer_usage_reason_no_slice_info
+    "number_reused" -> R.string.printer_usage_reason_number_reused
     "plate_not_found" -> R.string.printer_usage_reason_plate_not_found
     "printer_unreachable" -> R.string.printer_usage_reason_printer_unreachable
     "cert_changed" -> R.string.printer_usage_reason_cert_changed

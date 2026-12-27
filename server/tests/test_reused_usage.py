@@ -1,0 +1,113 @@
+"""A printer that still remembers a reused spool number: the printers' port refuses its usage unless the spool is placed on that
+printer, and the Hub's usage log shows the report as not booked. Files mode and PostgreSQL."""
+import json
+from types import SimpleNamespace
+
+import pytest
+from fakes.local_inventory import Local
+from starlette.testclient import TestClient
+from test_w01_t03_4 import pg  # noqa: F401  (fixture: the PostgreSQL inventory provider)
+
+from spoolwarden import intake_history, inventory_api_clients as clients_mod, inventory_meta, moonraker_takeover as takeover
+from spoolwarden import native_inventory_service as nis
+from spoolwarden.bridge import registry
+from spoolwarden.bridge.klipper import manager
+from spoolwarden.bridge.klipper import usage as klipper_usage
+from spoolwarden.inventory_database import NativeInventory, create_empty
+
+PRINTER = "192.168.50.18"       # the printer the reused spool is placed on, or not
+OTHER = "192.168.50.19"         # a second printer on the port
+SPOOL = "/api/v1/spool/1"       # the reused spool, as Moonraker names it
+ENDED_2020 = 1577836800.0       # end of a print of the earlier spool 1
+
+
+@pytest.fixture(params=["files", "postgresql"])
+def hub(request, tmp_path, monkeypatch):
+    """The Hub's inventory service and the printers' port on one store; spool 1's number is in an older usage log."""
+    for name in ("etc", "state", "opt"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    db, extra = tmp_path / "inventory.db", {}
+    if request.param == "postgresql":
+        provider = request.getfixturevalue("pg")
+        extra = {"provider": provider, "api_clients": lambda: clients_mod.EMPTY}
+        monkeypatch.setattr(nis, "_installation", lambda: "reuse-test")
+        with provider.open() as repo:
+            _spool(NativeInventory(repo))
+    else:
+        create_empty(db)
+        inventory_meta.create(tmp_path / inventory_meta.PATH.name)
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(db)) as conn:
+            _spool(NativeInventory(conn))
+    monkeypatch.setattr(intake_history, "_ids_newest_first", lambda: [])
+    printer = registry.add_klipper("Voron", PRINTER, 7125).serial
+    klipper_usage._write(printer, [{"id": "k-1", "job": "1", "file": "old.gcode", "status": "completed",
+                                    "source": "moonraker", "ended": ENDED_2020, "spool_id": 1}])
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"bind": "0.0.0.0", "clients": [PRINTER, OTHER], "armed": True}), encoding="utf-8")
+    port = nis.create_app(db, legacy_policy=policy, **extra)
+    base = f"http://print-hub.home.arpa:{takeover.PORT}"
+    with TestClient(nis.create_app(db, **extra), base_url="http://localhost") as service:
+        client = Local(service)
+        monkeypatch.setattr(manager, "InventoryClient", lambda url: client)
+        monkeypatch.setattr(manager.config, "load", lambda: {"inventory_backend": "native"})
+        with TestClient(port, base_url=base, client=(PRINTER, 4000)) as own, \
+                TestClient(port, base_url=base, client=(OTHER, 4000)) as other:
+            yield SimpleNamespace(client=client, own=own, other=other, pid=printer)
+
+
+def _spool(inventory):
+    inventory.create_filament({"name": "PLA", "weight": 1000, "density": 1.24, "diameter": 1.75})
+    inventory.create_spool({"filament_id": 1, "remaining_weight": 500})
+
+
+def tell_port():
+    """One round of the Hub's main service."""
+    manager.KlipperFamily._publish_reuse(SimpleNamespace(_conns={"x": None}, _reuse_seen={}))
+
+
+def use(printer):
+    return printer.put(f"{SPOOL}/use", json={"use_length": 1000})
+
+
+def left(hub):
+    return hub.client.get("spool/1")["remaining_weight"]
+
+
+def rows(hub):
+    return manager.KlipperFamily.usage(None, hub.pid, 36500)
+
+
+def test_a_printer_that_remembers_a_reused_number_is_refused_and_the_log_says_so(hub):
+    tell_port()
+    assert use(hub.own).status_code == 404 and left(hub) == 500
+    new = rows(hub)[0]
+    assert (new["spool_id"], new["error"]) == (1, "number_reused") and 2.9 < new["grams"] < 3.1
+    assert [r.get("error") for r in rows(hub)[1:]] == [None]      # the earlier spool's print is as it was
+
+
+def test_a_reused_spool_placed_on_the_printer_is_charged(hub):
+    hub.client.patch("spool/1", {"location": "Voron – T0"})
+    tell_port()
+    assert use(hub.own).status_code == 200 and left(hub) < 500
+    charged = left(hub)
+    assert use(hub.other).status_code == 404 and left(hub) == charged      # placed there, not on the other printer
+    assert [r.get("error") for r in rows(hub)] == [None]          # the other address is not this printer
+
+
+def test_the_jobs_own_row_says_it_was_not_booked(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    klipper_usage._write(hub.pid, [{"id": "k-2", "job": "2", "file": "new.gcode", "status": "completed",
+                                    "source": "moonraker", "started": at - 60, "ended": at + 60, "spool_id": 1,
+                                    "grams": 3.0}])
+    assert [(r["id"], r.get("error")) for r in rows(hub)] == [("k-2", "number_reused")]
+
+
+def test_a_number_used_once_is_charged(hub):
+    klipper_usage._write(hub.pid, [])
+    tell_port()
+    assert use(hub.own).status_code == 200 and left(hub) < 500

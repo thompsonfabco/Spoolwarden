@@ -37,7 +37,7 @@ from starlette.routing import Route, WebSocketRoute
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
 from . import (address_cli, config, datastore_mode, demo, hostlayout, http_body, hubport, inventory_api_clients,
-               inventory_meta, moonraker_takeover as takeover, moved_store, tags)
+               inventory_meta, moonraker_takeover as takeover, moved_store, reused_usage, tags)
 from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
 from .inventory.repository import StoreProvider
@@ -794,6 +794,11 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if found is None:
                 raise InventoryError("unknown setting", 404)
             return found
+        elif (operation == ["setting", reused_usage.KNOWN] and method == "POST" and not legacy
+                and not moonraker_only):      # the Hub's own note for the printers' port
+            if not (isinstance(body, dict) and set(body) == {"spools", "places"}):
+                raise InventoryError("expected spools and places", 422)
+            return meta_call(lambda db: inventory_meta.put_json(db, reused_usage.KNOWN, body), write=True)
         elif operation == ["setting", "currency"] and method == "POST":
             value = body.get("value")
             if isinstance(value, str) and value.startswith('"'):
@@ -850,6 +855,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # before the store is opened: these open their own connection, and a request holds one at a time
         if operation[0] in ("field", "setting") and len(operation) > 1:
             return meta_operation(operation, method, body)
+        if legacy and method == "PUT" and operation[2:] == ["use"] and _is_id(operation[1]):
+            refuse_reused(request, int(operation[1]), body)
         with _opened(store, method)() as repo:
             key = request.headers.get("idempotency-key")
             # record writes only: fields and settings are written through their own connection, outside this transaction
@@ -867,6 +874,25 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return repo.receipted(_printer_claim(request, operation, body),
                                       lambda: route(repo, request, body, operation, method))
             return route(repo, request, body, operation, method)
+
+    def refuse_reused(request, key, body):
+        """A printer's usage of a number another spool had before is refused (404: Moonraker then lets go of the
+        number) and kept for the Hub to show, unless the spool is placed on that printer."""
+        known = meta_call(lambda db: inventory_meta.get_setting(db, reused_usage.KNOWN), fallback=lambda: None)
+        known = json.loads(known["value"]) if known else None
+        if not known or str(key) not in known.get("spools", {}):
+            return
+        with _opened(store, "GET")() as repo:
+            spool = NativeInventory(repo).get_spool(key)
+        peer = request.client.host if request.client is not None else None
+        if not reused_usage.refuses(known, spool, peer):
+            return
+        meta_call(lambda db: inventory_meta.append_json(db, reused_usage.REFUSED,
+                                                        reused_usage.refusal(spool, peer, body), reused_usage.KEEP),
+                  write=True)
+        log.warning("Moonraker inventory usage refused: spool number %s was used by another spool before and is not "
+                    "placed on the printer at %s", key, peer)
+        raise InventoryError(f"No spool with ID {key} found.", 404)
 
     def route(repo, request, body, operation, method):
         """The routes on the records, for one request with its repository."""

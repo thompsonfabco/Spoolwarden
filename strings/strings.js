@@ -2910,6 +2910,7 @@ window.SW_TEXT = Object.freeze({
   "printer_usage_reason_file_not_found": "print file not found on the printer",
   "printer_usage_reason_no_mapping": "the printer didn't say which slots it used",
   "printer_usage_reason_no_slice_info": "the print file has no filament amounts",
+  "printer_usage_reason_number_reused": "another spool had this number before, and this spool is not placed on this printer",
   "printer_usage_reason_plate_not_found": "the printed plate was not in the print file",
   "printer_usage_reason_print_repeated": "the printer reported the same print again, and its first entry counts",
   "printer_usage_reason_printer_unreachable": "the printer could not be reached",

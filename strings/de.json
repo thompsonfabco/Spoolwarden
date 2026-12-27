@@ -3134,6 +3134,7 @@
   "printer_usage_reason_file_not_found": "Druckdatei auf dem Drucker nicht gefunden",
   "printer_usage_reason_no_mapping": "der Drucker hat nicht gemeldet, welche Slots verwendet wurden",
   "printer_usage_reason_no_slice_info": "die Druckdatei enthält keine Filamentmengen",
+  "printer_usage_reason_number_reused": "eine andere Spule hatte diese Nummer schon, und diese Spule ist diesem Drucker nicht zugeordnet",
   "printer_usage_reason_plate_not_found": "die gedruckte Platte war nicht in der Druckdatei",
   "printer_usage_reason_print_repeated": "der Drucker hat denselben Druck noch einmal gemeldet, und es zählt sein erster Eintrag",
   "printer_usage_reason_printer_unreachable": "der Drucker war nicht erreichbar",
