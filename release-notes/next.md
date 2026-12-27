@@ -15,6 +15,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **A purge of a Hub on PostgreSQL needs proof of a way back.** `sudo spoolwarden uninstall --purge` removes nothing until you name a current encrypted backup or export: see [Proof before a purge](../docs/enterprise.md#proof-before-a-purge).
 - **PC Sync: let a change of the Bambu Studio folder finish before going back to 0.8.2.** If PC Sync says the change is unfinished, run it once more. 0.8.2 does not know an unfinished change.
 - **For people on unstable builds only: a Hub held with Enterprise off is updated with the installer.** Unstable builds of 23 to 25 December could hold such a Hub ("a database restore may be unfinished") although nothing was wrong with it. Run `get.sh` or `install.sh` of this release: it ends the hold. `spoolwarden update` and the update page keep refusing, and `spoolwarden datastore verify` only repeats itself there. No stable release has this fault.
+- **A spool number that was used before, on a renamed printer.** If the spool's place still has the printer's name from before a rename made under 0.8.2 (also in a restored 0.8.2 backup), the printer's usage of it is refused: set the spool's place again.
 
 ## New
 

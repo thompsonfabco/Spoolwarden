@@ -20,13 +20,19 @@ KNOWN = "number_reuse"
 REFUSED = "refused_usage"   # setting: the reports the printers' port refused, newest last
 KEEP = 200                  # most refused reports kept
 ERROR = "number_reused"     # `error` of a usage row that was not booked
+PENDING = ""                # key of `places`: locations of printers whose first name look-up still runs
+LOOKUP_GRACE_S = 0.2        # how long `publish` waits for the name look-ups, all together, in seconds
 
 
 def refuses(known: dict | None, spool: dict, peer: str) -> bool:
     """The printers' port refuses `peer`'s usage of `spool`: its number was used before and it is not placed on that printer."""
     if not known or known.get("spools", {}).get(str(spool.get("id"))) != str(spool.get("registered")):
         return False
-    return not str(spool.get("location") or "").startswith(tuple(known.get("places", {}).get(peer, ())))
+    location, places = str(spool.get("location") or ""), known.get("places", {})
+    if location.startswith(tuple(places.get(peer, ()))):
+        return False
+    # an address no printer is known at may be the one of a printer whose name is still being looked up
+    return peer in places or not location.startswith(tuple(places.get(PENDING, ())))
 
 
 def refusal(spool: dict, peer: str, body: dict) -> dict:
@@ -43,6 +49,10 @@ def _addresses(host: str, local: set[str]) -> set[str]:
         found = {a[4][0] for a in socket.getaddrinfo(host, None, socket.AF_INET)}
     except (OSError, UnicodeError):
         return set()
+    return _with_loopback(found, local)
+
+
+def _with_loopback(found: set[str], local: set[str]) -> set[str]:
     if found & local or any(a.startswith("127.") for a in found):      # a printer on the Hub reports from 127.0.0.1
         found.add("127.0.0.1")
     return found
@@ -52,7 +62,9 @@ def publish(client, seen: dict, local: set[str], former: dict[str, str] | None =
     """The Hub's side: write which spool numbers were used before and where each Klipper printer reports from. `seen`
     holds the answer per (number, `registered`): the logs are read only for a spool not looked at yet. A printer keeps
     its former names (`former`: the one it had just before a rename), as a rename leaves its spools' locations, and
-    its last found addresses while its name cannot be looked up."""
+    its last found addresses while its name cannot be looked up. No name is waited for (LOOKUP_GRACE_S at most): a
+    look-up goes on by itself and a later round takes its answer."""
+    from .moonraker_takeover import _row_look     # the Checks row's kept look-up
     spools = client.get("spool") or []
     new = [s for s in spools if (s.get("id"), s.get("registered")) not in seen]
     if new:
@@ -62,16 +74,21 @@ def publish(client, seen: dict, local: set[str], former: dict[str, str] | None =
     all_printers = registry.load()
     places: dict[str, list[str]] = {}
     printers: dict[str, dict] = {}
-    for pid, p in all_printers.items():
-        if p.family != "klipper" or not p.host:
-            continue
+    klippers = {pid: p for pid, p in all_printers.items() if p.family == "klipper" and p.host}
+    looks = {pid: _row_look(p) for pid, p in klippers.items()}
+    end = time.monotonic() + LOOKUP_GRACE_S
+    for look in looks.values():
+        look["thread"].join(max(0.0, end - time.monotonic()))
+    for pid, p in klippers.items():
         name, was = registry.display_name(p), before.get("printers", {}).get(pid, {})
-        addresses = _addresses(p.host, local) or set(was.get("addresses", ()) if was.get("host") == p.host else ())
+        running = looks[pid]["thread"].is_alive()
+        addresses = (_with_loopback({str(a) for a in looks[pid]["ips"]}, local)
+                     or set(was.get("addresses", ()) if was.get("host") == p.host else ()))
         taken = {registry.display_name(o).casefold() for other, o in all_printers.items() if other != pid}
         names = [*was.get("names", ()), *([former[pid]] if former and pid in former else ()), name]
         names = [n for n in dict.fromkeys(names) if n == name or n.casefold() not in taken]
         printers[pid] = {"host": p.host, "addresses": sorted(addresses), "names": names}
-        for address in sorted(addresses):
+        for address in sorted(addresses) or ([PENDING] if running else []):
             places.setdefault(address, []).extend(bstatus.location(n, "", family="klipper") for n in names)
     value = {"spools": {str(s["id"]): str(s.get("registered")) for s in spools
                         if seen.get((s.get("id"), s.get("registered")))}, "places": places, "printers": printers}
