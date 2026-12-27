@@ -260,7 +260,7 @@ export function alertsPanel(addToHome) {
     paint(on); return on ? SW.t("settings_alerts_on") : SW.t("status_off");
   } });
   const slot = h("div", {}, makeToggle(false));
-  // a subscription of an earlier key gets no alerts: it is dropped, and the switch stays off until it is turned on again
+  // a subscription of an earlier key gets no alerts: the Hub and the browser drop it, and the page says to switch on again
   const stale = async (sub) => {
     const made = sub.options && sub.options.applicationServerKey;
     if (!made) return false;
@@ -271,7 +271,13 @@ export function alertsPanel(addToHome) {
   };
   ownReg().then((reg) => reg && reg.pushManager.getSubscription()).then(async (sub) => {
     if (!sub) return;
-    if (await stale(sub)) { await sub.unsubscribe(); return; }
+    if (await stale(sub)) {
+      await pj("push/unsubscribe", { subscription: sub.toJSON() }).catch(() => {});
+      await sub.unsubscribe();
+      // painted 1: nobody has used the switch meanwhile
+      if (painted === 1 && window.Notification?.permission !== "denied") setState("off", SW.t("settings_alerts_forgotten"));
+      return;
+    }
     slot.replaceChildren(makeToggle(true)); paint(true);
   }).catch(() => {});
   const test = needsHub(SW.btn(SW.t("settings_alerts_test"), { action: "test", run: async () => {

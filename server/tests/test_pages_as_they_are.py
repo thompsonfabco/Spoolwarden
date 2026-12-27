@@ -154,7 +154,8 @@ window.__push = { mode: "known", log: [], held: new Set(), sub: null, asked: 0 }
   const hub = window.__push;
   const make = (endpoint, key) => ({ endpoint, options: { applicationServerKey: new Uint8Array(key).buffer },
     toJSON: () => ({ endpoint }), unsubscribe: async () => { hub.log.push("browser-unsubscribe " + endpoint); hub.sub = null; } });
-  hub.sub = make("old", [1, 2, 3]);      // made with the key the Hub has now: one of an earlier key is dropped on load
+  hub.make = make;
+  hub.sub = make("old", [9, 9, 9]);      // at load the Hub has another key ([1, 2, 3]) than this one was made with
   const reg = { scope: location.origin + "/intake", active: {}, pushManager: {
     getSubscription: async () => hub.sub,
     subscribe: async (o) => { hub.log.push("browser-subscribe"); return (hub.sub = make("new", o.applicationServerKey)); } } };
@@ -189,6 +190,12 @@ PANEL = """
 const hub = window.__push, seen = {};
 await until(() => window.alertsPanel, "the alerts panel");
 await sleep(500);
+hub.log = []; hub.held = new Set(["old"]);
+const early = alertsPanel(); document.body.append(early);
+await until(() => hub.log.includes("browser-unsubscribe old"), "the old subscription dropped at load"); await sleep(300);
+seen.stale = { on: $(".toggle__input", early).checked, state: text($(".alerts__state", early)), log: [...hub.log], held: [...hub.held] };
+early.remove();
+hub.sub = hub.make("old", [1, 2, 3]); hub.log = [];      // from here: a subscription of the Hub's key
 for (const mode of ["known", "503", "cut", "unknown"]) {
   hub.mode = mode;
   const panel = alertsPanel(); document.body.append(panel);
@@ -211,6 +218,9 @@ return seen;
 def test_the_switch_is_off_only_when_the_hub_says_it_does_not_know_the_browser(served_printers, tmp_path):
     init = PUSH_STAND_IN + 'localStorage.setItem("spoolwarden.push_language", "en");'      # no language change here
     out = _drive(served_printers, tmp_path, PANEL, 1280, "light", init_js=init)
+    stale = out["stale"]     # the Hub changed its key: the browser and the Hub drop the subscription, and the page says why
+    assert not stale["on"] and "Switch them on again." in stale["state"], json.dumps(out)
+    assert stale["log"] == ["unsubscribe old", "browser-unsubscribe old"] and stale["held"] == [], json.dumps(out)
     for mode in ("known", "503", "cut"):
         assert out[mode]["on"], json.dumps(out)
     assert not out["unknown"]["on"], json.dumps(out)
@@ -230,7 +240,8 @@ return { log: window.__push.log };
 
 @pytest.mark.browser_audit
 def test_a_language_change_does_not_subscribe_a_forgotten_browser(served_printers, tmp_path):
-    init = PUSH_STAND_IN + 'window.__push.mode = "unknown"; localStorage.setItem("spoolwarden.push_language", "xx");'
+    init = (PUSH_STAND_IN + 'window.__push.sub = window.__push.make("old", [1, 2, 3]);'      # of the Hub's key
+            'window.__push.mode = "unknown"; localStorage.setItem("spoolwarden.push_language", "xx");')
     out = _drive(served_printers, tmp_path, LANGUAGE, 1280, "light", init_js=init)
     assert out["log"] == []
 
