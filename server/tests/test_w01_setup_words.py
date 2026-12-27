@@ -39,3 +39,20 @@ def test_the_recorded_release_is_the_highest_of_the_folders(tmp_path):
 def test_a_stopped_preset_build_is_not_a_failed_unit():
     unit = (ROOT / "install/systemd/filament-kit-build.service").read_text(encoding="utf-8")
     assert "\nSuccessExitStatus=SIGTERM\n" in unit
+
+
+def test_leftover_rows_are_told_briefly_with_one_way_out(monkeypatch):
+    tables = tuple(f"sw.t{n:02d}" for n in range(25))  # as many as the run that was seen
+    db = SimpleNamespace(cutover_row=False, major=18, owner="o", expected_owner="o", encoding="UTF8",
+                         collation="C.UTF-8", provider="c", missing_roles=(), schema=1, missing_tables=(),
+                         leftovers=tables)
+    refusals = list(conversion_preflight._database_refusals(SimpleNamespace(database=db, remote=False), 1, (18,)))
+    found = next(r for r in refusals if r.code == "leftovers")
+    assert found.message == "Rows from an earlier conversion are still in: sw.t00, sw.t01, sw.t02 and 22 more tables."
+    assert found.action.startswith("Take them out with `sudo spoolwarden datastore migrate --abandon`")
+
+    monkeypatch.setattr(dm, "read_mode", lambda: SimpleNamespace(mode=dm.LEGACY_SPLIT))
+    monkeypatch.setattr(conversion_preflight, "check", lambda live: SimpleNamespace(refusals=(found,)))
+    with pytest.raises(Exception) as told:
+        conversion_recovery.start(object(), accept=lambda report: True)
+    assert told.value.says_next  # so --resume is not offered beside it

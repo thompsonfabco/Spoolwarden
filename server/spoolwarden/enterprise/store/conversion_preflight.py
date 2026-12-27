@@ -161,8 +161,11 @@ def _database_refusals(facts: Facts, schema: int, majors: tuple[int, ...]):
         yield Refusal("schema", f"The database is not at this version's layout ({found}).",
                       "bring the layout up to date with: sudo spoolwarden enterprise db migrate")
     if db.leftovers:
-        yield Refusal("leftovers", "Rows from an earlier conversion are still in: " + ", ".join(db.leftovers),
-                      "sudo spoolwarden datastore migrate --abandon")
+        shown, more = db.leftovers[:3], len(db.leftovers) - 3
+        yield Refusal("leftovers", "Rows from an earlier conversion are still in: " + ", ".join(shown)
+                      + (f" and {more} more tables." if more > 0 else "."),
+                      "Take them out with `sudo spoolwarden datastore migrate --abandon`, then run "
+                      "`sudo spoolwarden datastore migrate` again.")
 
 
 def _inventory_refusals(facts: Facts):

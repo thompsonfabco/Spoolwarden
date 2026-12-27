@@ -219,7 +219,9 @@ def start(live: core.Source | None = None, *, accept: Callable[[conversion_prefl
         raise freezer.FreezeRefused("finished", "the move to PostgreSQL is finished: the Hub is already on it")
     report = conversion_preflight.check(live)
     if report.refusals:
-        raise freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
+        refused = freezer.FreezeRefused("preflight", " ".join(f"{r.message} {r.action}" for r in report.refusals))
+        refused.says_next = any(r.code == "leftovers" for r in report.refusals)    # --resume cannot pass those rows
+        raise refused
     if not accept(report):
         raise freezer.FreezeRefused("declined", "nothing was changed")
     # the backup's time is read here, by root: the Hub's account reads it from the status
