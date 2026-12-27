@@ -254,7 +254,7 @@ def _start_services(run: Callable[[list[str]], int], out) -> bool:
 def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[list[str]], int] | None, out) -> int:
     """`step` with the Hub's services stopped, and its lines printed. 0 when both it and the start afterwards worked."""
     run = run or policy.default_run
-    started = False
+    started, lost = False, []
     try:
         still = dm.stop_units(dm.freeze_units(), conversion_freeze._systemctl, conversion_freeze._is_active)
         if still:
@@ -262,6 +262,8 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
                           "changed.")
         for line in step() or ():
             out(line)
+            if line.startswith(lost_key.CODES_LOST):
+                lost.append(line)
     except _failures() as e:
         # said now, and again by `_reported` after the start's many lines, so that the reason is the last thing
         out(f"error: {_why(e)}")
@@ -272,6 +274,8 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
         if sys.exc_info()[0] is not None:
             out("")
             sys.stdout.flush()      # the reason goes to the error stream and must not overtake what is above
+    for line in lost:       # again after the start's many lines, so it is not buried
+        out(line)
     return 0 if started else 1
 
 
