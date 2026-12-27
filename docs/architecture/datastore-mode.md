@@ -314,6 +314,7 @@ The readiness check adds these reasons to the ones above:
 | Readiness reason | Operator message | Readiness action |
 |---|---|---|
 | `database_unreachable` | The database does not answer. | check the database connection and run `sudo spoolwarden datastore verify` |
+| `database_unreachable.local` | The database does not answer. | run `sudo spoolwarden enterprise db start` |
 | `database_binding_mismatch` | The database that answers is not the one this installation is bound to. | run `sudo spoolwarden datastore verify` and follow what it says |
 | `schema_mismatch` | The database schema does not fit this release. | update this Hub, or finish the database update: sudo spoolwarden update |
 | `privilege_missing` | The Hub's database account lacks rights it needs. | rights of the database were changed: run `sudo spoolwarden modules apply` |

@@ -145,7 +145,7 @@ class DatastorePanelTest {
             assertTrue(action, lines[2].startsWith("What to do: "))
         }
         assertEquals(23, DATASTORE_REASONS.size)
-        assertEquals(30, DATASTORE_ACTIONS.size)
+        assertEquals(31, DATASTORE_ACTIONS.size)
     }
 
     @Test fun theInventoryServiceIsNamed() {

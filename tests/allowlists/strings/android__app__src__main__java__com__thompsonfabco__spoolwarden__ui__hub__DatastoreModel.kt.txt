@@ -34,6 +34,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | migration_interrupted.abandon | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | migration_interrupted.database | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | migration_interrupted.resume | a wire name or code of GET api/datastore-status, never shown as text
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | database_unreachable.local | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | ok | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | privilege_missing | a wire name or code of GET api/datastore-status, never shown as text
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/hub/DatastoreModel.kt | privileges | a wire name or code of GET api/datastore-status, never shown as text
