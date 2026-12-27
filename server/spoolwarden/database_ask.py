@@ -28,6 +28,9 @@ _TIMEOUTS = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled"})
 # the answers that concern the whole database, as a failed role check and a mode refusal do; every other is one read's
 _WHOLE = frozenset({"no_write_role", "pool_closed", "restore_incomplete", "schema_incompatible", "schema_unknown",
                     "policy_missing", "login_refused"})
+# what a failure says when no answer came: no connection, a lost one, a server that is stopping or starting
+_NO_ANSWER = frozenset({"connect_failed", "no_answer", "database_unreachable", "OperationalError", "PoolTimeout",
+                        "ConnectionTimeout", "57P01", "57P02", "57P03", "08000", "08001", "08003", "08006"})
 POOLED_LIMIT = 5.0  # seconds a connection a pool already has may take to answer: the connect timeout of a new one
 HEARD_WITHIN = 15.0  # seconds for which an answer of the server still says that it is there
 _HEARD: list[float] = []  # the monotonic time of the last answer this process had
@@ -300,11 +303,21 @@ def hubs_own_database() -> bool:
         return False
 
 
-def silent() -> bool:
-    """Put the question; True only when the database does not answer: one that refuses or is out of date answers."""
-    with once() as held:
-        ask()
-        return held.failed
+def server_refused(exc: BaseException) -> bool:
+    """`exc` carries the words of a server that refused a connection and is there: not those of one that is starting
+    or stopping (D697)."""
+    said = str(exc)
+    return "FATAL:" in said and "the database system is" not in said
+
+
+def unanswered(exc: object) -> bool:
+    """`exc`, a failure in hand, says that the database gave no answer. Nothing is asked. A sign-in outcome says it in
+    `unanswered`, the setup helper's refusal in the reason it carries."""
+    if getattr(exc, "unanswered", False):
+        return True
+    extra = getattr(exc, "extra", None)
+    reason = str(extra.get("reason") if isinstance(extra, dict) else getattr(exc, "reason", "") or "")
+    return reason in _NO_ANSWER and not server_refused(exc)
 
 
 def say_unread(reason: str = "") -> tuple[str, str]:

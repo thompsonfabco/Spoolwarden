@@ -99,7 +99,9 @@ def _check(req: dict) -> dict:
     except store_errors.StoreUnavailable as exc:
         if _break_glass_active():
             rights = {"db_rights": True} if store_errors.rights_refused(exc) else {}
-            return {"db_unavailable": True, **rights}
+            from .. import database_ask
+            away = {"db_unanswered": True} if database_ask.unanswered(exc) else {}
+            return {"db_unavailable": True, **rights, **away}
         raise
 
 

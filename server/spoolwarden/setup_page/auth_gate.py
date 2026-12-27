@@ -32,8 +32,9 @@ def current_setup_code_grant() -> str:
     return _SETUP_CODE_GRANT.get()
 
 
-def _root_recovery_hint() -> str:
-    """Keep the network refusal separate from the command the owner can run on the Hub."""
+def _root_recovery_hint(exc: BaseException | None = None, *, unanswered: bool = False) -> str:
+    """Keep the network refusal separate from the command the owner can run on the Hub. The start of the database is
+    named when the failure in hand, `exc` or `unanswered`, says that it gave no answer."""
     from .. import datastore_mode, enterprise
     if datastore_mode.switch_on_refusal():    # nothing to recover: the switch-on's own sentence names what to do
         return ""
@@ -44,14 +45,14 @@ def _root_recovery_hint() -> str:
         # A settings error must not mask the original storage refusal.
         return ""
     from .. import database_ask
-    start = f" {database_ask.START_FIX}." if database_ask.hubs_own_database() and database_ask.silent() else ""
+    start = f" {database_ask.START_FIX}." if (unanswered or database_ask.unanswered(exc)) and database_ask.hubs_own_database() else ""
     return (start + " Emergency access requires a root terminal on the Hub. "
             "At its keyboard or over SSH, run sudo spoolwarden datastore verify. "
             "Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> "
             "or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
 
 
-def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False) -> str:
+def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False, unanswered: bool = False) -> str:
     if datastore_mode.switch_on_refusal():
         return datastore_mode.db_unavailable_text("")
     from ..station.page import catalogue_text
@@ -61,7 +62,7 @@ def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = F
     return catalogue_text(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    ) + _root_recovery_hint()
+    ) + _root_recovery_hint(exc, unanswered=unanswered)
 
 
 def _rights_refused(exc: BaseException) -> bool:
@@ -164,7 +165,7 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         if isinstance(refused, DeleteRefused):
             fields["message"] = f"{refused.progress()} The setting was not changed. {fields['message']}"
             extra.update(deleted=refused.done, waiting=refused.total - refused.done, changed=False)
-        return JSONResponse({"error": fields["message"] + _root_recovery_hint(), **fields, **extra}, 503,
+        return JSONResponse({"error": fields["message"] + _root_recovery_hint(exc), **fields, **extra}, 503,
                             headers={"Cache-Control": "no-store"})
     try:
         from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable

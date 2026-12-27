@@ -425,9 +425,10 @@ class Unanswered(Unreadable):
     """The database does not answer: the saved list is not known, so no other list stands in for it."""
 
 
-def _no_answer() -> Unanswered:
-    why, fix = database_ask.say_unread()
-    if database_ask.unread() in ("", "away") and fix != database_ask.START_FIX:
+def _no_answer(exc: BaseException) -> Unanswered:
+    refused = database_ask.server_refused(exc)    # it is there: no start is named
+    why, fix = database_ask.say_unread("login_refused" if refused else "")
+    if not refused and database_ask.unread() in ("", "away") and fix != database_ask.START_FIX:
         fix = "Check that PostgreSQL is running, then try again."
     return Unanswered([Problem(None, "file", f"The storage locations cannot be read: {why}.", fix)], why)
 
@@ -462,8 +463,8 @@ def load() -> Storage | None:
         try:
             with moved_store.reading() as tx:
                 row = _records().get(tx, True)
-        except OSError:
-            raise _no_answer() from None
+        except OSError as exc:
+            raise _no_answer(exc) from None
         return from_xml(row["document"]["xml"]) if row else None
     f = _file()
     datastore_mode.guard_store("I08", f, backend="file")

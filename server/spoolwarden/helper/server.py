@@ -207,7 +207,9 @@ def _translate_store_error(exc: Exception) -> Refused | None:
         return Refused(503, "database rights refused", code="ent_db_unavailable", reason=mod.RIGHTS_REASON)
     if isinstance(exc, mod.StoreUnavailable):
         log.warning("setup helper: enterprise store unavailable: %s", exc)
-        return Refused(503, "database unavailable", code="ent_db_unavailable")
+        from .. import database_ask
+        away = {"reason": "database_unreachable"} if database_ask.unanswered(exc) else {}
+        return Refused(503, "database unavailable", code="ent_db_unavailable", **away)
     if isinstance(exc, mod.PermissionDenied):
         return Refused(403, str(exc) or "not permitted", code="forbidden")
     if isinstance(exc, mod.ConstraintViolation):

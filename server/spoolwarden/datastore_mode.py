@@ -2108,6 +2108,8 @@ _BINDING_SAID = {       # why the database is not the record's -> (what `datasto
                       "sudo spoolwarden datastore rebind"),
     "cutover_unreadable": ("the record of the move cannot be read from it", ACTIONS["cutover_unreadable"]),
     "database_unreachable": ("it does not answer", "make the database answer, then run this again"),
+    "login_refused": ("it refuses the Hub's login",
+                      "check it with sudo spoolwarden enterprise db status, then run this again"),
 }
 
 
