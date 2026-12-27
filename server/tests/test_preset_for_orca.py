@@ -113,3 +113,18 @@ def test_the_user_guides_entry_is_found_for_every_nozzle(built, nozzle):
     _add_rows(built, [_row(nozzle=nozzle, name=name)])
     got = profiles.preset_for(SUNLU[0], "SOVOL-SV08-MAX", float(nozzle), family="klipper", printer_name="SimMax")
     assert got is not None and got.name == name
+
+
+@pytest.mark.parametrize("nozzle", ["0.6", "1.0"])
+def test_the_printers_own_entry_is_taken_before_the_user_guides(built, nozzle):
+    # two SV08 MAX: the guide's entry first, then the second printer's own; the rows are in the same order
+    cfg = config.load()
+    cfg["slicer_printers"] = [
+        {"name": "Sovol SV08 MAX", "slicer": "orca", "nozzles": ["0.4", "0.6", "1.0"], "label": "SV08 MAX"},
+        {"name": "Garage MAX", "slicer": "orca", "nozzles": [nozzle], "label": "Garage",
+         "compatible_printers": {nozzle: f"Sovol SV08 MAX {nozzle}"}}]
+    config.save(cfg)
+    _add_rows(built, [_row(nozzle=nozzle, name=f"X @SV08 MAX {nozzle}"),
+                      _row(printer="Garage MAX", nozzle=nozzle, name=f"X @Garage {nozzle}")])
+    got = profiles.preset_for(SUNLU[0], "SOVOL-SV08-MAX", float(nozzle), family="klipper", printer_name="Garage MAX")
+    assert got is not None and got.name == f"X @Garage {nozzle}"

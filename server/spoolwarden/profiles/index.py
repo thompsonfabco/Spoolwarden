@@ -102,40 +102,46 @@ def _same_nozzle(a, b) -> bool:
         return False
 
 
-def _orca_printers(model: str, nozzle: str, printer_name: str | None) -> set[str]:
+def _orca_printers(model: str, nozzle: str, printer_name: str | None) -> tuple[set[str], set[str]]:
     """Orca printer names a Klipper printer's rows can carry: the klipper_hardware.xml model's `<orca>` name for
     this nozzle, and every config `slicer_printers` entry that is that printer (by its name or label, or by any of
     the model's `<orca>` names: one entry carries all its nozzles, as the user guide writes it) or lists this
-    nozzle's Orca name among its compatible printers (a row's `printer` is the entry's name)."""
+    nozzle's Orca name among its compatible printers (a row's `printer` is the entry's name). The second set: the
+    entries that are that printer by its name or label."""
     from .. import config
     from ..bridge.klipper import hardware as kh
     orca = kh.load().model(model).orca
     xml = {o.printer for o in orca if _same_nozzle(o.nozzle, nozzle)}
     names = set(xml)
     own = {o.printer for o in orca}       # the model's Orca names, whatever the nozzle
+    mine = set()                          # entries that are this printer by its name or label
     for e in (config.load().get("slicer_printers") or []):
         if not isinstance(e, dict) or not isinstance(e.get("name"), str):
             continue
         compat = e.get("compatible_printers") if isinstance(e.get("compatible_printers"), dict) else {}
-        if (printer_name and printer_name in (e.get("name"), e.get("label"))) or e["name"] in own or \
+        if printer_name and printer_name in (e.get("name"), e.get("label")):
+            mine.add(e["name"])
+            names.add(e["name"])
+        elif e["name"] in own or \
                 any(_same_nozzle(k, nozzle) and v in xml for k, v in compat.items()):
             names.add(e["name"])
-    return names
+    return names, mine
 
 
 def _orca_preset(filament: dict, model: str, nozzle: str, printer_name: str | None) -> PresetRef | None:
     """Klipper printers: the build's Orca preset row (target "orca"). Nothing of it is sent to the printer, so the
     filament_id need not be a generated id; the name and both temperatures must still be usable."""
-    printers = _orca_printers(model, nozzle, printer_name)
+    printers, mine = _orca_printers(model, nozzle, printer_name)
     build = _build()
     if not printers or build is None:
         return None
     lid = _line_of(filament, build)
     if lid is None:
         return None
-    row = next((p for p in build["presets"] if isinstance(p, dict) and p.get("target") == generate.ORCA
-                and p.get("line_id") == lid and p.get("printer") in printers
-                and _same_nozzle(p.get("nozzle"), nozzle)), None)
+    row = min((p for p in build["presets"] if isinstance(p, dict) and p.get("target") == generate.ORCA
+               and p.get("line_id") == lid and p.get("printer") in printers
+               and _same_nozzle(p.get("nozzle"), nozzle)),
+              key=lambda p: p["printer"] not in mine, default=None)     # the printer's own entry before another's
     if row is None:
         return None
     name, ftype, fid = row.get("name"), row.get("filament_type"), row.get("filament_id")
