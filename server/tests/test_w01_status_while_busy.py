@@ -1,7 +1,9 @@
 """While a restore, an update or a move runs, `status` says to wait and gives no command that starts a service."""
 from __future__ import annotations
 
+import os
 import subprocess
+import threading
 
 import pytest
 
@@ -110,3 +112,17 @@ def test_while_a_restore_runs_no_row_offers_its_commands(stopped, monkeypatch):
         assert "--resume" not in row.text and "--abandon" not in row.text, row
     monkeypatch.setattr(updates, "install_lock_held", lambda: True)
     assert list(status.rows(live_key=False))[-2:] == made[-2:]    # an update is no restore: the way on stays
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="a restore's lock is a Linux Hub's")
+def test_a_status_that_asks_just_then_does_not_take_the_mark_away(stopped):
+    import fcntl
+    asking = os.open(audit_spool._restore_marks()[1], os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(asking, fcntl.LOCK_SH)
+    done = threading.Timer(0.2, os.close, [asking])
+    done.start()
+    try:
+        with audit_spool.restore_marked():
+            assert audit_spool.restore_running()
+    finally:
+        done.join()
