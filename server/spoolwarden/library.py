@@ -402,6 +402,8 @@ def _stored_index(pointer: dict, tx=None) -> dict:
     """The index of the version `pointer` names; its digest is kept in the pointer."""
     with _transaction(tx) as tx:
         row = _version_table().get(tx, pointer["dir"])
+    from . import moved_store   # lazily, see _in_database
+    moved_store.release_shared()    # hashing and parsing up to 8 MiB keeps no connection
     raw = None if row is None else bytes(row["index_doc"])
     if raw is None or hashlib.sha256(raw).hexdigest() != pointer.get("index_sha256"):
         raise _damaged(f"the index of version {pointer['dir']} does not match its sha256")

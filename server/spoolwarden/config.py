@@ -883,6 +883,8 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
             if in_database:         # after the database committed
                 _keep_start_copy(xf.parent, _merge(split_bootstrap(DEFAULTS)[1], moved))     # a default is what the start needs too
         finally:
+            if held is not None:
+                held.clear()        # the read of the old settings above filled it again
             _invalidate_load_cache()
             from .event_kinds import forget_contributed_kinds
             forget_contributed_kinds()      # a module may have been turned on or off, installed or removed

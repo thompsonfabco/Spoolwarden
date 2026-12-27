@@ -981,8 +981,10 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         if split.ok and split.mode == datastore_mode.LEGACY_SPLIT:
             yield Row(INFO, "part of this Hub's data is in its own files, the rest in PostgreSQL",
                       "run: sudo spoolwarden datastore migrate", group="Hub", key="datastore.split")
+        from . import alerts
+        disks = alerts.filesystems(rate=False)    # before the checkout: a hung mount must not keep a connection
         with moved_store.shared():    # the storage list and the alert settings
-            found = [*_marked(storage_rows(api_up), settings=True), *_marked(alerts_rows(cfg), settings=True)]
+            found = [*_marked(storage_rows(api_up), settings=True), *_marked(alerts_rows(cfg, disks), settings=True)]
         yield from found
         yield from _marked(siem_rows(cfg), settings=True)
     if "enterprise" in on or _converted():
@@ -1269,15 +1271,16 @@ def low_spools(cfg: dict | None = None) -> int | None:
         raise
 
 
-def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
+def alerts_rows(cfg: dict | None = None, disks: list[dict] | None = None) -> Iterator[Row]:
     """The Hub group's rows of events and alerts: the Hub's disk ("Storage: 41 GB free of 117 GB
     (65 % used)", needs a look past a limit, fix "Show storage use"), the note "Running low: <n> spools" (none when
-    nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's."""
+    nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's.
+    `disks`: what the caller has already measured."""
     from . import alerts, alerts_api, datastore_mode
     say = alerts_api.say
     try:
         bad = alerts.problem()
-        worst = alerts.worst(alerts.filesystems())
+        worst = alerts.worst(alerts.filesystems() if disks is None else alerts.rated(disks))
     except datastore_mode.DatastoreRefused as exc:
         fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
