@@ -88,7 +88,8 @@ def test_at_home_too_the_group_is_not_shown_without_the_right(voice, hub, role):
     page, _url, _stub = voice
     _roles_on(multiuser_login=True, rbac=True)
     tools = mcp_tools.Tools(hub, kit_api=page.kit, kit_writes=True, hub_saves=True)
-    app = Starlette(routes=IntakeApp(tools, lan_cidrs=["127.0.0.0/8"], kit_api=page.kit).routes())  # the home page
+    app = Starlette(routes=IntakeApp(tools, public_url=None, lan_cidrs=["127.0.0.0/8"], kit_api=page.kit,
+                                      host_ok=lambda r: True).routes())  # the home page
     visitor = TestClient(app, base_url="https://fkhost", client=("127.0.0.1", 50000))
     visitor.cookies.set(sessions.SESSION_COOKIE, _person(role))
     shown = visitor.get("/intake/api/voice")
