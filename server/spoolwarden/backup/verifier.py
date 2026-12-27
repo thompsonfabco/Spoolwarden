@@ -129,7 +129,8 @@ def _parse_manifest_header(zf) -> tuple[object, Manifest]:
         raise BackupError("this backup has a format this version of Spoolwarden does not know")
     kit = root.get("kit") or ""
     try:
-        release.parse_version(kit)
+        if kit or not (root.get("source") or "").startswith("daily "):    # an older release's nightly names none
+            release.parse_version(kit)
     except release.ReleaseError:
         raise BackupError("the manifest names no kit version") from None
     m = Manifest(
@@ -328,7 +329,7 @@ def restore_database_xml(path: Path, m: Manifest) -> bytes | None:
 
 def refusal(m: Manifest) -> str | None:
     """Why this kit will not restore `m`, or None."""
-    if release.parse_version(m.kit) > release.parse_version(__version__):
+    if m.kit and release.parse_version(m.kit) > release.parse_version(__version__):
         how = (f"it was never published; {config.FROM_FOLDER}" if release.unpublished(m.kit)
                else f"{config.GET_COMMAND} --version {m.kit}")
         return (

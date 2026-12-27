@@ -854,7 +854,7 @@ def from_daily(tar_path: Path, out) -> None:
     dump_sha: str | None = None
     dump_size = 0
     captured_at = None
-    made_on, made_by = None, __version__     # an older release's nightly names neither: taken as this machine's
+    made_on, made_by = None, None     # an older release's nightly names neither: the manifest leaves both empty
     holds_data = False
     dump_el = None
     end_due = ended = False     # an archive cut where a gzip member ends reads as whole; the end mark tells
@@ -871,7 +871,7 @@ def from_daily(tar_path: Path, out) -> None:
                     raise BackupError("invalid nightly backup capture timestamp")
                 captured_at = int(raw)
                 end_due = m.pax_headers.get("comment") == _NIGHTLY_END
-                made_on, made_by = m.pax_headers.get(_NIGHTLY_HOST), m.pax_headers.get(_NIGHTLY_KIT, made_by)
+                made_on, made_by = m.pax_headers.get(_NIGHTLY_HOST), m.pax_headers.get(_NIGHTLY_KIT)
                 continue
             if name == _NIGHTLY_END:
                 ended = True
@@ -939,8 +939,8 @@ def from_daily(tar_path: Path, out) -> None:
         w.narrowed = dump_el.get("mode") == datastore_mode.ENTERPRISE_PG     # the nightly's walk was narrowed
     mods = xml_mods if xml_mods is not None else (json_mods or [])
     source = ("daily captured " if captured_at is not None else "daily ") + tar_path.name
-    w.finish(kit=made_by, created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,
-             mods=mods, units={}, source=source, host_name=made_on)
+    w.finish(kit=made_by or "", created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,
+             mods=mods, units={}, source=source, host_name=made_on or "")
 
 
 @dataclass
