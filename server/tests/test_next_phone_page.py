@@ -2,7 +2,9 @@
 a new key, filament that is present but not identified, and the Hub page's banner during an Apply."""
 from __future__ import annotations
 
-from test_mend_slots_unknown import SERVER, _cut, _node
+import json
+
+from test_mend_slots_unknown import SERVER, UNTYPED, _cut, _node
 from test_web_tools import add, env, item, sm, tools  # noqa: F401  (the fixtures)
 
 CORE = "web/static/app-core.js"  # the phone page's shared code
@@ -58,6 +60,17 @@ console.log(JSON.stringify([kept, dbDown]));
 """)
     assert out == [True, False]
     assert "markDbUp(began)" in _read(CORE)
+
+
+def test_filament_present_but_not_identified_counts_as_loaded():
+    code = _cut("web/static/printers-helpers.js", "export const slotsOf", "export function sheetAsk")
+    out = _node(f"""
+const h = (tag, attrs, ...rest) => rest, HEX = /^[0-9A-Fa-f]{{6}}$/;
+const t = (key, vars) => key + JSON.stringify(vars || {{}}), SW = {{ swatch: () => null }};
+{code}
+console.log(JSON.stringify(JSON.stringify(slotStrip({{ ams: [{{ slots: [{json.dumps(UNTYPED)}] }}] }}))));
+""")
+    assert 'slot_count{\\"loaded\\":1' in out
 
 
 def test_the_first_answers_of_an_apply_do_not_end_its_quiet_time():

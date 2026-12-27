@@ -127,8 +127,10 @@ object PrinterHelp {
 
     const val ACCESS_CODE_HELP = "On the printer: Settings → Network/LAN → Access Code"
 
-    /** The printer says nothing is there, or it holds no setting and the inventory places no spool there. */
-    fun slotEmpty(slot: AmsSlot): Boolean = slot.present == false || (slot.type.isBlank() && slot.spool == null)
+    /** The printer says nothing is there, or it does not say, holds no setting and the inventory places no spool there. */
+    fun slotEmpty(slot: AmsSlot): Boolean = slot.present == false || (slot.present != true && blankSlot(slot))
+
+    private fun blankSlot(slot: AmsSlot): Boolean = slot.type.isBlank() && slot.spool == null
 
     /** The printer does not say whether anything is there and nothing is recorded: not known, not empty. */
     fun slotUnknown(slot: AmsSlot): Boolean = slot.present == null && slot.type.isBlank() && slot.spool == null
@@ -137,7 +139,7 @@ object PrinterHelp {
     fun slotHex(slot: AmsSlot): String = if (slotUnknown(slot)) "" else slot.colorHex.ifBlank { slot.spool?.colorHex.orEmpty() }
 
     /** An empty slot with a spool assigned that waits to load: not an ordinary empty slot. */
-    fun slotWaiting(slot: AmsSlot): Boolean = slot.pending != null && slotEmpty(slot)
+    fun slotWaiting(slot: AmsSlot): Boolean = slot.pending != null && (slotEmpty(slot) || blankSlot(slot))
 
     fun stateLabel(state: String): String = when (state) {
         "connected" -> "Connected"
