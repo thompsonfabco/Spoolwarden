@@ -131,23 +131,25 @@ class Policy:
             result["nfc_readers"] = list(self.nfc_readers)
         return result
 
-    def policy_action(self, *, armed: bool, printer_edits: bool = False, readers: Mapping | None = None):
-        """`readers` is `reader_keys`: what the file holds for the tag readers."""
+    def policy_action(self, *, armed: bool, printer_edits: bool = False, readers: Mapping | None = None,
+                      cfg: Mapping | None = None):
+        """`readers` is `reader_keys`: what the file holds for the tag readers. `cfg` as in `_port_entry`."""
         from .apply import Action
 
         extra = {"printer_edits": True} if printer_edits else {}    # written only when on: off is 0.7.7's bytes
-        payload = json.dumps({"armed": armed, **extra, **(readers or {}), **_port_entry(), **self.config()},
+        payload = json.dumps({"armed": armed, **extra, **(readers or {}), **_port_entry(cfg), **self.config()},
                              sort_keys=True) + "\n"
         return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
-    def install_actions(self, *, printer_edits: bool = False, api_clients=None, readers: Mapping | None = None):
+    def install_actions(self, *, printer_edits: bool = False, api_clients=None, readers: Mapping | None = None,
+                        cfg: Mapping | None = None):
         """The unit, its drop-in (this policy's printers joined with the D12 client list, 3.3) and the policy file,
         closed."""
         from .apply import Action
 
         dropin = dropin_text(self, api_clients)
         return [Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
-                self.policy_action(armed=False, printer_edits=printer_edits, readers=readers)]
+                self.policy_action(armed=False, printer_edits=printer_edits, readers=readers, cfg=cfg)]
 
 
 def check_listener_credential() -> None:
@@ -425,35 +427,39 @@ def listener_pending() -> bool:
     return wanted is not None and reported_generation() != wanted
 
 
-def _port_entry() -> dict:
+def _port_entry(cfg: Mapping | None = None) -> dict:
     """The Hub's port for the listener's policy file, only while `security.mdns` is off: the listener cannot enter the
-    settings folder, and with the advert on it reads the port there."""
+    settings folder, and with the advert on it reads the port there. A caller that has the settings hands them in as
+    `cfg`; else they are read."""
     from . import config
     from .apply.systemd_units import mdns_on
 
     from . import hubport
 
-    cfg = config.load()
+    cfg = config.load() if cfg is None else cfg
     return {} if mdns_on(cfg) else {"hub_port": cfg.get("port", hubport.FALLBACK_PORT)}
 
 
-def port_in_policy(data: bytes | None) -> bytes | None:
-    """The policy file's bytes `data` with the port entry as the settings have it now; None when there is no file or
-    nothing changes."""
-    if data is None:
+def port_in_policy(data: bytes | None, cfg: Mapping | None = None) -> bytes | None:
+    """The policy file's bytes `data` with the port entry as the settings `cfg` have it; None when there is no file,
+    it cannot be read as one, or nothing changes."""
+    try:
+        info = None if data is None else json.loads(data)
+    except ValueError:
         return None
-    info = json.loads(data)
-    new = {key: value for key, value in info.items() if key != "hub_port"} | _port_entry()
+    if not isinstance(info, dict):
+        return None
+    new = {key: value for key, value in info.items() if key != "hub_port"} | _port_entry(cfg)
     return None if new == info else (json.dumps(new, sort_keys=True) + "\n").encode()
 
 
-def clients_policy_action(*, armed: bool):
+def clients_policy_action(*, armed: bool, cfg: Mapping | None = None):
     """The policy file of a Hub with D12 clients but no Klipper printer: no printer admitted, bind from the client
     file. `Policy.parse` would refuse it (it needs a printer); `read_admission` reads it. 0.7.7 never reads it: with
     no `native_moonraker` in the settings its apply disables the unit (plan 3.3, V9)."""
     from .apply import Action
 
-    payload = json.dumps({"armed": armed, "bind": "0.0.0.0", "clients": [], **_port_entry()}, sort_keys=True) + "\n"
+    payload = json.dumps({"armed": armed, "bind": "0.0.0.0", "clients": [], **_port_entry(cfg)}, sort_keys=True) + "\n"
     return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
 
@@ -524,13 +530,13 @@ def listener_actions(cfg: dict, api_clients) -> tuple[list, list]:
     ready = [Action("enable", UNIT), Action("wait_http", f"http://127.0.0.1:{PORT}{READY}")]
     if bridge is not None:
         edits, readers = printer_edits(cfg), reader_keys(cfg, bridge)
-        return (bridge.install_actions(printer_edits=edits, api_clients=clients, readers=readers),
-                [*ready, bridge.policy_action(armed=True, printer_edits=edits, readers=readers)])
+        return (bridge.install_actions(printer_edits=edits, api_clients=clients, readers=readers, cfg=cfg),
+                [*ready, bridge.policy_action(armed=True, printer_edits=edits, readers=readers, cfg=cfg)])
     if clients is not None and cfg.get("inventory_backend") == "native":
         dropin = dropin_text(None, clients)
         return ([Action("install_unit", UNIT), Action("install_file", (DROPIN, dropin, "0644", "root:root")),
-                 clients_policy_action(armed=False)],
-                [*ready, clients_policy_action(armed=True)])
+                 clients_policy_action(armed=False, cfg=cfg)],
+                [*ready, clients_policy_action(armed=True, cfg=cfg)])
     return [], []
 
 
@@ -667,7 +673,7 @@ def _reprove(cfg: dict) -> None:
         return
     keys = reader_keys(cfg, policy)
     if (keys["reader_printers"], keys.get("reader_only", True)) != (proofs, limit):
-        apply.execute([policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=keys)])
+        apply.execute([policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=keys, cfg=cfg)])
 
 
 def reader_rights(cfg: dict) -> dict | None:
@@ -728,7 +734,8 @@ def printer_edits_action(cfg: dict):
         armed = read_policy(POLICY)[1]
     except (OSError, ValueError):
         return None
-    return policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=reader_keys(cfg, policy))
+    return policy.policy_action(armed=armed, printer_edits=printer_edits(cfg), readers=reader_keys(cfg, policy),
+                                cfg=cfg)
 
 
 def for_config(cfg: dict) -> Policy | None:
@@ -1242,9 +1249,10 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
     try:
         readers = reader_keys(cfg, policy)
         _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write(),
-                                           readers=readers),
+                                           readers=readers, cfg=cfg),
                    apply.Action("daemon_reload"), apply.Action("enable", UNIT), apply.Action("wait_http", URL + READY)],
-                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg), readers=readers), retry="try again.")
+                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg), readers=readers, cfg=cfg),
+                  retry="try again.")
     except TakeoverError:
         config.put_back(written, before)
         raise
@@ -1299,7 +1307,7 @@ def _disable(cfg: dict) -> None:
     clients = _api_clients_to_write()     # before any change: an unknown list stops the call
     try:
         policy, _ = read_policy(POLICY)
-        apply.execute([policy.policy_action(armed=False)])      # closed first, so nothing is admitted while it stops
+        apply.execute([policy.policy_action(armed=False, cfg=cfg)])      # closed first, so nothing is admitted while it stops
     except (OSError, ValueError):
         pass
     with config.editing():

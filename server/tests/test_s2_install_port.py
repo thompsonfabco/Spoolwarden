@@ -124,3 +124,34 @@ def test_a_port_change_with_the_advert_off_rewrites_the_port_the_printer_port_pa
     else:
         hubport.change_port("443", run=run, root=env / "root", state=_states)
         assert json.loads(policy.read_bytes())["hub_port"] == 443
+
+
+def _policy(env, data: bytes):
+    """The printer port's policy file of a Hub with the network advert off, holding `data`."""
+    config.save({**config.load(), "security": {"mdns": False}})
+    policy = env / "root" / hostlayout.MOONRAKER_POLICY_FILE.lstrip("/")
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_bytes(data)
+    return policy
+
+
+@pytest.mark.parametrize("data", [b"", b'{"armed": tr', b"[]\n"], ids=["empty", "cut off", "not an object"])
+def test_a_damaged_policy_file_does_not_stop_a_port_change(env, data):
+    policy = _policy(env, data)
+    hubport.change_port("443", run=lambda cmd: None, root=env / "root", state=_states)
+    assert config.load()["port"] == 443 and policy.read_bytes() == data
+
+
+def test_a_failed_port_change_puts_back_only_the_port_of_the_policy_file(env):
+    policy = _policy(env, b'{"armed": true, "clients": ["192.168.50.7"], "hub_port": 8710}\n')
+    failed: list[int] = []
+
+    def run(cmd):
+        if cmd == ["systemctl", "restart", hubport.HUB_UNIT] and not failed:
+            failed.append(1)        # a printer is forgotten while the Hub restarts
+            policy.write_bytes(b'{"armed": true, "clients": [], "hub_port": 443}\n')
+            raise subprocess.CalledProcessError(1, cmd)
+
+    with pytest.raises(RuntimeError):
+        hubport.change_port("443", run=run, root=env / "root", state=_states)
+    assert json.loads(policy.read_bytes()) == {"armed": True, "clients": [], "hub_port": 8710}

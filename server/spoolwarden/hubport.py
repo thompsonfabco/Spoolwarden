@@ -298,7 +298,7 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
             config.save(cfg)
         apply.write_hub_dropin(ex, n)
         apply.write_avahi(ex, n)
-        named = moonraker_takeover.port_in_policy(kept[policy])
+        named = moonraker_takeover.port_in_policy(kept[policy], cfg)
         if named is not None:
             ex.write(policy, named, int(FileMode.PUBLIC_FILE))
         if "station" in on:
@@ -327,8 +327,9 @@ def _read_bytes(path):
 
 def _put_back(before: dict, port: int, kept: dict, ex, base) -> None:
     """A port change that failed part way: the config, the drop-in and the advert as they were, the units told again
-    (a failure here is only said by the original error: the files are already right)."""
-    from . import apply, config, modules, safe_fs
+    (a failure here is only said by the original error: the files are already right). Of the printer port's policy file
+    only the port entry goes back: the rest may have been written meanwhile."""
+    from . import apply, config, hostlayout, modules, moonraker_takeover, safe_fs
     try:
         config.put_back({**before, "port": port}, before)
     except (OSError, safe_fs.LockWaitExpired):
@@ -336,7 +337,11 @@ def _put_back(before: dict, port: int, kept: dict, ex, base) -> None:
     for dest, data in kept.items():
         path = base / dest.lstrip("/")
         try:
-            if data is None or (dest == apply.systemd_units.AVAHI_FILE and not apply.systemd_units.mdns_on(before)):
+            if dest == hostlayout.MOONRAKER_POLICY_FILE:
+                named = moonraker_takeover.port_in_policy(_read_bytes(path), before)
+                if named is not None:
+                    path.write_bytes(named)
+            elif data is None or (dest == apply.systemd_units.AVAHI_FILE and not apply.systemd_units.mdns_on(before)):
                 path.unlink(missing_ok=True)
             else:
                 path.write_bytes(data)
