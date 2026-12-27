@@ -5425,6 +5425,8 @@
     <string name="settings_rule_reason_owner_missing">The rule\'s action or trigger is no longer there.</string>
     <string name="settings_rule_reason_restored">It was still waiting when a backup was restored.</string>
     <string name="settings_rule_reason_failed">Not finished. The action may have run and is not run again.</string>
+    <string name="settings_rule_reason_too_many">The limit of rule alerts for one hour was reached. Further alerts are not sent.</string>
+    <string name="settings_rule_reason_uncertain">No clear answer: the alert may have been sent. It is not sent again.</string>
     <string name="settings_rule_discard">Discard</string>
     <string name="settings_rule_discard_title">Discard this entry?</string>
     <!-- 1=event 2=rule -->
@@ -7705,6 +7707,12 @@
     <string name="alerts_type_humidity">High humidity</string>
     <string name="alerts_type_setup_code">Setup code used in place of a sign-in</string>
     <string name="alerts_type_admin_login_lost">No administrator can sign in any more</string>
+    <string name="alerts_type_rule">Alerts from your rules</string>
+    <!-- 1=rule 2=event -->
+    <string name="alert_text_rule">Rule %1$s, set off by event %2$s.</string>
+    <!-- 1=rule 2=event 3=subject -->
+    <string name="alert_text_rule_about">Rule %1$s, set off by event %2$s: %3$s.</string>
+    <string name="alert_text_rule_held">Further rule alerts are not sent for up to an hour.</string>
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>

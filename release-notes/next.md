@@ -33,6 +33,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **Saving spools no longer doubles them after a stop.** Press **Try again**, or let the Hub finish. What is covered is in [the user guide](../docs/user-guide.md#when-a-save-gets-no-answer).
 - **Importing the same spool list again asks first.** It adds nothing unless you choose **Add all … again** or use `--again`. One file adds at most 10,000 spools. See [Importing a spool list twice](../docs/user-guide.md#importing-a-spool-list-twice), also if an import was unfinished before the update.
 - **Secrets are hidden in logs shown** on the Hub page and by `spoolwarden logs`, in reports, alerts and the activity list. The log files themselves and the Enterprise audit export are not changed. Not every secret can be recognised: read a log before you share it.
+- **Rules can send an alert**, and the schedule recalculation rule now runs with nobody signed in. See [Rules](../docs/user-guide.md#rules). The alerts have a switch of their own, **Alerts from your rules**.
 
 ## Fixed
 
@@ -70,6 +71,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 ## Going back
 
 - A Hub moved to PostgreSQL cannot go back to 0.8.2.
+- While a rule with `hub.send_alert` is saved, going back to an older release is refused. Remove such rules first, also before installing an older release by hand.
 - A Hub that was not moved goes back with `sudo spoolwarden update --rollback`. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
 - Deductions that wait for your answer are not shown after going back to 0.8.2, so those spools may show more filament than they hold; `update --rollback` names them first, and they come back when you update again.
 - With only Orca Slicer: after going back to 0.8.2, presets you deleted can come back with the next build. Changes you made in Orca Slicer can then be listed as updates: do not accept those, or your change is replaced.

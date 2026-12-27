@@ -210,12 +210,60 @@ def test_a_full_journal_of_old_rows_drains_and_keeps_bounded_evidence(tmp_path, 
     assert rule_execution.dispatch(journal) == 1 and ran == [1001]
 
 
-def test_pg_a_recompute_schedule_rule_is_denied_from_the_round(hub):
-    _save([_rule(action="print_management.recompute_schedule")])
+RECOMPUTE = "print_management.recompute_schedule"  # the schedule action
+RAN = [f"{RECOMPUTE}:claimed", f"wakeup:{RECOMPUTE}", f"{RECOMPUTE}:completed"]  # one run's audit rows
+
+
+def test_pg_a_recompute_schedule_rule_runs_with_nobody_signed_in(hub):
+    _save([_rule(action=RECOMPUTE)])
+    _fail()
+    hub.loop.tick()
+    hub.loop.tick()
+    assert _queue(hub.loop) == []
+    assert sorted(_audit_rows(hub.owner)) == sorted(RAN)
+
+
+def test_pg_one_run_a_round_stands_for_the_other_events_of_a_rule_and_scope(hub):
+    _save([_rule(action=RECOMPUTE)])
+    for _ in range(3):
+        _fail()
+    hub.loop.tick()
+    assert _queue(hub.loop) == []
+    assert sorted(_audit_rows(hub.owner)) == sorted(RAN)
+    _fail()
+    hub.loop.tick()
+    assert sorted(_audit_rows(hub.owner)) == sorted(RAN * 2)
+
+
+@pytest.mark.parametrize("block", ["draining", "busy"])
+def test_pg_a_recompute_schedule_waits_while_no_capability_can_be_used(hub, monkeypatch, block):
+    _save([_rule(action=RECOMPUTE)])
+    event = _fail()
+    assert hub.loop.rule_journal.poll() == 1
+    with monkeypatch.context() as away:
+        if block == "draining":
+            _save(draining=True)
+        else:
+            away.setattr(service, "require_capability", Mock(side_effect=service._module_busy()))
+        hub.loop.tick()
+        assert _queue(hub.loop) == [(event, "pending")] and _audit_rows(hub.owner) == []
+
+
+@pytest.mark.parametrize("hub", ["manual_core"], indirect=True)
+def test_pg_a_recompute_schedule_without_a_capability_is_denied(hub):
+    _save([_rule(action=RECOMPUTE)])
     event = _fail()
     hub.loop.tick()
     assert _queue(hub.loop) == [(event, "denied")]
-    assert _audit_rows(hub.owner) == ["print_management.recompute_schedule:denied"]
+    assert _audit_rows(hub.owner) == [f"{RECOMPUTE}:denied"]
+
+
+def test_pg_a_scope_the_audit_cannot_hold_is_denied(hub):
+    _save([_rule(action=RECOMPUTE, arguments={"scope": "x" * 161})])
+    event = _fail()
+    hub.loop.tick()
+    assert _queue(hub.loop) == [(event, "denied")]
+    assert _audit_rows(hub.owner) == [f"{RECOMPUTE}:denied"]
 
 
 def test_pg_a_restore_never_runs_what_was_planned(hub, pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):

@@ -267,6 +267,7 @@ test_print_management_webhooks_rows.py
 test_rename_b3_env.py
 test_restore_ids_and_locks.py
 test_review_fixes_surfaces.py
+test_rule_alerts.py
 test_s1_install_backup_spool.py
 test_s1_install_pg_upgrade_health.py
 test_s2_install_audit_spool_order.py

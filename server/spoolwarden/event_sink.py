@@ -314,7 +314,7 @@ def _audit_toggles() -> dict:
     return policy.get_toggles(read=store.get(process).read, apply_break_glass=False)
 
 
-def _should_audit(kind: str) -> bool:
+def _should_audit(kind: str, *, strict: bool = False) -> bool:
     """Security kinds (event_kinds.is_security: sign-ins, users, roles, policy, sessions, SSO, certificates, the
     audit trail itself) are always recorded; the activity-audit switch governs only the other kinds."""
     if event_kinds.is_security(kind):
@@ -325,6 +325,8 @@ def _should_audit(kind: str) -> bool:
         if enterprise.is_enabled() and not _audit_toggles().get("activity_audit", True):
             return False
     except Exception:  # noqa: BLE001 - never block event emission on policy read error
+        if strict:
+            raise
         log.debug("event_sink: policy read failed checking activity_audit for %s; defaulting to audit", kind, exc_info=True)
     return True
 
@@ -523,9 +525,10 @@ def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
     return _write(kind, subject, actor, data, kw)
 
 
-def is_recorded(kind: str) -> bool:
-    """Whether the settings have events of this kind recorded now."""
-    return _should_audit(kind)
+def is_recorded(kind: str, *, strict: bool = False) -> bool:
+    """Whether the settings have events of this kind recorded now. `strict`: settings that cannot be read raise,
+    where the event itself would be recorded."""
+    return _should_audit(kind, strict=True) if strict else _should_audit(kind)
 
 
 def emit_once(kind: str, subject, data: dict, *, field: str, since_at: str, first: bool, actor=None, at=None) -> bool:

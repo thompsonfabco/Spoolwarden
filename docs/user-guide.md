@@ -820,6 +820,7 @@ decides which of them are shown to you as alerts.
 | **High humidity** (`humidity`) | A printer or device reports humidity above the limit (55 % at the start). | On |
 | **Setup code used in place of a sign-in** (`setup_code`) | The setup code was used where an Enterprise sign-in would otherwise be needed. | On |
 | **No administrator can sign in any more** (`admin_login_lost`) | Enterprise is on and no administrator is left who can sign in. | On |
+| **Alerts from your rules** (`rule`) | A rule you saved sent an alert, see [Rules](#rules). | On |
 
 The Hub watches the Bambu Lab and Klipper printers you have added. It learns a printer's state when the Hub starts and
 alerts only on changes after that, and not for the Hub's own slot-mapping prints. The Weigh Station is watched only when the Hub
@@ -904,15 +905,44 @@ Hub page and every Android phone that has the switch on. It says `Test alert sen
 seconds gets it.` The web app (with Web Push), the Hub page and the app (Android) also have their own **Send a test
 alert** buttons, as above.
 
+<a id="rules"></a>
+
+### Rules
+
+A rule does one thing when the Hub records an event. Rules are saved as one list, by root only:
+
+```
+sudo spoolwarden config set operational_rules '[{"key":"night-fail","trigger":"print.failed","action":"hub.send_alert","arguments":{"message":"Look at the print farm","severity":"bad"},"enabled":true}]'
+```
+
+The setting replaces the whole list; `[]` removes all rules. These two actions run with nobody signed in:
+
+- **`hub.send_alert`** sends an alert. `message` is its title: one line of 1 to 120 characters, without a blank at either
+  end, and `severity` is `info`, `warn` or `bad`. **Everyone who gets alerts reads the message**, so put no secret in it.
+  The message is not translated. A rule cannot be set off by a rule's alert.
+- **`print_management.recompute_schedule`** (Print Management, `scope` names what to recompute) asks for the schedule to
+  be computed again, with nobody signed in. **You see nothing change**: it writes an audit record and a wake-up signal
+  that nothing reads yet. It runs once in a round for a rule and scope.
+
+The Hub works through events about every five minutes, so an alert can come that much later, and an event that is an hour
+old or older is not acted on. For anything urgent use the alert types above. A rule sends at most 10 alerts in an hour
+and all rules together at most 60. The alert that reaches a limit says that further alerts are not sent. `sudo
+spoolwarden alerts rules` lists what is waiting or was refused, and why. An alert whose sending gave no clear answer is
+not sent again.
+
+A release older than 0.8.90 does not know `hub.send_alert`: `update --rollback` and a nightly build's way back are
+refused while such a rule is saved. **Before you install an older release by hand over this one, remove such rules
+first.**
+
 <a id="which-alerts-are-on-and-the-limits"></a>
 
 ### Alert settings and thresholds
 
-On the Hub page, **Settings**, **Alerts** has a switch for each of the eleven alerts, in the order of the table above, and
+On the Hub page, **Settings**, **Alerts** has a switch for each of the twelve alerts, in the order of the table above, and
 under **Spool running low** a switch **Only when it is the last spool of that filament**. Below them are **Running low
 under** (grams, 10 to 2000) and **Storage warning at** (% used; it must be lower than the 95 % at which storage counts as
 full). **Save alerts** saves all of it at once, asking for the setup code like the other settings, and the heading shows
-how many of the eleven are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
+how many of the twelve are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
 
 At a Terminal on the Hub:
 

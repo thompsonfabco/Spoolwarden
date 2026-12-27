@@ -65,6 +65,8 @@ def _kinds() -> dict[str, Kind]:
     add("print.finished", "ok", ("job", "minutes") + _RUN, CLEARS, "print-paused")
     add("print.failed", "bad", ("job", "percent", "reason", "error") + _RUN, CLEARS, "print-paused")
     add("printer.error", "bad", ("code", "text"))
+    # an alert a saved rule sent; `event` is the number of the event that set it off, `held`: it reached a limit
+    add("rule.alert", ("warn", "info", "bad"), ("rule", "message", "trigger", "event", "held"))
     add("printer.offline", "warn", (), RAISES, "printer-offline")
     add("printer.online", "ok", (), CLEARS, "printer-offline")
     add("usage.recorded", "info", ("printer", "job", "spool", "material", "grams", "entry",
@@ -196,7 +198,7 @@ SECURITY_KINDS: frozenset[str] = frozenset(
 NON_SECURITY_KINDS: frozenset[str] = frozenset({  # the kinds the activity-audit switch governs
     "print.started", "print.paused", "print.runout", "print.resumed", "print.finished", "print.failed",
     "printer.error", "printer.offline", "printer.online", "printer.added", "printer.changed", "printer.removed",
-    "usage.recorded", "usage.undone", "usage.reported", "spool.low", "spool.ok",
+    "rule.alert", "usage.recorded", "usage.undone", "usage.reported", "spool.low", "spool.ok",
     "spool.added", "spool.opened", "spool.weighed", "spool.moved", "spool.emptied", "spool.loaded", "spool.unloaded",
     "spool.returned", "slot.cleared", "storage.low", "storage.ok", "condition.cleared", "location.renamed",
     "device.down", "device.up", "humidity.high", "humidity.ok", "check.failed", "check.ok",
