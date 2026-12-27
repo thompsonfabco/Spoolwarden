@@ -133,6 +133,8 @@ object PrinterHelp {
     /** Filament is there, and neither the printer nor the inventory says which. */
     fun slotUnidentified(slot: AmsSlot): Boolean = slot.present == true && slot.type.isBlank() && slot.spool == null
 
+    private fun blankSlot(slot: AmsSlot): Boolean = slot.type.isBlank() && slot.spool == null    // nothing names what is in it
+
     /** The printer does not say whether anything is there and nothing is recorded: not known, not empty. */
     fun slotUnknown(slot: AmsSlot): Boolean = slot.present == null && slot.type.isBlank() && slot.spool == null
 
