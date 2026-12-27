@@ -427,7 +427,7 @@ class Unanswered(Unreadable):
 
 def _no_answer() -> Unanswered:
     why, fix = database_ask.say_unread()
-    if database_ask.unread() in ("", "away"):
+    if database_ask.unread() in ("", "away") and fix != database_ask.START_FIX:
         fix = "Check that PostgreSQL is running, then try again."
     return Unanswered([Problem(None, "file", f"The storage locations cannot be read: {why}.", fix)], why)
 

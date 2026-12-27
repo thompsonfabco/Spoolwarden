@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import config, database_ask, datastore_mode as dm, enterprise, modules, readiness
+from spoolwarden import config, database_ask, datastore_mode as dm, enterprise, modules, readiness, storage
 from spoolwarden.cli import cmd_config, config_items
-from spoolwarden.enterprise.store import conninfo
+from spoolwarden.enterprise.store import conninfo, datastore_probe
 from spoolwarden.enterprise.store.errors import SchemaIncompatibleError, StoreUnavailable
 from spoolwarden.events import sink
 from spoolwarden.setup_page import auth_gate
@@ -70,3 +71,14 @@ def test_the_page_names_the_start_only_for_a_database_that_does_not_answer(monke
 def test_every_queue_and_work_order_window_gets_the_conflict_sentence_from_one_place(name):
     text = (Path(__file__).resolve().parents[1] / "spoolwarden" / "setup_static" / name).read_text(encoding="utf-8")
     assert "import { productionApi as api, " in text
+
+
+@pytest.mark.parametrize("mode", ["local", "remote"])
+def test_verify_and_the_storage_row_name_the_start_of_a_stopped_database(monkeypatch, tmp_path, mode):
+    _database(monkeypatch, mode)
+    (tmp_path / "enterprise").mkdir()
+    (tmp_path / "enterprise" / "database.xml").write_text("x")
+    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(etc=tmp_path))
+    monkeypatch.setattr(datastore_probe, "bound_reason", lambda *a: "database_unreachable")
+    for said in (dm._binding_lines(None)[1], storage._no_answer().problems[0].fix):
+        assert (START in said) == (mode == "local"), said

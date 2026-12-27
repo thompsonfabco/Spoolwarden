@@ -2122,6 +2122,9 @@ def _binding_lines(state: ModeState) -> list[str]:
     if not reason:
         return ["database: it answers and is the one this Hub is bound to"]
     found, way = _BINDING_SAID.get(reason, (reason, "sudo spoolwarden datastore show"))
+    from . import database_ask                  # it imports this module
+    if reason == "database_unreachable" and database_ask.hubs_own_database():
+        way = "start the database with sudo spoolwarden enterprise db start, then run this again"
     return [f"database: {found}", f"fix: {way}"]
 
 
