@@ -6465,6 +6465,7 @@
   "ent_mfa_disabled": "MFA disabled.",
   "ent_mfa_idp_handled": "MFA: handled by your identity provider",
   "ent_mfa_enrol_code": "Enrollment code (from an administrator)",
+  "ent_mfa_enrol_code_again": "This step needs a one-time code from an administrator.",
   "ent_mfa_enrol_code_text": "A first enrollment needs a one-time code from an administrator.",
   "ent_mfa_current_code_text": "Enter a code from your authenticator app to enroll again.",
   "ent_my_pw_title": "Change Password",

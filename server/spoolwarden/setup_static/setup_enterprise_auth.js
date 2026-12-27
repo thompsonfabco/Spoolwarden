@@ -411,7 +411,8 @@ export function buildPasskeysSection(passkeyBox, enrolled = null) {
     run: async () => {
       const needEnrolCode = !hasAnyActiveFactor || phrRequired;   // the server asks again of a session held for a passkey
       const nameField = SW.field({ label: SW.t("ent_passkey_name_label"), name: "passkey_name", value: SW.t("ent_passkey_name_default") });
-      const codeField = needEnrolCode ? entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, "ent_mfa_enrol_code_text") : null;
+      const codeHint = hasAnyActiveFactor ? "ent_mfa_enrol_code_again" : "ent_mfa_enrol_code_text";   // no "first" for an account that has a factor
+      const codeField = needEnrolCode ? entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, codeHint) : null;
       const fields = [nameField, codeField].filter(Boolean);
       const asked = await SW.ask({
         kind: "entry",

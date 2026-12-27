@@ -6465,6 +6465,7 @@
   "ent_mfa_disabled": "MFA deaktiviert.",
   "ent_mfa_idp_handled": "MFA: übernimmt Ihr Identitätsanbieter",
   "ent_mfa_enrol_code": "Einrichtungscode (von einem Administrator)",
+  "ent_mfa_enrol_code_again": "Für diesen Schritt ist ein Einmalcode von einem Administrator erforderlich.",
   "ent_mfa_enrol_code_text": "Die erste Einrichtung braucht einen Einmalcode von einem Administrator.",
   "ent_mfa_current_code_text": "Gib einen Code aus deiner Authenticator-App ein, um erneut einzurichten.",
   "ent_my_pw_title": "Passwort ändern",

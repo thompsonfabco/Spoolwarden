@@ -187,7 +187,7 @@ const T = (k) => window.SW_TEXT[k];
 const button = (label, root = document) => [...root.querySelectorAll("button")].find((b) => text(b) === label && shown(b));
 (await until(() => button(T("ent_passkey_register_btn"), $("main")), "the passkey card")).click();
 const dialog = await until(() => $("dialog[open]"), "the question");
-return { asked: !!$("input[name=enrol_code]", dialog) };
+return { asked: !!$("input[name=enrol_code]", dialog), said: dialog.textContent, first: T("ent_mfa_enrol_code_text") };
 """
 
 # A page loaded while the password change is due.
@@ -234,7 +234,7 @@ def test_a_passkey_after_an_authenticator_asks_for_the_administrators_code(enter
         out = _drive(running.url.replace("127.0.0.1", "localhost") + "/setup", tmp_path, PRELUDE + PASSKEY_ASKS)
     finally:
         running.stop()
-    assert out["asked"], out
+    assert out["asked"] and out["first"] not in out["said"], out    # an account with an authenticator is not "first"
 
 
 def test_a_due_password_change_has_its_form_after_a_reload(enterprise_env, tmp_path):
