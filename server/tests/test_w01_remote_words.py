@@ -12,9 +12,14 @@ from spoolwarden.enterprise.store import conninfo, health, remote_restore
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 
 
+def _database_at(monkeypatch, remote: bool) -> None:
+    """database.xml read, naming another machine's server or the Hub's own cluster."""
+    monkeypatch.setattr(conninfo, "load_config", lambda *a: SimpleNamespace(mode="remote" if remote else "local"))
+
+
 @pytest.mark.parametrize("remote", [True, False])
 def test_only_the_hubs_own_database_is_said_to_be_restarted(monkeypatch, remote):
-    monkeypatch.setattr(conninfo, "server_is_remote", lambda: remote)
+    _database_at(monkeypatch, remote)
     for reason in ("55P03", "57014"):
         assert ("restart the database service" in database_ask.say_unread(reason)[1]) is not remote
         assert ("administrator" in database_ask.say_unread(reason)[1]) is remote
@@ -25,7 +30,7 @@ def test_status_says_db_start_for_the_hubs_own_database_only(monkeypatch, capsys
     def away():
         raise StoreUnavailable("away", reason="no_answer")
 
-    monkeypatch.setattr(conninfo, "server_is_remote", lambda: remote)
+    _database_at(monkeypatch, remote)
     monkeypatch.setattr(health, "status_row", away)
     monkeypatch.setattr(health, "db_panel_summary", away)
     db_cli._cmd_db_status(err_line=print)

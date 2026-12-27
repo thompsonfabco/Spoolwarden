@@ -39,7 +39,7 @@ def _settings(monkeypatch, mode: str | None) -> None:
 
 # ---------------------------------------------------------------- a: enterprise db status, database away
 
-@pytest.mark.parametrize("mode, told", [("remote", "correct the network"), ("local", LOCAL_START),
+@pytest.mark.parametrize("mode, told", [("remote", "Check the database server and the network to it"), ("local", LOCAL_START),
                                         (None, "on the database's machine")])
 def test_a_db_status_names_a_step_for_where_the_database_runs(monkeypatch, capsys, mode, told):
     _settings(monkeypatch, mode)

@@ -271,9 +271,9 @@ _UNREAD = {
     "pool_exhausted": ("the database is busy: no connection is free",
                        "Try again shortly; if it stays, check: sudo spoolwarden enterprise db status"),
     **dict.fromkeys(("55P03", "LockNotAvailable"), ("another database session holds what was to be read",
-                                                    "Try again shortly; if it stays, restart PostgreSQL on the database's machine")),
+                                                    f"Try again shortly; if it stays, {_RESTART}")),
     **dict.fromkeys(("57014", "QueryCanceled"), ("the database took too long over one read",
-                                                 "Try again shortly; if it stays, restart PostgreSQL on the database's machine")),
+                                                 f"Try again shortly; if it stays, {_RESTART}")),
     "53100": ("the database's disk is full (53100)",
               "Free space on the database's disk, then check: sudo spoolwarden enterprise db status"),
     "58P01": ("a database file is missing (58P01)",
@@ -329,6 +329,16 @@ def _server_is_remote() -> bool:
     return conninfo.server_is_remote()
 
 
+def _settings_read() -> bool:
+    """Whether database.xml, which says where the database runs, can be read."""
+    try:
+        from .enterprise.store import conninfo
+        conninfo.load_config()
+    except Exception:  # noqa: BLE001 - not known
+        return False
+    return True
+
+
 def say_unread(reason: str = "") -> tuple[str, str]:
     """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
     failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""
@@ -342,8 +352,11 @@ def say_unread(reason: str = "") -> tuple[str, str]:
     if reason == "away" and hubs_own_database():
         return _UNREAD[reason][0], START_FIX
     said = _UNREAD.get(reason)
-    if said and said[1].endswith(_RESTART) and _server_is_remote():
-        return said[0], said[1].replace(_RESTART, "ask the database server's administrator")
+    if said and said[1].endswith(_RESTART):
+        if _server_is_remote():
+            return said[0], said[1].replace(_RESTART, "ask the database server's administrator")
+        if not _settings_read():    # where the database runs is not known: no service of this machine is named
+            return said[0], said[1].replace(_RESTART, "restart PostgreSQL on the database's machine")
     return said or (f"the database refused the read: {reason}",
                                    "Check the database: sudo spoolwarden enterprise db status")
 

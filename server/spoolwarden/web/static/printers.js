@@ -255,13 +255,6 @@ export function alertsPanel(addToHome) {
   }
   paint(false);
   if (!ok) return h("div", { class: "alerts" }, line, addToHome ? SW.btn(SW.t("nav_more_home_screen"), { run: addToHome, action: "home" }) : null);
-  // a dropped subscription leaves this mark, so the page says why it is off until the switch is used
-  const FORGOTTEN = "spoolwarden.push_forgotten";
-  const mark = (on) => { try { if (on) localStorage.setItem(FORGOTTEN, "1"); else localStorage.removeItem(FORGOTTEN); } catch (e) { /* not kept */ } };
-  const marked = () => { try { return !!localStorage.getItem(FORGOTTEN); } catch (e) { return false; } };
-  const sayForgotten = () => {      // painted 1: nobody has used the switch meanwhile
-    if (painted === 1 && window.Notification?.permission !== "denied") setState("off", SW.t("settings_alerts_forgotten"));
-  };
   const makeToggle = (checked) => SW.toggle({ label: SW.t("settings_alerts_toggle"), checked, apply: async (on) => {
     try { if (on) await subscribe(); else await unsubscribe(); } catch (e) { paint(!on); throw said(e); }
     mark(false);
@@ -276,6 +269,13 @@ export function alertsPanel(addToHome) {
     try { key = b64((await pj("push/key")).key); } catch { return false; }
     const had = new Uint8Array(made);
     return had.length !== key.length || had.some((x, i) => x !== key[i]);
+  };
+  // a dropped subscription leaves this mark, so the page says why it is off until the switch is used
+  const FORGOTTEN = "spoolwarden.push_forgotten";
+  const mark = (on) => { try { if (on) localStorage.setItem(FORGOTTEN, "1"); else localStorage.removeItem(FORGOTTEN); } catch (e) { /* not kept */ } };
+  const marked = () => { try { return !!localStorage.getItem(FORGOTTEN); } catch (e) { return false; } };
+  const sayForgotten = () => {      // painted 1: nobody has used the switch meanwhile
+    if (painted === 1 && window.Notification?.permission !== "denied") setState("off", SW.t("settings_alerts_forgotten"));
   };
   ownReg().then((reg) => reg && reg.pushManager.getSubscription()).then(async (sub) => {
     if (!sub) { if (marked()) sayForgotten(); return; }

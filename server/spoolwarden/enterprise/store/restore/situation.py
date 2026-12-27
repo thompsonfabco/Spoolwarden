@@ -441,7 +441,7 @@ def decide_now(connect=None) -> Verdict:
     try:
         return decide(look(asked, open_closed=False))
     except Exception as exc:  # noqa: BLE001 - whatever keeps the facts from being read, the Hub is held and told so
-        if any(isinstance(one, ImportError) for one in failed):     # no driver: nothing to start would help
+        if any(isinstance(one, ModuleNotFoundError) for one in failed):     # no driver: nothing to start would help
             from ..conversion_preflight import DATABASE_ACTIONS
             return Verdict((), why=f"It cannot be told which word goes on: {DATABASE_ACTIONS['driver']}")
         away = type(exc).__name__ == "OperationalError" or isinstance(exc, OSError) and not isinstance(exc, PermissionError)
