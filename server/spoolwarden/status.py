@@ -947,11 +947,14 @@ def _busy() -> str:
     return ""
 
 
+def _stopped_by_a_run(row: Row) -> bool:
+    """True for a row that a run's stops turn red, or whose fix would start what the run stopped."""
+    return row.state != OK and bool(row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix))
+
+
 def _while_busy(row: Row) -> Row:
     """`row` while a run goes on: what the run stops is no fault and no command starts it. Unread, so the watcher
     neither raises nor clears its alert."""
-    if row.state == OK or not (row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix)):
-        return row
     text = row.text
     if row.key.startswith("hub.service."):
         text = catalogue_text("check_busy_service", "service {service} is stopped for now",
@@ -968,12 +971,16 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     `waiting` False: the caller adds `waiting_rows` after the rows of its own."""
     made = _rows(cfg, client_factory, live_key=live_key, station_pairing=station_pairing, device_names=device_names,
                  waiting=waiting, master_key=master_key)
-    busy = _busy()
-    if not busy:
-        yield from made
-        return
-    yield Row(INFO, busy, group="Hub", key="hub.busy")
-    yield from map(_while_busy, made)
+    busy = None    # asked only when a row needs it: a healthy Hub starts nothing more for this
+    for row in made:
+        if _stopped_by_a_run(row):
+            if busy is None:
+                busy = _busy()
+                if busy:
+                    yield Row(INFO, busy, group="Hub", key="hub.busy")
+            if busy:
+                row = _while_busy(row)
+        yield row
 
 
 def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiting, master_key) -> Iterator[Row]:
