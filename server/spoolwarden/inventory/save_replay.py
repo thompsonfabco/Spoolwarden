@@ -30,7 +30,7 @@ from ..inventory_client import MAINTENANCE_CODE, InventoryError
 from ..inventory_identity import client_authority
 from . import mutations, save_records as records
 from .provider import inventory_provider
-from .spoolman_client import _LOCK, AddFailed, AddResult, TagConflict, _record_lines
+from .mutations import _LOCK, AddFailed, AddResult, TagConflict, _record_lines
 
 log = logging.getLogger(__name__)  # this module's logger
 

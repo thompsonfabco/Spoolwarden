@@ -185,7 +185,7 @@ def spool_view(s: dict, ctx: ViewContext | None = None) -> dict:
 def with_spools(entries: list[dict], sm: Spoolman | InventoryProvider) -> list[dict]:
     """Each usage entry with `spool`: the spool it was taken from (id, brand, name, material, colour, state), or None
     when it names none or Spoolman no longer has it (a spool id can be reused: `spool_id` stays the entry's own record).
-    A Spoolman that cannot be read leaves `spool` None, so the log still lists. So does an entry taken off an earlier
+    An inventory that cannot be read leaves `spool` None, so the log still lists. So does an entry taken off an earlier
     spool of the same number. Give it entries read with their evidence (`spool_registered` tells the spool); the answer
     has none of it."""
     from ..bridge.usage import EVIDENCE

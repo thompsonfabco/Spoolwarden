@@ -15,10 +15,11 @@ def _pkg_fn(name: str, default):
 
 from .. import event_sink, placement, spool_reuse, storage, tags
 from ..datastore_mode import DatastoreRefused
+from ..inventory_client import InventoryError
 from ..inventory_port import unlisted_spool
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
-from ..spoolman import Spoolman, SpoolmanError
+from ..spoolman import Spoolman
 from .provider import InventoryProvider, inventory_provider
 from . import save_records
 from .queries import checked_out, describe, prev_entry, prev_extra, spool_view, state_of, view_context
@@ -170,7 +171,7 @@ def add_spools(sm: Spoolman | InventoryProvider, items: list[dict], rules: dict,
             try:
                 with event_sink.batch_scope():          # the spool.added events of this request share one batch
                     _write_items(sm, placed, vendors, fils, result, dry, exact)
-            except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # RuntimeError: a written spool did not read
+            except (InventoryError, RuntimeError, DatastoreRefused) as e:  # RuntimeError: a written spool did not read
                 raise AddFailed(f"spoolman failed part-way: {e}", result) from e    # back; a refusal keeps the spool ids
     except DatastoreRefused as e:   # the held events, written after the block, were refused:
         if result.spool_ids:        # the spools exist; report them so a retry does not add them twice
@@ -310,7 +311,7 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
             result.waiting = True
             stored = once.create(body) if once else inventory_provider(sm).create_spool(body)
             if not isinstance(stored, dict) or stored.get("id") is None:
-                raise SpoolmanError("the inventory's answer does not name the new spool", status=200, unsure=True)
+                raise InventoryError("the inventory's answer does not name the new spool", status=200, unsure=True)
             sid = stored["id"]
             result.spool_ids.append(sid)
             result.waiting = False
@@ -471,7 +472,7 @@ def add_and_link(sm: Spoolman | InventoryProvider, items: list[dict], rules: dic
             else:
                 try:
                     _pkg_fn("link_tag", link_tag)(sm, result.spool_ids[0], uid, force=False, dry=False, keep_sealed=keep_sealed)
-                except (SpoolmanError, RuntimeError, DatastoreRefused) as e:  # the spool exists; so a retry doesn't
+                except (InventoryError, RuntimeError, DatastoreRefused) as e:  # the spool exists; so a retry doesn't
                     record = result.added                  # duplicate it, and it joins its line all the same
                     raise AddFailed(f"spool {result.spool_ids[0]} was added but linking tag {uid} failed: {e}",
                                     result) from e
@@ -945,8 +946,8 @@ def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step, publication, r
             if "registered" in plan:
                 try:
                     row = provider.get_spool(sid)
-                except (SpoolmanError, ValueError, TypeError, OSError) as exc:
-                    if isinstance(exc, SpoolmanError) and exc.status != 404:
+                except (InventoryError, ValueError, TypeError, OSError) as exc:
+                    if isinstance(exc, InventoryError) and exc.status != 404:
                         raise
                     raise storage.InventoryChanged() from exc
                 if (not isinstance(row, dict) or type(row.get("id")) is not int or

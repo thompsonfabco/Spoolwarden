@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 from spoolwarden import config, datastore_mode as dm, event_sink, events, inventory, pairing, webhooks
 from spoolwarden.enterprise.store.repos import events as repo
 from spoolwarden.events import sink as routing
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from spoolwarden.web import event_outbox as eo
 
 
@@ -63,7 +63,7 @@ def _child():
               "before": _read(pg), "pending": box.pending(), "posts": [], "fault": [],
               "preflight": [], "enqueue": []}
     if stage != "inspect":
-        app = create_app(sm=Spoolman(cfg["url"]))
+        app = create_app(sm=InventoryClient(cfg["url"]))
         client = TestClient(app, raise_server_exceptions=False)
         append = repo.append_via_api
         check = webhooks.check_delivery
@@ -140,7 +140,7 @@ def _prepare(pg, connect, tmp_path, monkeypatch, spoolman_url):
     monkeypatch.setattr(event_sink, "_sink", event_sink.NullSink())
     monkeypatch.setattr(event_sink, "_weight_hook", None)
     monkeypatch.setattr(routing, "_USE_PG_LAST", [])
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     sid, = inventory.add_spools(sm, [{"vendor": "SUNLU", "name": "PLA+ Grey", "material": "PLA",
                                       "color_hex": "8A8C8E", "net": 1000, "tare": 213,
