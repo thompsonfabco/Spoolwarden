@@ -80,8 +80,8 @@ def keep_edits(cfg: dict, installed: dict | None, live: dict | None, log: list[s
     """Carry the owner's in-app values (see `carried`) into cfg (in place); returns them ({key: value}, the
     record of this build). Their note lines go below MARK, before a trailing `Inventory filament ids:` line if cfg
     has one. With no live copy (an app reset) the lines below MARK of the installed copy are carried; lines a
-    half-finished install wrote (`partial`) are never taken for theirs. With no installed copy at all (a re-paired
-    PC, ) the owner's saved note lines `notes` are carried."""
+    half-finished install wrote (`partial`) are never taken for theirs. The owner's saved note lines `notes` (a
+    re-paired PC, ) are carried too: its installed copy, if any, need not have them."""
     edits, dropped = carried(cfg, installed, live, recorded=recorded, partial=partial)
     for k in dropped:
         log.append(f"{cfg.get('name')}: {k} is the generated value again; no longer kept as your in-app value")
@@ -95,6 +95,8 @@ def keep_edits(cfg: dict, installed: dict | None, live: dict | None, log: list[s
         # the live preset is gone (an app reset, a restore): the owner's lines below MARK in the installed copy count
         mine = user_notes(installed, live if live is not None else installed,
                           partial=partial if live is not None else None)
+        mine += [line for line in (notes or []) if isinstance(line, str) and line not in mine
+                 and not line.startswith(IDS_PREFIXES)]
     if mine:
         lines = notes_text(cfg.get("filament_notes")).splitlines()
         tail = [lines.pop()] if lines and lines[-1].startswith(IDS_PREFIXES) else []

@@ -118,3 +118,45 @@ def test_a_record_from_before_the_update_keeps_its_presets_installed(hub):
     build(hub, 2)
     for tree in TREES:
         assert set(states(tree).values()) == {"installed"}, tree
+
+
+@pytest.mark.parametrize("upload_first", [False, True], ids=["report-first", "upload-first"])
+def test_a_new_pc_reporting_an_older_build_keeps_the_owners_edits(hub, upload_first):
+    b1 = build(hub, 0)
+    install(b1)
+    upload(b1)
+    name, gone = EDITS["base"][0], {tree: EDITS[tree][0] for tree in TREES}
+    note = "dry 8 h first"
+    notes = preset(b1, "base", name)["filament_notes"].replace("Inventory filament ids", f"{note}\nInventory filament ids")
+    edit = {**typed("base"), **typed(G.ORCA)}
+    edit[name]["filament_notes"] = notes
+    upload(b1, edit=edit)
+    b2 = build(hub, 1)
+    install(b2)
+    upload(b2)
+
+    def kept_in(stamp: str):
+        manifest = builds.manifest(stamp)
+        for tree, record in (("base", "inapp"), (G.ORCA, "orca_inapp")):
+            key = EDITS[tree][2]
+            assert manifest[record][gone[tree]][key] == edit[gone[tree]][key], (tree, manifest[record])
+            assert preset(stamp, tree, gone[tree])[key] == edit[gone[tree]][key], tree
+        assert note in preset(stamp, "base", name)["filament_notes"]
+
+    def new_pc(device: str):
+        """A new device id (the same PC paired again) that has the presets of the older build `b1`."""
+        TB.pair(device)
+        if upload_first:
+            upload(b1, device)
+        install(b1, device=device)
+        upload(b1, device)
+
+    new_pc("b")
+    kept_in(build(hub, 2))
+    new_pc("c")                                          # changed again before the edits' build went in
+    b4 = build(hub, 3)
+    kept_in(b4)
+    install(b4, device="c")
+    assert builds._owner_edits() is None                 # that build's record carries them from here on
+    upload(b4, "c")
+    kept_in(build(hub, 4))
