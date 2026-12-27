@@ -86,10 +86,13 @@ def executor(journal):
 
     def audit(intent, status, _caller):
         """The journal and the event store themselves are the record: each status is checked against them."""
+        if status == "completed":
+            try:
+                sent = _sent(journal)
+            except ModuleError as exc:  # the write was acknowledged, its read-back was not
+                raise Uncertain("the alert cannot be read back") from exc
+            return any((ev.get("data") or {}).get("event") == str(intent.event_id) for ev in _of_rule(sent, intent.rule))
         try:
-            if status == "completed":
-                return any((ev.get("data") or {}).get("event") == str(intent.event_id)
-                           for ev in _of_rule(_sent(journal), intent.rule))
             stored = journal.stored_status(intent.rule, intent.event_id)
         except (ModuleError, OSError, ValueError):
             return False

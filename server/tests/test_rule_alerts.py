@@ -347,3 +347,31 @@ def test_pg_a_waiting_recompute_rule_holds_no_alert(hub, monkeypatch, action):
     for _ in range(2):
         hub.loop.tick()
     assert _queue() == [(e, "denied", "too_old") for e in events_]
+
+
+def test_an_alert_that_cannot_be_read_back_is_uncertain_and_the_round_goes_on(site, monkeypatch):
+    real_emit, real_sent = event_sink.emit, rule_alerts._sent
+    broken = []  # filled by the first write: the next read of the sent alerts fails
+    written = []  # the alerts written
+
+    def emit(kind, *args, **kw):
+        event = real_emit(kind, *args, **kw)
+        if kind == "rule.alert":
+            if not written:
+                broken.append(True)
+            written.append(event)
+        return event
+
+    def sent(journal):
+        if broken:
+            broken.clear()
+            raise ModuleError("gone")
+        return real_sent(journal)
+
+    first, second = _fail(), _fail()
+    monkeypatch.setattr(event_sink, "emit", emit)
+    monkeypatch.setattr(rule_alerts, "_sent", sent)
+    site.loop.tick()
+    site.loop.tick()
+    assert _queue() == [(first, "claimed", "uncertain")]
+    assert [a["data"]["event"] for a in _alerts()] == [str(first), str(second)]

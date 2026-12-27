@@ -451,7 +451,11 @@ class RuleJournal:
             except Exception:
                 audit(intent, "uncertain")
                 raise
-            audit(intent, "completed")
+            try:
+                audit(intent, "completed")
+            except Uncertain:  # the effect cannot be confirmed: the claim stays, and the round goes on
+                self._mark(path, store, intent, "uncertain")
+                return False
             with self._lock:
                 state = self._load(path, store.last_id())
                 state["pending"] = [row for row in state["pending"]
