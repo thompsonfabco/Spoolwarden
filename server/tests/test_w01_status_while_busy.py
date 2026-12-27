@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+import types
 
 import pytest
 
@@ -86,6 +87,8 @@ def test_a_restore_waits_for_services_that_come_back_late(stopped, monkeypatch):
             monkeypatch.setattr(subprocess, "run",
                                 lambda args, **kw: subprocess.CompletedProcess(args, 0, "active\n", ""))
             monkeypatch.setattr(cli, "_api_answers", lambda port: (True, f"https://127.0.0.1:{port}"))
+            monkeypatch.setattr(status, "configured_client",
+                                lambda cfg, **kw: types.SimpleNamespace(ping=lambda: "1"))
 
     now = _clock(monkeypatch, back)
     with audit_spool.restore_guard(), audit_spool.restore_marked():
