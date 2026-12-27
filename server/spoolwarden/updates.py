@@ -763,7 +763,14 @@ def _job_refusal(name: str, verified: str | None) -> str | None:
     if problem:
         return problem
     if name != "rollback":
-        return update_preflight.site(config.load(), live=False)
+        seen = _read_state().get("latest")
+        latest = seen.get("version") if isinstance(seen, dict) else None
+        try:  # a nightly goes back to an older release, which the saved rules may not allow
+            if isinstance(latest, str) and on_nightly() and _newer(current_version(), latest):
+                problem = _rules_unfit(latest)
+        except (OSError, ValueError, ReleaseError) as e:
+            return f"cannot check the settings' rules for the update: {e}"
+        return problem or update_preflight.site(config.load(), live=False)
     target = verified or _read_state().get("previous")
     if not isinstance(target, str):
         return "no verified earlier version is kept; nothing to roll back to"

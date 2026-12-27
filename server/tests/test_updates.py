@@ -932,3 +932,16 @@ def test_a_nightly_does_not_go_back_over_a_rule_the_release_lacks(env, srv, monk
     run = Runner()
     assert updates.update(_rules(env), fetcher=srv.fetcher(), run=run) == 1
     assert run.installed == [] and "night, day" in capsys.readouterr().err
+
+
+def test_the_pre_check_does_not_offer_a_nightly_a_way_back_over_a_rule(env, srv, monkeypatch):
+    srv.add("1.0.0")
+    monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
+    monkeypatch.setattr(updates, "version_text", lambda: "1.1.0-nightly.20261110")
+    monkeypatch.setattr(updates, "RULE_ALERT_SINCE", "1.1.0")
+    cfg = _rules(env)
+    updates.check_info(cfg, fetcher=srv.fetcher())
+    assert "night, day" in updates.job_refusal("update")
+    cfg["operational_rules"] = []
+    config.save(cfg)
+    assert updates.job_refusal("update") is None
