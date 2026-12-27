@@ -25,11 +25,15 @@ def test_the_list_is_well_formed():
 @pytest.mark.parametrize("release", RELEASES)
 def test_proofs_hold_in_the_release_the_row_was_read_for(release):
     tag = "v" + release
+    rows = [row for row in DATA["claims"] if row["checked_for"] == release]
     if not claims.has_ref(ROOT, tag):
+        if claims.version(release) >= claims.version(spoolwarden.__version__):  # the coming release: the files here
+            assert claims.proofs(rows, None) == []
+            return
         if os.environ.get("SW_CLAIMS_REQUIRE_HISTORY") == "1":
             pytest.fail(f"no history for {tag}")
         pytest.skip(f"no history for {tag}")
-    assert claims.proofs([row for row in DATA["claims"] if row["checked_for"] == release], tag) == []
+    assert claims.proofs(rows, tag) == []
 
 
 def test_the_hubs_own_places_say_what_the_rows_say():
@@ -39,6 +43,14 @@ def test_the_hubs_own_places_say_what_the_rows_say():
 def test_sample_data_row_agrees_with_the_demo_lock_of_this_version():
     row, = (row for row in claims.rows_for(DATA, spoolwarden.__version__) if row["id"] == "sample-data")
     assert demo.MOUNTABLE is (row["state"] == "released")
+
+
+@pytest.mark.parametrize("change", [{"proof": []}, {"proof": [{"file": "README.md", "hsa": "text"}]},
+                                    {"proof": [{"has": "text"}]}, {"places": [{"repo": "hub", "file": "a", "lack": "b"}]}])
+def test_a_row_that_proves_nothing_is_refused(change):
+    data = copy.deepcopy(DATA)
+    data["claims"][0].update(change)
+    assert claims.shape(data)
 
 
 def test_versions_compare_as_numbers():
@@ -64,6 +76,7 @@ def test_a_proof_that_no_longer_holds_is_named():
 
 def test_without_history_the_check_is_skipped_never_passed(tmp_path):
     wrong, skipped = claims.check(DATA, "0.8.2", "HEAD", root=tmp_path)
-    assert not wrong and len(skipped) == len(DATA["claims"])
+    rows = claims.rows_for(DATA, "0.8.2")
+    assert not wrong and len(skipped) == len(rows)
     wrong, _ = claims.check(DATA, "0.8.2", "HEAD", require_history=True, root=tmp_path)
-    assert len(wrong) == len(DATA["claims"])
+    assert len(wrong) == len(rows)

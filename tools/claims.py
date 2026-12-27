@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]  # the repository this file is in
 CLAIMS = ROOT / "docs" / "claims.json"  # the only source of the claims
 NEEDED = ("id", "from", "until", "checked_for", "state", "sentence", "platforms", "scope", "proof", "result",
           "test_result", "limit", "wording", "places", "date")  # the fields every row has
+PROOF_KEYS = {"file", "has", "lacks", "only_here"}  # what a proof may say
+PLACE_KEYS = {"repo", "file", "has", "lacks"}  # what a place may say
 
 
 def version(text: str) -> tuple[int, int, int]:
@@ -48,6 +50,11 @@ def shape(data: dict) -> list[str]:
         if missing:
             wrong.append(f"{name}: no {', '.join(missing)}")
             continue
+        if not row["proof"]:
+            wrong.append(f"{name}: no proof")
+        for kind, keys in (("proof", PROOF_KEYS), ("places", PLACE_KEYS)):
+            wrong += [f"{name}: {kind} entry without a file or with an unknown key: {entry}" for entry in row[kind]
+                      if "file" not in entry or set(entry) - keys]
         if row["state"] not in data["states"]:
             wrong.append(f"{name}: unknown state {row['state']}")
         if row["until"] and version(row["until"]) < version(row["from"]):
