@@ -668,27 +668,38 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                                rh, limit, dev.get("name") or "Weigh Station")
             elif f"station:{did}" in raised:    # it answers, without a humidity
                 ended(f"station:{did}", "reconciled")
+    printers = {pid: pr for pid, pr in registry.load().items() if pr.configured and pr.family == "bambu"}
+    for suffix in raised:
+        if suffix.startswith("ams:") and suffix.split(":")[1] not in printers:
+            ended(suffix, "subject_removed")
     if bambu is not None:
-        for pid, pr in registry.load().items():
-            if not pr.configured or pr.family != "bambu":
-                continue
+        for pid, pr in printers.items():
             st = bambu.status(pid)
             if not isinstance(st, dict):
                 continue
             pname = registry.display_name(pr)
             subject = {"type": "printer", "id": pid, "name": pname}
+            sent = {}    # this printer's units that send a humidity now, and the ones that send none
             for u in st.get("ams") or []:
                 if not isinstance(u, dict) or u.get("kind") == "ext":
                     continue
+                uid = u.get("unit")
                 rh = _ams_rh(u)
+                sent[str(uid)] = rh is not None
                 if rh is None:
                     continue
-                uid = u.get("unit")
                 ulabel = u.get("label") or str(uid)
                 if measurements is not None:
                     measurements.append(("environment.humidity", f"ams:{pid}:{uid}", rh))
                 _humidity_step(sink, raised, f"ams:{pid}:{uid}", subject,
                                rh, limit, f"{pname} AMS {ulabel}", unit=ulabel)
+            held = [s for s in raised if s.startswith(f"ams:{pid}:") and not sent.get(s.rsplit(":", 1)[1])]
+            # only a report that lists the units can say one is gone: before it, and out of reach, the alert stays
+            report = bambu.wait_report(pid, lambda r: True, 0) if held else None
+            ams = report.get("ams") if isinstance(report, dict) else None
+            if isinstance(ams, dict) and isinstance(ams.get("ams"), list):
+                for suffix in held:
+                    ended(suffix, "reconciled" if suffix.rsplit(":", 1)[1] in sent else "subject_removed")
 
 
 def row_key(row) -> str:
