@@ -150,8 +150,9 @@ def discard(journal, rule, event_id, *, second_process=False, as_account=context
 def dispatch(journal):
     """Take up the planned intents, oldest first; the number of actions completed.
 
-    A check that raises ModuleError before the claim leaves the row pending for a later round; an alert that waits
-    does not hold up the rows behind it. An action of ONCE_A_ROUND runs once for a rule and scope: the round's other
+    A check that raises ModuleError before the claim leaves the row pending for a later round; a row that waits
+    does not hold up the rows behind it, and the other recent rows of a module's waiting rule are passed over without
+    counting toward MAX_PER_ROUND. An action of ONCE_A_ROUND runs once for a rule and scope: the round's other
     rows of it are removed as done by that run. Any other failure
     ends this round's dispatch and reaches the caller; a claimed row is never taken up again.
     """
@@ -172,7 +173,9 @@ def dispatch(journal):
         checks.append(intent.event_id)
         return _recent(journal, intent.event_id) or "too_old"
 
-    waiting = set()  # alerts left pending this round
+    waiting = set()  # rows left pending this round
+    held = set()  # rules whose module action cannot be used now
+    taken_up = 0  # rows counted toward MAX_PER_ROUND
     ran_once = set()  # (rule, arguments) of the ONCE_A_ROUND actions this round has run
     taken = {}  # the permitted intent of the current row, and whether an earlier run stands for it
 
@@ -180,7 +183,13 @@ def dispatch(journal):
         taken["intent"], taken["done"] = intent, (intent.rule, intent.arguments) in ran_once
         return taken["done"]
 
-    for row in rows[:MAX_PER_ROUND]:
+    for row in rows:
+        if row["rule"] in held and _recent(journal, row["event_id"]):  # an old one is still taken up, and denied
+            waiting.add((row["rule"], row["event_id"]))
+            continue
+        if taken_up >= MAX_PER_ROUND:
+            break
+        taken_up += 1
         line = "rule %s, action %s, event %s: %s"  # the log line of one action
         what = (row["rule"], row["action"], row["event_id"])
         checks.clear()
@@ -189,15 +198,14 @@ def dispatch(journal):
             ran = execute_one(journal, cfg, dict(_CALLER), permission=permission, done=done_already,
                               skip=frozenset(waiting))
         except ModuleError:
-            if len(checks) <= 1 and row["action"] == rule_alerts.KEY:
-                log.info(line, *what, "waiting")
-                waiting.add((row["rule"], row["event_id"]))
-                continue
             if len(checks) > 1:
                 log.info(line, *what, "failed")
                 raise
             log.info(line, *what, "waiting")
-            break
+            waiting.add((row["rule"], row["event_id"]))
+            if row["action"] != rule_alerts.KEY:
+                held.add(row["rule"])
+            continue
         except Exception:
             log.info(line, *what, "failed")
             raise

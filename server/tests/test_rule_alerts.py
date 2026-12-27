@@ -330,3 +330,20 @@ return {said,link,on:box.checked,group:$("#set-alerts").textContent};
         "{subject}", PRINTER["name"])
     assert MESSAGE in out["said"] and about in out["said"] and words["alert_text_rule_held"] in out["said"]
     assert out["link"] == "#printers/p-3" and out["on"] is True and words["alerts_type_rule"] in out["group"]
+
+
+@pytest.mark.parametrize("action", ["print_management.request_recompute", "print_management.recompute_schedule"])
+def test_pg_a_waiting_recompute_rule_holds_no_alert(hub, monkeypatch, action):
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
+    monkeypatch.setattr(rule_execution, "MAX_PER_ROUND", 3)  # fewer than the waiting rows
+    alerts.reset()
+    dispatch_tests._save([dispatch_tests._rule(action=action), _rule()], draining=True)
+    events_ = [_fail() for _ in range(6)]
+    for _ in range(3):
+        hub.loop.tick()
+    assert [a["data"]["event"] for a in _alerts()] == [str(e) for e in events_]
+    assert _queue() == [(e, "pending", None) for e in events_]
+    monkeypatch.setattr(rule_execution, "MAX_AGE", 0.0)  # an hour later the waiting rows are still denied
+    for _ in range(2):
+        hub.loop.tick()
+    assert _queue() == [(e, "denied", "too_old") for e in events_]
