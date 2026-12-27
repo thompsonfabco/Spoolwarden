@@ -332,7 +332,7 @@ COUNT | N3 | docs/ | 0
 COUNT | N4 | docs/ | 9
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
-COUNT | N7 | docs/ | 91
+COUNT | N7 | docs/ | 92
 COUNT | N1 | get.sh | 6
 # +1: the installed marker's name, asked before a half-written program is run
 COUNT | N4 | get.sh | 47
@@ -409,7 +409,7 @@ COUNT | N6 | server/tests/ | 297
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
 # +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
 # +1: the command line's API client of a test Hub (server/tests/fakes/command_hub.py)
-COUNT | N7 | server/tests/ | 1980
+COUNT | N7 | server/tests/ | 1981
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0
