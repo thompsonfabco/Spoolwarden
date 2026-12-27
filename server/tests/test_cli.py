@@ -405,7 +405,7 @@ def test_pair_prints_grouped_certificate_fingerprint(capsys):
     assert cli.main(["pair", "--no-wait"]) == 0
     out = capsys.readouterr().out
     groups = [fp[i:i + 4] for i in range(0, len(fp), 4)]
-    assert "Certificate fingerprint (the phone asks for two groups of it):" in out
+    assert 'Certificate fingerprint, all on the phone ("It matches" / "It does not match"):' in out
     assert "  " + " ".join(groups[:8]) in out.splitlines() and "  " + " ".join(groups[8:]) in out.splitlines()
     assert len(groups) == 16
 

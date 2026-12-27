@@ -88,12 +88,11 @@ def _print_pair_instructions(
     output.out(f"Pairing code: {pr.code[:3]} {pr.code[3:]}")
     if phone_qr:
         output.out(f"Hub address: {address}")
-    target = (
-        "the phone asks for two groups of it"
+    output.out(
+        'Certificate fingerprint, all on the phone ("It matches" / "It does not match"):'
         if not (slicer_sync or weigh_station or home_assistant)
-        else f"check it matches the one {'Home Assistant' if home_assistant else 'the Slicer Sync' if slicer_sync else 'the Weigh Station'} shows"
+        else f"Certificate fingerprint (check it matches the one {'Home Assistant' if home_assistant else 'the Slicer Sync' if slicer_sync else 'the Weigh Station'} shows):"
     )
-    output.out(f"Certificate fingerprint ({target}):")
     output.out_lines(_fingerprint_lines(fp))
     output.out(
         f"Expires at {time.strftime('%H:%M', time.localtime(pr.expires))} "
