@@ -1300,3 +1300,30 @@ await until(() => !$(".plive__autonotice").dataset.state, "offline notice cleare
     assert "Loaded Sunlu PETG Blue into A3." in page["chosenLine"]
     assert page["undoToast"] == "From error only."
     assert page["offlineDisabled"] == ["true", None]
+
+
+def test_a_load_preview_says_there_is_no_preset_and_names_the_nozzle(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+unlock();
+hub.live.status.auto_possible = true;
+const none = { dry_run: true, preset: null, nozzle_mm: 0.4, nozzle_assumed: true, moved_back: [] };
+hub.reply["POST printers/" + SERIAL + "/slots/A1/load"] = [200, none];
+hub.reply["POST printers/" + SERIAL + "/slots/A2/load"] = [200, { ...none, nozzle_mm: 0.6, nozzle_assumed: false }];
+mount();
+await until(() => shown($('[data-action="load-any"]')) && rows().length === 3, "the slots");
+btn(row("A1"), "load").click();
+let d = await dialog();
+await until(() => $$(".plive__pick", d).length === 2, "the spools");
+$$(".plive__pick", d)[0].click();
+d = await next("confirm");
+out.slot = text($(".dialog__body", d));
+await answer("cancel");
+$('[data-action="load-any"]').click();
+d = await dialog();
+await until(() => $$(".plive__pick", d).length === 2, "the spools again");
+$$(".plive__pick", d)[0].click();
+(await until(() => $$(".plive__picks .btn", d).find((b) => b.dataset.slot === "A2"), "slot A2")).click();
+out.any = await until(() => { const x = text($(".plive__lines", d)); return x && x.includes("0.6") ? x : null; }, "the plan");
+""")
+    assert T("printer_load_no_preset") in page["slot"] and T("printer_load_nozzle_assumed", mm=0.4) in page["slot"]
+    assert T("printer_load_no_preset") in page["any"] and T("printer_load_nozzle", mm=0.6) in page["any"]
