@@ -67,3 +67,26 @@ def test_a_hub_403_reaches_the_connector_with_its_words(env, kit, monkeypatch, p
         response = client.post("/" + path, **request_args)
     assert response.status_code == 403, response.text
     assert response.json() == {"error": "forbidden", "message": NO_RIGHT}
+
+
+CURE = "Set the web unit's role back to device-web on the Hub: sudo spoolwarden enterprise devices"  # the Hub's cure
+
+
+class _NoRightWithCure:
+    """The same 403 as the Hub sends it, with the command that puts the role back."""
+
+    def post(self, path, body):
+        raise SlotError(f"{NO_RIGHT}. {CURE}", code="forbidden", http=403)
+
+
+def test_the_connector_is_not_told_the_command_and_no_traceback_is_logged(env, kit, monkeypatch, caplog):
+    monkeypatch.setattr(auth.moved_store, "in_database", lambda code: code == "C29")
+    store = auth.Store(web_app.oauth_file(), kit=_NoRightWithCure())
+    app = web_app.build_app(config.load(), sm=InventoryClient("http://127.0.0.1:9"), store=store,
+                            lockout=auth.Lockout(), kit_api=kit)
+    with TestClient(app, base_url=ORIGIN, client=HOME, raise_server_exceptions=False) as client:
+        response = client.post("/authorize", data={"client_id": "c", "response_type": "code",
+                                                    "code_challenge": "x" * 43, "code_challenge_method": "S256"})
+    assert response.status_code == 403, response.text
+    assert "sudo" not in response.text
+    assert not [r for r in caplog.records if r.exc_info], caplog.text
