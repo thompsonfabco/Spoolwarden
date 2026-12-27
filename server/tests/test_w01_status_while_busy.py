@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from spoolwarden import cli, datastore_status, safe_fs, status, updates
+from spoolwarden import cli, datastore_status, hub_ready, safe_fs, status, updates
 from spoolwarden.enterprise.store import audit_spool
 
 
@@ -52,3 +52,40 @@ def test_while_a_restore_has_the_services_stopped(stopped):
     with audit_spool.restore_marked():    # an Enterprise restore, between its stop and its start
         _says_wait("restore")
     assert not audit_spool.restore_running()
+
+
+def _clock(monkeypatch, on_sleep=lambda now: None):
+    """`hub_ready`'s clock, moved on by its own sleeps only."""
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        on_sleep(now[0])
+
+    monkeypatch.setattr(hub_ready.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(hub_ready.time, "sleep", sleep)
+    return now
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="a restore's lock is a Linux Hub's")
+def test_a_restore_whose_hub_stays_down_is_not_told_as_back(stopped, monkeypatch, capsys):
+    now = _clock(monkeypatch)
+    with audit_spool.restore_guard(), audit_spool.restore_marked():
+        assert hub_ready.main() == 1
+    assert now[0] >= hub_ready.WAIT_SECONDS
+    out = capsys.readouterr().out
+    assert "not answering after 90 s: service " in out and "Fix: sudo systemctl start " in out, out
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="a restore's lock is a Linux Hub's")
+def test_a_restore_waits_for_services_that_come_back_late(stopped, monkeypatch):
+    def back(now):
+        if now >= 3 * hub_ready.POLL_SECONDS:
+            monkeypatch.setattr(subprocess, "run",
+                                lambda args, **kw: subprocess.CompletedProcess(args, 0, "active\n", ""))
+            monkeypatch.setattr(cli, "_api_answers", lambda port: (True, f"https://127.0.0.1:{port}"))
+
+    now = _clock(monkeypatch, back)
+    with audit_spool.restore_guard(), audit_spool.restore_marked():
+        assert hub_ready.main() == 0
+    assert now[0] == 3 * hub_ready.POLL_SECONDS

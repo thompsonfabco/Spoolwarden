@@ -919,6 +919,19 @@ _STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut"
 _STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fix that starts services
 
 
+_AS_FOUND: contextvars.ContextVar[bool] = contextvars.ContextVar("as_found", default=False)    # set in as_found
+
+
+@contextlib.contextmanager
+def as_found() -> Iterator[None]:
+    """`rows` as each part finds them, whatever runs: for the run that has to know whether its own restart worked."""
+    token = _AS_FOUND.set(True)
+    try:
+        yield
+    finally:
+        _AS_FOUND.reset(token)
+
+
 def _busy() -> str:
     """What is stopping and starting the Hub's services just now, as the words to say ("" = nothing is)."""
     from . import cli, updates
@@ -963,7 +976,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                  waiting=waiting, master_key=master_key)
     busy = None    # asked only when a row needs it: a healthy Hub starts nothing more for this
     for row in made:
-        if _stopped_by_a_run(row):
+        if not _AS_FOUND.get() and _stopped_by_a_run(row):
             if busy is None:
                 busy = _busy()
                 if busy:
