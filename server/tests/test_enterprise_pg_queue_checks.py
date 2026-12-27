@@ -59,6 +59,27 @@ def _world(owner) -> dict:
     return w
 
 
+def _uncertain(su, w: dict) -> None:
+    """An uncertain attempt on one queued job and an uncertain command on another, without the rows around them."""
+    plates = su.execute("SELECT plate_id,artifact_id,owner_id,project_key FROM production.plate "
+                        "WHERE state='queued' AND owner_id=%s ORDER BY project_key", (w["member_id"],)).fetchall()
+    with su.transaction():
+        su.execute("SET LOCAL session_replication_role = replica")  # no approval, qualification or claim is needed
+        su.execute("INSERT INTO production.printer_profile(printer_id,owner_id,project_id,registry_generation,revision) "
+                   "VALUES ('prn',%s,'p',0,1)", (w["member_id"],))  # scope on shows the attempts of a mapped printer
+        for (plate, art, user, project), state in zip(plates, ("uncertain", "running")):
+            attempt = su.execute(
+                "INSERT INTO production.attempt(attempt_id,plate_id,artifact_id,approval_id,owner_id,project_key,"
+                "printer_id,qualification_id,configuration_digest,configuration_revision,state) VALUES "
+                "(gen_random_uuid(),%s,%s,gen_random_uuid(),%s,%s,'prn',gen_random_uuid(),'d',1,%s) RETURNING attempt_id",
+                (plate, art, user, project, state)).fetchone()[0]
+            if state == "running":
+                su.execute("INSERT INTO production.command_intent(attempt_id,owner_id,project_key,actor_id,claim_id,"
+                           "claim_generation,operation_key,action,state,event_id) VALUES (%s,%s,%s,%s,"
+                           "gen_random_uuid(),1,gen_random_uuid(),'start','uncertain',gen_random_uuid())",
+                           (attempt, user, project, user))
+
+
 def _scope_on(owner, w: dict) -> None:
     """Project 'p' of the member and the other person, mapped; the administrator and the member belong to it."""
     with owner.transaction():
@@ -94,7 +115,9 @@ def test_every_caller_sees_the_same_jobs_as_before(scoped, pg_role_conn):
     w = _world(owner)
     if scoped:
         _scope_on(owner, w)
-    _keep_old_function(pg_role_conn("postgres", autocommit=True))
+    su = pg_role_conn("postgres", autocommit=True)
+    _uncertain(su, w)
+    _keep_old_function(su)
     svc = pg_role_conn("sw_service_r", autocommit=True)
     totals = {}
     for name, (opener, tok) in w["callers"].items():
@@ -104,6 +127,17 @@ def test_every_caller_sees_the_same_jobs_as_before(scoped, pg_role_conn):
                 assert _page(svc, opener, tok, "production_jobs_queue", status, offset, limit) == before, (name, status)
         page = _page(svc, opener, tok, "production_jobs_queue", "all")
         totals[name] = page and page["total"]
+        uncertain = _page(svc, opener, tok, "production_jobs_queue", "uncertain")
+        if name == "member":
+            assert uncertain["total"] == (1 if scoped else 2)  # only one of the two is in project 'p'
+    # One transaction, the caller changed between statements: nothing is kept from the caller before.
+    with svc.transaction(), svc.cursor() as cur:
+        for name in ("administrator", "member", "administrator"):
+            opener, tok = w["callers"][name]
+            cur.execute(opener, (tok,))
+            cur.execute("SELECT ctx.queue_before('all',0,200), ctx.production_jobs_queue('all',0,200)")
+            before, after = cur.fetchone()
+            assert after == before, name
     # The comparison is of real lists: with scope on only the mapped project 'p' shows, to its members; the
     # administrator at low assurance sees only their own jobs, which are in no mapped project.
     assert totals == {"administrator": 6 if scoped else 12, "member": 3 if scoped else 4, "restricted": None,
