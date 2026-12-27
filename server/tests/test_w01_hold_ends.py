@@ -7,7 +7,7 @@ import contextlib
 import pytest
 
 from spoolwarden import datastore_mode as dm, datastore_status, safe_fs
-from spoolwarden.enterprise.store.restore import command, marks
+from spoolwarden.enterprise.store.restore import command, marks, situation
 from spoolwarden.enterprise.store.restore import journal as restore_journal
 from test_w01_t08_3_pg import hub    # noqa: F401 - the fixture
 
@@ -154,3 +154,17 @@ def test_a_hold_a_restore_wrote_stays(hub):
                                   earlier_mode=dm.LEGACY_SPLIT))
     before = _boot()
     assert (before.reason, before.generation) == (dm.RESTORE_INTERRUPTED, 1)
+
+
+@pytest.mark.parametrize("error", [ImportError("no psycopg"), PermissionError("not the postgres account")])
+def test_the_held_words_name_no_start_when_nothing_was_asked(hub, monkeypatch, error):
+    _no_row(hub)
+    _held_unasked(monkeypatch)
+
+    def cannot(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(command, "connect", cannot)
+    monkeypatch.setattr(situation.helper_client, "root_process", lambda: True)
+    words = situation.advice()
+    assert "systemctl" not in words and "cannot be read" in words, words

@@ -432,6 +432,10 @@ def decide_now(connect=None) -> Verdict:
     try:
         return decide(look(connect or command.connect, open_closed=False))
     except Exception as exc:  # noqa: BLE001 - whatever keeps the facts from being read, the Hub is held and told so
+        away = type(exc).__name__ == "OperationalError" or isinstance(exc, OSError) and not isinstance(exc, PermissionError)
+        if not away:    # no connection was tried (the driver, the account): starting the database would not help
+            return Verdict((), why=f"The facts cannot be read ({type(exc).__name__}: {exc}), so it cannot be told "
+                            "which word goes on: put that right")
         return Verdict((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
                         "cannot be told which word goes on: make it answer", unit=_unit_to_start())
 
