@@ -141,3 +141,28 @@ def test_a_filled_database_takes_the_new_function(version, pg_cluster, pg_templa
             tok = _seed_session(cur, user, aal=2)
         svc = pg_role_conn("sw_service_r", dbname=db_name, autocommit=True)
         assert _page(svc, _USER, tok, "production_jobs_queue", "all")["total"] == 2
+
+
+@pytest.mark.parametrize("status", ["held", "queued"])
+def test_a_filter_runs_once_and_scope_off_asks_no_job(status, pg_db, pg_role_conn):
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    w = _world(owner)
+    su = pg_role_conn("postgres", autocommit=True)
+    su.execute(f'ALTER DATABASE "{pg_db}" SET track_functions = \'all\'')
+    _keep_old_function(su)
+    opener, tok = w["callers"]["administrator"]
+    calls = {}  # function to its calls from each of the two queue functions
+    for function in ("queue_before", "production_jobs_queue"):
+        svc = pg_role_conn("sw_service_r")
+        with svc.transaction(), svc.cursor() as cur:
+            cur.execute(opener, (tok,))
+            cur.execute(f"SELECT ctx.{function}(%s,0,200)", (status,))
+            assert cur.fetchone()[0]["total"] > 1
+            cur.execute("SELECT funcname, calls FROM pg_stat_xact_user_functions WHERE funcname IN "
+                        "('artifact_blob_held','production_scope_match','production_scope_mode')")
+            calls[function] = dict(cur.fetchall())
+    before, after = calls["queue_before"], calls["production_jobs_queue"]
+    if status == "held":
+        assert after["artifact_blob_held"] * 2 == before["artifact_blob_held"]
+    for name in ("production_scope_match", "production_scope_mode"):
+        assert after.get(name, 0) < before[name], (name, before, after)
