@@ -11,7 +11,7 @@ from .registry import ArgSpec, CommandSpec
 _ANSWERS = (  # the owner's answers, the same flags get.sh forwards
     ArgSpec(("--import-anyway",), {"action": "store_true", "help": "accept a source that changed between the two reads"}),
     ArgSpec(("--trust-cert",), {"metavar": "SHA256", "default": None, "help": "accept the one certificate with this fingerprint"}),
-    ArgSpec(("--repoint-printers",), {"action": "store_true", "help": "move Klipper printers on a separate Spoolman to this Hub"}),
+    ArgSpec(("--repoint-printers",), {"action": "store_true", "help": "move Klipper printers on a separate Spoolman to this Hub (an idle printer's Klipper restarts and has to home again)"}),
 )
 
 

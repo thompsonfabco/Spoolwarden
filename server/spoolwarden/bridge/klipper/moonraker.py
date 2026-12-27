@@ -228,6 +228,9 @@ class Moonraker:
         self._send("POST", "/server/files/upload", data=crlf.join(lines),
                    content_type=f"multipart/form-data; boundary={boundary}")
 
+    def restart_klipper(self) -> None:
+        self._call("POST", "/printer/restart")
+
     def restart_service(self, name: str = "moonraker") -> None:
         self._call("POST", "/machine/services/restart", query={"service": name})
 

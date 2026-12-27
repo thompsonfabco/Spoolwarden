@@ -1750,8 +1750,8 @@ def _open_root_file(path: Path, what: str) -> int:
     return fd
 
 
-def read_request() -> dict:
-    """The pending request, deleted as it is read; refused unless root wrote it (`_open_root_file`)."""
+def read_request(*, keep: bool = False) -> dict:
+    """The pending request, deleted as it is read (unless `keep`); refused unless root wrote it (`_open_root_file`)."""
     try:
         fd = _open_root_file(request_path(), "request")
         with os.fdopen(fd, "rb") as fh:
@@ -1759,7 +1759,8 @@ def read_request() -> dict:
     except FileNotFoundError:
         raise MigrationError("There is no request waiting.") from None
     finally:
-        bio.unlink(request_path())
+        if not keep:
+            bio.unlink(request_path())
     try:
         root = bio.parse_xml(data)
     except Exception:  # noqa: BLE001
@@ -1900,6 +1901,15 @@ def _run_follow_queue() -> int:
 
 def _flag(req: dict, key: str) -> bool:
     return req.get(key) == "true"
+
+
+def pending_writes_printers() -> bool:
+    """Whether the waiting request sets printers' own settings, which restarts them; the request is left waiting."""
+    try:
+        req = read_request(keep=True)
+    except (MigrationError, OSError):
+        return False        # the run itself says what is wrong with it
+    return req.get("job") == "klipper_compat" and req.get("action") != "disable" and _flag(req, "write_printer_config")
 
 
 # ---------------------------------------------------------------- the pending jobs
@@ -2210,6 +2220,10 @@ def _run_klipper(req: dict) -> int:
         print(f"The Klipper compatibility listener is on for {len(result.policy.clients)} printers.", flush=True)
         for line in result.instructions:
             print(f"On {line.name}, set: {line.line}", flush=True)
+        for name in result.tell:
+            print(f"On {name}: {takeover.RESTART_NOTE}", flush=True)
+        if result.instructions:
+            print(takeover.RESTART_NOTE, flush=True)
     report = read_report()
     if report is not None:
         _write_report(dataclasses.replace(report, printers_pending=_printers_pending(config.load())))

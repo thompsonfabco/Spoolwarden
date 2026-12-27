@@ -56,6 +56,9 @@ SCRIPT_MOONRAKER = 'MOONRAKER = "http://localhost:7125"'    # the line in script
 INCLUDE = "[include filament-kit/*.cfg]"
 SAVE_CONFIG = "#*# <---------------------- SAVE_CONFIG ---------------------->"
 IDLE = ("standby", "complete", "cancelled", "error")
+# Moonraker v0.10.0 and v0.11.0 forget how far the filament had been fed when they restart and Klipper does not.
+RESTART_NOTE = ("After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you "
+                "choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.")
 NFC_REPO = "https://github.com/bofh69/nfc2klipper.git"
 PY39_PINS = ["requests<2.33", "gunicorn==23.0.0"]   # nfc2klipper's pins need Python 3.10+
 SPOOLMAN_URL = re.compile(r"https?://[^\s\"'`$;&|<>()\\]+")      # one line of moonraker.conf: no spaces, no shell
@@ -124,10 +127,13 @@ class Pack:
             raise PackError("cannot reach Moonraker at {} ({}); is this the printer?".format(self.moonraker, e))
 
     def print_state(self):
+        """print_stats.state; "busy" while gcode runs without a print (idle_timeout), "unknown" when either can't be read."""
         try:
-            return self._get("/printer/objects/query?print_stats=state")["status"]["print_stats"]["state"]
+            status = self._get("/printer/objects/query?print_stats=state&idle_timeout=state")["status"]
+            state, running = status["print_stats"]["state"], status["idle_timeout"]["state"]
         except Exception:
             return "unknown"
+        return "busy" if state in IDLE and running not in ("Idle", "Ready") else state
 
     # --- the manifest ----------------------------------------------------------------------------------------------
     def manifest(self):
@@ -305,6 +311,7 @@ class Pack:
         start, end = span.span()
         if self.edit(path, text[:start] + text[end:], "Remove the pack's Moonraker update entry"):
             self.out("  managed payload kept at {}; restart Moonraker to remove the entry".format(self.update_dir))
+            self.out(RESTART_NOTE)
             return False
         return True
 
@@ -798,22 +805,32 @@ class Pack:
         restart_klipper = self.changed and m["include"]
         if restart_klipper or self.moonraker_changed:
             state = self.print_state()      # once: while Klipper restarts, the state can't be read
-            if restart_klipper:
+            if self.moonraker_changed:
+                self.offer_moonraker_restart(state, restart_klipper)
+            else:
                 self.offer_restart(state)
-            if self.moonraker_changed:      # after Klipper: Klipper's restart is asked for through Moonraker
-                self.offer_moonraker_restart(state)
         return 0
 
-    def offer_moonraker_restart(self, state):
+    def offer_moonraker_restart(self, state, macros):
+        """Klipper restarts first, then Moonraker, on an idle printer after one question; the one Klipper restart also
+        loads changed macros. Whenever that doesn't happen, RESTART_NOTE is said."""
         later = "sudo systemctl restart moonraker"
         if state not in IDLE:
+            if macros:
+                self.offer_restart(state)
             self.out("Moonraker must restart to use its new settings; the printer is {}, so restart it yourself later "
                      "({})".format(state, later))
+            self.out(RESTART_NOTE)
             return
-        if not self.ask("Restart Moonraker now to use its new settings?"):
-            self.out("  restart it later ({})".format(later))
+        if not self.ask("Restart Klipper and then Moonraker now to use the new settings? The printer has to home again."):
+            if macros:
+                self.out("  restart Klipper later to load the macros (RESTART in the console)")
+            self.out("  restart Moonraker later ({})".format(later))
+            self.out(RESTART_NOTE)
             return
-        self._restart("/server/restart", "Moonraker", later)
+        klipper = self._restart("/printer/restart", "Klipper", "RESTART in the console")
+        if not (self._restart("/server/restart", "Moonraker", later) and klipper):
+            self.out(RESTART_NOTE)
 
     def _restart(self, path, what, later):
         req = urllib.request.Request(self.moonraker + path, data=b"{}", method="POST",
@@ -824,8 +841,9 @@ class Pack:
             pass
         except OSError as e:
             self.out("  could not ask {} to restart ({}): restart it yourself ({})".format(what, e, later))
-            return
+            return False
         self.out("  {} is restarting".format(what))
+        return True
 
     def offer_restart(self, state):
         if state not in IDLE:

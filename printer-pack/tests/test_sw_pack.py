@@ -159,8 +159,8 @@ KIT = "http://kit.example.com:7912"
 def test_moonraker_edit_offers_its_own_restart(data, moon):
     p = pack(data, moon)
     p.install(["moonraker"], spoolman=KIT)
-    assert moon.actions == ["server_restart"]       # no Klipper restart: no Klipper config changed
-    assert any("Moonraker is restarting" in s for s in p.said)
+    assert moon.actions == ["restart", "server_restart"]       # Klipper first, also with no Klipper config changed
+    assert any("Moonraker is restarting" in s for s in p.said) and sw_pack.RESTART_NOTE not in p.said
 
 
 def test_klipper_restarts_first_and_both_use_one_idle_check(data, moon):
@@ -173,14 +173,38 @@ def test_klipper_restarts_first_and_both_use_one_idle_check(data, moon):
     assert moon.actions == ["restart", "server_restart"] and len(states) == 1
 
 
-def test_moonraker_restart_is_its_own_question(data, moon):
-    asked = []
-    p = sw_pack.Pack(str(data), moon.url, home=str(data.parent), out=lambda s: None,
-                    ask=lambda q: asked.append(q) or "Restart Moonraker" not in q)
-    p.install(["spool", "moonraker"], spoolman=KIT)
-    assert moon.actions == ["restart"]
-    assert [q for q in asked if q.startswith("Restart")] == ["Restart Klipper now to load the macros?",
-                                                             "Restart Moonraker now to use its new settings?"]
+@pytest.mark.parametrize("parts", [["moonraker"], ["spool", "moonraker"]], ids=["moonraker", "with-macros"])
+def test_one_question_names_both_restarts_and_no_restarts_nothing(data, moon, parts):
+    asked, said = [], []
+    p = sw_pack.Pack(str(data), moon.url, home=str(data.parent), out=said.append,
+                     ask=lambda q: asked.append(q) or not q.startswith("Restart"))
+    p.install(parts, spoolman=KIT)
+    assert moon.actions == [] and sw_pack.RESTART_NOTE in said
+    assert [q for q in asked if q.startswith("Restart")] == [
+        "Restart Klipper and then Moonraker now to use the new settings? The printer has to home again."]
+
+
+@pytest.mark.parametrize("state", ["printing", "paused", "busy", "unreadable"])
+@pytest.mark.parametrize("parts", [["moonraker"], ["spool", "moonraker"]], ids=["moonraker", "with-macros"])
+def test_nothing_restarts_and_the_sentence_is_said_unless_the_printer_is_idle(data, moon, state, parts):
+    if state == "busy":
+        moon.status["idle_timeout"]["state"] = "Printing"
+    elif state == "unreadable":
+        del moon.status["idle_timeout"]
+    else:
+        moon.status["print_stats"]["state"] = state
+    p = pack(data, moon)
+    p.install(parts, spoolman=KIT)
+    assert moon.actions == [] and sw_pack.RESTART_NOTE in p.said
+
+
+@pytest.mark.parametrize("path", ["/printer/restart", "/server/restart"])
+def test_a_failed_restart_says_the_sentence(data, moon, monkeypatch, path):
+    _restart_raises(monkeypatch, urllib.error.URLError("connection refused"), path)
+    p = pack(data, moon)
+    assert p.install(["moonraker"], spoolman=KIT) == 0
+    assert sw_pack.RESTART_NOTE in p.said
+    assert moon.actions == (["server_restart"] if path == "/printer/restart" else ["restart"])
 
 
 def test_no_moonraker_restart_when_nothing_changed(data, moon):

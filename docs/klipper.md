@@ -87,6 +87,10 @@ Hub (correct the spool in the inventory instead). One exception: a spool whose n
 charged (the port answers 404) until it is placed on that printer in the Hub. The printer status warns when Moonraker reports usage to another
 spool server, or to none.
 
+After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
+This concerns Moonraker v0.10.0 and v0.11.0. Where the printer pack or `klipper-compat` restarts Moonraker on an idle
+printer, it restarts Klipper first, so the printer has to home again.
+
 Usage that Moonraker could not yet hand over, because the Hub was away, is held in Moonraker's memory only. If Moonraker
 restarts before the Hub is back, that usage is lost: correct the spool's weight by hand.
 
@@ -143,7 +147,8 @@ keep that release, or when it's a build that was never released. Run it again wh
 It asks about each part and before every change, except that a Tag Reader it installs brings the spool part's macros, which
 the reader's gcode calls. It never overwrites a file it did not write, and makes a backup before
 its only edits to your own files: one `[include filament-kit/*.cfg]` line in `printer.cfg` and the `moonraker.conf`
-sections. It restarts Klipper or Moonraker only when the printer is idle and you say yes. `status` shows what is installed;
+sections. It restarts Klipper or Moonraker only when the printer is idle and you say yes; with Moonraker it restarts Klipper
+too (see [Filament usage](#filament-usage)). `status` shows what is installed;
 `uninstall` removes what the pack installed. The changes it made to `moonraker.conf` stay in place, and it tells you
 which ones. Install and uninstall can be run again at any time: a service you choose to keep at uninstall keeps
 its files and stays in the pack's list, a reinstall keeps lasttag's allow list unless you give `--allow`, and an
@@ -155,7 +160,7 @@ is checked against the pack's version but never changed. If Klipper is not in `~
 After unpacking a verified release that includes the managed printer-pack assets,
 run `sh fk-printer-pack.sh install --managed-updates` as the printer user, or accept
 the installer prompt. This registers `spoolwarden-printer-pack` in Moonraker's native
-Update Manager. Restart Moonraker once to see it in Mainsail or Fluidd. Updates refresh
+Update Manager. Restart Moonraker once to see it in Mainsail or Fluidd, then see [Filament usage](#filament-usage). Updates refresh
 the pack's macros and helpers without replacing printer configuration, changing
 `[spoolman]`, or managing the separate nfc2klipper checkout. Update while idle.
 See the [Klipper add-on installation guide](../printer-pack/README.md) for installation details.

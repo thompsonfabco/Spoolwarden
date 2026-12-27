@@ -796,6 +796,7 @@ class EnableResult:
     skipped: tuple[Skipped, ...]                # printers left out, with the reason
     written: tuple[str, ...]                    # ids of the printers whose settings were changed here
     instructions: tuple[Instruction, ...]       # printers the owner sets by hand
+    tell: tuple[str, ...] = ()                  # names of the written printers whose Klipper was not restarted
 
 
 @dataclass(frozen=True)
@@ -1189,25 +1190,53 @@ def _with_server(text: str, url: str) -> str:
     return "\n".join(lines)
 
 
-def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> bool:
-    """Set the printer's server line through Moonraker's file API, read it back, and only then restart Moonraker.
-    False (nothing left changed) whenever any step cannot be done or does not read back."""
+# Moonraker v0.10.0 and v0.11.0 forget how far the filament had been fed when they restart and Klipper does not.
+RESTART_NOTE = ("After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you "
+                "choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.")
+HOME_NOTE = "An idle printer's Klipper restarts with its Moonraker, so the printer has to home again."  # said before the user confirms
+IDLE_PRINT_STATES = ("standby", "complete", "cancelled", "error")  # print_stats.state with no print running or paused
+IDLE_TIMEOUT_STATES = ("Idle", "Ready")  # idle_timeout.state while no gcode runs
+
+
+def _printer_idle(client) -> bool:
+    """Whether Klipper may be restarted now; False also when the state cannot be read."""
+    from .bridge.klipper.moonraker import MoonrakerError
+
+    try:
+        status = client.query({"print_stats": ["state"], "idle_timeout": ["state"]})
+        return (status["print_stats"]["state"] in IDLE_PRINT_STATES
+                and status["idle_timeout"]["state"] in IDLE_TIMEOUT_STATES)
+    except (MoonrakerError, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> str:
+    """Set the printer's server line through Moonraker's file API, read it back, and only then restart Moonraker, with
+    Klipper first when the printer is idle. "" (nothing left changed) whenever a step cannot be done or does not read
+    back; "restarted" when both restarted; "tell" when only Moonraker did, so the owner is told RESTART_NOTE."""
     from .bridge.klipper.moonraker import Moonraker, MoonrakerError
 
     client = Moonraker(str(ip), printer.port, printer.api_key, timeout=8)
     try:
         old = client.read_config_file(MOONRAKER_CONF)
         if _section_span(old.split("\n")) is None and SECTION in client.server_config():
-            return False            # the section comes from an included file: not this file's to edit
+            return ""               # the section comes from an included file: not this file's to edit
         new = _with_server(old, url)
         client.write_config_file(MOONRAKER_CONF, new)
         if client.read_config_file(MOONRAKER_CONF) != new:
             client.write_config_file(MOONRAKER_CONF, old)
-            return False
+            return ""
+        outcome = "tell"
+        if _printer_idle(client):
+            try:
+                client.restart_klipper()
+                outcome = "restarted"
+            except (MoonrakerError, OSError, ValueError):
+                pass                # the setting stays written; the owner is told
         client.restart_service("moonraker")
     except (MoonrakerError, OSError, ValueError):
-        return False
-    return True
+        return ""
+    return outcome
 
 
 def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool) -> EnableResult:
@@ -1229,8 +1258,8 @@ def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool)
         if policy is None:
             raise TakeoverError("None of the chosen printers has one private address inside the Hub's local network.")
         policy = _apply_policy(cfg, policy)
-    written, instructions = point_at_hub(chosen, policy, write=write_printer_config)
-    return EnableResult(policy, skipped, written, instructions)
+    written, instructions, tell = point_at_hub(chosen, policy, write=write_printer_config)
+    return EnableResult(policy, skipped, written, instructions, tell)
 
 
 def _apply_policy(cfg: dict, policy: Policy) -> Policy:
@@ -1270,14 +1299,15 @@ def _not_admitted(cfg: dict, pid: str, printer, policy: Policy | None) -> str:
 
 
 def point_at_hub(chosen: Mapping, policy: Policy | None, *, write: bool,
-                 every: bool = False) -> tuple[tuple[str, ...], tuple[Instruction, ...]]:
+                 every: bool = False) -> tuple[tuple[str, ...], tuple[Instruction, ...], tuple[str, ...]]:
     """Set the registered Klipper printers `chosen` (each with the one address `policy` admits) to report to this Hub: with
     `write` through its own Moonraker file API, otherwise (or when that cannot be done) as an instruction for the owner.
     A printer `policy` does not admit is left out (the console lists it as skipped, with its reason); with `every` it comes
-    back as an instruction too, with its reason, so no printer is left unnamed. Returns (the keys written, the instructions)."""
+    back as an instruction too, with its reason, so no printer is left unnamed. Returns (the keys written, the instructions,
+    the names of the written printers to tell RESTART_NOTE)."""
     from . import config
 
-    written, instructions = [], []
+    written, instructions, tell = [], [], []
     for pid, printer in chosen.items():
         why = _not_admitted(config.load(), pid, printer, policy) if every else ""
         ips = _addresses(printer)
@@ -1287,11 +1317,14 @@ def point_at_hub(chosen: Mapping, policy: Policy | None, *, write: bool,
             continue
         ip = next(iter(ips))
         url = _hub_url(ip)
-        if write and _write_printer(printer, ip, url):
+        outcome = _write_printer(printer, ip, url) if write else ""
+        if outcome:
             written.append(pid)
+            if outcome == "tell":
+                tell.append(_name(pid, printer))
         else:
             instructions.append(Instruction(pid, _name(pid, printer), f"[{SECTION}] server: {url}", "not_written" if every else ""))
-    return tuple(written), tuple(instructions)
+    return tuple(written), tuple(instructions), tuple(tell)
 
 
 def disable(cfg: dict) -> None:
@@ -1462,7 +1495,8 @@ def _follow(cfg: dict, known: Mapping, came: list[str]) -> list[str]:
     for pid in admitted:
         if seen.get(pid) in policy.clients:
             notes.append("The Klipper compatibility listener admits this printer now.")
-            notes += [f"On {line.name}, set: {line.line}" for line in point_at_hub({pid: known[pid]}, policy, write=False)[1]]
+            lines = [f"On {line.name}, set: {line.line}" for line in point_at_hub({pid: known[pid]}, policy, write=False)[1]]
+            notes += [*lines, RESTART_NOTE] if lines else []
     if not admitted:
         notes.append("The Klipper compatibility listener no longer admits an address that is not a printer's now.")
     return notes

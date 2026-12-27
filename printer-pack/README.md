@@ -28,8 +28,11 @@ Update Manager option at install time, or run:
 sh fk-printer-pack.sh install --managed-updates
 ```
 
+After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
+This concerns Moonraker v0.10.0 and v0.11.0.
+
 You can opt an existing pack in without selecting extra parts. After the initial
-Moonraker restart, **spoolwarden-printer-pack** appears in the software update list
+Moonraker restart (see the note above), **spoolwarden-printer-pack** appears in the software update list
 in clients such as Mainsail and Fluidd. Use Update Manager while the printer is idle.
 It uses Moonraker's standard stable GitHub ZIP channel. The initial install uses the
 Hub-verified archive; stock Moonraker downloads later updates using its normal GitHub
