@@ -896,15 +896,27 @@ MOUNTS = Path("/proc/self/mountinfo")  # the kernel's table of what is mounted w
 
 
 def mounted_folders(folders: list[Path]) -> list[Path]:
-    """Those of `folders` that are a mount point themselves, a bind mount within one disk included; none where the
-    kernel has no table of them."""
+    """The mount points at or below `folders`, a bind mount within one disk included; none where the kernel has no table
+    of them."""
     try:
         table = MOUNTS.read_text(encoding="utf-8", errors="surrogateescape")
     except OSError:
         return []
     points = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
               for line in table.splitlines() if len(line.split()) > 4}
-    return [f for f in folders if os.path.join(os.path.realpath(f.parent), f.name) in points]
+    found = []
+    for folder in folders:
+        real = Path(os.path.realpath(folder.parent), folder.name)
+        found += [folder / p.relative_to(real) for p in sorted(map(Path, points)) if p.is_relative_to(real)]
+    return found
+
+
+def refuse_linked_data(files: list[Path]) -> None:
+    """OSError when one of `files`, or the folder it is in, is a link that leads to it: a copy as it is would hold the
+    link only. A link that leads nowhere passes: there is nothing to lose."""
+    for f in files:
+        if (os.path.islink(f) or os.path.islink(f.parent)) and os.path.exists(f):
+            raise OSError(errno.ELOOP, f"{f} is reached through a link, so a copy would not hold its data")
 
 
 def as_is_place(dest: Path, folder: Path) -> Path:
@@ -926,10 +938,10 @@ def _walk_as_is(top: Path):
             yield Path(base), dirs + files, None
 
 
-def copy_as_is(folders: list[Path], dest: Path, *, skip: Path) -> None:
+def copy_as_is(folders: list[Path], dest: Path, *, skip: Path, secrets: tuple[Path, ...] = ()) -> None:
     """The folders `folders` copied below the root-only folder `dest` under their own paths, as they are: files and
-    folders with their owner, mode and time, links as links; sockets, pipes and `skip` are left out. No link is followed,
-    and a file that goes while the folder is read is left out. OSError when something cannot be read or written, or the
+    folders with their owner, mode and time, links as links; sockets, pipes, `skip` and the files `secrets` (with every
+    form of them, `<name>.new` say) are left out. No link is followed, and a file that goes while the folder is read is left out. OSError when something cannot be read or written, or the
     disk of `dest` has no room for it."""
     tops = [f for f in dict.fromkeys(folders)
             if os.path.isdir(f) and not any(f != other and f.is_relative_to(other) for other in folders)]
@@ -942,7 +954,8 @@ def copy_as_is(folders: list[Path], dest: Path, *, skip: Path) -> None:
                     st = os.stat(path if fd is None else name, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                if not path.is_relative_to(skip):
+                if not path.is_relative_to(skip) and not any(
+                        path.parent == s.parent and (name == s.name or name.startswith(s.name + ".")) for s in secrets):
                     found.append((top, str(path.relative_to(top)), st))
     need = sum(st.st_size for _top, _rel, st in found if stat.S_ISREG(st.st_mode))
     need += max(64 * 2**20, need // 10)

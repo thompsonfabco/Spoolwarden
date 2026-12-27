@@ -601,7 +601,8 @@ ATTRIBUTES = {
              "CopyFailed", "copy_for_root",
              # a restore when it is really needed: the mount table, the nightly file's first bytes and the copy of
              # damaged present data, each reading and writing by descriptor or a fixed system file
-             "as_is_place", "copy_as_is", "finish_as_is", "mounted_folders", "starts_gzip"},
+             "as_is_place", "copy_as_is", "finish_as_is", "mounted_folders", "starts_gzip",
+             "refuse_linked_data"},
     # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing
     "config": {"FROM_FOLDER", "GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
                "load_bootstrap", "paths",

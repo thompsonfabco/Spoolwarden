@@ -471,12 +471,15 @@ def _present_data_damaged(copy: Path, work: Path) -> bool:
 def _keep_as_is(folders: list[Path]) -> Path | None:
     """When the present data is damaged or missing, so that no backup of it can be made: the present folders copied as
     they are into a new root-only folder in the backups folder, and that folder. None when the data is sound (the backup
-    failed for another reason). OSError when the copy fails."""
+    failed for another reason). OSError when the copy fails, or a database is reached through a link: the copy would
+    hold the link only."""
+    bio.refuse_linked_data([native_db(), meta_db(), config.paths().state / WEBHOOK_DB])
     parent = backups_dir()
     bio.make_dirs(parent, 0o700)
     with bio.owned_scratch_dir(parent, _PRESENT_WORK) as work:
         copy = work / "copy"
-        bio.copy_as_is(folders, copy, skip=parent)
+        # as a normal backup: without the password and the master key, which the restore itself keeps
+        bio.copy_as_is(folders, copy, skip=parent, secrets=(password_path(), _master_key_path()))
         if not _present_data_damaged(copy, work):
             return None
         kept = parent / f"{_PRESENT_KEPT}{time.strftime('%Y%m%d-%H%M%S')}-{work.name[-4:]}"
@@ -487,7 +490,7 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
 def _mount_refusal(folders: list[Path]) -> str:
     """Why a restore cannot start where a folder it replaces is a mount of its own, and the steps that work."""
     named = " and ".join(str(f) for f in folders)
-    unmount = " && ".join(f"sudo umount {f}" for f in folders)
+    unmount = " && ".join(f"sudo umount {f}" for f in reversed(folders))     # a mount inside another goes first
     from ..inventory_backends import NATIVE_UNIT
     units = sorted({*_kit_units(), NATIVE_UNIT})
     units = " ".join([u for u in units if bio.exists(Path("/etc/systemd/system", u))] or units)  # those this Hub has
@@ -495,8 +498,8 @@ def _mount_refusal(folders: list[Path]) -> str:
         f"sudo install -d -m {mode:o} -o {uid} -g {gid} {f}"
         for f in folders for uid, gid, mode in [bio.folder_owner_mode(f)])
     return (
-        f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder, which a "
-        "mount does not allow. Nothing was changed. Do this:"
+        f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder around it, "
+        "which cannot be done with a mount at or inside it. Nothing was changed. Do this:"
         f"\n  1. Stop the Hub: sudo systemctl stop {units}"
         f"\n  2. Unmount, and comment the line out in /etc/fstab: {unmount}"
         f"\n  3. Make the plain folder with the owner and the rights it has now: {made}"

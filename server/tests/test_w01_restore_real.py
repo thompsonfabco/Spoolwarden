@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import tarfile
 from pathlib import Path
 
 import pytest
 from test_backup import Runner, _spools, kit  # noqa: F401 - kit is a fixture
 
-from spoolwarden import backup, backup_crypt, backup_io as bio
+from spoolwarden import backup, backup_crypt, backup_io as bio, config
 from spoolwarden.backup import restore_flow
 from spoolwarden.inventory_backends import NATIVE_UNIT
 
@@ -46,7 +47,7 @@ def _kept(root: Path) -> list[Path]:
 
 
 def _working(root: Path) -> list[str]:
-    return sorted(p.name for p in (root / "backups").iterdir()
+    return sorted(p.name for p in (root / "backups").glob(".*")
                   if p.name.startswith((".restore-dec-", ".present-data-")) and p.is_dir())
 
 
@@ -71,6 +72,18 @@ def test_a_mounted_folder_is_refused_before_anything_is_stopped_or_written(kit, 
     assert not list(kit.glob(f"*{restore_flow.OLD}"))
 
 
+def test_a_mount_inside_a_folder_is_refused_too(kit, monkeypatch):  # noqa: F811
+    z = backup.create()
+    (kit / "state" / "library").mkdir(exist_ok=True)
+    point = str((kit / "state" / "library").resolve()).replace("\\", "\\134").replace(" ", "\\040")
+    table = kit / "mountinfo"
+    table.write_text(f"36 25 8:16 /hub {point} rw,relatime shared:1 - ext4 /dev/sdb rw\n")
+    monkeypatch.setattr(bio, "MOUNTS", table)
+    rc, said, cmds = _restore(z)
+    assert rc == 1 and str(kit / "state" / "library") in said and "Nothing was changed" in said, said
+    assert cmds == []
+
+
 # ---------------------------------------------------------------- the nightly file
 
 @pytest.mark.parametrize("encrypted", [False, True], ids=["plain", "encrypted"])
@@ -88,6 +101,33 @@ def test_the_nightly_file_is_restored_and_leaves_no_copy(kit, encrypted):  # noq
     rc, said, _ = _restore(night, **args)
     assert rc == 0, said
     assert _spools(kit) == spools and _working(kit) == []
+
+
+def test_a_nightly_of_a_renamed_hub_is_told_as_another_machine(kit, monkeypatch):  # noqa: F811
+    with monkeypatch.context() as m:
+        m.setattr(backup.archive, "host", lambda: "oldbox")
+        night = _nightly(kit)
+    rc, said, _ = _restore(night)
+    assert rc == 0 and "Backup of oldbox" in said and restore_flow.OLD_HUB_LINE in said, said
+
+
+def test_a_nightly_of_a_newer_release_is_refused(kit, monkeypatch):  # noqa: F811
+    with monkeypatch.context() as m:
+        m.setattr(backup.archive, "__version__", "9.9.9")
+        night = _nightly(kit)
+    rc, said, cmds = _restore(night)
+    assert rc == 1 and "made by Spoolwarden 9.9.9, newer than this" in said, said
+    assert cmds == []
+
+
+def test_another_tar_gz_is_refused_before_anything_is_stopped(kit):  # noqa: F811
+    other = kit / "photos.tar.gz"
+    (kit / "holiday.txt").write_text("x")
+    with tarfile.open(other, "w:gz") as tf:
+        tf.add(kit / "holiday.txt", "holiday.txt")
+    rc, said, cmds = _restore(other)
+    assert rc == 1 and "not a Spoolwarden backup" in said and "Nothing was changed" in said, said
+    assert cmds == [] and _working(kit) == []
 
 
 def test_a_nightly_file_that_is_cut_short_changes_nothing(kit):  # noqa: F811
@@ -158,6 +198,33 @@ def test_a_damaged_inventory_is_copied_as_it_is_and_restored_over(kit, harm):  #
     assert _working(kit) == [] and not list((kit / "native").glob(f"*{restore_flow.OLD}"))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="links")
+@pytest.mark.parametrize("linked", ["folder", "database"])
+def test_sound_data_behind_a_link_is_refused_before_anything_is_stopped(kit, linked):  # noqa: F811
+    z = backup.create()
+    at = kit / "native" if linked == "folder" else kit / "native" / "inventory.db"
+    elsewhere = kit / "elsewhere"
+    at.rename(elsewhere)
+    at.symlink_to(elsewhere)
+    rc, said, cmds = _restore(z)
+    assert rc == 1 and "through a link" in said and "Nothing was changed" in said, said
+    assert cmds == [] and at.is_symlink() and _kept(kit) == [] and _working(kit) == []
+
+
+def test_the_kept_folders_hold_no_password_and_no_master_key(kit):  # noqa: F811
+    z = backup.create()
+    _rubbish(kit / "native" / "inventory.db")
+    etc = config.paths().etc
+    (etc / "enterprise").mkdir(exist_ok=True)
+    secrets = [etc / "backup_password", etc / "enterprise" / "master.key", etc / "enterprise" / "master.key.new"]
+    for secret in secrets:
+        secret.write_text("a-secret-of-this-hub\n")
+    rc, said, _ = _restore(z)
+    assert rc == 0, said
+    [kept] = _kept(kit)
+    assert not [s for s in secrets if bio.as_is_place(kept, s).exists()]
+
+
 def test_it_refuses_when_the_copy_fails_too(kit, monkeypatch):  # noqa: F811
     z = backup.create()
     _rubbish(kit / "native" / "inventory.db")
@@ -217,4 +284,5 @@ def test_the_copy_keeps_links_as_links_and_leaves_pipes_out(tmp_path):
 
 @pytest.mark.skipif(not Path("/proc/self/mountinfo").exists(), reason="the kernel's mount table")
 def test_the_mount_table_is_read(tmp_path):
-    assert bio.mounted_folders([Path("/proc"), tmp_path]) == [Path("/proc")]
+    found = bio.mounted_folders([Path("/proc"), tmp_path])
+    assert found[0] == Path("/proc") and all(f.is_relative_to("/proc") for f in found)
