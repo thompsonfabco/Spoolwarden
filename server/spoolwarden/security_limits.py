@@ -47,6 +47,41 @@ def _saved() -> dict | None:
         return None
 
 
+PUBLIC_CHANGES_KEY = "web.public_changes"    # the Security switch "changes from the public address": printers, alerts, voice
+PRINTER_CHANGES_KEY = "web.printer_changes"  # the flag older releases read: printers are open on it alone
+
+
+def _web(cfg) -> dict:
+    part = cfg.get("web") if isinstance(cfg, dict) else None
+    return part if isinstance(part, dict) else {}
+
+
+def public_changes(cfg):
+    """The value of `web.public_changes`: alerts and voice are open only when both flags are true. A stored value that is
+    no bool is given as it is, so that it reads as "not known"."""
+    both = (_web(cfg).get("public_changes"), _web(cfg).get("printer_changes"))
+    for value in both:
+        if value is not None and not isinstance(value, bool):
+            return value
+    return both == (True, True)
+
+
+def public_state(cfg) -> str:
+    """What the public address may change: "on" (printers, alerts, voice), "printers" (printers only) or "off"."""
+    if public_changes(cfg) is True:
+        return "on"
+    return "printers" if _web(cfg).get("printer_changes") is True else "off"
+
+
+def put_public_changes(cfg: dict, key: str, on: bool) -> None:
+    """Writes both flags into `cfg`. PUBLIC_CHANGES_KEY: both as `on`. PRINTER_CHANGES_KEY (the old name): `on` means
+    printers only, off means both off."""
+    if not isinstance(cfg.get("web"), dict):
+        cfg["web"] = {}
+    cfg["web"]["printer_changes"] = on
+    cfg["web"]["public_changes"] = on and key == PUBLIC_CHANGES_KEY
+
+
 def code_asked(ent_on: bool, cfg: dict | None = None) -> bool:
     """Whether the Hub page asks for the setup code. Only a saved `false` with Enterprise off says no: with Enterprise on,
     or while the settings cannot be read, it is asked."""

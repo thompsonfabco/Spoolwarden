@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -228,6 +229,7 @@ data class HubSecurityRow(
     val state: String, // `ok`, `unknown` or `governed`
     val value: JsonElement? = null, // only with `ok`
     val off: JsonElement? = null, // the number that means switched off
+    val printersOnly: Boolean = false, // public-address changes: an earlier yes that covered printers only
 )
 
 /** Reads the answer of `GET api/security`. */
@@ -241,6 +243,7 @@ internal object SecurityWire {
             HubSecurityRow(
                 text("id") ?: return@mapNotNull null, text("kind") ?: return@mapNotNull null,
                 text("state") ?: return@mapNotNull null, o["value"], o["off"],
+                (o["printers_only"] as? JsonPrimitive)?.booleanOrNull == true,
             )
         }
     }

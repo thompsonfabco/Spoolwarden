@@ -263,7 +263,7 @@ def test_twins_pass_the_hub_answer_and_its_parameters(env):
     assert r.status_code == 200 and r.json()["events"][0]["id"] == 1
     assert kit.queries[-1] == {"since": "0", "wait": "20", "alert": "1", "kinds": "print"}
     assert c.get("/intake/api/spools/low").json() == low
-    assert c.get("/intake/api/alerts").json() == {"types": []}
+    assert c.get("/intake/api/alerts").json() == {"types": [], "public_changes": "off"}
     assert c.get("/intake/api/storage-use").json()["filesystems"] == []
     kit.down = True
     r = c.get("/intake/api/events")

@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import audit_read, config, datastore_mode, datastore_status, demo, event_kinds, event_sink, http_body, modules, pairing
+from .. import audit_read, config, datastore_mode, datastore_status, demo, event_kinds, event_sink, http_body, modules, pairing, security_limits
 from ..bridge import auto_slot, camera, family, loading, mapping, usage
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
@@ -704,8 +704,8 @@ _PRINTER_WRITE = re.compile(r"/api/printers(?:/[^/]+)?")
 _PRINTER_POST_PATHS = frozenset({"/api/printers", "/api/printers/test", "/api/printers/scan"})  # printer changes by POST
 _PRINTER_WRITE_METHODS = frozenset({"PATCH", "DELETE"})
 PUBLIC_PRINTER_CHANGES_OFF = (
-    'Printer changes from the public address are off. Turn on "Allow printer changes from '
-    'the public address" on the setup page (Settings, General), or use the page on the home network.'
+    'Printer changes from the public address are off. Turn on "Allow changes from '
+    'the public address" on the setup page (Settings, Security), or use the page on the home network.'
 )
 
 
@@ -720,6 +720,11 @@ def _web_printer_changes_ok(device: str) -> bool:
     if (config.load().get("web") or {}).get("printer_changes") is True:
         return True
     return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())
+
+
+def _home_changes_ok(device: str) -> bool:
+    """The alert and voice writes: the Hub's own page at home always, the web unit while both public flags are on."""
+    return _is_intake_device(device) or security_limits.public_state(config.load()) == "on"
 
 
 def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
@@ -1009,7 +1014,7 @@ WEB_UNIT_HOP = "x-spoolwarden-web-unit"
 APPROVAL_CLIENT = "mcp-approval"
 # the routes where the web unit may vouch for the browser's address
 _WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout",
-                                 "/api/web/add"})
+                                 "/api/web/add", "/api/voice", "/api/voice/test"})
 
 
 def _own_address(request: Request):
@@ -1307,6 +1312,13 @@ async def _pc_user_device(request: Request, session_id: str) -> tuple[str | None
 
 
 async def _check_device_scope(request: Request, device: str, scope: str, path: str) -> JSONResponse | None:
+    home_ok = False
+    if scope == "web" and _home_web_may(request.method, path):
+        from ..enterprise.store.errors import StoreUnavailable
+        try:    # the setting is in the database in ENTERPRISE_PG
+            home_ok = await run_in_threadpool(_home_changes_ok, device)
+        except StoreUnavailable as exc:
+            return _store_error_response(exc)
     if scope == pairing.PC_SYNC_SCOPE and path not in _PC_SYNC_PATHS:
         return _err(403, "forbidden", "the PC pairing token is for the sync routes only")
     if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope, request.state):
@@ -1316,7 +1328,7 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
     if (
         scope == "web"
         and not _web_may(request.method, path)
-        and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))
+        and not home_ok
         and not await run_in_threadpool(_enterprise_web_may, request.method, path)
         and not await run_in_threadpool(_web_save_may, request, device)
     ):

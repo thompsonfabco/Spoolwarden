@@ -324,11 +324,23 @@ def test_the_public_address_and_the_station_address_are_checked_and_cleared_with
 
 
 def test_allow_printer_changes_is_switched_by_its_number_and_only_shown_with_web_access(capsys, monkeypatch):
-    assert "Allow printer changes" not in say(_after(monkeypatch, capsys, "8\nq\nq\n"))
+    assert "Allow changes from" not in say(_after(monkeypatch, capsys, "8\nq\nq\n"))
     all_features()
     monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
     assert run(monkeypatch, "8\n4\ny\nq\ns\nq\n") == 0
-    assert stored()["web"]["printer_changes"] is True
+    assert stored()["web"]["printer_changes"] is True and stored()["web"]["public_changes"] is True
+
+
+@pytest.mark.parametrize("answer, both", [("1", True), ("2", False)])
+def test_printers_only_offers_to_allow_the_rest_or_turn_off(capsys, monkeypatch, answer, both):
+    all_features()
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    cfg = config.load()
+    cfg["web"] = {**cfg.get("web", {}), "printer_changes": True}
+    config.save(cfg)
+    assert run(monkeypatch, f"8\n4\n{answer}\nq\ns\nq\n") == 0
+    assert "On for printers only" in say(capsys.readouterr().out)
+    assert [stored()["web"][k] for k in ("printer_changes", "public_changes")] == [both, both]
 
 
 def _after(monkeypatch, capsys, script):

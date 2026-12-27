@@ -200,8 +200,8 @@ def test_config_set_a_choice_by_its_word_and_a_bool_by_on_or_off(capsys):
     assert run(capsys, ["config", "set", "appearance.theme", "Workbench"])[0] == 0
     assert config.load()["appearance"]["theme"] == "workbench"
     modules_on("spoolman", "server", "web")
-    assert run(capsys, ["config", "set", "web.printer_changes", "on"])[:2] == (
-        0, "Saved: Allow printer changes from the public address is on.\n")
+    assert run(capsys, ["config", "set", "web.public_changes", "on"])[:2] == (
+        0, "Saved: Allow changes from the public address is on.\n")
     assert config.load()["web"]["printer_changes"] is True
 
 
@@ -769,7 +769,7 @@ def test_config_show_json_is_the_hubs_general_values(capsys):
     hub = general_tab._view()["values"]
     assert hub["appearance.theme"] == "console" and got == {**got, **hub}
     for key in ("model", "reads_per_day", "intake.reader", "local_intake.url", "local_intake.tier", "station.tts",
-                "web.printer_changes"):
+                "web.printer_changes", "web.public_changes"):
         assert key in got, key
     assert got["intake.history_keep"] is None and "backup.keep_days" in got
 

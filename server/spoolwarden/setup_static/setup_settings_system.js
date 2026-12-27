@@ -287,6 +287,24 @@ function secNumber(v, key, label, explain, min, max) {
 const secApplies = (el) => { el._control.dataset.effect = "applies"; return el; };     // a switch the apply job puts into effect
 // A new setup code in two steps: the Hub offers one and changes nothing, "Use this code" takes it into use. A browser that
 // holds no typed code (a trusted one) is asked for the current code first: a trusted computer cannot make a code.
+// An earlier yes covered printers only: no tick box, so that saving the page changes neither flag.
+function secPrintersOnly() {
+  const box = boxFor("public_changes");
+  const set = (on) => () => coded(box, async () => {
+    SW.result(box, null);
+    await api("settings/general", { values: { "web.public_changes": on }, code: theCode() });
+    const saved = ["ok", SW.t("common_saved")];
+    SW.result(box, ...saved);                    // stays when unsaved edits elsewhere in the group hold the redraw
+    callLoadGroup("security", { quiet: true, fresh: true, result: saved });
+  });
+  const button = (key, on) => h("button", { class: "btn", type: "button", "data-action": "public-changes-" + (on ? "all" : "off"), textContent: SW.t(key), on: { click: set(on) } });
+  return h("div", { class: "settings__sec-info" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_public_changes_label") }), " ", h("span", { textContent: SW.t("settings_security_public_printers_only") })),
+    h("p", { class: "muted", textContent: SW.t("settings_security_public_printers_only_explain") }),
+    h("div", { class: "row" }, button("settings_security_public_allow_all", true), button("common_turn_off", false)),
+    box);
+}
+
 function secNewCode() {
   const box = boxFor("setup_code_new");
   const run = () => coded(box, async () => {
@@ -373,7 +391,8 @@ export function groupSecurity({ g, trust }) {
   let pass = null;
   if (g.web_on || g.remote_on) {
     body.push(heading("settings_security_web"));
-    if (g.web_on) body.push(secRow(SW.check({ name: "web.printer_changes", label: SW.t("settings_security_public_changes_label"), desc: SW.t("settings_security_public_changes_explain"), checked: v["web.printer_changes"] === true }), "public_changes"));
+    if (g.web_on) body.push(secRow(v["web.printer_changes"] === true && v["web.public_changes"] !== true ? secPrintersOnly()
+      : SW.check({ name: "web.public_changes", label: SW.t("settings_security_public_changes_label"), desc: SW.t("settings_security_public_changes_explain"), checked: v["web.public_changes"] === true }), "public_changes"));
     if (g.web_on) body.push(secRow(SW.check({ name: "web.push", label: SW.t("settings_security_push_label"), desc: SW.t("settings_security_push_explain"), checked: v["web.push"] === true }), "push"));
     if (g.web_on) body.push(
       secRow(SW.check({ name: "security.passphrase_required", label: SW.t("settings_security_passphrase_required_label"), desc: SW.t("settings_security_passphrase_required_explain"), checked: v["security.passphrase_required"] !== false }), "passphrase_required"),

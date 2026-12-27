@@ -12,7 +12,7 @@ from pathlib import Path
 
 from defusedxml import ElementTree as SafeET
 
-from . import config, datastore_mode, modules, setting_keys
+from . import config, datastore_mode, modules, security_limits, setting_keys
 
 log = logging.getLogger("spoolwarden.security_view")  # says why a value could not be read
 TABLE = Path(__file__).with_name("security_table.xml")  # the shared definition of the rows, package data
@@ -169,6 +169,9 @@ def rows() -> list[dict]:
         else:
             value = _UNKNOWN if toggles is _UNKNOWN and row.get("enterprise") else _value(row, cfg, on)
             item.update({"state": "unknown"} if value is _UNKNOWN else {"state": "ok", "value": value})
+            if (row["key"] == security_limits.PUBLIC_CHANGES_KEY and value is False
+                    and security_limits.public_state(cfg) == "printers"):
+                item["printers_only"] = True      # an earlier yes that covered printers only
         out.append(item)
     return out
 

@@ -1252,7 +1252,7 @@ def test_at_the_public_address_printer_changes_are_off_by_default(env):
         for r in (c.post(P + "/add", headers=H, json={"serial": SERIAL, "access_code": "12345678"}),
                   c.post(P + f"/{SERIAL}/edit", headers=H, json={"name": "x"}),
                   c.post(P + f"/{SERIAL}/forget", headers=H, json={})):
-            assert r.status_code == 403 and "Allow printer changes from the public address" in r.json()["error"]
+            assert r.status_code == 403 and "Allow changes from the public address" in r.json()["error"]
     assert not [x for x in kit.calls if x[0] in ("PATCH", "DELETE") or (x[0] == "POST" and x[1] == "/api/printers")]
 
 

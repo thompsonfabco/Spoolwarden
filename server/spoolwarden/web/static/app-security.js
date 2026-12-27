@@ -16,15 +16,17 @@ function stateText(row) {
   if (!row || !Object.hasOwn(STATES, row.kind)) return null;
   if (row.state === "unknown") return SW.t("hub_not_known");
   if (row.state === "governed") return SW.t("settings_security_governed");
+  if (row.printers_only) return SW.t("settings_security_public_printers_only");
   return row.state === "ok" ? STATES[row.kind](row.value, row) : null;
 }
 
 function rowBlock(row) {
   const state = stateText(row);
   if (state === null) return null; // an unknown kind or state is left out, never shown as off
+  const explain = row.printers_only ? "settings_security_public_printers_only_explain" : row.explain;
   return h("div", { "data-setting": row.id },
     h("p", {}, SW.t(row.label, { product: PRODUCT }) + " · " + state),
-    row.explain ? h("p", { class: "muted" }, SW.t(row.explain, { product: PRODUCT })) : null);
+    explain ? h("p", { class: "muted" }, SW.t(explain, { product: PRODUCT })) : null);
 }
 
 // A Hub without the route (404) and a caller it is not for (403) get no group.

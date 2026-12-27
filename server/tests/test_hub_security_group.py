@@ -47,7 +47,7 @@ globalThis.fetch = async (input, init = {}) => {
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (path === "state" && body === undefined) { const r = await realFetch(input, init); const s = await r.json(); return jsonResp(r.status, { ...s, modules: withModules(s.modules) }); }
   if (path === "settings/general" && body === undefined) { const r = await realFetch(input, init); const g = await r.json(); return jsonResp(r.status, { ...g, web_on: plan.web, remote_on: plan.remote, ...(plan.byPolicy ? { code_by_policy: true } : {}), ...(plan.lanPublic ? { lan_public: true } : {}),
-    values: plan.idle === null ? g.values : { ...g.values, "security.device_idle_days": plan.idle } }); }
+    values: { ...g.values, ...(plan.idle === null ? {} : { "security.device_idle_days": plan.idle }), ...plan.publicFlags } }); }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) return jsonResp(500, { error: "no answer" });
     const { days } = await (await realFetch(input, init)).json();
@@ -61,7 +61,10 @@ globalThis.fetch = async (input, init = {}) => {
     if (plan.backupsFail) return jsonResp(500, { error: "no answer" });
     return jsonResp(200, { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password });
   }
-  if (path === "settings/general" && body && body.values) { const r = coded(path, body); if (r.err) return r.err; calls.push(["general", r.rest.values]); return jsonResp(200, { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }); }
+  if (path === "settings/general" && body && body.values) { const r = coded(path, body); if (r.err) return r.err; calls.push(["general", r.rest.values]);
+    const both = r.rest.values["web.public_changes"];
+    if (plan.publicFlags && both !== undefined) plan.publicFlags = { "web.printer_changes": both, "web.public_changes": both };
+    return jsonResp(200, { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }); }
   if (path === "backups/password") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password", r.rest]); plan.password = true; return jsonResp(200, {}); }
   if (path === "backups/password/remove") { const r = coded(path, body); if (r.err) return r.err; calls.push(["backups/password/remove"]); plan.password = false; return jsonResp(200, {}); }
   if (path === "passphrase") { const r = coded(path, body); if (r.err) return r.err; calls.push(["passphrase", r.rest]); return jsonResp(200, {}); }
@@ -143,7 +146,7 @@ def test_the_moved_fields_and_the_passphrase_go_to_their_old_routes(hub, tmp_pat
 const sec = grp();
 type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8");
 type(sec, "setup.hosts", "hub.example");
-const chk = sec.elements["web.printer_changes"];
+const chk = sec.elements["web.public_changes"];
 out.was = chk.checked;
 chk.click();
 type(sec, "passphrase", "twelve chars ok");
@@ -157,7 +160,7 @@ out.codes = codes;
 """)
     assert page["codes"] == [["settings/general", True], ["passphrase", True], ["settings/general", True]]
     assert page["calls"] == [
-        ["general", {"setup.hosts": ["hub.example"], "web.printer_changes": not page["was"]}],
+        ["general", {"setup.hosts": ["hub.example"], "web.public_changes": not page["was"]}],
         ["passphrase", {"passphrase": "twelve chars ok"}],
         ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"]}],
     ]
@@ -584,7 +587,7 @@ def test_with_only_remote_access_on_the_passphrase_saves_without_printer_changes
 plan.web = false; plan.remote = true;
 await redraw();
 const sec = grp();
-out.fields = ["web.printer_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
+out.fields = ["web.public_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
 type(sec, "passphrase", "remote only phrase");
 type(sec, "again", "remote only phrase");
 const before = calls.length;
@@ -810,3 +813,18 @@ out.open = await ask();
     warn = T("settings_security_require_code_warn")
     assert page["remote"] == warn
     assert page["open"] == warn + " " + T("settings_security_require_code_warn_open")
+
+
+@pytest.mark.parametrize("action,on", [("all", True), ("off", False)])
+def test_an_answer_to_printers_only_redraws_the_row(hub, tmp_path, action, on):
+    page = _drive_security(hub, tmp_path, r"""
+const row = () => $('#set-security [data-row="public_changes"]');
+const press = () => $('#set-security [data-action="public-changes-__ACTION__"]');
+out.before = !!press();
+press().click();
+await until(() => !press() && row().querySelector('[name="web.public_changes"]'), "the switch to replace the two buttons");
+out.checked = row().querySelector('[name="web.public_changes"]').checked;
+out.sent = calls.filter((c) => c[0] === "general").map((c) => c[1]);
+""".replace("__ACTION__", action), before='plan.publicFlags = { "web.printer_changes": true, "web.public_changes": false };')
+    assert page["before"] is True and page["checked"] is on
+    assert page["sent"] == [{"web.public_changes": on}]

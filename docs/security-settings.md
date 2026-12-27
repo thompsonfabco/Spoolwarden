@@ -80,8 +80,16 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 
 Shown when **Web access** or **Remote access** is on in **Features**.
 
-- **Allow printer changes from the public address.** Shown only when **Web access** itself is on. Off (the default):
-  the web app at the public address shows printers but cannot add, change or forget them. At home it always can.
+- **Allow changes from the public address** (`web.public_changes`). Shown only when **Web access** itself is on. Off (the
+  default): the web app at the public address shows printers, alerts and voice but changes none of them. On: it may add,
+  change and forget printers, change the alert settings the web app offers at home, and send voice requests as at home.
+  At home it always can. Nothing else opens: sign-in, roles, the address list and feature switches stay as they are.
+  With Enterprise roles on, a voice change or test at the public address needs a signed-in person who may change stations.
+  The web app shows no voice group to a signed-in person who may not, such as a viewer or an operator, at home or away,
+  and to nobody at the public address when roles are on without a sign-in.
+  A Hub that had the earlier **Allow printer changes** turned on reads **On for printers only**: alerts and voice stay
+  off until you choose **Allow alerts and voice too**, and **Turn off** switches off all three. The earlier name
+  `web.printer_changes` is still taken by `config set` for one release: `on` means printers only, `off` means both off.
 - **Web passphrase.** Approves Claude's connector on the web access sign-in page. The row says whether a passphrase is
   set. To set or replace it, type it in **New passphrase** and again in **New passphrase again** (at least 12
   characters), then **Save** the group. Left empty, the passphrase stays as it is. The row shows only while **Web
@@ -140,7 +148,7 @@ page** at its end leads to **Settings**, **Security**. The group is not shown at
 on, it needs a role that may see the system settings.
 
 At a Terminal on the Hub, `sudo spoolwarden config` has a **Security** group: **Trusted computers**, **Home network
-ranges**, **Names for this page**, **Allow printer changes from the public address** (with web access), **Web
+ranges**, **Names for this page**, **Allow changes from the public address** (with web access), **Web
 passphrase**, **Alerts to phones while the web app is closed** (with web access) and **How often to check for updates**
 (with automatic updates). It asks before a change that lowers protection, and before trusted computers are turned off.
 `spoolwarden config show` lists the same; without `sudo`, **Trusted computers** reads **Not known**. The same keys work

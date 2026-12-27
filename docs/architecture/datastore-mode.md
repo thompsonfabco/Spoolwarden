@@ -171,7 +171,7 @@ Keys kept in the database:
 | `locations`, `placement` | Storage places and the placing rules. |
 | `printers`, `auto_remap` | Printer entries of old layouts and slot re-mapping. |
 | `library` | Profile library address and schedule. |
-| `web.public_url`, `web.push`, `web.lan`, `web.printer_changes` | Web app settings, all but its port. |
+| `web.public_url`, `web.push`, `web.lan`, `web.public_changes`, `web.printer_changes` | Web app settings, all but its port. |
 | `remote` | Remote access. |
 | `orders`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles` | Orders file, extra tag readers, slicer and preset choices. |
 | `intake`, `local_intake`, `label_reader` | Label intake, the local reader and correction sharing. |
@@ -189,7 +189,7 @@ way):
 
 | Keys | Changed with |
 |---|---|
-| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `inventory_reader_only`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `inventory_reader_only`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.public_changes`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
 | `security.require_code`, `security.code_tries`, `security.passphrase_required`, `security.login_tries`, `security.connector_days`, `trusted.days` | `config set`, the setup page under Settings > Security |
 | `locations`, `placement` | `spoolwarden locations` |
 | `printers` | `spoolwarden printer` |

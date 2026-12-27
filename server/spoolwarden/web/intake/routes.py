@@ -22,6 +22,7 @@ from .state import (
     RAW_LABEL_CAP,
     RAW_STRINGS_CAP,
     STATIC,
+    SessionEnded,
     _ids,
     _text,
 )
@@ -380,7 +381,7 @@ class IntakeRoutesMixin:
         return await self._filter_audit_events(request, res)
 
     async def alerts_twin(self, request: Request):
-        return await self._hub_get("/api/alerts")
+        return await self._hub_get_changeable("/api/alerts")
 
     async def alerts_patch(self, request: Request):
         return await self._voice_send(request, self.kit.patch, "/api/alerts")
@@ -522,21 +523,64 @@ class IntakeRoutesMixin:
             )
         return await self._hub_get_as_user(request, "/api/security")
 
+    def _public_state(self) -> str:
+        from ... import config, security_limits
+
+        return security_limits.public_state(config.load())
+
+    async def _hub_get_changeable(self, path: str):
+        """At the public address the answer also says what may be changed there (`security_limits.public_state`)."""
+        res = await self._hub_get(path)
+        if self.origin is not None and isinstance(res, dict):
+            res = {**res, "public_changes": await anyio.to_thread.run_sync(self._public_state)}
+        return res
+
+    def _may_change_voice(self, request: Request) -> bool:
+        """Whether the Hub and this page would take a voice change from this visitor (Enterprise roles)."""
+        user = getattr(request.state, "user", None)
+        if user is not None:
+            return not self._rbac_denied(user, "PATCH", "/intake/api/voice", functools.partial(self._session_tx, request))
+        if self.origin is None:
+            return True
+        pub = self._public_policy()      # nobody is signed in: with roles on the Hub refuses the web unit itself
+        return pub is None or "rbac" not in pub.toggles_on
+
     async def voice_get(self, request: Request):
-        return await self._hub_get(self.VOICE_API)
+        res = await self._hub_get_changeable(self.VOICE_API)
+        if isinstance(res, dict) and not await anyio.to_thread.run_sync(self._may_change_voice, request):
+            res = {**res, "may_change": False}
+        return res
 
     async def _voice_send(self, request: Request, send, path: str):
-        if self.origin is not None:
+        state = "on" if self.origin is None else await anyio.to_thread.run_sync(self._public_state)
+        if state != "on":
             from ...station.page import catalogue_text
 
+            key = "public_changes_printers_only" if state == "printers" else "public_changes_off"
             return JSONResponse(
-                {"error": "home_only", "message": catalogue_text("voice_change_at_home", "Change this at home.")},
+                {"error": "home_only", "message": catalogue_text(key, "Changes from the public address are off.")},
                 403,
             )
         b = await self._body(request)
+        person = None
+        if self.origin is not None and path.startswith(self.VOICE_API):   # voice is judged by the signed-in person
+            try:
+                person = await anyio.to_thread.run_sync(self._person, request)
+            except SessionEnded:    # it ended after the page's own check
+                return self._session_expired_json()
+
+        def forward():
+            if person is None:
+                return send(path, b)
+            token, client = person      # this unit's own token vouches for the browser's address
+            return send(path, b, bearer=token,
+                        headers={"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": self.kit._token()})
+
         try:
-            return await anyio.to_thread.run_sync(send, path, b)
+            return await anyio.to_thread.run_sync(forward)
         except SlotError as e:
+            if person is not None and e.http == 401:
+                return JSONResponse({"error": e.code or "session_expired", "message": str(e)}, 401)
             return self._kit_refusal(e)
 
     async def voice_patch(self, request: Request):
