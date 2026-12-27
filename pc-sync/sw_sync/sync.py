@@ -126,6 +126,8 @@ def _readable(server: dict) -> dict:
         if key in out and not text(out[key]):
             out[key] = None             # the key stays: a Hub with no `orca_live_hash` does not know Orca Slicer
         if key in out and "owner" in out and out["owner"] is None:
+            if key == "orca_system_hash" and out[key]:     # a 0.8.2 Hub says it holds presets only so
+                out["orca_system_stored"] = True
             out[key] = None
     if "installed" in out and not isinstance(out["installed"], dict):
         out["installed"] = None
