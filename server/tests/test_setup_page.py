@@ -1496,3 +1496,12 @@ def test_a_dropped_read_never_says_a_change_was_not_confirmed(tmp_path):
         thread.join()
     reply = replies[0]
     assert reply["status"] == 503 and "confirm" not in reply["error"] and "try again" in reply["error"]
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets")
+def test_a_refused_call_names_the_start_command(tmp_path):
+    path = str(tmp_path / "s.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)       # the socket file a stopped unit leaves: nothing listens
+    reply = setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"})
+    assert reply["status"] == 503 and f"enable --now {hostlayout.SETUP_SOCKET_UNIT}" in reply["error"]
