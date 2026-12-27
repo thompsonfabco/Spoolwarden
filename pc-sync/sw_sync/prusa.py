@@ -64,4 +64,4 @@ def validate(name, data):
         raise ValueError("missing filament type")
 
 
-ADAPTER = NativeAdapter("prusa", "ini", 1, destination, running, validate, "PrusaSlicer")
+ADAPTER = NativeAdapter("prusa", "ini", 1, destination, running, validate, "PrusaSlicer")  # how PC Sync installs PrusaSlicer presets
