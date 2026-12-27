@@ -108,6 +108,7 @@ def _layout(request, body=None):
         datastore_mode.guard_store("C36", path, backend="sqlite")
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db, db:
+            db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS layouts (account TEXT PRIMARY KEY, widgets TEXT NOT NULL)")
             row = db.execute("SELECT widgets FROM layouts WHERE account=?", (profile,)).fetchone()

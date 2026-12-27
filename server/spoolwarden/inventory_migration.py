@@ -1281,6 +1281,7 @@ def build(snapshot: Snapshot, folder: Path, *, own: bool = False) -> Staged:
     datastore_mode.guard_store("I14", folder)  # before the store and the meta file are made in the staging folder
     store, meta = folder / "inventory.db", folder / META_NAME
     with closing(sqlite3.connect(store)) as db:
+        db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
         import_inventory(db, **rows)
         verify_import(db, **rows)
         top = spool_reuse.highest_number()     # a deleted number that the Hub still names is not given out again

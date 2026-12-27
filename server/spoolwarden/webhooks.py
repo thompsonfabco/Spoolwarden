@@ -42,6 +42,7 @@ def _db(code="O21"):
     pairing.make_state_dir(path.parent)
     os.close(safe_fs.open_path(path, os.O_CREAT | os.O_RDWR, 0o600))
     db = sqlite3.connect(path, timeout=6)
+    db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
     db.row_factory = sqlite3.Row
     _schema(db)
     return db
@@ -310,6 +311,7 @@ import hashlib, json, sqlite3, sys, time
 from contextlib import closing
 ident, at, kind, fp = json.load(sys.stdin)
 with closing(sqlite3.connect(sys.argv[1], timeout=6)) as db, db:
+    db.execute("PRAGMA synchronous=EXTRA")
     db.execute("BEGIN IMMEDIATE")
     for rule, version, kinds in db.execute("SELECT id, version, kinds FROM rules WHERE enabled=1").fetchall():
         if kind not in json.loads(kinds):

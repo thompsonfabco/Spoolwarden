@@ -114,6 +114,7 @@ def dashboard(client, authority, ctx, *, acknowledge=None, now=None, store=None)
     datastore_mode.guard_store("M15", path, backend="sqlite")
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=15)) as db, db:
+        db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
         # Serialize observations with acknowledgements so an older overlapping read
         # cannot discard an acknowledgement made against newer evidence.
         db.execute("BEGIN IMMEDIATE")

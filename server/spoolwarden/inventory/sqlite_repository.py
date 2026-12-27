@@ -270,6 +270,7 @@ class SqliteStoreProvider:
     @contextmanager
     def open(self):
         with closing(sqlite3.connect(self._read_write, uri=True, timeout=10)) as db:
+            db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
             yield SqliteRepository(db)
 
     @contextmanager
