@@ -339,6 +339,15 @@ def test_status_keeps_the_no_bambu_presets_line_among_the_problems_it_shows(orca
     assert shown == [generate.ORCA_NO_BAMBU, *many[:19]]
 
 
+def test_state_says_orca_presets_are_stored_while_there_is_no_sync_pc(orca_cfg):
+    """The hashes read as missing then; PC Sync must still know not to replace the stored presets by less."""
+    orca_synced()
+    assert "orca_system_stored" not in builds.state_view("a")     # the hash itself says it
+    TB.pair("b")
+    view = builds.state_view("b")
+    assert view["orca_system_hash"] is None and view["orca_system_stored"] is True
+
+
 # ---------- fix round 1 ----------
 
 def test_new_sync_pc_without_orca_is_never_waited_for(orca_cfg):

@@ -486,9 +486,10 @@ class Run:
             self.st["left_out"] = now
             self.save()
 
-    def _pack_orca_system(self, stat: str, server_hash) -> tuple[bytes, str] | None:
+    def _pack_orca_system(self, stat: str, stored) -> tuple[bytes, str] | None:
         """(zip, hash) of Orca's system presets, keeping in the state what BBL.opc gave. A pack that cannot be
-        read: None, so the Hub keeps the last good upload; a Hub that has none yet gets the library's list alone."""
+        read: None, so the Hub keeps the last good upload (`stored`); a Hub that has none yet gets the library's list
+        alone."""
         info: dict = {}
         was = self.st.get("orca_pack")
         try:
@@ -499,7 +500,7 @@ class Run:
                 self.log(f"Orca Slicer's Bambu presets not uploaded: {why}")
             self.st["orca_pack"] = {"stat": stat, "error": why, "left_out": []}
             self.save()
-            if server_hash or self.o.library_opc is None:
+            if stored or self.o.library_opc is None:
                 return None
             return zips.orca_system(self.o, SYSTEM_MAX, bambu=False)
         now = None if info["left_out"] is None else {"stat": stat, "error": None, "left_out": info["left_out"]}
@@ -624,7 +625,8 @@ class Run:
                     )
                     bad = self.st.get("orca_pack") or {}     # an unreadable pack is read again once it changes
                     held = bool(server_osys and bad.get("error") and bad.get("stat") == osys_fp)
-                    packed = None if cached_ok or held else self._pack_orca_system(osys_fp, server_osys)
+                    stored = server_osys or server.get("orca_system_stored")  # also with no sync PC
+                    packed = None if cached_ok or held else self._pack_orca_system(osys_fp, stored)
                     if packed is not None:
                         self._note_left_out(ORCA)  # the pack's names are known only now
                         osys_zip, osys = packed

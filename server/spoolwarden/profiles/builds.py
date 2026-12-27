@@ -2089,6 +2089,8 @@ def state_view(device_id: str) -> dict:
             "live_hash": held.get("live_hash"), "system_hash": _system_hash(held),
             "orca_live_hash": held.get("orca_live_hash"), "orca_system_hash": _system_hash(held, "orca_system"),
             "orca_target": _orca_config() is not None,     # B-I2: pc-sync syncs Orca only when true
+            # no sync PC, so no hash, but presets are stored: a PC that cannot read its own must not replace them
+            **({"orca_system_stored": True} if not pc and _system_hash(meta, "orca_system") else {}),
             **({"without_studio": True} if _without_studio(meta) else {}),    # the build holds no Bambu Studio preset
             "build": _build_view(),
             "last_attempt": _attempt_view(), "installed": _installed_view(), "installed_trees": _installed_trees(),
