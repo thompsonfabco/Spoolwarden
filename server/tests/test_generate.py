@@ -146,12 +146,12 @@ def test_notes_of_an_installed_preset_keep_their_earlier_words(tmp_path):
     name = sunlu(H2D, "0.4")
     held = read(tmp_path, name)
     held["filament_notes"] = held["filament_notes"].replace("colour in Spoolwarden (", "colour in Spoolman (")
-    for folder in ("live", "snap/base"):
+    for folder in ("live/base", "snap/base"):
         (tmp_path / folder).mkdir(parents=True)
-    (tmp_path / "live" / f"{name}.json").write_text(json.dumps(held), encoding="utf-8")
-    build(tmp_path, SUNLU, line_set=ls, live=tmp_path / "live", out="o2")
+    (tmp_path / "live" / "base" / f"{name}.json").write_text(json.dumps(held), encoding="utf-8")
+    build(tmp_path, SUNLU, line_set=ls, live=G.Live(tmp_path / "live", "1234567890"), out="o2")
     assert read(tmp_path, name, "o2")["filament_notes"] == held["filament_notes"]
-    shutil.copy(tmp_path / "live" / f"{name}.json", tmp_path / "snap" / "base")
+    shutil.copy(tmp_path / "live" / "base" / f"{name}.json", tmp_path / "snap" / "base")
     build(tmp_path, SUNLU, line_set=ls, snapshot=tmp_path / "snap", out="o3")
     assert read(tmp_path, name, "o3")["filament_notes"] == held["filament_notes"]
     assert "colour in Spoolwarden (" in read(tmp_path, sunlu(H2D, "0.6"), "o2")["filament_notes"]
