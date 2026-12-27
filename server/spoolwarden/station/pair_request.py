@@ -26,7 +26,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import station_requests
+from .. import hubport, station_requests
 from ..profiles import statexml
 from . import server_api
 
@@ -82,6 +82,29 @@ def write_drop(fp: str, token: str, port: int, folder: Path | None = None) -> Pa
         fh.write(statexml.dumps("request", {"fp": fp, "token": token, "port": port}))
     os.replace(tmp, d / REQUEST_FILE)
     return d / REQUEST_FILE
+
+
+def hub_ports(port: int) -> list[int]:
+    """The ports to ask on, in order: the one the drop-in names, then the two a Hub takes by itself. A Weigh Station on
+    its own machine does not know which port its Hub uses."""
+    return list(dict.fromkeys((port, hubport.NEW_INSTALL_PORT, hubport.FALLBACK_PORT)))
+
+
+def run_any(host: str, port: int, name: str, *, on_code=None, **kw) -> str:
+    """`run_once` on each of `hub_ports` until a Hub takes the request (a code is shown)."""
+    shown: list[str] = []       # the code, once a Hub took the request: no other port is tried then
+
+    def show(code):
+        shown.append(code)
+        if on_code is not None:
+            on_code(code)
+
+    result = "failed"
+    for candidate in hub_ports(port):
+        result = run_once(host, candidate, name, on_code=show, **kw)
+        if result != "failed" or shown:
+            break
+    return result
 
 
 def run_once(host: str, port: int, name: str, *, on_code=None, folder: Path | None = None,
@@ -140,7 +163,7 @@ def ask(name: str = "station", say=None, show=None) -> bool:
                     show()
                 if say:
                     say(f"Pairing code {' '.join(code[:3])}, {' '.join(code[3:])}. Compare it on the setup page.")
-            result = run_once(*where, name, on_code=on_code)
+            result = run_any(*where, name, on_code=on_code)
             status.update(state=result, code=None, message={
                 "approved": "Paired: saving", "refused": "Not paired", "expired": "Ran out: hold yellow",
                 "failed": "Server not reached"}.get(result, ""))
