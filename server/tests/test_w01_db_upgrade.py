@@ -345,3 +345,4 @@ def test_closing_a_database_that_was_found_open_is_said(upgrade):
     upgrade.run(say=said.append)
     assert closed in upgrade.steps
     assert any("spoolwarden_before_restore" in line and "ALLOW_CONNECTIONS true" in line for line in said), said
+    assert any("psql -h /run/spoolwarden-db -p " in line for line in said), said    # where the Hub's cluster listens

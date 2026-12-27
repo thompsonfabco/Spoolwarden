@@ -719,7 +719,7 @@ def _close_kept(info: Any, kept: str, run_fn: Callable[..., Any], say: Callable[
         say(f"could not close to connections again: {kept} ({exc})")
         return
     say(f"Closed the database {kept} to connections, as the copy a restore keeps is. If it is not one, open it with: "
-        f"sudo -u postgres psql -p {info.port} -c 'ALTER DATABASE \"{kept}\" WITH ALLOW_CONNECTIONS true'")
+        f"sudo -u postgres psql -h {info.socket_dir} -p {info.port} -c 'ALTER DATABASE \"{kept}\" WITH ALLOW_CONNECTIONS true'")
 
 
 def _system_identifier(major: int, data_dir: Any, run_fn: Callable[..., Any]) -> str:
