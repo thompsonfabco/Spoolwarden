@@ -268,7 +268,7 @@ NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, a
     "setup_console/inventory_preferences_tab.py:answer": "anonymous browser preferences profile only; cannot authorize inventory access",
     "setup_console/kiosk.py:mint": "five-minute single-use display pairing code, bound to the issuer and inventory generation",
     "setup_console/kiosk.py:exchange": "one-hour display-only credential; its issuer and current grant are checked by kiosk status",
-    "webhooks.py:configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
+    "webhooks.py:_configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
     "plugins/print_management/webhooks.py:_seal_secret": "AES-GCM nonce sealing outbound webhook signing secret at rest (never a Hub login credential)",
     "plugins/print_management/webhooks.py:create_subscription": "outbound webhook signing secret and subscription id; never accepted for Hub or Enterprise login",
     "plugins/print_management/webhooks.py:_pg_create_subscription": "the same in the database, sealed under O42; never accepted for a login",
