@@ -61,8 +61,8 @@ def test_a_two_step_sign_in_with_the_clocks_apart(enterprise_signin_env, api_app
     cs._toggles()
     cs._wire_helper(monkeypatch, cs._real_helper_call)
     users.create_user("op", "operator", password=cs.OP_PW)
-    secret, _ = cs._enrol_totp(api_app, "op", cs.OP_PW)
     hub_clock(skew)
+    secret, _ = cs._enrol_totp(api_app, "op", cs.OP_PW)     # enrolled on the Hub's skewed clock, as a real Hub would
     sessions.clear_rate_limits()
     client = cs._setup_client()
     first = client.post("/auth/login", headers=cs.ORIGIN, json={"username": "op", "password": cs.OP_PW})
