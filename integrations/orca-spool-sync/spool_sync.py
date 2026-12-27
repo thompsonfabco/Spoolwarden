@@ -4,7 +4,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Spool Sync"
-# description = "Selects the filament presets for the spools loaded on a Klipper printer, one per filament slot. Use the Spool Sync tab (or its Dock button, which pins a Sync button beside the 3D view) and press Sync. It asks the active printer preset's Moonraker host for the active Spoolman spool, picks the compatible filament preset whose notes list that Spoolman filament id, else the one with the same vendor and type for each slot (filament name words break ties, your own presets beat system ones). The spool colour is shown beside the button; Orca's plugin API cannot set slot colours yet. If several presets tie, pick one by hand and Sync again: it keeps your pick and remembers it for that Spoolman filament. Multi-tool printers: the slots come from Moonraker's lane_data (published by Spoolwarden's Klipper bridge, or AFC); a single-tool printer syncs slot 1 from the active spool. On load it asks for network access to the active printer preset's print host plus any hosts listed in hosts.txt in the plugin's storage folder, and for a background thread. Needs Moonraker's [spoolman] section and Orca with the preset plugin API (nightly after 2026-10-23)."
+# description = "Selects the filament presets for the spools loaded on a Klipper printer, one per filament slot. Use the Spool Sync tab (or its Dock button, which pins a Sync button beside the 3D view) and press Sync. It asks the active printer preset's Moonraker host for the active Spoolman spool, picks the compatible filament preset whose notes list that Spoolman filament id, else the one with the same vendor and type for each slot (filament name words break ties, your own presets beat system ones). The spool colour is shown beside the button; Orca's plugin API cannot set slot colours yet. If several presets tie, pick one by hand and Sync again: it keeps your pick and remembers it for that Spoolman filament. Multi-tool printers: the slots come from Moonraker's lane_data (published by Spoolwarden's Klipper bridge, or AFC); a single-tool printer syncs slot 1 from the active spool. On load it asks for network access to the active printer preset's print host and for a background thread; Orca asks about another printer's host at the first Sync with it. Set the printer's host type to Moonraker (Klipper). Needs Moonraker's [spoolman] section and OrcaSlicer 2.5.4 or newer."
 # author = "Spoolwarden"
 # version = "2.0.0"
 # ///
@@ -51,10 +51,11 @@ import orca
 SLOT = 1
 TIMEOUT = 5
 KLIPPER_HOST_TYPES = ("moonraker", "klipper")
-# Orca's sandbox blocks network calls a plugin did not request at load; one grant covers a host. The hosts are the
-# active printer preset's print host plus the lines of hosts.txt in the plugin's storage folder (one URL per line,
-# e.g. http://printer.home.arpa), so a printer you switch to later can be listed there.
-HOSTS_FILE = "hosts.txt"
+ASK_HOST_TYPE = "octoprint"  # Orca's default, shown as Octo/Klipper: taken when the host answers as Moonraker
+PICK_HOST_TYPE = "choose host type 'Moonraker (Klipper)' in the printer's connection settings"  # the entry to pick
+# Orca asks the user about a host: at load for the active printer preset's print host (one grant covers a host), and
+# for another host at its first use, after which the next press of Sync reaches it. Nothing is read from disk at load:
+# Orca 2.5.4 gives a plugin its storage folder only inside a callback.
 # The slot colour lives in Orca's project config, which plugins cannot write (the preset API
 # rejects "filament_colour"), so the spool colour is only shown next to the Sync button.
 
@@ -84,8 +85,8 @@ def related(a, b):
 
 def moonraker_url(printer):
     host_type = first_value(printer.config_value("host_type")).lower()
-    if host_type and host_type not in KLIPPER_HOST_TYPES:
-        raise RuntimeError(f"the printer preset uses host type '{host_type}', not Moonraker")
+    if host_type and host_type not in (*KLIPPER_HOST_TYPES, ASK_HOST_TYPE):
+        raise RuntimeError(f"the printer preset uses host type '{host_type}', not Moonraker - {PICK_HOST_TYPE}")
     host = first_value(printer.config_value("print_host"))
     if not host:
         raise RuntimeError("the printer preset has no print host set (Printer settings > connection)")
@@ -100,6 +101,18 @@ def http_json(url, body=None):
                                                                "Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def printer_base(printer):
+    """The printer's Moonraker URL; a preset left on Orca's default host type has to answer as Moonraker."""
+    base = moonraker_url(printer)
+    if first_value(printer.config_value("host_type")).lower() == ASK_HOST_TYPE:
+        try:
+            http_json(base + "/server/info")["result"]["klippy_state"]
+        except Exception as exc:
+            raise RuntimeError(f"the printer preset uses host type 'Octo/Klipper' and {base} did not answer as "
+                               f"Moonraker ({type(exc).__name__}: {exc}) - for a Klipper printer {PICK_HOST_TYPE}")
+    return base
 
 
 def active_spool(base):
@@ -327,7 +340,7 @@ def _save_pick_locked(filament_id, preset_name):
 def loaded_spool():
     """(spool or None, text) for the status line; never raises."""
     try:
-        spool = active_spool(moonraker_url(orca.host.preset_bundle().current_printer_preset()))
+        spool = active_spool(printer_base(orca.host.preset_bundle().current_printer_preset()))
     except Exception as exc:
         return None, f"Printer not reachable: {type(exc).__name__}: {exc}"
     if spool is None:
@@ -355,7 +368,7 @@ def run_sync():
         return False, "A sync is already running"
     try:
         bundle = orca.host.preset_bundle()
-        base = moonraker_url(bundle.current_printer_preset())
+        base = printer_base(bundle.current_printer_preset())
         current_names = list(bundle.current_filament_preset_names())
         lanes = lane_data(base)
         if lanes:
@@ -388,21 +401,11 @@ def run_sync():
 
 
 def printer_hosts():
-    """The hosts to ask network access for: the active printer preset's print host and hosts.txt's lines."""
-    hosts = []
+    """The hosts to ask network access for at load: the active printer preset's print host."""
     try:
-        hosts.append(moonraker_url(orca.host.preset_bundle().current_printer_preset()))
+        return [moonraker_url(orca.host.preset_bundle().current_printer_preset())]
     except Exception:
-        pass
-    try:
-        with open(os.path.join(orca.host.plugin.storage(), HOSTS_FILE), encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    hosts.append(line if re.match(r"^https?://", line, re.IGNORECASE) else "http://" + line)
-    except OSError:
-        pass
-    return sorted(set(h.rstrip("/") for h in hosts))
+        return []
 
 
 def in_background(work, post):

@@ -47,11 +47,17 @@ class Bundle:
 def plugin(tmp_path, monkeypatch):
     orca = types.ModuleType("orca")
     orca.selected = []
+    orca.in_callback = True  # Orca 2.5.4 gives the storage folder only inside a plugin callback
+
+    def storage():
+        if not orca.in_callback:
+            raise RuntimeError("plugin.storage() must be called from a plugin callback")
+        return str(tmp_path)
     orca.host = types.SimpleNamespace(
         preset_bundle=lambda: orca.bundle,
         preset=types.SimpleNamespace(filament=types.SimpleNamespace(
             begin_update=lambda slot, name: orca.selected.append((slot, name)))),
-        plugin=types.SimpleNamespace(storage=lambda: str(tmp_path)),
+        plugin=types.SimpleNamespace(storage=storage),
         ui=None)
     orca.pages = types.SimpleNamespace(PagesPluginCapabilityBase=object)
     orca.script = types.SimpleNamespace(ScriptPluginCapabilityBase=object)
@@ -127,10 +133,48 @@ def test_no_spool_anywhere(plugin, monkeypatch):
     assert not ok and "No active spool" in text
 
 
-def test_hosts_from_preset_and_file(plugin, tmp_path):
-    plugin.orca_stub.bundle = Bundle(PRESETS, ["a"])
-    (tmp_path / "hosts.txt").write_text("# printers\nprinter2.home.arpa\nhttp://192.0.2.10/\n")
-    assert plugin.printer_hosts() == ["http://192.0.2.10", "http://printer.home.arpa", "http://printer2.home.arpa"]
+def test_the_plugin_registers_outside_a_callback_and_asks_for_the_printers_host(plugin):
+    orca = plugin.orca_stub
+    orca.bundle, orca.in_callback = Bundle(PRESETS, ["a"]), False      # Orca registers a plugin outside any callback
+    asked, registered = [], []
+    orca.request_permissions = lambda **kw: asked.append(kw)
+    orca.register_capability = registered.append
+    plugin.SpoolSync().register_capabilities()
+    assert asked == [{"network": ["http://printer.home.arpa"], "threading": True}]
+    assert len(registered) == 2
+
+
+class HostPrinter(Printer):
+    def __init__(self, host_type):
+        self.host_type = host_type
+
+    def config_value(self, k):
+        return {"host_type": self.host_type, "print_host": "printer.home.arpa"}.get(k)
+
+
+def test_orcas_default_host_type_is_taken_when_the_host_answers_as_moonraker(plugin, monkeypatch):
+    bundle = plugin.orca_stub.bundle = Bundle(PRESETS, ["a"])
+    bundle.current_printer_preset = lambda: HostPrinter("octoprint")
+    answers = fake_http(None, active=3)
+    monkeypatch.setattr(plugin, "http_json", lambda url, body=None: {"result": {"klippy_state": "ready"}}
+                        if url.endswith("/server/info") else answers(url, body))
+    ok, text = plugin.run_sync()
+    assert ok, text
+    assert plugin.orca_stub.selected == [(1, "SUNLU PLA+ @M1D")]
+
+
+@pytest.mark.parametrize("host_type", ["octoprint", "prusalink"])
+def test_another_kind_of_host_is_refused_naming_the_entry_to_choose(plugin, monkeypatch, host_type):
+    bundle = plugin.orca_stub.bundle = Bundle(PRESETS, ["a"])
+    bundle.current_printer_preset = lambda: HostPrinter(host_type)
+
+    def no_moonraker(url, body=None):
+        import urllib.error
+        raise urllib.error.HTTPError(url, 404, "nope", {}, None)
+    monkeypatch.setattr(plugin, "http_json", no_moonraker)
+    for ok, text in (plugin.run_sync(), (False, plugin.loaded_spool()[1])):
+        assert not ok and "Moonraker (Klipper)" in text, text
+    assert plugin.orca_stub.selected == []
 
 
 def test_a_second_sync_is_refused_while_one_runs(plugin, monkeypatch):
