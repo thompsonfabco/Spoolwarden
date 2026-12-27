@@ -1720,7 +1720,8 @@ def export_state() -> dict:
 
 def preset_lineage(target, name=None):
     """Read the current target's actual generated manifest and owner installation report. A preset is installed when
-    the PC reported one of the same name with the same values, from this build or an earlier one."""
+    the PC reported one of the same name with the same values, from this build or an earlier one, and this build did
+    not find the slicer without it or with other values (SLICER.json; the PC writing it since outdates that)."""
     cur = current()
     stamp = (cur or {}).get("stamp")
     rows = []
@@ -1730,6 +1731,12 @@ def preset_lineage(target, name=None):
         submitted = installed.get("device_id") and installed.get("device_id") == owner()
         proven = _installed_hashes(installed, tree) if submitted else {}
         lineage = (statexml.read(_build_folder(stamp) / "lineage.json") or {}).get(target, {}) if name else {}
+        found = updates_mod.slicer(_build_folder(stamp)).get(tree, {}) if proven else {}
+        since: set[str] = set()                     # folded names the PC reported as written from this build
+        if proven and installed.get(_tree_key(tree, "stamp")) == stamp:
+            names = _written(installed, _tree_key(tree, "written"))
+            since = set(proven) if names is None else {updates_mod.fold(n) for n in names + (
+                _written(installed, _tree_key(tree, "also_written")) or [])}
         for row in (manifest(stamp) or {}).get("presets", []):
             if row.get("target", generate.BAMBU_STUDIO) != target:
                 continue
@@ -1737,7 +1744,8 @@ def preset_lineage(target, name=None):
                 continue
             had = proven.get(updates_mod.fold(row["name"]))
             same = had is not None and had == updates_mod.preset_hash(_build_folder(stamp) / tree / f"{row['name']}.json")
-            state = "installed" if same else "unconfirmed"
+            other = (found.get(row["name"]) or {}).get("status") in ("new", "update")
+            state = "installed" if same and (not other or updates_mod.fold(row["name"]) in since) else "unconfirmed"
             rows.append({"name": row["name"], "state": state, **({"lineage": lineage.get(name, row.get("lineage"))} if name else {})})
     elif stamp:
         folder = _build_folder(stamp)                # outside the try: an unreachable database is not "no export"

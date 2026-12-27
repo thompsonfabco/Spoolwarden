@@ -43,17 +43,21 @@ def preset(stamp: str, tree: str, name: str) -> dict:
     return json.loads((builds._build_folder(stamp) / tree / f"{name}.json").read_text(encoding="utf-8"))
 
 
-def upload(stamp: str, device: str = "a", edit: dict | None = None):
-    """The PC's live folders, holding build `stamp` with `edit` ({preset name: {key: value}}) typed in the app."""
+def upload(stamp: str, device: str = "a", edit: dict | None = None, gone: set[str] = frozenset(),
+           partial: str | None = None):
+    """The PC's live folders, holding build `stamp` with `edit` ({preset name: {key: value}}) typed in the app, without
+    the presets `gone`; `partial` = the build whose install stopped part-way."""
     for kind, tree, prefix, user in (("live", "base", "base/", "1"), ("orca_live", G.ORCA, "", TBO.OUSER)):
         files = {}
         for path in sorted((builds._build_folder(stamp) / tree).iterdir()):
+            if path.stem in gone:
+                continue
             data = path.read_bytes()
             if path.suffix == ".json" and edit and path.stem in edit:
                 data = json.dumps({**json.loads(data), **edit[path.stem]}).encode()
             files[prefix + path.name] = data
         TB.tick()
-        builds.store_upload(kind, io.BytesIO(TB.zip_of(files)), device_id=device, user_id=user)
+        builds.store_upload(kind, io.BytesIO(TB.zip_of(files)), device_id=device, user_id=user, partial=partial)
 
 
 def states(tree: str) -> dict[str, str]:
@@ -118,6 +122,54 @@ def test_a_record_from_before_the_update_keeps_its_presets_installed(hub):
     build(hub, 2)
     for tree in TREES:
         assert set(states(tree).values()) == {"installed"}, tree
+
+
+def test_presets_deleted_on_the_pc_and_made_again_are_not_installed(hub):
+    b1 = build(hub, 0)
+    install(b1)
+    upload(b1)
+    one = {EDITS[tree][0] for tree in TREES}
+    upload(b1, gone=one)
+    build(hub, 1)                                        # left out: deleted in the app
+    builds.restore_deleted_next()
+    build(hub, 2)
+    for tree in TREES:
+        name, other = EDITS[tree][:2]
+        assert states(tree)[name] == "unconfirmed" and states(tree)[other] == "installed", tree
+
+    many = {n for tree in TREES for n in sorted(states(tree))[::2]}    # over a quarter: the next build makes them
+    upload(b1, gone=many)
+    build(hub, 3)
+    for tree in TREES:
+        assert {n: s == "unconfirmed" for n, s in states(tree).items()} == {n: n in many for n in states(tree)}, tree
+
+
+@pytest.mark.parametrize("key", ["compatible_printers", "filament_notes"])
+def test_a_preset_changed_on_the_pc_in_a_key_the_hub_sets_is_not_installed(hub, key):
+    b1 = build(hub, 0)
+    install(b1)
+    upload(b1)
+    trees = TREES if key == "compatible_printers" else ["base"]      # the notes: Bambu Studio
+    upload(b1, edit={EDITS[tree][0]: {key: ["another printer"] if key == "compatible_printers" else ""}
+                     for tree in trees})
+    b2 = build(hub, 1)
+    for tree in trees:
+        name, other = EDITS[tree][:2]
+        assert preset(b2, tree, name)[key] == preset(b1, tree, name)[key], tree
+        assert states(tree)[name] == "unconfirmed" and states(tree)[other] == "installed", tree
+
+
+def test_a_half_finished_install_of_other_values_is_not_installed(hub):
+    b1 = build(hub, 0)
+    install(b1)
+    upload(b1)
+    hub.filaments = [dict(f, density=1.31) for f in TB.SUNLU]
+    b2 = build(hub, 1)
+    upload(b2, partial=b2)                               # stopped part-way: no install report
+    hub.filaments = TB.SUNLU
+    build(hub, 2)                                        # build 1's values again, the PC holds build 2's
+    for tree in TREES:
+        assert set(states(tree).values()) == {"unconfirmed"}, tree
 
 
 @pytest.mark.parametrize("upload_first", [False, True], ids=["report-first", "upload-first"])
