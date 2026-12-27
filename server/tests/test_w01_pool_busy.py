@@ -24,6 +24,7 @@ from spoolwarden.plugins.print_management import artifact_store, dispatch, dispa
 from fakes.hub_settings import NATIVE
 from test_print_management_ownership import _login
 from test_print_management_uploads import declaration, uploads  # noqa: F401
+from sw_disk import DISK
 from sw_pg import _chown_postgres
 
 pytestmark = [pytest.mark.datastore_legacy_split,  # config.json and the database both hold settings here
@@ -69,7 +70,7 @@ def disk_tablespace(pg_cluster):
     import psycopg
 
     # testenv.sh names the run's folder on the disk; without it, the system's temp folder that is on the disk
-    folder = Path(tempfile.mkdtemp(prefix="sw-poolbusy-", dir=os.environ.get("SPOOLWARDEN_TEST_DISK", "/var/tmp")))
+    folder = Path(tempfile.mkdtemp(prefix="sw-poolbusy-", dir=os.environ.get("SPOOLWARDEN_TEST_DISK", DISK)))
     name = "sw_disk"  # the tablespace; each worker has a cluster of its own
     lease = None  # held while the folder is used: tools/testenv.sh removes an old sw-poolbusy-* folder whose lease is free
     try:

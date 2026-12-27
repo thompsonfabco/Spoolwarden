@@ -174,6 +174,7 @@ done < <(find "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" -m
 
 # The same for test_w01_pool_busy's folder (large files, about 1.5 GB each), which lies on the disk and stays when its
 # test is killed. The test holds the folder's lease for as long as it uses it; a folder without one stays.
+disk=${SPOOLWARDEN_TEST_DISK:-$(python3 "$ROOT/tools/testenv_plugin/sw_disk.py")}
 while IFS= read -r -d '' stale; do
     [[ "$(basename "$stale")" =~ ^sw-poolbusy-[a-z0-9_]{8}$ ]] || continue
     [ -O "$stale" ] && [ ! -L "$stale" ] && [ -f "$stale/.lease" ] && [ ! -L "$stale/.lease" ] || continue
@@ -181,7 +182,7 @@ while IFS= read -r -d '' stale; do
         flock -n 7 || exit 0
         rm -rf -- "$stale" || echo "note: could not remove all of $stale" >&2
     ) 7<"$stale/.lease"
-done < <(find "${SPOOLWARDEN_TEST_DISK:-/var/tmp}" -mindepth 1 -maxdepth 1 -type d -name 'sw-poolbusy-*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
+done < <(find "$disk" -mindepth 1 -maxdepth 1 -type d -name 'sw-poolbusy-*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
 
 # RAM-backed run directories hold scratch only; result files live in CACHE.
 # Reclaim scratch left by cancelled runs without touching jobs that still hold a lease.
