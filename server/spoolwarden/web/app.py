@@ -93,6 +93,19 @@ def _inventory_client(cfg, kit, transport):
     return sm
 
 
+def _refusal_in_one_line(record: logging.LogRecord) -> bool:
+    """The SDK logs a traceback for a sign-in request the Hub or the database mode refused; `_oauth_guard` answers
+    that request with the reason, so one line stands for it."""
+    said = auth.request_refusals.get() or auth.request_silences.get()
+    if not said:
+        return True
+    log.warning("a sign-in request was refused: %s", said[0])
+    return False
+
+
+logging.getLogger("mcp.server.auth.handlers.authorize").addFilter(_refusal_in_one_line)
+
+
 def _oauth_guard(app, store: auth.Store):
     """Inside the LAN and root-path checks, outside the SDK's OAuth and bearer handlers."""
     from .. import datastore_mode
@@ -134,7 +147,15 @@ def _oauth_guard(app, store: auth.Store):
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)
             elif silences and not started:
-                response = JSONResponse({"error": silences[0].code or "hub_unreachable", "message": str(silences[0])},
+                words = str(silences[0])
+                if "sudo " in words:    # the Hub's cure is for its administrator; these routes answer anyone
+                    if silences[0].http == 403:
+                        words = "The Hub refuses this web unit; its administrator finds why in the Hub's log."
+                    else:    # a 503 has its cause apart from the command: the database, say
+                        said = str((silences[0].body or {}).get("message") or "")
+                        words = said if said and "sudo " not in said else (
+                            "The Hub cannot answer now; its administrator finds why in the Hub's log.")
+                response = JSONResponse({"error": silences[0].code or "hub_unreachable", "message": words},
                                         silences[0].http or 503,
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)

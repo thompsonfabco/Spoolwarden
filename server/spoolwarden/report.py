@@ -212,6 +212,11 @@ def _printers_section() -> list[str]:
     return lines
 
 
+def _version_order(text: str) -> tuple[list[int], str]:
+    """A version's numbers compared as numbers (0.9.0 before 0.10.0); what clients send is not always a release."""
+    return [int(n) for n in re.findall(r"\d+", text)], text
+
+
 def _devices_section() -> list[str]:
     try:
         from . import pairing
@@ -230,7 +235,7 @@ def _devices_section() -> list[str]:
             versions.setdefault(kind, set()).add(str(ver))
     lines: list[str] = []
     for kind in sorted(counts):
-        vers = ", ".join(sorted(versions.get(kind, ()))) or "unknown"
+        vers = ", ".join(sorted(versions.get(kind, ()), key=_version_order)) or "unknown"
         lines.append(f"{kind}: {counts[kind]} (versions: {vers})")
     return lines
 
