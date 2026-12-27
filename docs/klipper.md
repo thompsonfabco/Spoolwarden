@@ -105,9 +105,11 @@ Orca's filament slots: for a multi-tool printer it reads Moonraker's `lane_data`
 toolchangers (`sudo spoolwarden printer lane-data <printer> auto|on|off`; never on AFC printers, AFC writes it
 itself). OrcaSlicer's own "Sync filaments" reads `lane_data` too.
 
-To install the plugin, copy `spool_sync.py` into `%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows) and enable it in
-Orca's Plugins dialog. It needs an Orca build with the preset plugin API (nightly after 2026-10-23). To use it with more
-printers, list their addresses, one per line, in `hosts.txt` in the plugin's storage folder. See the [Spool Sync guide](../integrations/orca-spool-sync/README.md).
+To install the plugin (OrcaSlicer 2.5.4 or newer), copy `spool_sync.py` into
+`%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows), choose the host type **Moonraker (Klipper)** for the printer,
+and tick **Activate** for Spool Sync under the menu **Plugins**. Restart Orca after you change the printer's host. For
+another printer, restart Orca with that printer chosen, and allow it once. See the
+[Spool Sync guide](../integrations/orca-spool-sync/README.md).
 
 ## The Klipper add-on (optional, runs on the printer)
 

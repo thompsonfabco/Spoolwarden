@@ -1,13 +1,16 @@
 """ENTERPRISE_PG: the live profile trees (C02) and the builds (C04, M18) are written to and read from PostgreSQL."""
 import io
 import json
+import os
 import zipfile
 
 import pytest
 import test_builds as tb
 
-from spoolwarden import library, moved_store
+from spoolwarden import hostlayout, library, moved_store
+from spoolwarden.apply import systemd_units
 from spoolwarden.bridge import registry
+from spoolwarden.enterprise import secrets_store
 from spoolwarden.enterprise.store.errors import StoreError
 from spoolwarden.profiles import builds, statexml
 
@@ -94,6 +97,29 @@ def test_run_build_on_the_database_leaves_the_old_build_folder_alone(moved_pg, m
     assert builds.current()["stamp"] == result["stamp"] and builds.manifest(result["stamp"])["presets"]
     assert counts()[0] == 1
     assert (sorted(old.rglob("*")), tb.tree_files(old)) == before
+
+
+def test_the_build_unit_can_open_a_stored_access_code(moved_pg, monkeypatch, tmp_path):
+    """The build reads the registry, whose access codes are sealed with the master key: run it with what its unit's
+    drop-ins give it, the key only as a credential."""
+    monkeypatch.setattr(library, "load", lambda: tb.TG.make_lib())
+    registry.upsert(registry.Printer("S1", "H2D", "O1D", "10.0.0.5", "12345678", True))
+    tb.pair("a")
+    sm = tb.FakeSm(tb.SUNLU)
+    tb.synced(sm)
+    credstore, loaded = tmp_path / "credstore", tmp_path / "credentials"
+    for folder in (credstore, loaded):
+        folder.mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_CREDSTORE", str(credstore))
+    secrets_store.credential_path().write_bytes(b"sealed")             # credential mode: there is no key file
+    if hostlayout.BUILD_UNIT in systemd_units.ENTERPRISE_KEY_UNITS:    # what systemd hands the unit
+        (loaded / secrets_store.CREDENTIAL_NAME).write_text(os.environ["SPOOLWARDEN_SECRETS_KEY"], encoding="ascii")
+    monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(loaded))
+
+    result = builds.run_build(sm, now=tb.TG.NOW)
+
+    assert result["ok"] is True and result["error"] is None, result
 
 
 def test_build_with_a_file_that_cannot_be_stored_is_not_visible(moved_pg, tmp_path):

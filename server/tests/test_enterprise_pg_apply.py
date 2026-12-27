@@ -13,6 +13,7 @@ import pytest
 from spoolwarden import apply, config, hostlayout, modules, perms, pg_release
 from spoolwarden.apply import Action
 from spoolwarden.enterprise.store import cluster
+from spoolwarden.apply import executor as apply_executor
 from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -157,7 +158,18 @@ def test_enterprise_key_units_excludes_backup_service():
         "filament-kit.service",
         "filament-kit-setup@.service",
         "filament-kit-setup-job@.service",
+        hostlayout.BUILD_UNIT,
     )
+
+
+def test_the_preset_build_gets_the_key_and_loses_it_again_and_the_library_job_never_does(tmp_path):
+    ex = apply_executor._Exec(lambda argv: None, tmp_path, tmp_path)
+    build, library = (tmp_path / apply_systemd_units.ENTERPRISE_KEY_DROPIN.format(unit=u).lstrip("/")
+                      for u in (hostlayout.BUILD_UNIT, hostlayout.LIBRARY_UNIT))
+    assert apply_systemd_units._write_enterprise_key_dropins(ex, True)
+    assert "LoadCredentialEncrypted=enterprise_master_key:" in build.read_text(encoding="utf-8") and not library.exists()
+    assert apply_systemd_units._write_enterprise_key_dropins(ex, False)
+    assert not build.exists()
 
 
 def test_local_db_dropin_text_has_wants_after_supplementary_group_and_limit_core():
