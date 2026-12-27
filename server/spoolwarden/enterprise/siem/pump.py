@@ -92,7 +92,8 @@ def _load_cursor(*, strict: bool = True) -> dict:
         try:
             is_root = _config._is_root()
             st = ent_store.get("helper" if is_root else "service")
-            read_ctx = st.read.helper() if is_root else st.read.task("siem", consistency="fresh")
+            from ... import moved_store
+            read_ctx = st.read.helper() if is_root else moved_store.task_read(st, "siem", consistency="fresh")
             rows = []
             with read_ctx as tx:
                 for target in targets:

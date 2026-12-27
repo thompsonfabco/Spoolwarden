@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
+import json
 import os
 import selectors
 import shutil
@@ -21,7 +23,7 @@ import sw_pg
 
 from moved_store_fixtures import moved_pg  # noqa: F401  (fixture)
 from spoolwarden import datastore_mode as dm
-from spoolwarden import moved_store, pairing
+from spoolwarden import config, library, modules, moved_store, pairing
 from spoolwarden.enterprise.store.errors import Unreachable
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the host record and the certificate are Linux's")  # Linux only
@@ -29,6 +31,9 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="the host record and the
 LOCK = "LOCK TABLE devices.paired_device IN SHARE ROW EXCLUSIVE MODE"  # what a pairing writer holds
 # checkouts one request may take, with room for one more than measured when the pin was set
 MOST = {"/api/info": 4, "/api/alerts": 6}
+HEALTH_MOST = 35  # /api/health with these modules on: exactly the measured count, no room (64 when every read took its own)
+CHECKED_MODULES = ("enterprise", "server", "printers", "presets", "library", "web", "print_management", "station",
+                   "local_intake", "ai_intake")  # the modules that add rows to /api/health
 
 
 @pytest.fixture
@@ -101,6 +106,67 @@ def test_a_request_takes_few_checkouts_and_no_lock(hub, counted):
         assert not [s for s in counted["statements"] if "LOCK TABLE" in s], path
         # the database is asked who it is by the checkout's own statement, never by one of its own
         assert all("restore_pending" in s for s in counted["statements"] if "current_database" in s), path
+
+
+def test_the_checks_answer_reads_what_belongs_together_on_one_checkout(hub, counted):
+    client, token, _stores = hub
+    cfg = config.load()
+    cfg["modules"] = modules.module_map(modules.enabled(cfg) | set(CHECKED_MODULES), cfg)    # every group of rows
+    config.save(cfg)
+    assert _get(client, token, "/api/health").status_code == 200     # warm, as above
+    _clear(counted)
+    answer = _get(client, token, "/api/health")
+    assert answer.status_code == 200
+    keys = {row["key"] for row in answer.json()["checks"]}
+    assert "hub.checks" not in keys and "hub.enterprise-db" in keys, keys     # the rows were collected
+    print("COUNT", "/api/health", len(counted["checkouts"]), len(counted["statements"]))
+    assert len(counted["checkouts"]) <= HEALTH_MOST, counted["checkouts"]
+
+
+def test_no_connection_is_held_while_the_disks_are_measured(hub, monkeypatch):
+    client, token, stores = hub
+    pool = stores["service"].read._connector
+    held, measure = [], shutil.disk_usage  # connections out at each measurement; the real call
+
+    def disk_usage(path):
+        held.append(pool._taken)
+        return measure(path)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    answer = _get(client, token, "/api/health")
+    assert "hub.storage" in {row["key"] for row in answer.json()["checks"]}
+    assert held and not any(held), held
+
+
+def test_a_save_inside_asked_once_leaves_no_old_settings(hub):
+    before = config.load()
+    with config.asked_once():
+        assert config.load()["server_name"] == before["server_name"]
+        config.save({**before, "server_name": "renamed hub"})
+        assert config.load()["server_name"] == "renamed hub"
+
+
+def test_the_catalog_index_is_parsed_with_no_connection_held(hub, monkeypatch):
+    _client, _token, stores = hub
+    pool = stores["service"].read._connector
+    raw = json.dumps({"schema_version": library.SCHEMA_VERSION, "library_version": 1, "count": 0, "entries": [],
+                      "skipped": {"entries": 1}}).encode()
+    name = "1-20261226T000000Z"
+    with moved_store.write() as tx:
+        library._put_version(tx, name, 1, raw, {})
+        library._write_state("current.json", {"dir": name, "version": 1, "at": 1.0,
+                                              "index_sha256": hashlib.sha256(raw).hexdigest()}, tx)
+    assert library.status()["skipped"]     # warm: the parsed library is kept, the skipped text is read each time
+    held, parse = [], json.loads  # connections out at each parse of the index; the real call
+
+    def loads(text, *args, **kwargs):
+        if isinstance(text, str) and '"library_version"' in text:
+            held.append(pool._taken)
+        return parse(text, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", loads)
+    assert library.status()["skipped"]
+    assert held and not any(held), held
 
 
 def test_the_hub_id_is_read_without_a_write(hub, counted):

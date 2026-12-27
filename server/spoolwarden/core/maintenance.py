@@ -130,7 +130,8 @@ def health_rows(cfg):
     rows = []
     checks = list(configured_checks(cfg).values())
     try:
-        checks.extend(_growth_checks(cfg))
+        with moved_store.shared():
+            checks.extend(_growth_checks(cfg))
     except moved_store.Unreachable:
         why, fix = database_ask.say_unread()
         rows.append(UnreadRow(FAIL, f"Storage growth could not be read ({why}).", fix,

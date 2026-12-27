@@ -31,7 +31,7 @@ import urllib.parse
 import anyio
 from starlette.responses import Response
 
-from .. import __version__, config, demo, pairing, reader_config, reader_tokens, release, station_client, updates
+from .. import __version__, config, demo, moved_store, pairing, reader_config, reader_tokens, release, station_client, updates
 from ..station import panel_setup
 
 KINDS = ("phone", "pc", "station", "web", "reader", "home-assistant", "builtin")
@@ -115,7 +115,8 @@ def _pairings() -> list[dict]:
 
 
 def _readers() -> list[dict]:
-    return reader_tokens.reported_readers()      # the page judges them by the offer it reads with them
+    with moved_store.shared():    # the tokens and what each reader last reported
+        return reader_tokens.reported_readers()      # the page judges them by the offer it reads with them
 
 
 def _station_url(cfg: dict) -> str | None:

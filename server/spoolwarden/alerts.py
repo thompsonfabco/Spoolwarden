@@ -452,16 +452,18 @@ def disk_state(total: int, free: int, settings: dict | None = None) -> str:
     return "warn" if used >= s["storage_warn_percent"] else "ok"
 
 
-def filesystems(settings: dict | None = None) -> list[dict]:
+def filesystems(settings: dict | None = None, *, rate: bool = True) -> list[dict]:
     """The Hub's disks: the one that holds the state folder and, when it is another one,
     the one that holds the backups folder. [{path_label: state|backups, path, total, free, percent_used, state}]
-    (bytes; percent_used to one decimal; state ok|warn|bad). A folder that cannot be measured is left out."""
-    s = settings or load()
+    (bytes; percent_used to one decimal; state ok|warn|bad). A folder that cannot be measured is left out.
+    Without `rate` there is no `state` and no settings are read: for a caller that must hold no database connection
+    while the disks are measured (a hung mount) and rates them later with `rated`."""
+    s = (settings or load()) if rate else None
     paths = config.paths()
     out, seen = [], []
     for label, folder in (("state", paths.state), ("backups", paths.backups)):
-        where = _existing(folder)
         try:
+            where = _existing(folder)
             dev = os.stat(where).st_dev
             use = shutil.disk_usage(where)
         except OSError as e:
@@ -471,9 +473,14 @@ def filesystems(settings: dict | None = None) -> list[dict]:
             continue
         seen.append(dev)
         out.append({"path_label": label, "path": str(where), "total": use.total, "free": use.free,
-                    "percent_used": round(100.0 * (use.total - use.free) / use.total, 1) if use.total else 100.0,
-                    "state": disk_state(use.total, use.free, s)})
-    return out
+                    "percent_used": round(100.0 * (use.total - use.free) / use.total, 1) if use.total else 100.0})
+    return rated(out, s) if rate else out
+
+
+def rated(disks: list[dict], settings: dict | None = None) -> list[dict]:
+    """`disks` as `filesystems(rate=False)` measured them, each with its `state`."""
+    s = settings or load()
+    return [{**d, "state": disk_state(d["total"], d["free"], s)} for d in disks]
 
 
 def worst(fs: list[dict]) -> dict | None:

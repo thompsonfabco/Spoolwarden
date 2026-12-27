@@ -798,7 +798,8 @@ def _devices_seen() -> list:
     if not _db():
         return _load_devices()
     now = time.time()
-    return [d for d in _read("devices.json") if d.get("claimed") is not None or d.get("expires", 0) > now]
+    records = config.once("devices.json", lambda: _read("devices.json"))    # a Checks request lists them twice
+    return [d for d in records if d.get("claimed") is not None or d.get("expires", 0) > now]
 
 
 _NAMES: contextvars.ContextVar = contextvars.ContextVar("pairing_names", default=None)  # {device id: name} of a request
