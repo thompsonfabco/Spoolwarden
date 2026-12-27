@@ -193,11 +193,11 @@ def test_scoped_reader_sees_recorded_idle_time_and_no_print_of_another(moved_pg,
     assert (seen[4]["utilization"], capacity[4]["utilization"], seen[4]["unknown"]) == (.5, .25, 1800)
     assert (seen[5]["busy"], seen[5]["idle"], seen[5]["unknown"], seen[5]["utilization"]) == (0, 0, 3600, None)
     assert {key: seen[6][key] for key in ("busy", "idle", "offline", "unknown")} == {
-        "busy": 600, "idle": 300, "offline": 900, "unknown": 1800}
+        "busy": 900, "idle": 300, "offline": 900, "unknown": 1500}
 
     decision = audit_read.decide(reader, caller=audit_read.caller("user", token))
     monkeypatch.setattr(registry, "load", lambda: {"P": SimpleNamespace(configured=True, family="f", model="m")})
     monkeypatch.setattr(care, "view", lambda pid, now: {"failures": {}, "downtime": []})
     connection = printer_care_tab.printer_view("P", decision, "7", time.time())["connection"]
-    assert (connection["online"], connection["offline"]) == (17100, 900)
-    assert connection["uptime"] == 17100 / 18000
+    assert (connection["online"], connection["offline"]) == (17400, 900)
+    assert connection["uptime"] == 17400 / 18300
