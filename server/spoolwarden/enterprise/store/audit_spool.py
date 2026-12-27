@@ -874,6 +874,25 @@ def _restore_gate(*, restoring: bool) -> Iterator[bool]:
         os.close(fd)
 
 
+def restore_running() -> bool:
+    """True while a restore holds `restore_guard`. Any account can ask; where it cannot be asked (Windows), False."""
+    if fcntl is None:
+        return False
+    try:
+        fd = os.open(config.paths().state.parent, os.O_RDONLY | os.O_DIRECTORY | _OPEN_FLAGS)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def restore_guard():
     """Exclusive, fail-before-swap side of the cross-process drain gate."""
     return _restore_gate(restoring=True)
