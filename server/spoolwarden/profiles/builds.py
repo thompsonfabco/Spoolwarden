@@ -1884,8 +1884,9 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
         check_owner(device_id, paired=not database)
         if database:
             _still_paired(tx, device_id)
-        # a report from a device that is not the owner yet starts empty: nothing of a forgotten PC's install is its own
-        prev = (_installed() or {}) if _meta().get("owner") == device_id else {}
+        # only the reporting PC's own record counts, also before its first upload: nothing of another PC's install does
+        raw = _state_obj(_dir() / "installed.json")
+        prev = raw if raw.get("device_id") == device_id else {}
         seen = [i for i in prev.get("install_ids") or [] if isinstance(i, str)]
         if install_id is not None and install_id in seen:
             return _installed_view()
@@ -1909,7 +1910,6 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             rec["install_ids"] = [*seen, install_id][-MAX_INSTALL_IDS:]
         settled = _settled(stamp, trees, written) if is_current and written and any(written.values()) else None
         guard_install()
-        raw = _state_obj(_dir() / "installed.json")
         if raw.get("device_id") != device_id:   # another PC's record is replaced: the owner's part of it stays
             _keep_owner_record(raw)
         _write_json(_dir() / "installed.json", rec)

@@ -318,6 +318,15 @@ def test_new_pc_reporting_bambu_alone_before_its_upload_keeps_the_owners_orca_ed
     assert builds.manifest(r["stamp"])["orca_inapp"] == edit
 
 
+def test_new_pc_reporting_each_slicer_by_itself_before_its_upload_keeps_both(orca_cfg):
+    b2, _edit = _old_pc_with_an_orca_edit(orca_cfg)
+    builds.record_installed(b2, "b", ["base"])
+    builds.record_installed(b2, "b", ["orca"])
+    builds.store_upload("live", io.BytesIO(TB._live_zip_of(b2)), device_id="b", user_id="1")
+    trees = builds.state_view("b")["installed_trees"]
+    assert {t: (row or {}).get("stamp") for t, row in trees.items()} == {"base": b2, "orca": b2}
+
+
 # ---------- fix round 1 ----------
 
 def test_new_sync_pc_without_orca_is_never_waited_for(orca_cfg):
