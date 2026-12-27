@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import contextlib
 import hashlib
+import html
 import tempfile
 import ipaddress
 import ssl
@@ -30,13 +31,13 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import (datastore_mode, demo, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover,
-               moved_store, tags)
+from . import (address_cli, config, datastore_mode, demo, http_body, hubport, inventory_api_clients, inventory_meta,
+               moonraker_takeover as takeover, moved_store, tags)
 from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
 from .inventory.repository import StoreProvider
@@ -160,6 +161,41 @@ def printer_edits_from_policy(path: Path):
         return seen[1]
 
     return read
+
+
+def _port_page_texts(accept_language):
+    """(language, its texts) for the page of the printer port: the browser's first language that has a file, else
+    English. The Hub's own language setting is not read: nobody is signed in on this port."""
+    from . import languages
+    for code in (*(part.split(";")[0].strip().lower().split("-")[0] for part in accept_language.split(",")), "en"):
+        path = languages._safe_strings_file(f"{code}.json") if re.fullmatch("[a-z]{2,3}", code) else None
+        if path is not None and path.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                return code, json.loads(path.read_text(encoding="utf-8"))
+    return "en", {}
+
+
+def port_page(request):
+    """What a browser sees at the printer port ("Manage Spools" in Fluidd, "open Spool Manager" in Mainsail): one
+    short page with the way to the Hub. It shows nothing of the inventory."""
+    lang, texts = _port_page_texts(request.headers.get("accept-language", ""))
+    cfg = config.load()
+    host = request.url.hostname or ""      # the name the browser used for this computer reaches the Hub too
+    if re.fullmatch("[A-Za-z0-9.:-]+", host):
+        shown = f"[{host}]" if ":" in host else host
+        url = f"https://{shown}{hubport.url_port(cfg.get('port', hubport.FALLBACK_PORT))}/setup"
+    else:
+        url = address_cli.hub_address(cfg)
+    name = texts.get("app_name", "Spoolwarden")
+    text, link = (html.escape(texts.get(key, fallback).replace("{product}", name)) for key, fallback in (
+        ("inventory_port_page_text", "This address is for printers. Your spools are on the {product} Hub."),
+        ("inventory_port_page_link", "Open the Hub")))
+    body = (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{html.escape(name)}</title></head><body><p>{text}</p>'
+            f'<p><a href="{html.escape(url)}">{link}</a></p></body></html>')
+    return HTMLResponse(body, headers={"Content-Security-Policy": "default-src 'none'", "Cache-Control": "no-store",
+                                       "X-Content-Type-Options": "nosniff"})
 
 
 def printer_allows(method, operation, edits_on):
@@ -1293,6 +1329,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # Legacy Moonraker may address the Hub by an existing DNS name. Drop proxy headers and enforce the peer
         # allowlist on HTTP and WebSocket. nfc and readiness first; the catch-all answers (and refuses) the rest.
         routes.extend([nfc_route, Route(takeover.READY, readiness, methods=["GET"]),
+                       Route("/", port_page, methods=["GET"]),
                        Route("/api/v1/{operation:path}", endpoint,
                              methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])])
         return _legacy_app(routes, lifespan=lifespan)

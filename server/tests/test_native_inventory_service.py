@@ -389,3 +389,14 @@ def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
     # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.
     policy.unlink()
     assert service.printer_edits_from_policy(policy)() is False
+
+
+def test_a_browser_at_the_printer_port_gets_the_way_to_the_hub(tmp_path):
+    _, app, _ = _listener(tmp_path)
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:      # no printer
+        page = browser.get("/")
+        assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+        assert "https://print-hub.home.arpa" in page.text and "/setup" in page.text and "Beta" not in page.text
+        assert 'lang="de"' in browser.get("/", headers={"accept-language": "de-DE,de;q=0.9"}).text
+        assert browser.get("/setup").status_code == 404 and browser.post("/").status_code == 405
+        assert browser.get(EDIT).status_code == 403

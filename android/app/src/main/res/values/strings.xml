@@ -2737,6 +2737,8 @@
         <item quantity="one">Added %1$d spool.</item>
         <item quantity="other">Added %1$d spools.</item>
     </plurals>
+    <string name="inventory_port_page_link">Open the Hub</string>
+    <string name="inventory_port_page_text">This address is for printers. Your spools are on the Spoolwarden Hub.</string>
     <string name="printer_address_bambu_help">e.g. 192.0.2.40 or printer.local</string>
     <string name="printer_address_bambu_label">IP address or name</string>
     <string name="printer_address_code_help">The Hub needs it again when the address changes. On the printer: Settings > Network/LAN > Access Code.</string>

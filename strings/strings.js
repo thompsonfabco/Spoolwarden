@@ -2143,6 +2143,8 @@ window.SW_TEXT = Object.freeze({
   "add_added_new_filaments": { "one": "{count} new filament needs a preset line.", "other": "{count} new filaments need a preset line." },
   "add_added_set_up_presets": "Set up Slicer presets",
   "add_added_toast": { "one": "Added {count} spool.", "other": "Added {count} spools." },
+  "inventory_port_page_link": "Open the Hub",
+  "inventory_port_page_text": "This address is for printers. Your spools are on the Spoolwarden Hub.",
   "printer_address_bambu_help": "e.g. 192.0.2.40 or printer.local",
   "printer_address_bambu_label": "IP address or name",
   "printer_address_code_help": "The Hub needs it again when the address changes. On the printer: Settings > Network/LAN > Access Code.",
