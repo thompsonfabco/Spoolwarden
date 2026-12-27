@@ -26,7 +26,7 @@ import socket
 import sys
 import urllib.parse
 
-from . import config, output, pairing, release, spools_cli, updates
+from . import config, moonraker_takeover, output, pairing, release, spools_cli, updates
 from .bridge import registry
 from .bridge.klipper import detect as kdetect
 from .bridge.klipper import hardware as kh
@@ -215,8 +215,11 @@ def _spoolman(client: Moonraker, kit_url: str | None, printer_host: str) -> dict
     the server's warning line. None when that is not known: Moonraker would not give its config, gave an odd one, or
     the kit's own config cannot be read."""
     try:
+        kit = config.load()
         if kit_url is None:
-            kit_url = config.load().get("spoolman_url")
+            kit_url = kit.get("spoolman_url")
+        # What Moonraker reaches, not the Hub's own write endpoint: with the built-in inventory those are two ports.
+        kit_url = moonraker_takeover.reporting_url(kit, kit_url)
         cfg = client.server_config()
     except (MoonrakerError, OSError, ValueError, TypeError, AttributeError):
         return None
