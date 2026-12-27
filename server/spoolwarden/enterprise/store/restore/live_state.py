@@ -26,6 +26,10 @@ from .models import (
 from .pg_dump_restore import _secret_table_cols
 
 
+class LiveNotInitialised(StoreError):
+    """The live database lacks the tables or the policy that its security state is read from."""
+
+
 def _file_store_last_id() -> int:
     try:
         return int(events.last_id())
@@ -167,7 +171,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
             )
             regs = cur.fetchone()
             if not regs or any(r is None for r in regs):
-                raise StoreError(
+                raise LiveNotInitialised(
                     "the live Enterprise database is not initialised, so its security state cannot be read; "
                     "nothing was changed (restore with --disaster to skip the never-wider rules)"
                 )
@@ -184,7 +188,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
             )
             pol_row = cur.fetchone()
             if pol_row is None:
-                raise StoreError(
+                raise LiveNotInitialised(
                     "the live Enterprise database has no policy, so its security state cannot be read; "
                     "nothing was changed (restore with --disaster to skip the never-wider rules)"
                 )

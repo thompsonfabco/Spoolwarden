@@ -764,6 +764,11 @@ sample RLS reads, deletes the temporary cluster, and updates the Checks row (two
 `sudo spoolwarden restore` restores the backup of a Hub on PostgreSQL. `enterprise db restore` is refused on such a
 Hub.
 
+A Hub that is not on PostgreSQL, whose user database is emptied or gone, is brought back with
+`sudo spoolwarden enterprise db restore <backup file> --disaster` and then `sudo spoolwarden restore <backup file>`.
+The file can be the `.zip`, the `.zip.enc` or a nightly `.tar.gz` / `.tar.gz.enc`. The restore's refusal names this
+command.
+
 **Before you start** have:
 
 - The backup zip, made by this Hub after it moved to PostgreSQL, by this release or an older one. A backup of another

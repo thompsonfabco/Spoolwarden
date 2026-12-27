@@ -116,6 +116,10 @@ class BackupError(Exception):
     """A backup that cannot be made, read or restored; the message says why, never a value from it."""
 
 
+class PresentData(BackupError):
+    """A database the Hub holds now could not be copied into a backup: it may be damaged or missing."""
+
+
 class InDemo(BackupError):
     """The demo makes and restores no backup: the message is the demo's "Not in the demo."."""
 

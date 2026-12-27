@@ -892,6 +892,138 @@ def copy_in(src: Path, dest: Path) -> Path:
     return dest
 
 
+MOUNTS = Path("/proc/self/mountinfo")  # the kernel's table of what is mounted where
+
+
+def mounted_folders(folders: list[Path]) -> list[Path]:
+    """The mount points at or below `folders`, a bind mount within one disk included; none where the kernel has no table
+    of them."""
+    try:
+        table = MOUNTS.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return []
+    points = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+              for line in table.splitlines() if len(line.split()) > 4}
+    found = []
+    for folder in folders:
+        real = Path(os.path.realpath(folder.parent), folder.name)
+        found += [folder / p.relative_to(real) for p in sorted(map(Path, points)) if p.is_relative_to(real)]
+    return found
+
+
+def refuse_linked_data(files: list[Path]) -> None:
+    """OSError when one of `files`, or the folder it is in, is a link that leads to it: a copy as it is would hold the
+    link only. A link that leads nowhere passes: there is nothing to lose."""
+    for f in files:
+        if (os.path.islink(f) or os.path.islink(f.parent)) and os.path.exists(f):
+            raise OSError(errno.ELOOP, f"{f} is reached through a link, so a copy would not hold its data")
+
+
+def as_is_place(dest: Path, folder: Path) -> Path:
+    """Where copy_as_is puts `folder` below `dest`: its own path."""
+    return dest / folder.relative_to(folder.anchor)
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _walk_as_is(top: Path):
+    """(folder, the names in it, its descriptor or None) of `top` and every folder below it; no link is followed."""
+    if hasattr(os, "fwalk"):
+        for base, dirs, files, fd in os.fwalk(top, onerror=_raise):
+            yield Path(base), dirs + files, fd
+    else:
+        for base, dirs, files in os.walk(top, onerror=_raise):
+            yield Path(base), dirs + files, None
+
+
+def copy_as_is(folders: list[Path], dest: Path, *, skip: Path, secrets: tuple[Path, ...] = ()) -> None:
+    """The folders `folders` copied below the root-only folder `dest` under their own paths, as they are: files and
+    folders with their owner, mode and time, links as links; sockets, pipes, `skip` and the files `secrets` (with every
+    form of them, `<name>.new` say) are left out. No link is followed, and a file that goes while the folder is read is left out. OSError when something cannot be read or written, or the
+    disk of `dest` has no room for it."""
+    tops = [f for f in dict.fromkeys(folders)
+            if os.path.isdir(f) and not any(f != other and f.is_relative_to(other) for other in folders)]
+    found: list[tuple[Path, str, os.stat_result]] = []
+    for top in tops:
+        for base, names, fd in _walk_as_is(top):
+            for name in names:
+                path = base / name
+                try:
+                    st = os.stat(path if fd is None else name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not path.is_relative_to(skip) and not any(
+                        path.parent == s.parent and (name == s.name or name.startswith(s.name + ".")) for s in secrets):
+                    found.append((top, str(path.relative_to(top)), st))
+    need = sum(st.st_size for _top, _rel, st in found if stat.S_ISREG(st.st_mode))
+    need += max(64 * 2**20, need // 10)
+    make_dirs(dest, 0o700)
+    if shutil.disk_usage(dest).free < need:
+        raise OSError(errno.ENOSPC, f"{(need >> 20) + 1} MB free are needed in {dest.parent.parent}")
+    folders_made: list[tuple[Path, os.stat_result]] = []
+    for top in tops:
+        out = as_is_place(dest, top)
+        out.mkdir(mode=0o700, parents=True)
+        folders_made.append((out, os.stat(top)))
+    for top, rel, st in found:      # a folder comes before what is in it
+        out = as_is_place(dest, top) / rel
+        if stat.S_ISDIR(st.st_mode):
+            out.mkdir(mode=0o700)
+            folders_made.append((out, st))
+            continue
+        try:
+            if stat.S_ISLNK(st.st_mode):
+                os.symlink(os.readlink(top / rel), out)
+            elif stat.S_ISREG(st.st_mode):
+                _copy_one_as_is(top, rel, out, st)
+        except FileNotFoundError:
+            continue
+    for out, st in reversed(folders_made):
+        _keep_as_it_was(out, st)
+
+
+def _copy_one_as_is(top: Path, rel: str, out: Path, st: os.stat_result) -> None:
+    flags = os.O_RDONLY | BINARY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if safe_fs.supported():      # through the folders' descriptors: a folder swapped for a link is not gone through
+        parts = Path(rel).parts
+        dfd = safe_fs.open_dir(top, *parts[:-1])
+        try:
+            fd = os.open(parts[-1], flags, dir_fd=dfd)
+        finally:
+            os.close(dfd)
+    else:
+        fd = os.open(top / rel, flags)
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            return
+        with create_excl(out) as target:
+            shutil.copyfileobj(source, target, CHUNK)
+    _keep_as_it_was(out, st)
+
+
+def _keep_as_it_was(path: Path, st: os.stat_result) -> None:
+    """The owner (as root), mode and time of `st` on `path`, inside the root-only copy."""
+    if is_root():
+        os.chown(path, st.st_uid, st.st_gid, follow_symlinks=False)
+    os.chmod(path, stat.S_IMODE(st.st_mode) & 0o777)
+    os.utime(path, (st.st_atime, st.st_mtime))
+
+
+def finish_as_is(copy: Path, kept: Path) -> None:
+    """The finished copy under its own name, on the disk before the restore goes on."""
+    os.rename(copy, kept)
+    if hasattr(os, "sync"):
+        os.sync()
+
+
+def starts_gzip(path: Path) -> bool:
+    """Whether the file `path` is a gzip stream (a nightly backup, not a zip)."""
+    with _marked(), open(path, "rb") as fh:
+        return fh.read(2) == b"\x1f\x8b"
+
+
 def pin_copy(fd: int, dest: Path) -> str:
     """The open upload `fd` (a regular file) copied into `dest` in the root-only backups folder, renamed in place;
     the sha256 of what was copied."""
@@ -1646,6 +1778,8 @@ def refusal_naming_backup(why: str, zip_path: Path | None) -> str:
     named = "ZIP" if zip_path is None else shlex.quote(str(zip_path))
     if why == never_wider._EMPTY_LIVE_REFUSAL:
         return never_wider.empty_live_backup_refusal(named)
+    if why == never_wider._MISSING_LIVE_REFUSAL:
+        return never_wider.missing_live_backup_refusal(named)
     if why == never_wider._NO_ADMIN_LEFT_ZIP:
         return why.replace(" ZIP", f" {named}")
     return why
