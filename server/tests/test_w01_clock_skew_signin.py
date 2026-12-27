@@ -6,6 +6,7 @@ import sys
 import time
 import types
 
+import jwt.api_jwt
 import pytest
 
 import test_enterprise_char_signin as cs
@@ -96,7 +97,7 @@ def _company(kind: str, monkeypatch):
 @pytest.mark.parametrize("kind", ["oidc", "saml"])
 @pytest.mark.parametrize("skew", [-10, 10], ids=["hub-clock-behind", "hub-clock-ahead"])
 def test_a_company_sign_in_with_the_clocks_apart(env, hub_clock, monkeypatch, skew, kind):
-    hub_clock(skew, sso)
+    hub_clock(skew, sso, jwt.api_jwt)     # the Hub's process has one clock, its JWT library included
     _, answer = _company(kind, monkeypatch)
     out = answer()
     assert out.state == "COMPLETE", out
@@ -106,7 +107,7 @@ def test_a_company_sign_in_with_the_clocks_apart(env, hub_clock, monkeypatch, sk
 @pytest.mark.parametrize("skew", [-10, 10], ids=["hub-clock-behind", "hub-clock-ahead"])
 def test_an_expired_company_sign_in_is_refused_with_the_clocks_apart(env, hub_clock, monkeypatch, pg_role_conn,
                                                                      skew, kind, table):
-    hub_clock(skew, sso)
+    hub_clock(skew, sso, jwt.api_jwt)     # the Hub's process has one clock, its JWT library included
     _, answer = _company(kind, monkeypatch)
     with pg_role_conn("postgres") as db:     # past its time on the database's clock; the pending sign-in itself lives on
         assert db.execute(f"UPDATE {table} SET expires_at = statement_timestamp() - interval '1 second'").rowcount == 1
