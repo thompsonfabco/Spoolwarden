@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from spoolwarden import database_ask, datastore_mode as dm, enterprise, readiness
+from spoolwarden import config, database_ask, datastore_mode as dm, enterprise, modules, readiness
+from spoolwarden.cli import cmd_config, config_items
 from spoolwarden.enterprise.store import conninfo
 from spoolwarden.setup_page import auth_gate
 
@@ -28,3 +29,11 @@ def test_a_database_that_does_not_answer_names_a_start_only_on_this_machine(monk
     assert (START in auth_gate._root_recovery_hint()) == (mode == "local")
     action = readiness.READY_ACTIONS[readiness.unreachable_id()]  # what /api/ready, the page and the app are told
     assert (START in action) == (mode == "local"), action
+
+
+def test_the_address_of_a_station_elsewhere_is_sent_to_the_page(monkeypatch, capsys):
+    monkeypatch.setattr(modules, "enabled", lambda cfg: frozenset())
+    monkeypatch.setattr(config, "load", lambda: {})
+    item = next(i for i in config_items._ITEMS.values() if i.key == "station.url")
+    assert cmd_config._set_menu_item(item, "http://station.local:5003", lambda: None)
+    assert "Settings > Network" in "".join(capsys.readouterr())

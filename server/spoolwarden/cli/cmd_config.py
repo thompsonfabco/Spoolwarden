@@ -431,7 +431,9 @@ def _set_menu_item(item: _Item, raw: str, saved) -> int:
         output.error(str(e))
         return output.USAGE
     if item.id == "station" and "station" not in modules.enabled(config.load()):
-        output.error('the "Weigh Station" Feature is off.', "turn it on first:", cmd="sudo spoolwarden features on weigh-station")
+        output.error('the "Weigh Station" Feature is off.',
+                     "for a station on its own device, set its address in the web page under Settings > Network; to run "
+                     "the station on this Hub, turn the Feature on:", cmd="sudo spoolwarden features on weigh-station")
         return output.FAILED
     session = _ConfigMenu(config.load(), None)
     shown = session.show(item, value).split(" (")[0] if item.kind == "choice" else session.show(item, value)
