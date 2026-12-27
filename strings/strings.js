@@ -158,6 +158,7 @@ window.SW_TEXT = Object.freeze({
   "prod_sub_resolve_title": "Resolve submission",
   "prod_sub_resolution": "Resolution",
   "prod_sub_conflict": "This answer cannot be recorded yet: a print of the job is not settled, or an earlier answer differs. Open the job, reconcile its print, then record the resolution.",
+  "prod_conflict": "Nothing was changed: this does not fit what the Hub has recorded now. Reload the page, check the job or the setting and any print still open, then try again.",
   "prod_new_order_title": "Explicit new order",
   "prod_new_order_artifact": "Artifact ID",
   "prod_new_order_context_hint": "Request an explicit admission context before submitting a new order.",

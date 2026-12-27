@@ -1,5 +1,5 @@
 // Production queue, job/plate/attempt execution, command receipts, and submission reconciliation views.
-import { api, h, hubText, S } from "./setup_core.js";
+import { productionApi as api, h, hubText, S } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 import { renderAutomationPanel } from "./setup_production_work_orders.js";
 

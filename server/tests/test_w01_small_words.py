@@ -1,6 +1,8 @@
 """Words from the first lab rehearsal: a stopped database names its start, a station elsewhere its page."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from spoolwarden import config, database_ask, datastore_mode as dm, enterprise, modules, readiness
@@ -62,3 +64,9 @@ def test_the_page_names_the_start_only_for_a_database_that_does_not_answer(monke
 
     monkeypatch.setattr(database_ask, "_question", question)
     assert (START in auth_gate._root_recovery_hint()) is silent
+
+
+@pytest.mark.parametrize("name", ["setup_production_queue.js", "setup_production_work_orders.js"])
+def test_every_queue_and_work_order_window_gets_the_conflict_sentence_from_one_place(name):
+    text = (Path(__file__).resolve().parents[1] / "spoolwarden" / "setup_static" / name).read_text(encoding="utf-8")
+    assert "import { productionApi as api, " in text
