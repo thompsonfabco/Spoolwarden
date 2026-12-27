@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import subprocess
 import threading
+import time
 
 import pytest
 import uvicorn
@@ -123,3 +124,23 @@ def test_every_network_of_the_hubs_unit_counts_as_reachable():
              if line.startswith("IPAddressAllow=")]
     for text in (entry for line in lines for entry in line if entry != "localhost"):
         assert webhooks._reaches(ipaddress.ip_network(text)[1]), text
+
+
+def test_the_list_waits_two_seconds_at_most_for_names_that_do_not_answer(monkeypatch):
+    _resolve(monkeypatch, "93.184.216.34")
+    _unit(monkeypatch, CLOSED)
+    for name in ("one", "two", "three"):
+        webhooks.configure({**ADD, "url": f"https://{name}.example.test/h"})
+    release = threading.Event()
+
+    def silent(*_a, **_k):                  # a name server that never answers
+        release.wait(30)
+        raise socket.gaierror("no answer")
+
+    monkeypatch.setattr(socket, "getaddrinfo", silent)
+    began = time.monotonic()
+    listed = webhooks.view()
+    took = time.monotonic() - began
+    release.set()
+    assert len(listed["rules"]) == 3 and "blocked" not in listed, listed
+    assert took < 3, f"the list took {took:.1f} s"
