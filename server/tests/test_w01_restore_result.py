@@ -57,12 +57,12 @@ return { waiting, end, closed: seen() };
 # the page as loaded after the end
 RELOADED = SEEN + """
 await pageUp();
-const chip = !!(await maybe(() => $(".chip--job:not([hidden])"), 50));
-if (!chip) return { chip };
+const jobChip = !!(await maybe(() => $(".chip--job:not([hidden])"), 50));
+if (!jobChip) return { chip: false };
 await openBox();
 const end = seen();
 $(`#job button[aria-label="${T("job_close")}"]`).click();
-return { chip, end, closed: seen() };
+return { chip: true, end, closed: seen() };
 """
 
 
