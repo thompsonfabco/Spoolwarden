@@ -65,7 +65,7 @@ def test_an_outage_page_comes_back_by_itself():
 
     request = SimpleNamespace(cookies={}, headers={"accept": "text/html"})
     page = auth_gate.db_unavailable_reply(request, page=True)
-    assert page.status_code == 503 and b"http-equiv=refresh content=15" in page.body
+    assert page.status_code == 503 and b"http-equiv=refresh content='15;url=?'" in page.body
 
 
 STATIC = Path(__file__).resolve().parents[1] / "spoolwarden" / "web" / "static"  # the phone web app's scripts
