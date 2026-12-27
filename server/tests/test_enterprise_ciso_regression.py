@@ -741,7 +741,7 @@ def test_round2_h1_h3_h4_m1_m3_fixes(monkeypatch):
         },
     )
     assert r_saml.status_code == 401
-    assert saml_auth._consume_request_id(req_id, time.time()) is True
+    assert saml_auth._consume_request_id(req_id) is True
 
     # H3: client_login rejects Sec-Fetch-Site: cross-site with 403
     r_pkce = sc.get(
