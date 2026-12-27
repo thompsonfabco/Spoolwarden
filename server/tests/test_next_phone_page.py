@@ -1,0 +1,32 @@
+"""Small mends of the phone page: spool numbers, emptied spools, a lost answer, the database banner, notifications after
+a new key, filament that is present but not identified, and the Hub page's banner during an Apply."""
+from __future__ import annotations
+
+from test_mend_slots_unknown import SERVER, _cut, _node
+from test_web_tools import add, env, item, sm, tools  # noqa: F401  (the fixtures)
+
+
+def _read(path: str) -> str:
+    return (SERVER / path).read_text(encoding="utf-8")
+
+
+def test_an_emptied_spool_found_by_number_is_marked_empty(tools, sm):  # noqa: F811
+    a, b = add(sm, item(count=2))
+    sm.patch(f"spool/{a}", {"remaining_weight": 0, "archived": True})
+    rows = {s["spool_id"]: s for q in (f"#{a}", f"#{b}") for f in tools.find_spools(q)["filaments"] for s in f["spools"]}
+    assert rows[a]["empty"] is True and "empty" not in rows[b]
+    assert 's.empty ? SW.t("common_empty")' in _read("web/static/app-spools.js")
+
+
+def test_a_number_with_its_sign_is_found_among_the_running_low():
+    text = _read("web/static/app-spools.js")
+    start = text.index("    const num = /^#")
+    code = text[start:text.index("\n", text.index("    const shownRows", start))]
+    out = _node(f"""
+const lowRows = [{{ id: 10, filament: "a" }}, {{ id: 100, filament: "b" }}];
+const pick = (q) => {{
+{code}
+return shownRows.map((r) => r.id); }};
+console.log(JSON.stringify([pick("#10"), pick("10"), pick("")]));
+""")
+    assert out == [[10], [10, 100], [10, 100]]

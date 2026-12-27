@@ -133,7 +133,7 @@ class Tools:
                                              "spools": []})
             e["spools"].append({"spool_id": s["id"], "location": s.get("location"),
                                 "remaining_g": s.get("remaining_weight"), "sealed": sealed, "lot": s.get("lot_nr"),
-                                "tagged": bool(tags.stored(s))})
+                                "tagged": bool(tags.stored(s)), **({"empty": True} if inventory.state_of(s) == "empty" else {})})
         res = sorted(out.values(), key=lambda e: (str(e["vendor"]).lower(), str(e["name"] or "").lower()))
         for e in res:
             e["spools"].sort(key=lambda s: s["spool_id"])

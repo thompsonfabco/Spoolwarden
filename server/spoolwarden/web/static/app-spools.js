@@ -103,7 +103,8 @@ export function openTab(onPaintShell) {
   function drawLow() {
     if (!lowRows) { resultsBox.replaceChildren(h("p", { class: "muted", textContent: SW.t("common_working") })); return; }
     const q = searchField._control.value.trim().toLowerCase();
-    const shownRows = q ? lowRows.filter((r) => [r.filament, r.location, r.id].some((x) => String(x || "").toLowerCase().includes(q))) : lowRows;
+    const num = /^#([0-9]+)$/.exec(q);     // "#10" names the spool by number, as the Hub's search does
+    const shownRows = num ? lowRows.filter((r) => r.id === Number(num[1])) : q ? lowRows.filter((r) => [r.filament, r.location, r.id].some((x) => String(x || "").toLowerCase().includes(q))) : lowRows;
     resultsBox.replaceChildren(shownRows.length ? h("ul", { class: "spools__rows" }, ...shownRows.map((r) => h("li", {}, lowRow(r))))
       : h("p", { class: "spools__none", textContent: tt(q ? "spools_empty_filtered" : "running_low_empty") }));
   }
@@ -138,7 +139,7 @@ export function openTab(onPaintShell) {
   }
   function rowButton(f, s) {
     const net = Number(f.net_g), level = net > 0 && s.remaining_g != null ? s.remaining_g / net : null, colour = hexOf(f.color_hex);
-    const detail = [s.location || "?", SW.t("common_grams", { grams: s.remaining_g == null ? "?" : grams(s.remaining_g) }), s.sealed ? SW.t("common_sealed") : null,
+    const detail = [s.location || "?", SW.t("common_grams", { grams: s.remaining_g == null ? "?" : grams(s.remaining_g) }), s.empty ? SW.t("common_empty") : s.sealed ? SW.t("common_sealed") : null,
       s.tagged ? SW.t("spools_row_tag") : null, s.lot ? SW.t("spools_row_lot", { lot: s.lot }) : null].filter(Boolean).join(" · ");
     return h("button", { class: "spools__row", type: "button", on: { click: (e) => openSheet(s.spool_id, e.currentTarget) } },
       SW.swatch(colour, { level }), h("span", { class: "spools__row-text" }, h("b", { class: "mono", textContent: SW.t("spool_title", { id: s.spool_id }) }), h("span", { class: "muted", textContent: detail })),
