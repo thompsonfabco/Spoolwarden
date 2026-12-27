@@ -154,7 +154,7 @@ window.__push = { mode: "known", log: [], held: new Set(), sub: null, asked: 0 }
   const hub = window.__push;
   const make = (endpoint, key) => ({ endpoint, options: { applicationServerKey: new Uint8Array(key).buffer },
     toJSON: () => ({ endpoint }), unsubscribe: async () => { hub.log.push("browser-unsubscribe " + endpoint); hub.sub = null; } });
-  hub.sub = make("old", [9, 9, 9]);
+  hub.sub = make("old", [1, 2, 3]);      // made with the key the Hub has now: one of an earlier key is dropped on load
   const reg = { scope: location.origin + "/intake", active: {}, pushManager: {
     getSubscription: async () => hub.sub,
     subscribe: async (o) => { hub.log.push("browser-subscribe"); return (hub.sub = make("new", o.applicationServerKey)); } } };
@@ -198,6 +198,7 @@ for (const mode of ["known", "503", "cut", "unknown"]) {
   if (mode !== "unknown") panel.remove();
 }
 seen.beforeTap = [...hub.log];
+hub.sub.options.applicationServerKey = new Uint8Array([9, 9, 9]).buffer;      // the Hub's key has changed by the tap
 hub.mode = "known"; hub.held = new Set(["old"]);
 $(".toggle__input", document.body.lastElementChild).click();
 await until(() => hub.log.includes("subscribe new"), "the new subscription");
