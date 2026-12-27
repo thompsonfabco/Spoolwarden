@@ -24,9 +24,10 @@ secrets and audit trail live in PostgreSQL (a dedicated local cluster by default
 
 ### Which database holds the current data?
 
-**Until you convert it, an Enterprise Hub uses split storage.** Enabling Enterprise adds PostgreSQL for the domains below.
-Inventory and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
-dump alone cannot recover the whole installation.
+**A Linux Hub that holds no data yet when you first turn Enterprise on starts on PostgreSQL** (`ENTERPRISE_PG`), with
+nothing to convert. **Any other Enterprise Hub uses split storage until you convert it:** Enterprise adds PostgreSQL for
+the domains below, and inventory and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys
+separately. On split storage, a PostgreSQL dump alone cannot recover the whole installation.
 
 Run `sudo spoolwarden status` on the Hub. The database mode row in Checks shows the mode and, when
 available, the record generation. It appears even with Enterprise turned off. Recording the current

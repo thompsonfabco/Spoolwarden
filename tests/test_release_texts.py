@@ -22,3 +22,9 @@ def test_the_next_release_notes_name_what_changes_without_being_asked():
     assert "there is no way back to files on that Hub" in notes
     assert "administrator address list also applies without multi-user login" in notes
     assert "importers stay until 0.10.0" in notes
+
+
+def test_the_enterprise_guide_says_that_an_empty_linux_hub_starts_on_postgresql():
+    guide = _text("docs/enterprise.md")
+    assert "Linux Hub that holds no data yet when you first turn Enterprise on starts on PostgreSQL" in guide
+    assert "**Until you convert it, an Enterprise Hub uses split storage.**" not in guide
