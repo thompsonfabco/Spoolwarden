@@ -58,3 +58,22 @@ console.log(JSON.stringify([kept, dbDown]));
 """)
     assert out == [True, False]
     assert "markDbUp(began)" in _read(CORE)
+
+
+def test_the_first_answers_of_an_apply_do_not_end_its_quiet_time():
+    text = _read("setup_static/setup_core.js")
+    head = text[text.index("let applyUntil"):text.index("\n", text.index('addEventListener("sw:restart"'))]
+    tail = _cut("setup_static/setup_core.js", "  if ((r.status === 502", '  if (r.status === 403 && data && data.code === "step_up')
+    out = _node(f"""
+const on = {{}}, document = {{ addEventListener: (n, f) => {{ on[n] = f; }} }};
+let downs = 0;
+const hooks = {{ hubJobs: () => ({{ down: () => downs++, up: () => {{}} }}) }};
+{head}
+const answer = (status, hubAnswered) => {{ const r = {{ status }};
+{tail}
+}};
+on["sw:applied"](); answer(200, true); answer(502, false);
+const during = downs; on["sw:restart"](); answer(502, false);
+console.log(JSON.stringify([during, downs]));
+""")
+    assert out == [0, 1]
