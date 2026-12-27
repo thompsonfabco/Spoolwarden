@@ -1,0 +1,225 @@
+{
+  "about": [
+    "What Spoolwarden says about its releases. This file is the only source; the website holds a copy made by a script.",
+    "A row is one fact. Its key is id plus from. 'from' and 'until' are both releases in which the row is true: 'until' is the last of them, and an empty 'until' means still true. Versions compare as numbers. At most one row per id is true for any release.",
+    "'checked_for' is the release the row was last compared with. No copy is made of a row that was not checked for the release being built.",
+    "'proof' names files looked up in that release's tag or candidate: 'has' and 'lacks' are text the file holds or does not hold, 'only_here' is a name no other Hub program file uses. 'result' says what the proof shows, 'test_result' what a test run gave. Code, tests and release are three different things."
+  ],
+  "states": {
+    "released": "In the release and offered.",
+    "limited": "In the release, with the limit written in the row.",
+    "experimental": "In the release, not confirmed on real hardware.",
+    "built-not-qualified": "In the code, but not usable or not proven.",
+    "planned": "Meant to come; not in the release.",
+    "deferred": "Put off, or switched off in this release."
+  },
+  "packet_states": {
+    "IMPLEMENTED_UNQUALIFIED": "built-not-qualified",
+    "QUALIFIED": "experimental",
+    "RELEASED": "released",
+    "LIMITED": "limited",
+    "PLANNED": "planned",
+    "available": "released",
+    "available-with-limits": "limited",
+    "qualification-open": "experimental",
+    "deferred": "deferred"
+  },
+  "no_claim": [],
+  "claims": [
+    {
+      "id": "sample-data",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "deferred",
+      "sentence": "Sample data cannot be switched on in this release.",
+      "platforms": ["Hub"],
+      "scope": "The sample data offered on the first-run screen.",
+      "proof": [
+        {"file": "server/spoolwarden/demo/__init__.py", "has": "\nMOUNTABLE = False\n"},
+        {"file": "server/tests/test_demo.py"}
+      ],
+      "result": "The Hub refuses to switch the demo on.",
+      "test_result": "not run for this row",
+      "limit": "The first-run screen still offers it.",
+      "wording": ["Sample data cannot be switched on in this release."],
+      "places": [
+        {"repo": "site", "file": "index.html"},
+        {"repo": "site", "file": "features/filament-inventory.html"}
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "prusa",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "experimental",
+      "sentence": "Prusa CORE One L support is experimental and not confirmed on a printer.",
+      "platforms": ["Hub"],
+      "scope": "Local PrusaLink link to a Prusa CORE One L: discovery, progress, pause, resume and stop.",
+      "proof": [
+        {"file": "server/spoolwarden/bridge/prusalink.py"},
+        {"file": "server/tests/test_prusalink.py"},
+        {"file": "README.md", "has": "physical validation is pending"}
+      ],
+      "result": "In the code; no run on a printer.",
+      "test_result": "not run for this row",
+      "limit": "Other Prusa models are not claimed.",
+      "wording": [
+        "Prusa CORE One L support is experimental and not confirmed on a printer.",
+        "Prusa CORE One LExperimentalExperimental local PrusaLink link, not confirmed on a printer. Other Prusa models are not claimed."
+      ],
+      "places": [
+        {"repo": "site", "file": "compatibility/index.html"},
+        {"repo": "site", "file": "faq/index.html"},
+        {"repo": "site", "file": "features/filament-inventory.html"},
+        {"repo": "site", "file": "features/printer-dashboard.html"},
+        {"repo": "site", "file": "index.html"}
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "hub-webhooks",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "The Hub sends webhooks for four events: Hub started, Hub updated, backup finished and backup failed.",
+      "platforms": ["Hub"],
+      "scope": "Webhooks an administrator subscribes to on the Hub.",
+      "proof": [
+        {"file": "server/spoolwarden/webhooks.py", "has": "KINDS = (\"hub.started\", \"hub.updated\", \"backup.finished\", \"backup.failed\")"},
+        {"file": "server/spoolwarden/setup_console/webhooks_tab.py"},
+        {"file": "server/tests/test_webhook_subscriptions.py"}
+      ],
+      "result": "In the code with a page on the Hub.",
+      "test_result": "not run for this row",
+      "limit": "No events about spools or prints.",
+      "wording": [
+        "Hub webhooksLimitedFour events only: Hub started, Hub updated, backup finished and backup failed."
+      ],
+      "places": [{"repo": "site", "file": "compatibility/index.html"}],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "print-management-webhooks",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "built-not-qualified",
+      "sentence": "Print Management webhooks are built, but nothing is sent.",
+      "platforms": ["Hub"],
+      "scope": "Webhooks of the Print Management plugin.",
+      "proof": [
+        {"file": "server/spoolwarden/plugins/print_management/webhooks.py", "has": "def deliver_pending(", "only_here": "deliver_pending"},
+        {"file": "server/spoolwarden/plugins/print_management/webhooks.py", "only_here": "enqueue_scoped_event"}
+      ],
+      "result": "The two sending steps have no caller.",
+      "test_result": "not run for this row",
+      "limit": "Subscriptions can be kept; nothing is delivered.",
+      "wording": [
+        "Print Management webhooksNot workingBuilt, but nothing is sent in this release."
+      ],
+      "places": [{"repo": "site", "file": "compatibility/index.html"}],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "languages",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "The Hub and web app come in English, German and Russian (German and Russian are machine-translated); the Android app is English only.",
+      "platforms": ["Hub", "web app", "Android app"],
+      "scope": "Interface texts.",
+      "proof": [
+        {"file": "strings/languages.xml", "has": "code=\"de\" name=\"German\" native=\"Deutsch\" file=\"de.json\" reviewed=\"false\""},
+        {"file": "strings/languages.xml", "has": "code=\"ru\""},
+        {"file": "android/app/src/main/res/xml/locales_config.xml", "has": "\"en\"", "lacks": "\"de\""}
+      ],
+      "result": "Language packs for the Hub and web app; one language in the Android app.",
+      "test_result": "not run for this row",
+      "limit": "No person has reviewed German or Russian.",
+      "wording": [
+        "Interface languagesEnglish, German and Russian for the Hub and web app (German and Russian are machine-translated); the Android app is English onlyMany community translations"
+      ],
+      "places": [{"repo": "site", "file": "compare/spoolman/index.html"}],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "slicer-sync-platforms",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Slicer Sync is released for Windows and Linux.",
+      "platforms": ["Windows", "Linux"],
+      "scope": "Packages of the Slicer Sync client.",
+      "proof": [
+        {"file": ".github/workflows/release.yml", "has": "\n  sync-linux:"},
+        {"file": ".github/workflows/release.yml", "has": "\n  sync:\n"},
+        {"file": "README.md", "has": "Windows or Linux PC"}
+      ],
+      "result": "The release builds one package for each.",
+      "test_result": "not run for this row",
+      "limit": "No macOS package. Linux is not confirmed with a slicer on a real PC.",
+      "wording": [
+        "Windows & Linux companion",
+        "Slicer Sync pairs a Windows or Linux computer to install them.",
+        "Pair a Windows or Linux computer with the Hub using the Slicer Sync client.",
+        "Pair a Windows or Linux computer using Slicer Sync.",
+        "Slicer Sync on WindowsSupportedPair the computer with the Hub.",
+        "Slicer Sync on LinuxUnconfirmedAvailable; physical Linux slicer testing is unconfirmed."
+      ],
+      "places": [
+        {"repo": "site", "file": "compatibility/index.html"},
+        {"repo": "site", "file": "faq/index.html"},
+        {"repo": "site", "file": "features/slicer-presets.html"},
+        {"repo": "site", "file": "index.html"},
+        {"repo": "site", "file": "slicer-sync/index.html"},
+        {"repo": "hub", "file": "docs/images/spoolwarden-architecture.svg", "has": "Windows &amp; Linux companion", "lacks": "macOS"},
+        {"repo": "hub", "file": "docs/images/spoolwarden-architecture-dark.svg", "has": "Windows &amp; Linux companion", "lacks": "macOS"}
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "bambu-tested",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Automatic Bambu slot mapping has been physically validated on the H2D, X2D and P2S.",
+      "platforms": ["Hub"],
+      "scope": "Slot mapping on Bambu Lab printers.",
+      "proof": [
+        {"file": "README.md", "has": "physically validated on the H2D, X2D and P2S"}
+      ],
+      "result": "Checked on those printers; no test in the repository stands for it.",
+      "test_result": "none",
+      "limit": "Other listed models are not confirmed on a printer.",
+      "wording": [
+        "Automatic slot mapping has been physically validated on H2D, X2D and P2S.",
+        "Bambu Lab H2D, X2D, P2SValidatedAutomatic slot mapping physically validated. LAN integration.",
+        "Automatic Bambu slot mapping has been physically validated on the H2D, X2D and P2S; other listed Bambu models have hardware definitions but are unconfirmed on physical printers.",
+        "Slot mapping has been physically validated on the H2D, X2D and P2S; other models remain unconfirmed on physical printers.",
+        "Physical Bambu slot mapping has been validated on the H2D, X2D and P2S; other models remain unconfirmed on physical printers.",
+        "Physical slot mapping has been validated on the H2D, X2D and P2S.",
+        "Bambu slot mappings must be checked; slot mapping has been physically validated on the H2D, X2D and P2S; other models remain unconfirmed.",
+        "AMS integration and physically validated slot mapping on H2D, X2D and P2S.",
+        "Bambu slot mapping has been physically validated on the H2D, X2D and P2S; other models are not yet confirmed on physical printers."
+      ],
+      "places": [
+        {"repo": "site", "file": "bambu-lab/index.html"},
+        {"repo": "site", "file": "compatibility/index.html"},
+        {"repo": "site", "file": "faq/index.html"},
+        {"repo": "site", "file": "features/filament-inventory.html"},
+        {"repo": "site", "file": "features/printer-dashboard.html"},
+        {"repo": "site", "file": "guides/bambu-lab-filament-inventory.html"},
+        {"repo": "site", "file": "guides/spoolman-automatic-filament-tracking.html"},
+        {"repo": "site", "file": "index.html"}
+      ],
+      "date": "2026-12-27"
+    }
+  ]
+}
