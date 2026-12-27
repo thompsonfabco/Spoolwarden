@@ -154,7 +154,8 @@ function refresh(at, sent) {
         const restarting = applySent && (e.unreachable || e.timeout || [502, 503, 504].includes(e.status));
         applySent = false;
         if (restarting) return;       // the job strip says so, or reads again once the Hub answers
-        hubAway();
+        if (e.data?.error === "admin_ip_denied") hubName.replaceChildren(SW.t("app_name"));   // the Hub answered
+        else hubAway();
         if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
         return;
       }
@@ -263,7 +264,7 @@ function summaries() {
   const put = (s, text) => { const el = navEl.querySelector(`a[href="#${s}"] .nav__summary`); if (el) el.textContent = text || ""; };
   if (S.summaries) { for (const s of Object.keys(TABS)) put(s, hubHistorySummary[s] ?? S.summaries[s]); return; }
   const P = S.printers.on ? S.printers.list.filter((p) => p.configured) : [];
-  const up = P.filter((p) => p.state === "connected").length;
+  const up = P.filter((p) => ["connected", "unknown_model"].includes(p.state)).length;
   put("printers", P.length ? SW.t("nav_summary_printers", { connected: up, offline: P.length - up }) : "");
   put("devices", SW.t("nav_summary_devices", { paired: S.devices.length, count: S.readers.list.length }));
 }

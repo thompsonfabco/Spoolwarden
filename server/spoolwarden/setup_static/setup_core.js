@@ -61,6 +61,7 @@ function _hubErrorImpl(status, data, sent) {
   const trustLost = !!data.trust_gone && SW.isHeldGrant(sent);
   if (trustLost) hooks.trustGone(); else if (data.trust_gone) SW.doubtTrust();
   const msg = data.error === "bad origin" ? SW.t("hub_bad_origin")
+    : data.error === "admin_ip_denied" && !data.code ? SW.t("hub_admin_ip_denied")
     : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
     : data.code === "settings_busy" ? SW.t("hub_settings_busy")
     : SW.isUnconfirmed(data) ? SW.unconfirmedText(data)
