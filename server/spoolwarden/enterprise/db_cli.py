@@ -199,7 +199,7 @@ def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> i
 
 
 def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
-    from .store import audit_spool, break_glass, cluster, health
+    from .store import audit_spool, break_glass, cluster, conninfo, health
     from .store.errors import RestorePendingError, StoreError
 
     row: dict[str, Any]
@@ -217,7 +217,8 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
         row = {
             "state": "fail",
             "text": f"Enterprise database unreachable: {exc}",
-            "fix": "Start the database cluster: sudo spoolwarden enterprise db start",
+            "fix": ("Check the database server and the network to it" if conninfo.server_is_remote()
+                    else "Start the database cluster: sudo spoolwarden enterprise db start"),
             "key": "hub.enterprise-db",
         }
 

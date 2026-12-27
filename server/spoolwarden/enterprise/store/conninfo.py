@@ -383,6 +383,15 @@ def _is_missing_credential(path: Path) -> bool:
         return False    # there, but unreadable: the connection reports it
 
 
+def server_is_remote() -> bool:
+    """Whether database.xml names another machine's server, which no command here starts or restarts. False when it
+    cannot be read."""
+    try:
+        return load_config().mode == "remote"
+    except Exception:  # noqa: BLE001 - the words for the Hub's own cluster then
+        return False
+
+
 def load_config(path: Path | None = None) -> DatabaseConfig:
     """Read and parse /etc/filament-kit/enterprise/database.xml, or the unit credential that carries it."""
     target = path if path is not None else database_xml_path()

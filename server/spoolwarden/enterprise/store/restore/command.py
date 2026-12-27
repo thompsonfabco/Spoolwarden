@@ -345,10 +345,11 @@ def _certificate_lines() -> list[str]:
             "before you trust the certificate:", *shown]
 
 
+KEYS_GONE_LINE = "Every service-account key and the SCIM token are invalidated and must be issued again."  # --disaster
 _DISASTER_LINES = (                                 # said before a --disaster restore is confirmed
     "DISASTER MODE. It skips the never-wider rules: accounts, credentials, service accounts, roles and policy come "
     "back as the backup has them.",
-    "Every service-account key and the SCIM token are invalidated and must be issued again.",
+    KEYS_GONE_LINE,
     "Accounts, paired devices, readers, connector tokens, the inventory client list and phone notification "
     "subscriptions come back as the backup had them: remove again any you removed since that backup.",
     "Inventory changes still waiting to be sent are not sent.",

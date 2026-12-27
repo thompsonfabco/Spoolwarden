@@ -205,6 +205,10 @@ def _rebind_archive(args) -> int:
         print(f"Database: {found.database} holds what the backup records (the record names {found.bound}).")
         print("Accounts and devices: as the backup had them." if found.disaster else
               "Accounts and devices: no wider than the bound database has them now.")
+        if found.disaster:
+            from ..enterprise.store.restore.command import KEYS_GONE_LINE
+
+            print(KEYS_GONE_LINE)
         return context._confirm("Bind this installation to the restored database? Type bind to go on:",
                                 "Re-binding the database", yes=args.yes, word="bind")
 
