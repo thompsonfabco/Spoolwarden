@@ -105,8 +105,8 @@ itself). OrcaSlicer's own "Sync filaments" reads `lane_data` too.
 
 To install the plugin (OrcaSlicer 2.5.4 or newer), copy `spool_sync.py` into
 `%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows), choose the host type **Moonraker (Klipper)** for the printer,
-and tick **Activate** for Spool Sync under the menu **Plugins**. Restart Orca after you change the printer's host. Orca
-asks about another printer's address at the first Sync with it: allow it and press Sync again. See the
+and tick **Activate** for Spool Sync under the menu **Plugins**. Restart Orca after you change the printer's host. For
+another printer, restart Orca with that printer chosen, and allow it once. See the
 [Spool Sync guide](../integrations/orca-spool-sync/README.md).
 
 ## The Klipper add-on (optional, runs on the printer)

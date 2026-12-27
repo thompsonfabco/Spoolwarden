@@ -15,8 +15,8 @@ Needs OrcaSlicer 2.5.4 or newer (the release has the plugin interface; no nightl
 3. Open the menu **Plugins** and tick **Activate** for Spool Sync.
 4. Restart Orca after you change the printer's host.
 
-Orca asks for network access to the active printer preset's host when the plugin loads. For another printer it asks at
-the first Sync with it: allow it and press Sync again. A `hosts.txt` file is not read: Orca 2.5.4 does not let a plugin
+Orca asks for network access to the active printer preset's host when the plugin loads. For another printer, restart
+Orca with that printer chosen, and allow it once. A `hosts.txt` file is not read: Orca 2.5.4 does not let a plugin
 open its folder while it loads.
 
 Tests: `python -m pytest integrations/orca-spool-sync` (a stub `orca` module).
