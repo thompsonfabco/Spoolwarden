@@ -68,7 +68,7 @@
       "limit": "Other Prusa models are not claimed.",
       "wording": [
         "Prusa CORE One L support is experimental and not confirmed on a printer.",
-        "Prusa CORE One LExperimentalExperimental local PrusaLink link, not confirmed on a printer. Other Prusa models are not claimed."
+        "Prusa CORE One L Experimental Experimental local PrusaLink link, not confirmed on a printer. Other Prusa models are not claimed."
       ],
       "places": [
         {"repo": "site", "file": "compatibility/index.html"},
@@ -97,7 +97,7 @@
       "test_result": "not run for this row",
       "limit": "No events about spools or prints.",
       "wording": [
-        "Hub webhooksLimitedFour events only: Hub started, Hub updated, backup finished and backup failed."
+        "Hub webhooks Limited Four events only: Hub started, Hub updated, backup finished and backup failed."
       ],
       "places": [{"repo": "site", "file": "compatibility/index.html"}],
       "date": "2026-12-27"
@@ -119,7 +119,7 @@
       "test_result": "not run for this row",
       "limit": "Subscriptions can be kept; nothing is delivered.",
       "wording": [
-        "Print Management webhooksNot workingBuilt, but nothing is sent in this release."
+        "Print Management webhooks Not working Built, but nothing is sent in this release."
       ],
       "places": [{"repo": "site", "file": "compatibility/index.html"}],
       "date": "2026-12-27"
@@ -142,7 +142,7 @@
       "test_result": "not run for this row",
       "limit": "No person has reviewed German or Russian.",
       "wording": [
-        "Interface languagesEnglish, German and Russian for the Hub and web app (German and Russian are machine-translated); the Android app is English onlyMany community translations"
+        "Interface languages English, German and Russian for the Hub and web app (German and Russian are machine-translated); the Android app is English only Many community translations"
       ],
       "places": [{"repo": "site", "file": "compare/spoolman/index.html"}],
       "date": "2026-12-27"
@@ -169,8 +169,8 @@
         "Slicer Sync pairs a Windows or Linux computer to install them.",
         "Pair a Windows or Linux computer with the Hub using the Slicer Sync client.",
         "Pair a Windows or Linux computer using Slicer Sync.",
-        "Slicer Sync on WindowsSupportedPair the computer with the Hub.",
-        "Slicer Sync on LinuxUnconfirmedAvailable; physical Linux slicer testing is unconfirmed."
+        "Slicer Sync on Windows Supported Pair the computer with the Hub.",
+        "Slicer Sync on Linux Unconfirmed Available; physical Linux slicer testing is unconfirmed."
       ],
       "places": [
         {"repo": "site", "file": "compatibility/index.html"},
@@ -200,7 +200,7 @@
       "limit": "Other listed models are not confirmed on a printer.",
       "wording": [
         "Automatic slot mapping has been physically validated on H2D, X2D and P2S.",
-        "Bambu Lab H2D, X2D, P2SValidatedAutomatic slot mapping physically validated. LAN integration.",
+        "Bambu Lab H2D, X2D, P2S Validated Automatic slot mapping physically validated. LAN integration.",
         "Automatic Bambu slot mapping has been physically validated on the H2D, X2D and P2S; other listed Bambu models have hardware definitions but are unconfirmed on physical printers.",
         "Slot mapping has been physically validated on the H2D, X2D and P2S; other models remain unconfirmed on physical printers.",
         "Physical Bambu slot mapping has been validated on the H2D, X2D and P2S; other models remain unconfirmed on physical printers.",
