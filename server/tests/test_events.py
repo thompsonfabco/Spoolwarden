@@ -578,6 +578,16 @@ def test_unchanged_months_are_not_parsed_again(store, monkeypatch):             
     assert seen == []
 
 
+def test_a_same_size_edit_within_one_file_time_step_is_read(store):
+    store.write("print.started", PRINTER, HUB, now=at(2026, 10, 1))
+    assert store.read()["events"][0]["subject"]["name"] == "Workshop X1"
+    month = store.root / "2026-10.xml"
+    before = month.stat()
+    month.write_bytes(month.read_bytes().replace(b"Workshop X1", b"Workshop X2"))     # same size, same file
+    os.utime(month, ns=(before.st_atime_ns, before.st_mtime_ns))                      # and the same time
+    assert store.read()["events"][0]["subject"]["name"] == "Workshop X2"
+
+
 # ---------------------------------------------------------------- Later changes (E2, E4, E6) and the hard link
 
 def test_since_at_reads_by_time(store):                                                       # E4 / point 1
