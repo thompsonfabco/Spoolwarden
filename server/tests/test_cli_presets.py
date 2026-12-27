@@ -188,6 +188,12 @@ def test_lines_json_is_the_hubs_line_view(env, capsys):
                                                                                       "spoolman_ids", "presets"}
 
 
+def test_a_hub_with_no_pc_says_its_presets_wait_not_that_the_build_failed(env):
+    builds._set_state(last_attempt={"at": 0, "ok": False, "error": builds.NO_SYSTEM})
+    attempt = presets_tab._view()["last_attempt"]
+    assert attempt.get("wait") == "presets_wait_pc", attempt          # the page shows a waiting note for `wait`
+
+
 # ---------------------------------------------------------------- restore-deleted, set-parent: audit lines come with them
 
 def _audit(caplog) -> list[str]:
