@@ -269,3 +269,13 @@ def test_a_start_that_fails_says_what_to_do(monkeypatch, capsys):
     assert db_cli._cmd_db_start(err_line=said.append, audit_fn=lambda kind, data: None) == 1
     assert "journalctl -u postgresql@16-spoolwarden.service" in said[0]
     assert "enterprise db start" in said[0]
+
+
+@pytest.mark.skipif(datastore_mode.windows(), reason="the upgrade's lock is a Linux Hub's")
+def test_status_can_tell_that_the_upgrade_is_at_work(upgrade):
+    seen: dict[str, bool] = {}    # whether the upgrade was marked, by the command that ran
+    upgrade.on_command = lambda line: seen.setdefault(" ".join(line.split()[:2]), admin_ops.upgrade_running())
+    upgrade.run()
+    assert seen["systemctl stop"] and seen["pg_upgradecluster -v"] and seen["systemctl start"], seen
+    assert not admin_ops.upgrade_running()
+

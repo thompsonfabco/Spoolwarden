@@ -6848,6 +6848,7 @@
   "check_apply_cut_fix": "abschließen mit: sudo {command} features apply",
   "check_busy_restore": "Auf diesem Hub läuft eine Wiederherstellung. Warten Sie, bis sie fertig ist, und sehen Sie dann erneut nach.",
   "check_busy_update": "Eine Installation, ein Update oder ein Einrichtungslauf läuft. Warten Sie, bis er fertig ist, und sehen Sie dann erneut nach.",
+  "check_busy_upgrade": "Die Datenbank wird gerade aktualisiert. Warten Sie, bis das fertig ist, und sehen Sie dann erneut nach.",
   "check_busy_move": "Die Daten des Hubs werden gerade umgezogen. Warten Sie, bis das fertig ist, und sehen Sie dann erneut nach.",
   "check_busy_service": "Dienst {service} ist vorübergehend angehalten",
   "check_file_settings_unused": "Die Einstellungsdatei enthält Werte, die nicht verwendet werden: {keys}",

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 import pytest
 
-from spoolwarden import cli, datastore_status, safe_fs, status, updates
-from spoolwarden.enterprise.store import audit_spool
+from spoolwarden import cli, datastore_mode, datastore_status, safe_fs, status, updates
+from spoolwarden.enterprise.store import admin_ops, audit_spool
+
+_Popen = subprocess.Popen    # the real one: the fixture replaces subprocess.run only
 
 
 @pytest.fixture
@@ -52,3 +55,30 @@ def test_while_a_restore_has_the_services_stopped(stopped):
     with audit_spool.restore_marked():    # an Enterprise restore, between its stop and its start
         _says_wait("restore")
     assert not audit_spool.restore_running()
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="the upgrade's lock is a Linux Hub's")
+def test_while_the_database_is_upgraded(stopped):
+    with admin_ops._upgrade_marked():
+        _says_wait("upgraded")
+    after = _services()                             # the mark's file stays; only a held lock says "wait"
+    assert any(r.fix.startswith("sudo systemctl start ") for r in after), after
+
+
+@pytest.mark.skipif(not safe_fs.supported(), reason="the upgrade's lock is a Linux Hub's")
+def test_a_killed_upgrade_does_not_leave_status_at_wait(stopped):
+    record = datastore_mode.record_path()           # the harness's folder, not the computer's own
+    script = ("from pathlib import Path\nfrom spoolwarden import datastore_mode\n"
+              f"datastore_mode.record_path = lambda: Path({str(record)!r})\n"
+              "from spoolwarden.enterprise.store import admin_ops\n"
+              "with admin_ops._upgrade_marked():\n"
+              "    print('held', flush=True); __import__('time').sleep(60)\n")
+    child = _Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline() == "held\n"
+        assert admin_ops.upgrade_running()
+    finally:
+        child.kill()
+        child.wait(timeout=30)
+    assert not admin_ops.upgrade_running()
+    assert _services()[0].key != "hub.busy"

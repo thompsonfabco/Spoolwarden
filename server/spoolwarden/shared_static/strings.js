@@ -6414,6 +6414,7 @@ window.SW_TEXT = Object.freeze({
   "check_apply_cut_fix": "finish it: sudo spoolwarden features apply",
   "check_busy_restore": "A restore is running on this Hub. Wait for it to end, then look again.",
   "check_busy_update": "An install, update or setup run is going on. Wait for it to end, then look again.",
+  "check_busy_upgrade": "The database is being upgraded. Wait for it to end, then look again.",
   "check_busy_move": "The Hub's data is being moved. Wait for it to end, then look again.",
   "check_busy_service": "service {service} is stopped for now",
   "check_file_settings_unused": "The settings file holds values that are not used: {keys}",

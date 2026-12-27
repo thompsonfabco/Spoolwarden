@@ -922,7 +922,7 @@ _STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fi
 def _busy() -> str:
     """What is stopping and starting the Hub's services just now, as the words to say ("" = nothing is)."""
     from . import cli, updates
-    from .enterprise.store import audit_spool
+    from .enterprise.store import admin_ops, audit_spool
 
     if cli._no_systemd():
         return ""
@@ -932,6 +932,9 @@ def _busy() -> str:
     if updates.install_lock_held():
         return catalogue_text("check_busy_update", "An install, update or setup run is going on. Wait for it to end, "
                               "then look again.")
+    if admin_ops.upgrade_running():
+        return catalogue_text("check_busy_upgrade", "The database is being upgraded. Wait for it to end, then look "
+                              "again.")
     if datastore_status.is_running():
         return catalogue_text("check_busy_move", "The Hub's data is being moved. Wait for it to end, then look again.")
     return ""
