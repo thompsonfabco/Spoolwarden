@@ -27,7 +27,9 @@ from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
-from ... import config, datastore_mode, demo, elapsed, hostaddr, moonraker_takeover, moved_store
+from ... import config, datastore_mode, demo, elapsed, hostaddr, moonraker_takeover, moved_store, reused_usage
+from ...inventory_backends import NATIVE_URL
+from ...inventory_client import InventoryClient
 from .. import registry
 from ..connection import PrinterOffline, UnknownPrinter
 from . import adapters, detect, discovery, lanes
@@ -375,6 +377,7 @@ class KlipperFamily(LoadsMixin):
                  browser_factory=None, offline_after: float = OFFLINE_AFTER, sync_every: float = SYNC_EVERY):
         self.sm, self.hw, self.mr_factory, self.backoff = spoolman, hw_loader, mr_factory, backoff
         self.offline_after, self.sync_every = offline_after, sync_every
+        self._reuse_seen: dict = {}      # (spool number, `registered`) -> the number was used before (`reused_usage`)
         self._stop_sync = threading.Event()
         self._sync_refusal = None  # last registry refusal reported by the periodic sync
         self._sync_thread: threading.Thread | None = None
@@ -418,11 +421,21 @@ class KlipperFamily(LoadsMixin):
                 log.info("klipper: registry sync resumed")
                 self._sync_refusal = None
 
+    def _publish_reuse(self) -> None:
+        """Tell the printers' port which spool numbers were used before (`reused_usage`)."""
+        try:
+            if demo.is_on() or not self._conns or config.load().get("inventory_backend") != "native":
+                return
+            reused_usage.publish(InventoryClient(NATIVE_URL), self._reuse_seen, kusage._local_addrs())
+        except Exception as exc:  # noqa: BLE001 - the inventory or the settings are away: told again the next round
+            log.debug("klipper: the printers' port cannot be told of reused spool numbers (%s)", type(exc).__name__)
+
     def _sync_loop(self) -> None:
         """Pick up registry changes made by another process (the CLI): add, remove, a new host or API key."""
         while not self._stop_sync.wait(self.sync_every):
             try:
                 self._try_sync()
+                self._publish_reuse()
             except Exception:  # noqa: BLE001 - an unreadable registry: try again next round
                 log.exception("klipper: registry sync failed")
 
@@ -834,7 +847,17 @@ class KlipperFamily(LoadsMixin):
 
     # --- usage ---------------------------------------------------------------------------------------------------
     def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
-        return kusage.entries(pid, days, evidence=evidence)
+        rows = kusage.entries(pid, days, evidence=evidence)
+        p = registry.load().get(pid)
+        if p is None or demo.is_on() or config.load().get("inventory_backend") != "native":
+            return rows
+        try:
+            refused = reused_usage.read(InventoryClient(NATIVE_URL), reused_usage.REFUSED, [])
+        except Exception as exc:  # noqa: BLE001 - the inventory is away: the log still lists
+            log.warning("klipper usage %s: refused reports cannot be read (%s)", pid, type(exc).__name__)
+            return rows
+        return reused_usage.merge(rows, refused, p.host, kusage._local_addrs(), registry.display_name(p),
+                                  time.time() - days * 86400)
 
     def catch_up_waiting(self) -> None:
         """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its

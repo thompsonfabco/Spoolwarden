@@ -78,7 +78,7 @@ def test_projection(client, tmp_path, monkeypatch, state):
 @pytest.mark.parametrize("fault",["away","lost","store","transport"])
 def test_bound_rows(client,tmp_path,monkeypatch,fault):
     from spoolwarden import datastore_mode
-    from spoolwarden.spoolman import SpoolmanError
+    from spoolwarden.inventory_client import InventoryError
     sm, unchanged=partial(tmp_path,monkeypatch,"matching")
     rows=sm.get("spool")
     original=sm.get
@@ -87,7 +87,7 @@ def test_bound_rows(client,tmp_path,monkeypatch,fault):
         if fault=="store":
             raise refused
         if fault=="transport":
-            raise SpoolmanError("offline",500)
+            raise InventoryError("offline",500)
         if fault=="away":
             return [rows[0],dict(rows[1],location="Overflow")]
         return rows[:1]
@@ -104,7 +104,7 @@ def test_bound_rows(client,tmp_path,monkeypatch,fault):
             assert data["counts_refusal"]==datastore_mode.refusal_fields(refused)
         elif fault=="transport":
             assert "counts_refusal" not in data
-        with pytest.raises({"store":datastore_mode.DatastoreRefused,"transport":SpoolmanError,
+        with pytest.raises({"store":datastore_mode.DatastoreRefused,"transport":InventoryError,
                             "lost":api.StorageRefused}[fault]):
             api.preview(sm,body)
     monkeypatch.setattr(sm,"get",original)

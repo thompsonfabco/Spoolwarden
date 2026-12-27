@@ -580,14 +580,18 @@ _HA_CONTROL_MATCH = _compile_route_index(HA_CONTROL_ROUTES)
 
 def _current_checks() -> list[dict]:
     """Return redacted health status rows for ``GET /api/health``."""
-    from .. import redact, status
+    from .. import moved_store, redact, status
 
     try:
-        cfg = config.load()
-        known = redact.known_values(cfg)
+        with config.asked_once():
+            with moved_store.shared():    # the settings and the printer registry
+                cfg = config.load()
+                known = redact.known_values(cfg)
+            with status.kept_unit_answers():
+                rows = status.collect(cfg)
         return [
             {"key": r.key, "group": r.group, "text": redact.text(r.text, known), "state": "ok" if r.state == status.OK else "look"}
-            for r in status.collect(cfg)
+            for r in rows
             if r.key and r.state in (status.OK, status.FAIL)
         ]
     except Exception:  # noqa: BLE001

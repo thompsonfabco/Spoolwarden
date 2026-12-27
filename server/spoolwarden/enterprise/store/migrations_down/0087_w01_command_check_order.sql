@@ -1,4 +1,4 @@
--- Undo of 0084_w01_command_check_order.sql: the body of 0032.
+-- Undo of 0087_w01_command_check_order.sql: the body of 0032.
 CREATE OR REPLACE FUNCTION api.production_gateway_enqueue_command(
   p_endpoint_id uuid,
   p_attempt uuid,

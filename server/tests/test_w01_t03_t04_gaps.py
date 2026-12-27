@@ -52,6 +52,7 @@ OPERATIONS = [
     ("PATCH", "filament/1"), ("DELETE", "filament/1"), ("GET", "vendor"), ("POST", "vendor"), ("PATCH", "vendor/1"),
     ("DELETE", "vendor/1"), ("GET", "location"), ("GET", "material"), ("GET", "lot-number"), ("GET", "field/spool"),
     ("POST", "field/spool/x"), ("GET", "setting/currency"), ("POST", "setting/currency"),
+    ("POST", "setting/number_reuse"),
     ("GET", "export/spools"), ("GET", "export/filaments"), ("GET", "spool/save?save=" + "a" * 64),
     ("GET", "spool/intent?pending=true"), ("GET", "usage"), ("GET", "nfc/04AABBCC"),
     ("POST", "observations/tare"), ("POST", "observations/ratings"), ("POST", "spool/save"), ("POST", "spool/intent"),
@@ -217,8 +218,10 @@ def test_at03_6_the_list_covers_the_printer_listeners_routes(tmp_path, inventory
     finally:
         provider.close()
     catch_all = inventory_api + "{operation:path}"
+    # "/" is the fixed page for a browser: it reads no store, so an outage changes nothing
     assert {route.path for route in app.routes} == {
-        *(inventory_api + name for name in ("spool", "filament", "vendor", "nfc/{uid}")), nis.takeover.READY, catch_all}, \
+        *(inventory_api + name for name in ("spool", "filament", "vendor", "nfc/{uid}")), nis.takeover.READY, catch_all,
+        "/"}, \
         NEW_ROUTE.format("LISTENER_OPERATIONS")
     (methods,) = [route.methods for route in app.routes if getattr(route, "path", "") == catch_all]
     assert methods - {"HEAD"} == set(METHODS)
@@ -322,7 +325,7 @@ def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path
     finally:
         if mode is not None:
             provider.close()
-    assert len(OPERATIONS) == 38 and wrong == []
+    assert len(OPERATIONS) == 39 and wrong == []
     assert opened == [] and list(tmp_path.glob("*.db*")) == []
 
 

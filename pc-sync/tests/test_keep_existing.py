@@ -212,6 +212,7 @@ def test_sync_install_keeps_the_existing_preset_and_reports_what_was_written(sen
     assert (folders.user_filament / "base" / "New PLA @BBL H2D.json").is_file()
     assert c.written == [{"base": ["New PLA @BBL H2D"]}]
     assert "1 presets are already in the slicer and were left as they are" in dirs.log_file.read_text()
+    assert "listed on the Hub: spoolwarden presets status)" in dirs.log_file.read_text()
     # the kept preset is no in-app change: the next run is up to date (no rebuild asked for)
     c.st.update(live_hash=treehash.tree_hash(folders.user_filament), installed={"stamp": STAMP})
     c.calls.clear()

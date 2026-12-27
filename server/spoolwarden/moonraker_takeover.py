@@ -37,6 +37,10 @@ READY_KEY = Path("/run/spoolwarden-listener/ready-key")  # the unit's secret of 
 READY_KEY_HEX = re.compile(r"[0-9a-f]{64}")     # what the secret looks like: 32 random bytes in hex
 READY_NONCE_HEX = re.compile(r"[0-9a-f]{1,64}")  # what a challenge looks like: up to 32 random bytes in hex
 NAT_TOOLS = (("nft", "list", "ruleset"), ("iptables", "-t", "nat", "-S"), ("ip6tables", "-t", "nat", "-S"))   # the programs that list the NAT rules
+ROW_LOOKUP_WAIT_S = 1.0                 # how long the Checks row waits for the printers' name look-ups, all together, in seconds
+LOOKUP_KEEP_S = 60.0                    # how long the Checks row keeps a name's last look-up, in seconds
+_looks: dict = {}                       # (name, port) -> the Checks row's last look-up of it (`_row_look`)
+_looks_lock = threading.Lock()          # one request at a time decides whether a name is looked up anew
 NAT_TIMEOUT_S = 5                       # how long each of them may take, in seconds
 NAT_VERBS = ("dnat", "redirect", "tproxy")  # what a NAT rule that sends traffic elsewhere is called (any case)
 READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
@@ -773,6 +777,7 @@ class ListenerState:
     printer_edits: bool         # printer web pages may edit spools (the D7 switch)
     api_clients: int = 0        # the entries of the D12 API client list, which keep the listener on without a printer
     port_reason: str = ""       # when port_holder is other: what is known (a PORT_REASONS entry, foreign only when a program was seen); "" if not known
+    api_unread: bool = False    # the API client list could not be read, so api_clients says nothing
 
 
 @dataclass(frozen=True)
@@ -1092,9 +1097,10 @@ def state(cfg: dict) -> ListenerState:
     api =_api_clients()
     wanted = policy is not None or bool(api.clients)      # the listener runs for printers or for listed clients
     holder = _port_holder()
+    from . import inventory_api_clients
     return ListenerState(wanted and _unit_enabled(), armed, listener_bind(policy, api),
                          policy.clients if policy else (), holder, read_printer_edits(POLICY), len(api.clients),
-                         _port_reason(holder))
+                         _port_reason(holder), api is inventory_api_clients.UNREAD)
 
 
 def hand_line(printer) -> str:
@@ -1322,6 +1328,40 @@ def _resolved(known: Mapping) -> dict:
         ips = _addresses(printer)
         out[pid] = str(next(iter(ips))) if len(ips) == 1 else None
     return out
+
+
+def _row_look(printer) -> dict:
+    """The Checks row's look-up of `printer`'s name: the one still running, one that ended less than LOOKUP_KEEP_S ago
+    (also one that found nothing), else a new one. So a name that does not answer holds one request and one thread."""
+    target = _target(printer)
+    with _looks_lock:
+        held = _looks.get(target)
+        now = time.monotonic()
+        if held is None or not held["thread"].is_alive() and now - held["at"] >= LOOKUP_KEEP_S:
+            held = {"ips": set(), "at": now, "end": now + ROW_LOOKUP_WAIT_S}
+            held["thread"] = threading.Thread(     # getaddrinfo has no timeout
+                target=lambda held=held: held.update(ips=_addresses(printer), at=time.monotonic()),
+                name="row-lookup", daemon=True)
+            held["thread"].start()
+            _looks[target] = held
+    return held
+
+
+def admitted_names(printers: Mapping, clients: Sequence[str]) -> list[str]:
+    """The names of the registered Klipper printers at the listener's addresses `clients` (their names are looked up, all
+    at once, for ROW_LOOKUP_WAIT_S, and an answer is kept for LOOKUP_KEEP_S; one without an answer by then has no
+    address); [] when one of the addresses is no such printer's."""
+    known = _klipper_printers(printers)
+    looks = {pid: _row_look(printer) for pid, printer in known.items()}
+    for look in looks.values():
+        look["thread"].join(max(0.0, look["end"] - time.monotonic()))
+    seen = {}               # pid -> its one address, None for none or several
+    for pid in known:
+        ips = looks[pid]["ips"]
+        seen[pid] = str(next(iter(ips))) if len(ips) == 1 else None
+    if set(clients) - set(seen.values()):
+        return []
+    return [_name(pid, known[pid]) for pid, ip in seen.items() if ip in clients]
 
 
 def follow_printer(cfg: dict, pid: str, *, added: bool, offer: bool = True) -> list[str]:

@@ -5,7 +5,7 @@ import datetime as dt
 import hashlib
 from collections import defaultdict
 
-from . import config, datastore_mode, demo, moved_store, operational_state, operating_report, workshop_digest
+from . import audit_read, config, datastore_mode, demo, events, moved_store, operational_state, operating_report, workshop_digest
 
 CADENCE = 60  # Minimum seconds between persisted connection observations for a printer.
 MAX_GAP = 120  # Status samples farther apart cannot establish an observed interval.
@@ -100,10 +100,32 @@ class Recorder:
         operational_state.write(_guarded_path(pid), saved)
 
 
+def _outside(spans, taken):
+    """The parts of the `spans` `[from, until]` that no `taken` span covers."""
+    taken = sorted(taken)
+    first = 0
+    for a, b in sorted(spans):
+        while first < len(taken) and taken[first][1] <= a:
+            first += 1
+        for x, y in taken[first:]:
+            if x >= b:
+                break
+            if x > a:
+                yield a, x
+            a = max(a, y)
+        if a < b:
+            yield a, b
+
+
+class IdleWithheld(list):
+    """Spans without the idle time the caller may not read: no share of the observed time can be told from them."""
+
+
 def scoped_intervals(pid, start, end, decision):
     if decision is None:
         return intervals(pid)
-    # Only paired run IDs and matched network transitions already visible to this caller supply coverage.
+    # Print and network coverage comes only from paired run IDs and matched transitions already visible to this caller.
+    # Idle time has no event and names no job or person: it comes from the recorded intervals, as on a Home Hub.
     starts, offline, out = {}, None, []
     for ev in workshop_digest.scoped_events(start, end, decision):
         if (ev.get("subject") or {}).get("id") != pid:
@@ -120,9 +142,12 @@ def scoped_intervals(pid, start, end, decision):
         elif kind == "printer.online" and offline is not None:
             out.append([offline, when, "offline"])
             offline = None
-    # Only the recorder's idle spans are added, after the read above admitted the caller: they name no print, while its
-    # other kinds could be one this caller may not see. Time with no record stays unknown.
-    return sorted(out + [row for row in intervals(pid) if row[2] == "idle"])
+    # The record has no row policy: a signed-in account gets it only for a printer its production scope holds.
+    who = audit_read.caller_of(decision)
+    if who is not None and who.kind in ("user", "service_account") and not events.store().scope_holds_printer(pid, who):
+        return IdleWithheld(out)
+    idle = [(a, b) for a, b, kind in intervals(pid) if kind == "idle"]   # after the events: they refuse a caller first
+    return out + [[a, b, "idle"] for a, b in _outside(idle, [(a, b) for a, b, _ in out])]
 
 
 def segments(rows, left, right):
@@ -162,6 +187,8 @@ def heatmap(rows, start, end, now, denominator):
     result = []
     for hour, counts in buckets.items():
         base = counts["busy"] + counts["idle"] if denominator == "observed" else sum(counts.values())
+        if denominator == "observed" and isinstance(rows, IdleWithheld):
+            base = 0  # busy over busy alone would read as full use
         evidence = counts["busy"] + counts["idle"] + counts["offline"] + counts["fault"]
         result.append({"hour": hour, **counts, "utilization": counts["busy"] / base if base and evidence else None})
     return result

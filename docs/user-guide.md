@@ -547,8 +547,9 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
   (when you are not root, so it can't read the pairing).
 
 Your spool inventory is in the Hub page, the web app and the apps. Port 7912 of the Hub (`http://<computer name>.local:7912`,
-where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is not a web page: it
-is the Klipper and Spoolman-compatible API port, which answers only the Klipper printers you registered and the clients you list.
+where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is the Klipper and
+Spoolman-compatible API port: a browser that opens it gets one short page with the way to the Hub. It answers only the
+Klipper printers you registered and the clients you list.
 
 ## Storage locations
 
@@ -1188,6 +1189,19 @@ turns on the Features the backup names (installing what they need), and shows `s
 setup code, the trusted computers, the printers and the pairings are the ones from the backup: phones and Slicer
 Sync keep working without pairing again.
 
+**A nightly file** (`<date>.tar.gz`, or `<date>.tar.gz.enc` with a backup password) is restored the same way, with
+`sudo spoolwarden restore <date>.tar.gz`.
+
+**When what is on the machine is damaged.** If no backup of it can be made because a database is damaged or missing,
+the restore copies the present folders as they are into a folder named `present-data-<date>-...` among the backups
+(readable by root only; without the backup password and the enterprise master key), says where it is, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
+is full or a database is reached through a link. Remove the folder once you no longer need it.
+
+**A data folder that is a disk or bind mount of its own, or has one inside it** (the Hub's data on a second disk,
+for example) cannot be replaced by a restore yet. The restore refuses before it stops or writes anything and names the steps: stop
+the Hub, unmount, make the plain folder with the owner and rights the refusal names, restore, copy the restored
+content back onto the disk, mount it again.
+
 On a machine with **another computer name**, the Hub makes a new certificate, and the phones and Slicer Sync need
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one
 step. For a backup of a Hub on PostgreSQL add `--modules server,enterprise`.
@@ -1722,7 +1736,7 @@ What this does not cover:
 - **An inventory that a plugin provides** cannot recognise a repeated save. The devices then save as before, without
   the protection.
 - **A Hub with user sign-in** protects the app, the station and its own page. The public address of the `web` Feature saves as before
-  there, and so does every device while the Hub's data is in PostgreSQL.
+  there. While the Hub's data is in PostgreSQL, that address is protected too.
 - **A new pairing or another sign-in** makes the Hub see another sender. A save that waited is then refused with the
   advice to check the list.
 - **A browser that keeps no data** (a private window) keeps the save only while the page is open. The page says so.

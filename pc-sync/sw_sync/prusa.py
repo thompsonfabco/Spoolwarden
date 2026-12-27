@@ -8,6 +8,9 @@ import sys
 from . import studio
 from .export_install import NativeAdapter
 
+FIRST_LAYER = {"temperature": "first_layer_temperature",  # the Hub's setting -> the slicer's one for the first layer
+               "bed_temperature": "first_layer_bed_temperature"}
+
 
 def destination():
     if sys.platform == "win32":
@@ -37,9 +40,19 @@ def running():
     return studio._running("prusa-slicer.exe", None, None, app, "PrusaSlicer")
 
 
+def first_layer(data):
+    """The preset with the first layer's temperatures too: without them the slicer prints it at 200 with a cold bed.
+    Added here and not by the Hub, because Slicer Sync 0.8.2 refuses a file with a setting it does not know."""
+    values = dict(line.partition(" = ")[::2] for line in data.decode("ascii").splitlines())
+    added = "".join(f"{first} = {values[key]}\n" for key, first in FIRST_LAYER.items()
+                    if key in values and first not in values)
+    return data + added.encode("ascii")
+
+
 def validate(name, data):
     limits = {"filament_density": (0.1, 10), "filament_diameter": (0.5, 4),
-              "temperature": (1, 500), "bed_temperature": (0, 200)}
+              "temperature": (1, 500), "bed_temperature": (0, 200),
+              "first_layer_temperature": (1, 500), "first_layer_bed_temperature": (0, 200)}
     seen = set()
     for line in data.decode("ascii").splitlines():
         key, separator, value = line.partition(" = ")
@@ -64,4 +77,4 @@ def validate(name, data):
         raise ValueError("missing filament type")
 
 
-ADAPTER = NativeAdapter("prusa", "ini", 1, destination, running, validate, "PrusaSlicer")
+ADAPTER = NativeAdapter("prusa", "ini", 1, destination, running, validate, "PrusaSlicer", first_layer)  # how PC Sync installs PrusaSlicer presets

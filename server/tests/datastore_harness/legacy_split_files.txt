@@ -111,6 +111,7 @@ test_enterprise_pg_job_lifecycle.py
 test_enterprise_pg_manual_storage.py
 test_enterprise_pg_migrations.py
 test_enterprise_pg_perf.py
+test_enterprise_pg_queue_checks.py
 test_enterprise_pg_plugin.py
 test_enterprise_pg_pool_exit.py
 test_enterprise_pg_print_settlement.py
@@ -266,6 +267,7 @@ test_print_management_webhooks.py
 test_print_management_webhooks_rows.py
 test_rename_b3_env.py
 test_restore_ids_and_locks.py
+test_reused_usage.py
 test_review_fixes_surfaces.py
 test_rule_alerts.py
 test_s1_install_backup_spool.py
@@ -411,6 +413,7 @@ test_w01_db_settings_pg.py
 test_web_sign_in_limits.py
 test_w01_t07_faults.py
 test_w01_restore_load_pg.py
+test_w01_restore_real_pg.py
 test_import_once_pg.py
 test_w01_catalog_token.py
 test_w01_retention_policy.py
@@ -447,3 +450,6 @@ test_w01_page_faults_address.py
 test_print_management_command_hidden.py
 test_public_changes.py
 test_public_voice_person.py
+test_w01_pool_close.py
+test_mend_installed_state.py
+test_enterprise_pg_idle_scope.py

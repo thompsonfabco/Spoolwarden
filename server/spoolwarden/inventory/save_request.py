@@ -16,7 +16,7 @@ import json
 from .. import datastore_mode, intake_history, inventory, save_identity
 from ..inventory_client import InventoryError
 from . import save_intent, save_replay
-from .spoolman_client import AddFailed, AddResult, ItemsInvalid, TagConflict
+from .mutations import AddFailed, AddResult, ItemsInvalid, TagConflict
 
 NONE = "none"  # nothing was saved under this id, so the client may change its request and use a new id
 OPEN = "open"  # the save may exist or still be made: the client keeps it and sends exactly the same again

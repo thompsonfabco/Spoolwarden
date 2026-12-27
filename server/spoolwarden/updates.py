@@ -69,8 +69,8 @@ BUSY_TEXT = "a printer is mapping or loading; try again when it is done"   # sai
 SCHEMA_WHEEL_PREFIXES = ("filament_kit-", "spoolwarden-")        # release wheels that may carry the Enterprise schema.xml (the stub dist's, the program's)
 SCHEMA_WHEEL_MEMBERS = ("filament_kit/enterprise/store/schema.xml",
                         "spoolwarden/enterprise/store/schema.xml")  # where that file sits inside such a wheel, old package name first
-EXPORT_ACTION = ("To run an older release, first export with `sudo spoolwarden datastore export-legacy <dir>`, "
-                 "then uninstall and reinstall.")    # the way back named by a mode refusal
+EXPORT_ACTION = ("`sudo spoolwarden datastore export-legacy <dir>` writes the data as files for a Hub without "
+                 "PostgreSQL of this release or a later one, not of an older one.")    # the way out a mode refusal names
 INSTALL_UNITS = (hostlayout.UPDATE_UNIT, *(hostlayout.setup_job_unit(job) for job in ("update", "rollback", "apply")))  # they run install.sh
 # (release asset, module with BUNDLED/override_path/validate/file_version/MAX_BYTES, state.json key). The Bambu key
 # stays "hardware" so existing installs keep recognising the file their feed installed.

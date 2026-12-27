@@ -29,7 +29,6 @@ from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..inventory import AddFailed
 from ..inventory_client import InventoryError
 from ..profiles.errors import ProfileError
-from ..spoolman import SpoolmanError
 from .texts import say
 
 EXPORT_SETS = (
@@ -265,7 +264,7 @@ def routes(page) -> list[tuple]:
             res = await anyio.to_thread.run_sync(_call_undo, page, event_id, actor)
         except LookupError as e:
             raise Refused(404, str(e) or say("hub_no_such_event")) from None
-        except SpoolmanError as e:
+        except InventoryError as e:
             refused = inventory_refusal(e)
             if refused is not None:
                 raise refused from None

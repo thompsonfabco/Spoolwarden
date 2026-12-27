@@ -263,7 +263,8 @@ class PgEventStore:
     def _open_read(st, *, auditor: bool, consistency: str = "lagging"):
         if _is_root():
             return st.read.helper()
-        return st.read.task("siem" if auditor else "status", consistency=consistency)
+        from .. import moved_store
+        return moved_store.task_read(st, "siem" if auditor else "status", consistency=consistency)
 
     @staticmethod
     def _open_feed(st, audit, *, consistency: str = "lagging"):
@@ -490,6 +491,13 @@ class PgEventStore:
         with self._open_feed(st, audit, consistency="fresh") as tx:
             return events_repo.oldest_id(tx)
 
+    def scope_holds_printer(self, pid: str, who) -> bool:
+        """Whether the production scope of `who` (an audit_read.Caller) holds the printer."""
+        from ..enterprise.store.repos import production_fleet
+
+        with _caller_read(self._store(), who, "fresh") as tx:
+            return production_fleet.scope_holds_printer(tx, pid)
+
     @contextlib.contextmanager
     def workshop_access(self, audit, *, inventory, actors=False):
         """Discard the operation if its current caller loses access before the result is returned."""
@@ -707,9 +715,12 @@ class PgEventStore:
         from ..enterprise.store.repos import events as events_repo
 
         st = self._store()
-        with self._open_read(st, auditor=True, consistency="lagging") as tx:
-            recs = events_repo.conditions(tx)
-        return [_condition_record_to_dict(r) for r in recs]
+        def ask() -> list[dict]:
+            with self._open_read(st, auditor=True, consistency="lagging") as tx:
+                return [_condition_record_to_dict(r) for r in events_repo.conditions(tx)]
+
+        from .. import config
+        return config.once("conditions", ask)
 
     def is_raised(self, key: str) -> bool:
         return key in {e["condition"]["key"] for e in self.conditions()}
@@ -777,8 +788,16 @@ def write_many(items: list[dict]) -> list[int]:
 
 def read(since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *, since_at=None,
          activity: bool = False, subject: str | None = None, actor: str | None = None,
-         include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
-    return store().read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
+         include_undo: bool = False, newest: int | None = None, audit=None, only_events: bool = False) -> dict:
+    """`only_events`, with `newest`: just {"events"}, the newest of `kinds` (no `next`, no `oldest`). The head and the
+    oldest id are still asked, so the read fails where a full one does; both first, on the auditor's one checkout."""
+    st = store()
+    if only_events and isinstance(st, PgEventStore):
+        prefixes = tuple(p.strip() for p in (kinds or ()) if p and p.strip())
+        st.last_id()
+        st.oldest(audit=audit)
+        return {"events": st._events_after(0, prefixes, None, audit=audit, last=newest)}
+    return st.read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
                         actor=actor, include_undo=include_undo, newest=newest, audit=audit)
 
 

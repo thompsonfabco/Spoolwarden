@@ -36,6 +36,13 @@ def test_at07_4_an_undeclared_target_is_refused(kept, xml, mode):
     assert "export-legacy" in updates._schema_unfit_text("1.0.0")
 
 
+def test_the_refusal_offers_the_export_for_no_older_release(kept):
+    """A Hub takes the exported files on the same or a later release only (docs/enterprise.md)."""
+    kept(minimum="1.0.1")
+    told = updates._schema_unfit_text("1.0.0")
+    assert "this release or a later one" in told and "To run an older release" not in told
+
+
 def test_at07_4_the_minimum_release_marker(kept):
     kept(minimum="1.0.1")
     assert "older than 1.0.1" in updates._schema_unfit_text("1.0.0")

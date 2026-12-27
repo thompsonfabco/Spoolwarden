@@ -12,9 +12,10 @@ import socket
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import __version__, release
 from .envnames import env_for_old, new_name
@@ -343,6 +344,31 @@ def _refuse_missing_settings() -> None:
         action="The Hub's settings are not in its database. Restore the database from a backup.")
 
 
+# what was read inside `asked_once`, by name; a failed read is not held
+_ASKED: contextvars.ContextVar[dict | None] = contextvars.ContextVar("settings_asked", default=None)
+
+
+@contextlib.contextmanager
+def asked_once() -> Iterator[None]:
+    """For one request that only reads: the settings in the database, and what goes through `once`, are asked once.
+    A `save` inside drops it all."""
+    token = _ASKED.set({})
+    try:
+        yield
+    finally:
+        _ASKED.reset(token)
+
+
+def once(name: str, ask: Callable[[], Any]) -> Any:
+    """`ask()`, or inside `asked_once` the copy of what it first answered. A failure is asked again."""
+    held = _ASKED.get()
+    if held is None:
+        return ask()
+    if name not in held:
+        held[name] = ask()
+    return copy.deepcopy(held[name])
+
+
 def load_raw() -> dict:
     """The saved settings, with no defaults merged in ({} when there are none). HOME and LEGACY_SPLIT: the files.
     ENTERPRISE_PG: the bootstrap keys from the files and every other key from the database; a file's value of such a key
@@ -354,6 +380,9 @@ def load_raw() -> dict:
     files = _load_files()
     if not _in_database():
         return files
+    held = _ASKED.get()
+    if held is not None and "settings" in held:
+        return copy.deepcopy(held["settings"])
     from . import moved_store
     from .enterprise.store.repos import intake_state_c
     with moved_store.reading() as tx:
@@ -367,6 +396,8 @@ def load_raw() -> dict:
     for key, value in boot.items():
         both = isinstance(value, dict) and isinstance(moved.get(key), dict)
         moved[key] = {**moved[key], **value} if both else value
+    if held is not None:
+        held["settings"] = copy.deepcopy(moved)
     return moved
 
 
@@ -803,6 +834,8 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
     xf = _xml_file()
     _refuse_during_move()
     in_database = _in_database()
+    if (held := _ASKED.get()) is not None:
+        held.clear()
     with _save_lock(xf.parent):
         # The root-owned marker survives damage to both settings files during managed operation.
         managed_marker = xf.parent / PRINT_MANAGEMENT_MARKER
@@ -856,4 +889,8 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool =
             if in_database:         # after the database committed
                 _keep_start_copy(xf.parent, _merge(split_bootstrap(DEFAULTS)[1], moved))     # a default is what the start needs too
         finally:
+            if held is not None:
+                held.clear()        # the read of the old settings above filled it again
             _invalidate_load_cache()
+            from .event_kinds import forget_contributed_kinds
+            forget_contributed_kinds()      # a module may have been turned on or off, installed or removed

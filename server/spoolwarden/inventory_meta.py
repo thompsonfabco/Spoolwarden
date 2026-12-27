@@ -100,6 +100,8 @@ def open_meta(path: Path = PATH, *, write: bool = False) -> sqlite3.Connection:
     uri = Path(path).resolve().as_uri() + ("?mode=rw" if write else "?mode=ro")
     db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
     try:
+        if write:
+            db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
         if db.execute("PRAGMA user_version").fetchone()[0] != USER_VERSION:
             raise ValueError("unsupported inventory meta version")
         if {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} != {"meta", "field", "setting"}:
@@ -252,6 +254,21 @@ def set_currency(db, value: str) -> dict:
     with repo.transaction():
         repo.put_setting("currency", json.dumps(value))
     return get_setting(db, "currency")
+
+
+def put_json(db, key: str, value) -> dict:
+    """Store a setting the Hub or its printer port keeps for itself (`reused_usage`)."""
+    repo = _repo(db)
+    with repo.transaction():
+        repo.put_setting(key, json.dumps(value))
+    return get_setting(db, key)
+
+
+def append_json(db, key: str, item, keep: int) -> None:
+    """Add `item` to a setting that holds a list, keeping its newest `keep`."""
+    repo = _repo(db)
+    with repo.transaction():
+        repo.put_setting(key, json.dumps([*(_decoded(repo.setting(key)) or []), item][-keep:]))
 
 
 def _decoded(raw):

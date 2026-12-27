@@ -180,7 +180,7 @@ function printerItem(p) {
   const st = E("div", "printers-state"), sl = E("div", "printers-slots-cell");
   st.replaceChildren(...stateBlock(p).filter(Boolean)); sl.replaceChildren(...slotStrip(p));
   const cells = {
-    title: X("div", { class: "coll__cell", role: "cell", "data-col": "title", "data-prio": 1, "data-sort": p.name }, X("a", { class: "coll__title", href: addressHash(p), text: p.name }), tagOf(p), p.model ? E("span", "coll__sub", p.model) : null),
+    title: X("div", { class: "coll__cell", role: "cell", "data-col": "title", "data-prio": 1, "data-sort": p.name }, X("a", { class: "coll__title", href: addressHash(p), text: p.name }), tagOf(p), p.model_name || p.model ? E("span", "coll__sub", p.model_name || p.model) : null),
     address: X("div", { class: "coll__cell", role: "cell", "data-col": "address", "data-prio": 3, "data-sort": lockedNow() ? "" : addressOf(p) }, E("span", "coll__key", { "aria-hidden": "true" }, SW.t("common_address")), addressCell(p)),
     status: X("div", { class: "coll__cell", role: "cell", "data-col": "status", "data-prio": 1, "data-sort": stateWord(p) }, st),
     slots: X("div", { class: "coll__cell", role: "cell", "data-col": "slots", "data-prio": 1 }, E("span", "coll__key", { "aria-hidden": "true" }, SW.t("printers_col_slots")), sl),

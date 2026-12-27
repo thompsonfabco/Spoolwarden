@@ -8,6 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from spoolwarden import hostlayout
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
 
@@ -389,3 +390,32 @@ def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
     # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.
     policy.unlink()
     assert service.printer_edits_from_policy(policy)() is False
+
+
+def test_a_browser_at_the_printer_port_gets_the_way_to_the_hub(tmp_path):
+    _, app, _ = _listener(tmp_path)
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:      # no printer
+        page = browser.get("/")
+        assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+        assert "https://print-hub.home.arpa" in page.text and "/setup" in page.text and "Beta" not in page.text
+        assert 'lang="de"' in browser.get("/", headers={"accept-language": "de-DE,de;q=0.9"}).text
+        assert browser.get("/setup").status_code == 404 and browser.post("/").status_code == 405
+        assert browser.get(EDIT).status_code == 403
+
+
+def test_the_printer_port_page_needs_no_way_into_the_settings_folder(tmp_path, monkeypatch):
+    # an installed Hub: the listener's user cannot enter the settings folder; the port is in the network advert
+    _, app, _ = _listener(tmp_path)
+    advert = tmp_path / "advert.service"
+    advert.write_text("<service><port>9443</port></service>", encoding="utf-8")
+    monkeypatch.setattr(hostlayout, "AVAHI_FILE", str(advert))
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(closed))
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:
+        closed.chmod(0)
+        try:
+            page = browser.get("/")
+        finally:
+            closed.chmod(0o700)
+    assert page.status_code == 200 and "https://print-hub.home.arpa:9443/setup" in page.text

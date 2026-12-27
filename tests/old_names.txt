@@ -323,6 +323,7 @@ COUNT | N2 | android/ | 26
 COUNT | N4 | android/ | 6
 COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
+# 0.9.0 against 0.8.2, +1: Android tests answer with the Hub's wire error codes and texts (spoolman_unreachable), which apps read
 COUNT | N7 | android/ | 69
 COUNT | N7 | android/app/src/main/ | 36
 COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
@@ -332,7 +333,7 @@ COUNT | N3 | docs/ | 0
 COUNT | N4 | docs/ | 9
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
-COUNT | N7 | docs/ | 91
+COUNT | N7 | docs/ | 92
 COUNT | N1 | get.sh | 6
 # +1: the installed marker's name, asked before a half-written program is run
 COUNT | N4 | get.sh | 47
@@ -341,6 +342,7 @@ COUNT | N1 | install/ | 90
 # +3: the installed marker's name and variable (install.sh: the oldest release kept, the repair run)
 COUNT | N4 | install/ | 49
 COUNT | N6 | install/ | 35
+# 0.9.0 against 0.8.2, +2: uninstall.sh removes and skips the folders and unit an older release installed under these names
 COUNT | N7 | install/ | 29
 COUNT | N7 | install/install.sh | 4
 COUNT | N7 | install/migrate_preflight.py | 0
@@ -372,20 +374,21 @@ COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 403
 # +2: a stored configuration key kept in the bootstrap files (config.py) and an import of the adapter module (inventory/save_intent.py)
 # +1: T06-1's inventory import reads the stored attempt error "spoolman_failed" of the old store format
-COUNT | N7 | server/spoolwarden/ | 501
-COUNT | N7 | server/spoolwarden/api/ | 19
+# -22: new comments, imports and uses of the client's error moved to the present names; below 0.8.2's 499
+COUNT | N7 | server/spoolwarden/ | 479
+COUNT | N7 | server/spoolwarden/api/ | 18
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N4 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N6 | server/spoolwarden/bridge/klipper/ | 30
 COUNT | N7 | server/spoolwarden/bridge/klipper/ | 78
-COUNT | N7 | server/spoolwarden/cli/ | 69
+COUNT | N7 | server/spoolwarden/cli/ | 68
 COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
 COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
 COUNT | N7 | server/spoolwarden/inventory_migration.py | 0
 COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
 COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
-COUNT | N7 | server/spoolwarden/setup_console/ | 78
+COUNT | N7 | server/spoolwarden/setup_console/ | 76
 COUNT | N7 | server/spoolwarden/setup_static/ | 17
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 32
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
@@ -409,7 +412,10 @@ COUNT | N6 | server/tests/ | 297
 # +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
 # +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
 # +1: the command line's API client of a test Hub (server/tests/fakes/command_hub.py)
-COUNT | N7 | server/tests/ | 1976
+# 0.9.0 against 0.8.2, 1912 before: the new tests call the compatible API (/api/v1, port 7912), assert the stored
+# keys and wire codes (spoolman_url, spoolman_unreachable) and use product and fixture names that still carry the word
+# +1: the route Moonraker itself calls, for a reused number (test_reused_usage.py)
+COUNT | N7 | server/tests/ | 1972
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0
@@ -432,7 +438,8 @@ COUNT | N7 | strings/ | 128
 COUNT | N1 | tests/ | 19
 COUNT | N4 | tests/ | 1
 COUNT | N6 | tests/ | 2
-COUNT | N7 | tests/ | 4
+# +1: the port page test reads docs/update-from-spoolman.md, a guide that keeps its name
+COUNT | N7 | tests/ | 5
 COUNT | N1 | tests/allowlists/ | 8
 COUNT | N2 | tests/allowlists/ | 1
 COUNT | N7 | tests/allowlists/ | 8
@@ -441,6 +448,7 @@ COUNT | N1 | tools/ | 88
 COUNT | N4 | tools/ | 100
 COUNT | N6 | tools/ | 46
 # +1: Moonraker's own route of the printer capture (capture_klipper.py), a name this project does not own
+# 0.9.0 against 0.8.2, +1: sw_epg.py seeds the stored source kind of an import report
 COUNT | N7 | tools/ | 5
 COUNT | N7 | tools/capture-inventory.py | 0
 COUNT | N7 | tools/e2e/ | 96

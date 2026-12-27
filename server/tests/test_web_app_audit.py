@@ -18,13 +18,17 @@ import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
+from starlette.testclient import TestClient
 
 from fakes import serving
-from spoolwarden import config, intake_history, inventory, modules
+from spoolwarden import config, intake_history, inventory, modules, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry, status as bridge_status
 from spoolwarden.profiles import lines
 from spoolwarden.spoolman import Spoolman
 from spoolwarden.web import mcp_tools
 from spoolwarden.web.intake import IntakeApp
+from test_hub_presets_ui import _drive as _page_drive
 from test_web_printers import SERIAL, FakeKit
 
 pytestmark = pytest.mark.browser_audit      # tools/testenv runs the browser audits as a group of 2 workers
@@ -262,9 +266,9 @@ def _serve_printers(tmp_path, monkeypatch, spoolman_url, kit):
 
 
 @pytest.fixture
-def served_printers(tmp_path, monkeypatch, spoolman_url):
+def served_printers(tmp_path, monkeypatch, spoolman_url, request):
     """The same state with the Printers module on, over a fake kit (no printer, no kit server)."""
-    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, PrintersKit)
+    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, getattr(request, "param", PrintersKit))      # indirect: another kit
     try:
         yield running.url + "/intake"
     finally:
@@ -3086,3 +3090,40 @@ def test_web_app_return_printer_notified_false_and_history_thumbnails_use_thumb_
     out = _drive(served_months, tmp_path, script, 375, "light", None, FREEZE_JS, block_install=True, timeout=150)
     assert "The printer could not be told to clear its slot." in out["text"], json.dumps(out)
     assert out["thumbSrc"].endswith("/photos/1?thumb=1"), json.dumps(out)
+
+
+# ---- a printer's page over the answer a real Hub gives (temps are an object of nozzles, bed and chamber, not a list) ----
+class HubAnswerKit(PrintersKit):
+    """PrintersKit whose one printer is answered by the Hub API itself, from a real H2D report."""
+
+    def __init__(self):
+        super().__init__()
+        registry.upsert(registry.Printer(SERIAL, "H2D", "O1D", "10.0.0.1", "12345678", True))
+        report = json.loads((ROOT / "server" / "tests" / "data" / "h2d_pushall.json").read_text(encoding="utf-8"))["print"]
+        held = bridge_status.summarize(report, [], printer_name="H2D", model="O1D")
+        manager = SimpleNamespace(state=lambda serial: "connected", status=lambda serial: held)
+        pairing.make_cert("fkhost", [], config.paths().etc)
+        client = TestClient(create_app(object(), printers=manager))
+        answer = client.get(f"/api/printers/{SERIAL}", headers={"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)})
+        assert answer.status_code == 200, answer.text
+        self.hub_answer = answer.json()      # what GET /api/printers/{serial} really says
+
+    def get(self, path):
+        if path == f"/api/printers/{SERIAL}":
+            return self.hub_answer
+        return super().get(path)
+
+
+# waits for the slot rows of a printer's page, then says how many there are and what the temperature line reads
+PRINTER_PAGE = r"""const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+for (let i = 0; i < 150 && !document.querySelector(".pslot"); i++) await sleep(100);
+const temps = document.querySelector(".printer__temps");
+return { slots: document.querySelectorAll(".pslot").length, temps: temps ? temps.textContent : null };
+"""
+
+
+@pytest.mark.parametrize("served_printers", [HubAnswerKit], indirect=True)
+def test_a_printers_page_shows_temperatures_and_slots_from_a_real_hub_answer(served_printers, tmp_path):
+    page = _page_drive(f"{served_printers}#printers/{SERIAL}", tmp_path, PRINTER_PAGE, 1280)
+    assert page["slots"] > 0
+    assert page["temps"].count("Nozzle") == 2 and "Bed" in page["temps"] and "undefined" not in page["temps"]

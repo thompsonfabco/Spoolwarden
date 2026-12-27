@@ -449,6 +449,7 @@ def _cmd_db_restore(
     from .store import restore
     from .store.errors import StoreError
     from .store.restore import never_wider
+    from .store.restore.live_state import LiveNotInitialised
 
     dump_arg = getattr(args, "dump", None)
     allow_wider = bool(getattr(args, "allow_wider", False))
@@ -586,6 +587,8 @@ def _cmd_db_restore(
     except (StoreError, ValueError, OSError) as exc:
         if backup is not None and str(exc) == never_wider._EMPTY_LIVE_REFUSAL:
             exc = StoreError(f"{never_wider.empty_live_backup_refusal(shlex.quote(str(backup)))}. Nothing was changed.")
+        elif backup is not None and isinstance(exc, LiveNotInitialised):
+            exc = StoreError(f"{never_wider.missing_live_backup_refusal(shlex.quote(str(backup)))}. Nothing was changed.")
         return _handle_store_error(exc, err_line=err_line)
 
     output.emit(

@@ -14,7 +14,7 @@ from spoolwarden.api import create_app
 from spoolwarden.event_sink import StoreSink
 from spoolwarden.inventory import save_records
 from spoolwarden.secret_text import secrets
-from spoolwarden.spoolman import Spoolman
+from spoolwarden.inventory_client import InventoryClient
 from test_save_records import KEY, _record
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows keeps nothing by signature and reads no mode record")  # the Linux-only tests
@@ -286,7 +286,7 @@ def test_the_checks_of_a_request_stay_few(home, spoolman_url, monkeypatch):
                   {"job": f"job {n}"})
     for n in range(40):
         save_records.store(_record(f"{n:064x}", phase=save_records.PLANNED, tag="", uid=None))
-    sm = Spoolman(spoolman_url)
+    sm = InventoryClient(spoolman_url)
     sm.ensure_fields()
     pairing.make_cert("fkhost", [], config.paths().etc)
     hub = TestClient(create_app(sm=sm))

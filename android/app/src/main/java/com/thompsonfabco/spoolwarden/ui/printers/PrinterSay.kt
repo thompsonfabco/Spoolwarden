@@ -101,6 +101,7 @@ internal fun cameraErrorText(code: String): Int = when (code) {
 internal fun usageReason(code: String): Int? = when (code) {
     "file_not_found" -> R.string.printer_usage_reason_file_not_found
     "no_slice_info" -> R.string.printer_usage_reason_no_slice_info
+    "number_reused" -> R.string.printer_usage_reason_number_reused
     "plate_not_found" -> R.string.printer_usage_reason_plate_not_found
     "printer_unreachable" -> R.string.printer_usage_reason_printer_unreachable
     "cert_changed" -> R.string.printer_usage_reason_cert_changed
@@ -113,6 +114,10 @@ internal fun usageReason(code: String): Int? = when (code) {
     "unmapped_slot" -> R.string.printer_usage_reason_unmapped_slot
     else -> null
 }
+
+/** A Klipper job the Hub has no amount for: Moonraker takes usage off by itself, and may not have (its own restart). */
+internal fun amountUnknown(e: UsageEntry): Boolean =
+    e.id.startsWith("k-") && e.grams == null && e.spoolId != null && e.error == null && !e.observe && !e.undone
 
 /** The note after a usage entry's time: "undone", "logged only", ... ; null for a plain deduction. */
 internal fun usageNote(e: UsageEntry): Say? = when {
@@ -134,6 +139,7 @@ internal fun usageNote(e: UsageEntry): Say? = when {
         listOf(usageReason(e.error)?.let { UsageReason.Known(it) } ?: UsageReason.Other(e.error.replace('_', ' '))),
     )
     e.observe -> Say.Words(R.string.printer_usage_note_logged)
+    amountUnknown(e) -> Say.Words(R.string.printer_usage_note_amount_unknown, listOf(e.spoolId.toString()))
     e.spoolId == null -> Say.Words(R.string.printer_usage_note_no_spool)
     else -> null
 }

@@ -136,8 +136,25 @@ def test_notes_end_with_inventory_ids(tmp_path):
     build(tmp_path, SUNLU)
     notes = read(tmp_path, sunlu(H2D, "0.4"))["filament_notes"].splitlines()
     assert notes[-1] == "Inventory filament ids: 3, 17"
-    assert notes[0].startswith("One profile for every SUNLU PLA+ 2.0 colour in Spoolman")
+    assert notes[0].startswith("One profile for every SUNLU PLA+ 2.0 colour in Spoolwarden (")
     assert any(line.startswith("Manufacturer specs: nozzle 205-245 C") for line in notes)
+
+
+def test_notes_of_an_installed_preset_keep_their_earlier_words(tmp_path):
+    """New words alone would list every installed preset as changed."""
+    _, ls = build(tmp_path, SUNLU)
+    name = sunlu(H2D, "0.4")
+    held = read(tmp_path, name)
+    held["filament_notes"] = held["filament_notes"].replace("colour in Spoolwarden (", "colour in Spoolman (")
+    for folder in ("live/base", "snap/base"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "live" / "base" / f"{name}.json").write_text(json.dumps(held), encoding="utf-8")
+    build(tmp_path, SUNLU, line_set=ls, live=G.Live(tmp_path / "live", "1234567890"), out="o2")
+    assert read(tmp_path, name, "o2")["filament_notes"] == held["filament_notes"]
+    shutil.copy(tmp_path / "live" / "base" / f"{name}.json", tmp_path / "snap" / "base")
+    build(tmp_path, SUNLU, line_set=ls, snapshot=tmp_path / "snap", out="o3")
+    assert read(tmp_path, name, "o3")["filament_notes"] == held["filament_notes"]
+    assert "colour in Spoolwarden (" in read(tmp_path, sunlu(H2D, "0.6"), "o2")["filament_notes"]
 
 
 def test_priority_spoolman_over_library_over_parent(tmp_path):

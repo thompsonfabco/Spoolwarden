@@ -1092,6 +1092,7 @@ def _remove_in_child(request: dict, reader: BinaryIO, writer: BinaryIO) -> None:
         with closing(_sqlite(path, write=True)) as db:
             try:
                 db.execute("PRAGMA locking_mode=EXCLUSIVE")     # no writer between the commit and the look after it
+                db.execute("PRAGMA synchronous=EXTRA")          # an answered removal survives a power cut
                 db.execute("BEGIN IMMEDIATE")                   # the Hub's writers take this same lock
             except sqlite3.OperationalError:
                 raise Refused(f"the Hub is writing {path}; try again") from None

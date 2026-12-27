@@ -99,6 +99,7 @@ class ClientList:
 
 
 EMPTY = ClientList(None, ())    # no file, or a file with no entries
+UNREAD = ClientList(None, ())   # what `read` gives for a list it could not read: equal to EMPTY, told apart by identity
 
 
 def path() -> Path:
@@ -258,11 +259,11 @@ def read_for_install() -> ClientList:
 
 
 def read(file: Path | None = None, *, process: str | None = None) -> ClientList:
-    """Unreadable client lists admit nobody. Mode and seal refusals propagate to the listener."""
+    """Unreadable client lists admit nobody (UNREAD). Mode and seal refusals propagate to the listener."""
     try:
         return load(file, process=process)
     except (OSError, ClientsError):
-        return EMPTY
+        return UNREAD
 
 
 def save(clients: ClientList, file: Path | None = None) -> None:

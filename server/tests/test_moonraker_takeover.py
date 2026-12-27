@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import threading
+import time
 import types
 
 import pytest
@@ -611,6 +612,22 @@ def test_state_is_on_for_listed_api_clients_without_a_printer(tmp_path, monkeypa
     assert takeover.state({}).on is False and takeover.state({}).api_clients == 0      # neither list has entries: off
 
 
+def test_state_says_when_the_api_client_list_was_not_read(monkeypatch):
+    from spoolwarden import inventory_api_clients
+    from spoolwarden.setup_console import inventory_state
+
+    def broken(*args, **kwargs):
+        raise OSError("no read")
+
+    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(inventory_api_clients, "load", broken)
+    got = takeover.state({})
+    assert got.api_unread is True and got.api_clients == 0
+    assert inventory_state.listener({})["api_unread"] is True
+    monkeypatch.setattr(inventory_api_clients, "load", lambda *args, **kwargs: inventory_api_clients.EMPTY)
+    assert takeover.state({}).api_unread is False
+
+
 def test_printers_off_hub_lists_elsewhere_none_and_unreachable_and_never_raises(monkeypatch):
     from spoolwarden.bridge import registry
     from spoolwarden.bridge.klipper import moonraker, usage
@@ -757,3 +774,29 @@ def test_enable_writes_the_policy_with_the_printer_edits_switch(listener, monkey
                    if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
         assert len(written) == 2 and all(("printer_edits" in w) is on for w in written)
         assert [w["armed"] for w in written] == [False, True]
+
+
+def test_a_name_that_does_not_answer_holds_one_request_and_a_new_address_is_seen(monkeypatch):
+    printer = types.SimpleNamespace(host="slow.example", ip="", port=7125, family="klipper", configured=True, name="Slow")
+    asked, answer, address = [], threading.Event(), ["192.168.1.50"]  # look-ups made; lets them end; what they find
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        asked.append(host)
+        answer.wait(20)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address[0], port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(takeover, "ROW_LOOKUP_WAIT_S", 0.3)
+    took = []  # seconds per request
+    for _ in range(5):
+        start = time.monotonic()
+        assert takeover.admitted_names({"a": printer}, ["192.168.1.50"]) == []
+        took.append(time.monotonic() - start)
+    assert asked == ["slow.example"] and sum(took[1:]) < 0.3, (asked, took)
+    answer.set()
+    takeover._looks[("slow.example", 7125)]["thread"].join(5)
+    assert takeover.admitted_names({"a": printer}, ["192.168.1.50"]) == ["Slow"]
+    address[0] = "192.168.1.51"
+    takeover._looks[("slow.example", 7125)]["at"] -= takeover.LOOKUP_KEEP_S
+    assert takeover.admitted_names({"a": printer}, ["192.168.1.51"]) == ["Slow"]
+    assert len(asked) == 2

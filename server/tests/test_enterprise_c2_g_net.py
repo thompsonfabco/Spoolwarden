@@ -287,6 +287,7 @@ OUTSIDE = {
     "bridge/klipper/discovery.py": "printers on the LAN",
     "bridge/klipper/moonraker.py": "printers on the LAN",
     "bridge/klipper/usage.py": "printers on the LAN",
+    "reused_usage.py": "resolves the added Klipper printers' names to their addresses; no connection",
     "bridge/tlspin.py": "printers on the LAN",
     "cli/cmd_certs.py": "the command line's local certificate checks",
     "cli/context.py": "the command line's local HTTP checks",

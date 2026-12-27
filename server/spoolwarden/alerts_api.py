@@ -27,7 +27,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import alerts, config, events, iso_time, output
+from . import alerts, config, events, iso_time, output, spool_reuse
 from .secret_text import secrets
 
 log = logging.getLogger("spoolwarden.alerts_api")
@@ -920,6 +920,19 @@ def parse_time(text: str) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _spool_of(subject):
+    """The spool a `spool:<id>` subject names now; None for another subject or a spool that cannot be read."""
+    from . import inventory_backends, inventory_client
+    kind, _, number = (subject or "").partition(":")
+    if kind != "spool" or not number.isdecimal():
+        return None
+    try:
+        return inventory_backends.configured_client(config.load(), timeout=3).get(f"spool/{number}")
+    except (inventory_client.InventoryError, ValueError) as e:
+        log.info("events of spool %s: its history is not cut at its start (%s)", number, type(e).__name__)
+        return None
+
+
 def events_answer(*, since: int | None = None, since_at: str | None = None, wait: float = 0, kinds=None,
                   limit: int = events.LIMIT_DEFAULT, alert: bool = False, callers=(),
                   activity: bool = False, subject: str | None = None, actor: str | None = None,
@@ -934,6 +947,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
         raise ValueError("give since or since_at, not both")
     store, settings = events.store(), alerts.load()
     predicates = alerts.configured_predicates()
+    spool = _spool_of(subject)      # a number's older events may be of the spool that had it before
     deadline = time.monotonic() + min(max(float(wait or 0), 0.0), WAIT_MAX)
     cur, shown, res = max(int(since or 0), 0), [], {"events": [], "next": 0}
     while True:
@@ -941,7 +955,9 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
                          since_at=since_at, activity=activity, subject=subject, actor=actor,
                          newest=events.LIMIT_MAX if newest and alert else newest, audit=audit)
         found = res["events"]
-        shown = [e for e in found if alerts.is_alert(e, settings, predicates=predicates, hub=hub)] if alert else found
+        if spool:
+            res["events"] = [e for e in found if not spool_reuse.added_after(spool, e["at"])]
+        shown = [e for e in res["events"] if alerts.is_alert(e, settings, predicates=predicates, hub=hub)] if alert else res["events"]
         if newest:
             shown = shown[-int(newest):]
         cur = res["next"]

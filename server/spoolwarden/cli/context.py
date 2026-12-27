@@ -163,7 +163,7 @@ def _says_busy(answer: urllib.error.HTTPError) -> bool:
 
 def _api_answers(port: int) -> tuple[bool, str]:
     url = f"https://127.0.0.1:{port}/api/info"
-    ctx = ssl.create_default_context()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)     # loads no CA store: nothing is checked against one
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # local self-check of our own self-signed cert
     try:

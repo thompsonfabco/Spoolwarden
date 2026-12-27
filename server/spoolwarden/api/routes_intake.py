@@ -29,10 +29,11 @@ from .. import (
 )
 from ..core.constants import BodyLimit
 from ..intake import CapReached, PhotoError, ReadError
+from ..inventory_client import InventoryError
 from ..inventory import save_request
 from ..inventory.save_replay import SaveError
 from ..setup_console import voice_tab
-from ..spoolman import Spoolman, SpoolmanError
+from ..spoolman import Spoolman
 from ..station_client import StationUnreachable
 from ..web.slots import INTAKE_DEVICE
 from .context import AppContext, get_ctx
@@ -341,7 +342,7 @@ def _station_refusal(e: Exception) -> JSONResponse | None:
         return _err(e.status, e.code, str(e), display=e.display, **e.extra)
     if isinstance(e, CapReached):
         return _err(429, "daily_cap", str(e), display=station_flow.lines("Read limit reached", "use phone"))
-    if isinstance(e, SpoolmanError):
+    if isinstance(e, InventoryError):
         r = _to_response(e)
         return JSONResponse({**json.loads(r.body), "display": station_flow.lines("Inventory down", "try again")},
                             status_code=r.status_code)

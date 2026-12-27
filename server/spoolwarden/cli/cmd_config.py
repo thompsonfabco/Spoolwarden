@@ -472,7 +472,8 @@ def _set_printer_changes(raw: str) -> int:
 def _set_menu_item(item: _Item, raw: str, saved) -> int:
     """Change a setting the menu has too; `saved` releases the settings for the next change."""
     try:
-        value = _config_set_value(item, raw)
+        # `null` takes the public address back; a Feature that needs it refuses when the settings are checked.
+        value = None if item.key == "web.public_url" and raw.strip() == "null" else _config_set_value(item, raw)
     except (_Sentence, ValueError) as e:
         output.error(str(e))
         return output.USAGE

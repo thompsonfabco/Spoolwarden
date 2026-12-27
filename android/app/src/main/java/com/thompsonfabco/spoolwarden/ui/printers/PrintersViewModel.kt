@@ -62,7 +62,8 @@ internal fun problemOf(e: ApiError): Problem = when (e.code) {
  * It shows the spool's colour when it is known, with the dashed ring.
  */
 data class SlotLook(
-    val hex: String, val empty: Boolean, val waiting: Boolean = false,
+    val hex: String, // the swatch colour as the Hub gives it; blank or unreadable when not known
+    val empty: Boolean, val waiting: Boolean = false,
     val unknown: Boolean = false, // the printer does not say whether anything is there
     val unidentified: Boolean = false, // filament is there, and nothing says which
 ) {

@@ -23,7 +23,7 @@ CHILD_EXIT = 7  # the child ended where it was told to
 
 
 def _preset(temperature):
-    return f"filament_type = PLA\ntemperature = {temperature}\n".encode()
+    return f"filament_type = PLA\ntemperature = {temperature}\nfirst_layer_temperature = {temperature}\n".encode()
 
 
 class World:
@@ -146,7 +146,7 @@ def test_edit_during_an_open_update_stays(world, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             world.install()
     world.capsys.readouterr()
-    mine = b"filament_type = PLA\ntemperature = 199\n"
+    mine = b"filament_type = PLA\ntemperature = 199\nfirst_layer_temperature = 199\n"
     (world.live / ONE).write_bytes(mine)
     for step in (world.plan, world.install, world.recover, lambda: world.recover(apply=True)):
         step()
@@ -224,7 +224,7 @@ def test_moved_folder_keeps_edits_and_deletions(world):
     moved.parent.mkdir()
     shutil.move(world.live, moved)
     old, world.live = world.live, moved
-    (moved / TWO).write_bytes(b"filament_type = PLA\ntemperature = 199\n")
+    (moved / TWO).write_bytes(b"filament_type = PLA\ntemperature = 199\nfirst_layer_temperature = 199\n")
     (moved / third).unlink()
     world.files[fourth] = _preset(241)
     code, out = world.install()

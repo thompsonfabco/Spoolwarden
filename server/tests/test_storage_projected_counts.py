@@ -2,7 +2,7 @@
 import pytest
 
 from spoolwarden import datastore_mode, inventory_identity, storage, storage_api
-from spoolwarden.spoolman import SpoolmanError
+from spoolwarden.inventory_client import InventoryError
 from test_storage_api import FakeSm, listing, spools
 from test_storage_authority import BIRTH, Client, client, interrupt
 
@@ -69,7 +69,7 @@ def test_prefix_and_unavailable(client, monkeypatch):
     assert not storage_api.preview(client, {"locations": None})["ok"]
 
     def down(key):
-        raise SpoolmanError("down", 500)
+        raise InventoryError("down", 500)
 
     monkeypatch.setattr(client, "get", down)
     data = storage_api.display_view(client)

@@ -318,3 +318,22 @@ def test_texts_already_in_the_catalogue_have_not_drifted():
 def test_every_cli_text_is_in_the_catalogue():
     catalogue = json.loads(EN.read_text(encoding="utf-8"))
     assert [k for k in spools_cli.catalogue_texts() if k not in catalogue] == []
+
+
+# ---------- detect: the Hub's own address ----------
+
+def test_detect_knows_the_hubs_own_address(monkeypatch):
+    # the built-in inventory: the Hub writes to one port, Moonraker reports to the printer listener on another
+    from types import SimpleNamespace
+
+    from spoolwarden.inventory_backends import NATIVE_URL
+
+    cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL,
+           "native_moonraker": {"bind": "192.168.1.180", "printers": ["192.168.1.182"]}}
+    monkeypatch.setattr(klipper_cli.config, "load", lambda: cfg)
+    monkeypatch.setattr(klipper_cli.moonraker_takeover, "for_config", lambda c: object())
+    monkeypatch.setattr(klipper_cli.kusage.pairing, "_candidate_ips", lambda: ["192.168.1.180"])
+    client = SimpleNamespace(server_config=lambda: {"spoolman": {"server": "http://192.168.1.180:7912"}})
+    monkeypatch.setattr(klipper_cli.kusage, "spoolman_connected", lambda c: True)
+    got = klipper_cli._spoolman(client, None, "192.168.1.182")
+    assert (got["match"], got["warning"]) == ("same", None)

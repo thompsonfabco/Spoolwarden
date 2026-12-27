@@ -6,6 +6,7 @@ import copy
 from .. import (alerts_api, config, datastore_mode, datastore_status, library, locations_cli, modules, moved_store, output,
                 safe_fs, setting_keys, storage, storage_api, trusted, voice_cli)
 from ..core.constants import Timeouts
+from ..inventory_client import InventoryError
 from ..spoolman import Spoolman, SpoolmanError
 from ..inventory_backends import configured_client
 from . import config_security, context
@@ -62,7 +63,7 @@ class _ConfigSaveMixin:
             try:
                 saved = self.storage_editor().save_rows(self.staged["storage"])
             except (datastore_mode.DatastoreRefused, storage_api.StorageRefused, storage.StorageError,
-                    ValueError, SpoolmanError, OSError, safe_fs.LockWaitExpired) as e:
+                    ValueError, InventoryError, OSError, safe_fs.LockWaitExpired) as e:
                 refused = datastore_mode.refusal_from(e)
                 if refused is not None:
                     action = datastore_status.refusal_fields(refused)["action"]

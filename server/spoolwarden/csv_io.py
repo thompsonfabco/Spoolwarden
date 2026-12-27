@@ -7,7 +7,7 @@ Exports (`export_csv`):
 - `activity` (`days`)
 - `printers` (omits address, serial, and access codes/API keys)
 - `lines`
-- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.9.0)
+- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.10.0)
 - the old name of that set stays accepted
 - `spoolman-filaments` (proxied from Spoolman's own CSV export)
 
@@ -57,7 +57,7 @@ EXPORT_SETS = frozenset({
     "printers",
     "lines",
     "inventory-spools",      # the spool export, new name (plan 1.2)
-    "spoolman-spools",       # the same export under its old name, accepted until 0.9.0
+    "spoolman-spools",       # the same export under its old name, accepted until 0.10.0
     "spoolman-filaments",
 })
 
@@ -396,7 +396,7 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     try:
         spools = inventory_provider(sm).list_spools() or []
-    except SpoolmanError as exc:
+    except InventoryError as exc:
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:
             raise refused from None
@@ -496,10 +496,10 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
             except (ValueError, RecursionError):
                 body = None
             if isinstance(body, dict):
-                refused = datastore_mode.refusal_from(SpoolmanError("inventory export unavailable", status=503, body=body))
+                refused = datastore_mode.refusal_from(InventoryError("inventory export unavailable", status=503, body=body))
                 if refused is not None:
                     raise refused from None
-        failed = SpoolmanError(refusal_text("GET", f"export/{kind}", e.code), status=e.code)
+        failed = InventoryError(refusal_text("GET", f"export/{kind}", e.code), status=e.code)
         log_refusal(failed, len(sent))
         raise failed from e
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
@@ -748,7 +748,7 @@ def import_spools(
     again: bool = False,
     hint: str = "csv_again_api",
 ) -> dict[str, Any]:
-    """Parse and validate a spools CSV, optionally adding new spools to Spoolman (additive only). With `import_id`
+    """Parse and validate a spools CSV, optionally adding new spools to the inventory (additive only). With `import_id`
     or `again` the file's spools are added once, however often and by whomever it is asked
     (`inventory.import_once`): `before` is how many of them are there from an earlier try, `add` leaves them out, and
     `message` says what happened. `imported` (whole, old, ended, changed) means nothing is added without `again`; `unfinished`,

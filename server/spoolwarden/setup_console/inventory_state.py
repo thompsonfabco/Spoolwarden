@@ -156,7 +156,8 @@ def listener(cfg: dict) -> dict | None:
                 "reader_only": moonraker_takeover.reader_only(cfg),
                 "port_reason": str(s.port_reason),
                 "printer_edits": bool(moonraker_takeover.printer_edits(cfg)),      # the one reading of the key
-                "clients": list(s.clients), "api_clients": int(s.api_clients), **_readers(cfg)}
+                "clients": list(s.clients), "api_clients": int(s.api_clients),
+                "api_unread": bool(getattr(s, "api_unread", False)), **_readers(cfg)}
     except Exception as e:      # noqa: BLE001 - one row less, not an error
         log.warning("listener state not read: %s", e)
         return None

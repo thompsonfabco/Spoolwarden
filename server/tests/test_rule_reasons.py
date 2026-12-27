@@ -179,7 +179,7 @@ def test_pg_the_exported_file_holds_no_reason(hub, tmp_path):
 
 
 def test_pg_the_migration_goes_up_and_down_with_rows(pg_cluster, pg_template_db):
-    migration = next(m for m in gate._above_base() if m.path.name == "0082_w01_rule_reason.sql")
+    migration = next(m for m in gate._above_base() if m.path.name == "0085_w01_rule_reason.sql")
     insert = "INSERT INTO ops.rule_intent (rule, event_id, action, status) VALUES ('r', 1, 'a', 'denied')"
     with gate._fresh_owner_db(pg_cluster) as (dbname, owner):
         gate._up(owner, migration.version - 1)

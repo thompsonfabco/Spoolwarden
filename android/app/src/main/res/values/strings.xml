@@ -1330,7 +1330,7 @@
     <string name="devices_pair_command">Command</string>
     <string name="devices_pair_done_button">Done</string>
     <string name="devices_pair_fingerprint_other">Certificate fingerprint: check it matches.</string>
-    <string name="devices_pair_fingerprint_phone">Certificate fingerprint: the phone asks for two groups of it.</string>
+    <string name="devices_pair_fingerprint_phone">Certificate fingerprint: the phone shows all of it. Compare, then tap \"It matches\" or \"It does not match\".</string>
     <string name="devices_pair_instruction_phone">Open the Spoolwarden app or the web app and scan this code, or type the pairing code.</string>
     <string name="devices_pair_instruction_station">On the Weigh Station computer, run `sudo spoolwarden weigh-station pair`, then paste this link.</string>
     <string name="devices_pair_instruction_sync">Paste this link into Slicer Sync when it asks for it.</string>
@@ -2817,6 +2817,8 @@
         <item quantity="one">Added %1$d spool.</item>
         <item quantity="other">Added %1$d spools.</item>
     </plurals>
+    <string name="inventory_port_page_link">Open the Hub</string>
+    <string name="inventory_port_page_text">This address is for printers. Your spools are on the Spoolwarden Hub.</string>
     <string name="printer_address_bambu_help">e.g. 192.0.2.40 or printer.local</string>
     <string name="printer_address_bambu_label">IP address or name</string>
     <string name="printer_address_code_help">The Hub needs it again when the address changes. On the printer: Settings > Network/LAN > Access Code.</string>
@@ -3878,6 +3880,8 @@
     <string name="printer_usage_empty">Nothing logged in the last 7 days.</string>
     <!-- 1=grams 2=job 3=slot -->
     <string name="printer_usage_headline">%1$s g · %2$s · %3$s</string>
+    <!-- 1=id -->
+    <string name="printer_usage_note_amount_unknown">spool %1$s: the Hub does not know how much was taken off it, or whether any was; check its weight</string>
     <string name="printer_usage_note_logged">logged only</string>
     <string name="printer_usage_note_no_spool">no spool in that slot, nothing taken off</string>
     <!-- 1=reason -->
@@ -3888,6 +3892,7 @@
     <string name="printer_usage_reason_file_not_found">print file not found on the printer</string>
     <string name="printer_usage_reason_no_mapping">the printer didn\'t say which slots it used</string>
     <string name="printer_usage_reason_no_slice_info">the print file has no filament amounts</string>
+    <string name="printer_usage_reason_number_reused">another spool had this number before, and this spool is not placed on this printer</string>
     <string name="printer_usage_reason_plate_not_found">the printed plate was not in the print file</string>
     <string name="printer_usage_reason_print_repeated">the printer reported the same print again, and its first entry counts</string>
     <string name="printer_usage_reason_printer_unreachable">the printer could not be reached</string>
@@ -4563,7 +4568,7 @@
     <string name="cli_pair_code">Pairing code: %1$s</string>
     <!-- 1=time 2=minutes -->
     <string name="cli_pair_expires">Expires at %1$s (in %2$s min).</string>
-    <string name="cli_pair_fingerprint">Certificate fingerprint (the phone asks for two groups of it):</string>
+    <string name="cli_pair_fingerprint">Certificate fingerprint, all on the phone (\"It matches\" / \"It does not match\"):</string>
     <string name="cli_pair_instruction">Open the Spoolwarden app and scan this code, or type the pairing code.</string>
     <string name="cli_pair_slicer_sync">Paste this link into the Slicer Sync when it asks:</string>
     <!-- 1=time -->
@@ -8607,6 +8612,8 @@
     <!-- 1=count -->
     <string name="check_klipper_port_open">Klipper compatibility port open to %1$d printers and clients</string>
     <string name="check_klipper_port_open_fix">remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo spoolwarden klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo spoolwarden inventory api-clients</string>
+    <!-- 1=names -->
+    <string name="check_klipper_port_printers">Klipper compatibility port open for the printers: %1$s</string>
     <string name="check_klipper_port_unarmed">Klipper compatibility port is on but not armed</string>
     <!-- 1=port -->
     <string name="check_klipper_port_taken">Another program is using the Klipper compatibility port %1$s</string>

@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import contextlib
 import hashlib
+import html
 import tempfile
 import ipaddress
 import ssl
@@ -30,13 +31,13 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import (datastore_mode, demo, http_body, inventory_api_clients, inventory_meta, moonraker_takeover as takeover,
-               moved_store, tags)
+from . import (address_cli, config, datastore_mode, demo, hostlayout, http_body, hubport, inventory_api_clients,
+               inventory_meta, moonraker_takeover as takeover, moved_store, reused_usage, tags)
 from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
 from .inventory.repository import StoreProvider
@@ -162,6 +163,53 @@ def printer_edits_from_policy(path: Path):
         return seen[1]
 
     return read
+
+
+def _port_page_texts(accept_language):
+    """(language, its texts) for the page of the printer port: the browser's first language that has a file, else
+    English. The Hub's own language setting is not read: nobody is signed in on this port."""
+    from . import languages
+    for code in (*(part.split(";")[0].strip().lower().split("-")[0] for part in accept_language.split(",")), "en"):
+        path = languages._safe_strings_file(f"{code}.json") if re.fullmatch("[a-z]{2,3}", code) else None
+        if path is not None and path.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                return code, json.loads(path.read_text(encoding="utf-8"))
+    return "en", {}
+
+
+def _hub_port():
+    """The Hub's port. The listener's user cannot enter the settings folder (root:group 2750), so the network advert,
+    which everyone may read and every port change rewrites, is asked first; without one, the settings."""
+    with contextlib.suppress(OSError, ValueError):
+        found = re.search(r"<port>([0-9]{1,5})</port>", Path(hostlayout.AVAHI_FILE).read_text(encoding="utf-8"))
+        if found:
+            return int(found[1])
+    with contextlib.suppress(OSError, ValueError):
+        return config.load().get("port", hubport.FALLBACK_PORT)
+    return hubport.FALLBACK_PORT
+
+
+def port_page(request):
+    """What a browser sees at the printer port ("Manage Spools" in Fluidd, "open Spool Manager" in Mainsail): one
+    short page with the way to the Hub. It shows nothing of the inventory."""
+    lang, texts = _port_page_texts(request.headers.get("accept-language", ""))
+    port = _hub_port()
+    host = request.url.hostname or ""      # the name the browser used for this computer reaches the Hub too
+    if re.fullmatch("[A-Za-z0-9.:-]+", host):
+        shown = f"[{host}]" if ":" in host else host
+        url = f"https://{shown}{hubport.url_port(port)}/setup"
+    else:
+        url = address_cli.hub_address({"port": port})
+    name = texts.get("app_name", "Spoolwarden")
+    text, link = (html.escape(texts.get(key, fallback).replace("{product}", name)) for key, fallback in (
+        ("inventory_port_page_text", "This address is for printers. Your spools are on the {product} Hub."),
+        ("inventory_port_page_link", "Open the Hub")))
+    body = (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{html.escape(name)}</title></head><body><p>{text}</p>'
+            f'<p><a href="{html.escape(url)}">{link}</a></p></body></html>')
+    return HTMLResponse(body, headers={"Content-Security-Policy": "default-src 'none'", "Cache-Control": "no-store",
+                                       "X-Content-Type-Options": "nosniff"})
 
 
 def printer_allows(method, operation, edits_on):
@@ -778,6 +826,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if found is None:
                 raise InventoryError("unknown setting", 404)
             return found
+        elif (operation == ["setting", "number_reuse"] and method == "POST" and not legacy
+                and not moonraker_only):      # the Hub's own note for the printers' port
+            def note(db):       # checked with the store open: an outage is answered as one, whatever was sent
+                if not (isinstance(body, dict) and set(body) == {"spools", "places", "printers"}):
+                    raise InventoryError("expected spools, places and printers", 422)
+                return inventory_meta.put_json(db, reused_usage.KNOWN, body)
+            return meta_call(note, write=True)
         elif operation == ["setting", "currency"] and method == "POST":
             value = body.get("value")
             if isinstance(value, str) and value.startswith('"'):
@@ -834,6 +889,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # before the store is opened: these open their own connection, and a request holds one at a time
         if operation[0] in ("field", "setting") and len(operation) > 1:
             return meta_operation(operation, method, body)
+        if legacy and method == "PUT" and operation[2:] == ["use"] and _is_id(operation[1]):
+            refuse_reused(request, int(operation[1]), body)
         with _opened(store, method)() as repo:
             key = request.headers.get("idempotency-key")
             # record writes only: fields and settings are written through their own connection, outside this transaction
@@ -851,6 +908,25 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return repo.receipted(_printer_claim(request, operation, body),
                                       lambda: route(repo, request, body, operation, method))
             return route(repo, request, body, operation, method)
+
+    def refuse_reused(request, key, body):
+        """A printer's usage of a number another spool had before is refused (404: Moonraker then lets go of the
+        number) and kept for the Hub to show, unless the spool is placed on that printer."""
+        known = meta_call(lambda db: inventory_meta.get_setting(db, reused_usage.KNOWN), fallback=lambda: None)
+        known = json.loads(known["value"]) if known else None
+        if not known or str(key) not in known.get("spools", {}):
+            return
+        with _opened(store, "GET")() as repo:
+            spool = NativeInventory(repo).get_spool(key)
+        peer = request.client.host if request.client is not None else None
+        if not reused_usage.refuses(known, spool, peer):
+            return
+        meta_call(lambda db: inventory_meta.append_json(db, reused_usage.REFUSED,
+                                                        reused_usage.refusal(spool, peer, body), reused_usage.KEEP),
+                  write=True)
+        log.warning("Moonraker inventory usage refused: spool number %s was used by another spool before and is not "
+                    "placed on the printer at %s", key, peer)
+        raise InventoryError(f"No spool with ID {key} found.", 404)
 
     def route(repo, request, body, operation, method):
         """The routes on the records, for one request with its repository."""
@@ -1050,12 +1126,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             raise InventoryError(str(exc), 400) from None
         return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
 
-    def client_dispatch(method, operation, query, body, usage_claim=None):
+    def client_dispatch(method, operation, query, body, usage_claim=None, reuse_check=None):
         """Serve a request of the full scope. Returns (answer, events); an event is (kind, type, record)."""
         first = operation[0]
         if first in ("field", "setting"):
             return client_meta(operation, method, body), []
         guard()
+        if reuse_check is not None:     # before the store is opened: it opens its own connections
+            reuse_check()
         with _opened(store, method)() as repo:
             inventory = NativeInventory(repo, compat=True)
             if first == "health":
@@ -1133,14 +1211,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     raise InventoryError(f"No {kind} with ID {key} found.", 404) from None
                 raise
 
-    def client_dispatch_admitted(method, operation, query, body, usage_claim=None):
+    def client_dispatch_admitted(method, operation, query, body, usage_claim=None, reuse_check=None):
         if method == "GET":
             return client_dispatch(method, operation, query, body)
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
-                return client_dispatch(method, operation, query, body, usage_claim)
+                return client_dispatch(method, operation, query, body, usage_claim, reuse_check)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
@@ -1217,13 +1295,16 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
             if write and (lost := await run_in_threadpool(write_refusal, request, True)):
                 return lost
-            usage_claim = None
+            usage_claim = reuse_check = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
                     request.state.giving_back = False
                     return _printer_claim(request, operation, body)
+                # a registered printer that writes as a client is still a printer to the reused-number check
+                if getattr(request.state, "printer", False) and _is_id(operation[1]):
+                    reuse_check = functools.partial(refuse_reused, request, int(operation[1]), body)
             answer, events = await run_in_threadpool(client_dispatch_admitted, method, operation,
-                                                     dict(request.query_params), body, usage_claim)
+                                                     dict(request.query_params), body, usage_claim, reuse_check)
             if write:
                 log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
             await publish(events)
@@ -1249,6 +1330,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             method = "GET" if request.method == "HEAD" else request.method
             operation = request.path_params["operation"].strip("/").split("/")
             host = request.client.host if request.client is not None else None
+            request.state.printer = printer
             # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
             # entry that covers it gives reads.
             try:
@@ -1376,6 +1458,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # Legacy Moonraker may address the Hub by an existing DNS name. Drop proxy headers and enforce the peer
         # allowlist on HTTP and WebSocket. nfc and readiness first; the catch-all answers (and refuses) the rest.
         routes.extend([nfc_route, Route(takeover.READY, readiness, methods=["GET"]),
+                       Route("/", port_page, methods=["GET"]),
                        Route("/api/v1/{operation:path}", endpoint,
                              methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])])
         return _legacy_app(routes, lifespan=lifespan)

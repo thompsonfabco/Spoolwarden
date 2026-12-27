@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
+import contextlib
 import contextvars
 import json
 import os
@@ -18,6 +19,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Iterable, Iterator
 
@@ -40,6 +42,10 @@ _REMOVAL_MARK_LIMIT = 64 * 1024  # a mark above this is not read
 _ROOT_UID = 0                    # whose mark names a command; tests stand in for root
 # unit -> what systemd said of it, held while one `collect` runs
 _ASKED_UNITS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = contextvars.ContextVar("asked_units", default=None)
+UNITS_KEEP_S = 15.0    # how long the Hub keeps the job units' answer that holds no failed unit
+_KEEP_UNITS: contextvars.ContextVar[bool] = contextvars.ContextVar("keep_units", default=False)    # set in kept_unit_answers
+# (units asked, properties) -> (when asked, on time.monotonic(); the answer of each unit)
+_unit_answers: dict[tuple[frozenset[str], tuple[str, ...]], tuple[float, dict[str, dict[str, str]]]] = {}
 
 
 @dataclass(frozen=True)
@@ -542,10 +548,12 @@ def library_rows() -> Iterator[Row]:
 
 def _library_rows() -> Iterator[Row]:
     from . import cli, library
-    st = cli.library.status()
+    with moved_store.shared():    # the day of the update and the status
+        current = library._pointer("current.json")
+        st = cli.library.status()
     source = st["source"]
     if source == "updated":
-        at = (library._pointer("current.json") or {}).get("at")
+        at = (current or {}).get("at")
         if isinstance(at, (int, float)) and not isinstance(at, bool):
             source = f"updated {time.strftime('%Y-%m-%d', time.localtime(at))}"
     n = st["local"]
@@ -643,6 +651,32 @@ def _show(units: tuple[str, ...], names: tuple[str, ...]) -> list[dict[str, str]
     return [dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in blocks]
 
 
+@contextlib.contextmanager
+def kept_unit_answers() -> Iterator[None]:
+    """For the Hub's requests: a `systemctl show` answer of the job units with none failed serves for UNITS_KEEP_S."""
+    token = _KEEP_UNITS.set(True)
+    try:
+        yield
+    finally:
+        _KEEP_UNITS.reset(token)
+
+
+def _job_units(units: tuple[str, ...], names: tuple[str, ...]) -> list[dict[str, str]]:
+    """`_show`, or inside kept_unit_answers the kept answer. A failed unit, and no answer, is never kept."""
+    if not _KEEP_UNITS.get():
+        return _show(units, names)
+    key, now = (frozenset(units), names), time.monotonic()
+    held = _unit_answers.get(key)
+    if held is not None and now - held[0] < UNITS_KEEP_S:
+        return [held[1][unit] for unit in units]
+    answers = _show(units, names)
+    if all(a.get("ActiveState") not in (None, "failed") for a in answers):
+        _unit_answers[key] = now, dict(zip(units, answers))
+    else:
+        _unit_answers.pop(key, None)
+    return answers
+
+
 def _unit_failure(unit: str) -> tuple[float, float] | None:
     """When systemd holds `unit` as failed (its last run ended with an error): when that run started and when it failed,
     in epoch seconds (0.0: systemd does not say). None when it is not failed."""
@@ -653,7 +687,7 @@ def _unit_failure(unit: str) -> tuple[float, float] | None:
     else:
         if unit not in asked:      # one report: both job units in one call
             units = tuple(dict.fromkeys((unit, LIBRARY_UNIT, BUILD_UNIT)))
-            asked.update(zip(units, _show(units, names)))
+            asked.update(zip(units, _job_units(units, names)))
         values = asked[unit]
     if values.get("ActiveState") != "failed":
         return None
@@ -948,17 +982,34 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 
     yield from _marked(datastore_rows())
     yield from _marked(settings_file_rows(), settings=True)
-    yield from _marked(backup_rows())
+    forwarded, siem = [], []
+    with moved_store.shared():    # the backup's events, the forwarded connections and SIEM delivery: two tasks' reads
+        backups = [*_marked(backup_rows())]
+        if "enterprise" in on and "server" in on:
+            forwarded = [*_marked(_forwarded_loopback_rows(), settings=True)]
+        if "server" in on:
+            siem = [*_marked(siem_rows(cfg), settings=True)]
+    yield from backups
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
         yield from _marked(inventory_rows(cfg, on), settings=True)
     yield from _update_rows()
     yield from _cut_apply_rows()
-    if "enterprise" in on and "server" in on:
-        yield from _marked(_forwarded_loopback_rows(), settings=True)
+    yield from forwarded
 
-    if "ai_intake" in on:
-        yield from _marked(_key_rows(client_factory, live_key), settings=True)
+    keys, reads, usage = [], [], []
+    with moved_store.shared():    # plain reads with nothing to wait for between them
+        # first in the block: its first read must really ask the database
+        renames = [*_marked(rename_rows())]
+        if "ai_intake" in on and not live_key:
+            keys = [*_marked(_key_rows(client_factory, live_key), settings=True)]
+        if "server" in on:
+            reads = [*_reads_rows(cfg), *_marked(save_rows())]
+        if "printers" in on:
+            usage = [*_marked(settlement_rows(), settings=True), *_marked(klipper_usage_rows(), settings=True)]
+
+    if "ai_intake" in on:    # a live check calls the cloud: with no connection held
+        yield from keys if not live_key else _marked(_key_rows(client_factory, live_key), settings=True)
     if "local_intake" in on:
         yield from _marked(local_reader_rows(cfg), settings=True)
 
@@ -983,9 +1034,14 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         if split.ok and split.mode == datastore_mode.LEGACY_SPLIT:
             yield Row(INFO, "part of this Hub's data is in its own files, the rest in PostgreSQL",
                       "run: sudo spoolwarden datastore migrate", group="Hub", key="datastore.split")
-        yield from _marked(storage_rows(api_up), settings=True)
-        yield from _marked(alerts_rows(cfg), settings=True)
-        yield from _marked(siem_rows(cfg), settings=True)
+        from . import alerts
+        disks = alerts.filesystems(rate=False)    # before the checkout: a hung mount must not keep a connection
+        with moved_store.shared():    # the storage list and the alert settings
+            told = _marked(alerts_rows(cfg, disks), settings=True)
+            first = [*islice(told, 1)]    # reads the alert settings: their lock before this block holds a connection
+            found = [*_marked(storage_rows(api_up), settings=True), *first, *told]
+        yield from found
+        yield from siem
     if "enterprise" in on or _converted():
         yield from _marked(enterprise_db_rows(cfg, master_key) if master_key else enterprise_db_rows(cfg),
                            settings=True)
@@ -1023,30 +1079,34 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                                 key="devices.out-of-date")
         except datastore_mode.DatastoreRefused as exc:
             yield _refusal_row(exc, "devices.out-of-date", "Devices")
-        try:
-            reads = cli._reads_today()
-        except moved_store.Unreachable:
-            yield _unread_row("Reads used today", "label-reader.reads-today", "Label Reader")
-        except Exception as exc:
-            if (refused := datastore_mode.refusal_from(exc)) is None:
-                raise
-            yield _refusal_row(refused, "label-reader.reads-today", "Label Reader")
-        else:
-            yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
-                      key="label-reader.reads-today")
-        yield from _marked(save_rows())
-    yield from _marked(rename_rows())
+    yield from reads
+    yield from renames
     yield from _marked(damaged_rows())
     if "printers" in on:
         yield from _marked(hardware_rows(), settings=True)
-        yield from _marked(settlement_rows(), settings=True)
-        yield from _marked(klipper_usage_rows(), settings=True)
+        yield from usage
     if "presets" in on:
         yield from _marked(profile_rows(), settings=True)
     elif "library" in on:
         yield from _marked(_library_safe(), settings=True)
     if waiting:
         yield from waiting_rows()
+
+
+def _reads_rows(cfg: dict) -> Iterator[Row]:
+    """The reads the label reader used today."""
+    from . import cli
+    try:
+        reads = cli._reads_today()
+    except moved_store.Unreachable:
+        yield _unread_row("Reads used today", "label-reader.reads-today", "Label Reader")
+    except Exception as exc:
+        if (refused := datastore_mode.refusal_from(exc)) is None:
+            raise
+        yield _refusal_row(refused, "label-reader.reads-today", "Label Reader")
+    else:
+        yield Row(INFO, f"reads used today: {reads} of {cfg['reads_per_day']}", group="Label Reader",
+                  key="label-reader.reads-today")
 
 
 def waiting_rows() -> Iterator[Row]:
@@ -1062,10 +1122,24 @@ def waiting_rows() -> Iterator[Row]:
         yield Row(INFO, f"{held}: {why}.", group="Hub", key="hub.alerts-waiting")
 
 
+def _port_printers(state: dict) -> str:
+    """The names of the Klipper printers the listener's open port is for. "" when it is open to more than those (a listed
+    API client, an address that is no registered printer's) or for no printer, and when that cannot be told (the API
+    client list not read included)."""
+    if state["port_holder"] != "listener" or state.get("api_clients") or state.get("api_unread") or not state["clients"]:
+        return ""
+    from . import moonraker_takeover
+    from .bridge import registry
+    try:
+        return ", ".join(moonraker_takeover.admitted_names(registry.peek(), state["clients"]))
+    except Exception:  # noqa: BLE001 - not told: the row warns
+        return ""
+
+
 def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     """The built-in inventory's rows, filed under Hub and Printers: the service answers; an unfinished update (2.5/2.7,
-    the recovery or repair line); the Klipper compatibility port (3.1) and, with Enterprise on, how many printers it is
-    open to (5.4); the printers still on an old address; the old data kept aside (5.3); usage the Hub could not write
+    the recovery or repair line); the Klipper compatibility port (3.1) and, with Enterprise on, which printers it is
+    open for, or how many printers and clients when it is open to more (5.4); the printers still on an old address; the old data kept aside (5.3); usage the Hub could not write
     (F48). Each part is read through `setup_console.inventory_state`, which never raises: a part it cannot read is no row."""
     from . import cli
     from .setup_console import inventory_state as inv
@@ -1108,6 +1182,9 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         if not state["armed"] and not closed:    # it answers 503: an apply that was cut left it so
             yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
                       f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
+        elif "enterprise" in on and (names := _port_printers(state)):
+            yield Row(OK, catalogue_text("check_klipper_port_printers", "Klipper compatibility port open for the printers: {names}",
+                                         names=names), group="Printers", key="printers.klipper-port-open")
         elif "enterprise" in on:
             yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       catalogue_text("check_klipper_port_open_fix", "remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo {command} klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo {command} inventory api-clients"),
@@ -1127,6 +1204,13 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
                   group="Hub", key="hub.old-data")     # a note, not a failure: nothing is wrong until the owner decides (plan 5.3)
         yield Row(DETAIL, f"to list them: {address_texts.COMMAND} inventory old-data; to remove them: sudo {address_texts.COMMAND} inventory old-data remove",
                   group="Hub", key="hub.old-data.detail")
+    with moved_store.shared():    # what is left to write: one read transaction
+        unwritten = [*_unwritten_rows(inv)]
+    yield from unwritten
+
+
+def _unwritten_rows(inv) -> Iterator[Row]:
+    """The usage reports the inventory does not have or has not confirmed, then the changes and station saves not sent."""
     failed = inv.failed_usage()
     if failed:
         yield Row(FAIL, catalogue_text("check_failed_usage", "{count} usage reports could not be written to the inventory", count=str(len(failed))),
@@ -1292,15 +1376,17 @@ def low_spools(cfg: dict | None = None) -> int | None:
         raise
 
 
-def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
+def alerts_rows(cfg: dict | None = None, disks: list[dict] | None = None) -> Iterator[Row]:
     """The Hub group's rows of events and alerts: the Hub's disk ("Storage: 41 GB free of 117 GB
     (65 % used)", needs a look past a limit, fix "Show storage use"), the note "Running low: <n> spools" (none when
-    nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's."""
+    nothing is low), and one row when alerts.xml could not be read or saved. The same rows are the Overview's.
+    `disks`: what the caller has already measured."""
     from . import alerts, alerts_api, datastore_mode
     say = alerts_api.say
     try:
-        bad = alerts.problem()
-        worst = alerts.worst(alerts.filesystems())
+        with alerts.together():    # one taking of the settings' lock: between the two a connection would be held
+            bad = alerts.problem()
+            worst = alerts.worst(alerts.filesystems() if disks is None else alerts.rated(disks))
     except datastore_mode.DatastoreRefused as exc:
         fields = datastore_status.refusal_fields(exc)
         yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.alerts-settings")
@@ -1351,7 +1437,8 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
     from . import alerts_api
     try:
         from .enterprise import siem
-        st = siem.status()
+        with moved_store.shared():    # the policy, the position and the newest event
+            st = siem.status()
     except moved_store.Unreachable:
         yield _unread_row("SIEM forwarding", "hub.siem-forwarding", "Hub")
         return
@@ -1496,7 +1583,8 @@ def backup_rows() -> Iterator[Row]:
     from .backup.restore_flow import UPLOAD_REFUSED
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
-        found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"])["events"]
+        with moved_store.shared():
+            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"], only_events=True)["events"]
         ours = [e for e in found      # a refused upload is not a backup of this Hub that failed
                 if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)]
         done = [e for e in ours if e["kind"] == "backup.finished"]

@@ -19,7 +19,7 @@ import subprocess
 from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
-from .inventory_client import names_as_text, no_answer, refusal_text
+from .inventory_client import InventoryError, names_as_text, no_answer, refusal_text
 from .release import REPO
 from .spoolman import Spoolman, SpoolmanError
 
@@ -169,8 +169,8 @@ class CompatibleClient(Spoolman):
                     action = datastore_mode.BUSY_ACTION
                 raise datastore_mode.DatastoreRefused(refused.reason, mode=mode,
                                                       action=action if action == refused.action else None) from None
-            if isinstance(exc, SpoolmanError):
-                raise SpoolmanError("inventory export unavailable", status=exc.status) from None
+            if isinstance(exc, InventoryError):
+                raise InventoryError("inventory export unavailable", status=exc.status) from None
             raise SpoolmanError("spoolman_unreachable", status=None) from None
 
     def _request(self, method: str, path: str, body: Any = None) -> Any:
@@ -180,11 +180,11 @@ class CompatibleClient(Spoolman):
             return names_as_text(self._demo(method, path, body))
         try:
             return names_as_text(self._transport(method, path, body))     # a number name reads as text, as the Hub's own client does
-        except SpoolmanError as exc:
+        except InventoryError as exc:
             if exc.status is None:
                 raise no_answer(exc, unsure=exc.unsure, unsent=exc.unsent) from None
             # Its text is the transport's own and may repeat the upstream body.
-            refused = SpoolmanError(refusal_text(method, path, exc.status), status=exc.status, body=exc.body,
+            refused = InventoryError(refusal_text(method, path, exc.status), status=exc.status, body=exc.body,
                                     unsure=exc.unsure)
             refused.change = method != "GET"
             raise refused from None

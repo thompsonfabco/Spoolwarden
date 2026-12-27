@@ -241,7 +241,9 @@ def site(cfg, *, older=False, target=None, live=True):
                 pages, _ = telemetry_pages.unpack(snapshot)
                 for ref in pages:
                     telemetry_pages.read_page(path, ref)
-                if older and (snapshot.get("observation_cursors") or snapshot.get("observation_days")):
+                # 0.8.2 reads, keeps and extends these records; nothing is declared for an older version.
+                if older and (snapshot.get("observation_cursors") or snapshot.get("observation_days")) \
+                        and (not target or release.parse_version(target) < (0, 8, 2)):
                     return "The rollback target has no verified compatibility declaration for retained sensor observations."
                 if legacy and pages:
                     return "The rollback target predates this site's inventory or telemetry format."

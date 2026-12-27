@@ -31,6 +31,7 @@ from .policy import (
     native_db,
     BackupError,
     InDemo,
+    PresentData,
     _bad_rel,
     _bootstrap_class,
     _emit_event,
@@ -787,13 +788,19 @@ def create(
 def _capture_inventory_and_state(w, scratch, step, archive_path):
     with bio.inventory_snapshot(archive_path), bio.production_artifact_snapshot(config.paths().state):
         step("Copying the Spoolman database")
-        w.storage_capture = _spoolman_copy(w, scratch)
+        try:
+            w.storage_capture = _spoolman_copy(w, scratch)
+        except (BackupError, bio.SqliteError) as e:
+            raise PresentData(str(e)) from e
         _enterprise_dump(w, scratch)
         w.narrowed = not datastore_mode.windows() and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
         if w.narrowed:
             _leave_out(w, roots()[1][0], WEBHOOK_DB, "in-database")      # the state root; O20's rules are in the dump
         else:
-            _webhook_copy(w, scratch)
+            try:
+                _webhook_copy(w, scratch)
+            except (BackupError, bio.SqliteError) as e:
+                raise PresentData(str(e)) from e
         step("Collecting the settings and pairings")
         _walk(w)
         if w.narrowed:
@@ -804,6 +811,8 @@ def _capture_inventory_and_state(w, scratch, step, archive_path):
 
 _SCRATCH = ".backup-"  # starts the name of a page or command backup's working folder
 _NIGHTLY_END = "spoolwarden-end"  # a nightly's last member, announced in the first one's pax comment
+_NIGHTLY_HOST = "SCHILY.xattr.user.spoolwarden.host"  # first member: who made the nightly (GNU tar stays quiet)
+_NIGHTLY_KIT = "SCHILY.xattr.user.spoolwarden.kit"  # first member: the version that made the nightly
 
 
 def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> None:
@@ -819,7 +828,8 @@ def nightly_tar(dest: Path, scratch: Path, archive_path: Path | None = None) -> 
             capture = str(int(time.time())).encode("ascii")
             stamp = bio.TarInfo("spoolwarden-capture-time")
             stamp.size = len(capture)
-            stamp.pax_headers = {"comment": _NIGHTLY_END}      # GNU tar and older readers pass over it
+            stamp.pax_headers = {"comment": _NIGHTLY_END,      # GNU tar and older readers pass over it
+                                 _NIGHTLY_HOST: host(), _NIGHTLY_KIT: __version__}
             w.tf.addfile(stamp, bio.BytesIO(capture))
             _capture_inventory_and_state(w, own, lambda _step: None, archive_path or dest)
             w.tf.addfile(bio.TarInfo(_NIGHTLY_END))
@@ -844,6 +854,8 @@ def from_daily(tar_path: Path, out) -> None:
     dump_sha: str | None = None
     dump_size = 0
     captured_at = None
+    made_on, made_by = None, __version__     # an older release's nightly names neither: taken as this machine's
+    holds_data = False
     dump_el = None
     end_due = ended = False     # an archive cut where a gzip member ends reads as whole; the end mark tells
     with bio.open_tar(tar_path) as tf:
@@ -859,20 +871,25 @@ def from_daily(tar_path: Path, out) -> None:
                     raise BackupError("invalid nightly backup capture timestamp")
                 captured_at = int(raw)
                 end_due = m.pax_headers.get("comment") == _NIGHTLY_END
+                made_on, made_by = m.pax_headers.get(_NIGHTLY_HOST), m.pax_headers.get(_NIGHTLY_KIT, made_by)
                 continue
             if name == _NIGHTLY_END:
                 ended = True
                 continue
             if name == "spoolman.db" and m.isfile():
+                holds_data = True
                 w.spoolman(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
                 continue
             if name == NATIVE_MEMBER and m.isfile():
+                holds_data = True
                 w.native_inventory(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
                 continue
             if name == META_MEMBER and m.isfile():
+                holds_data = True
                 w.native_meta(tf.extractfile(m), m.mtime, m.mode, m.uname, m.gname)
                 continue
             if name == "enterprise/spoolwarden.dump" and m.isfile():
+                holds_data = True
                 dump_sha, dump_size = w.stream("enterprise/spoolwarden.dump", tf.extractfile(m), m.mtime, 0o600)
                 continue
             if name == "enterprise/spoolwarden.dump.manifest.xml" and m.isfile():
@@ -892,6 +909,7 @@ def from_daily(tar_path: Path, out) -> None:
                 w.folder(root, rel, m.mode, m.uname, m.gname)
                 continue
             data = tf.extractfile(m)
+            holds_data = True
             if root == "etc/filament-kit" and rel == "config.xml":
                 raw = data.read(16 * 2**20)
                 try:
@@ -910,6 +928,8 @@ def from_daily(tar_path: Path, out) -> None:
             w.file(root, rel, data, m.mtime, m.mode, m.uname, m.gname)
     if end_due and not ended:
         raise BackupError("the nightly backup is cut short: its last part is missing")
+    if not holds_data:
+        raise BackupError("this file is not a Spoolwarden backup: it holds nothing of a Hub")
     if dump_sha is not None:
         if dump_el is None:
             dump_el = bio.Element("enterprise-db", version="1")
@@ -919,8 +939,8 @@ def from_daily(tar_path: Path, out) -> None:
         w.narrowed = dump_el.get("mode") == datastore_mode.ENTERPRISE_PG     # the nightly's walk was narrowed
     mods = xml_mods if xml_mods is not None else (json_mods or [])
     source = ("daily captured " if captured_at is not None else "daily ") + tar_path.name
-    w.finish(kit=__version__, created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,
-             mods=mods, units={}, source=source)
+    w.finish(kit=made_by, created=captured_at if captured_at is not None else bio.lstat(tar_path).st_mtime,
+             mods=mods, units={}, source=source, host_name=made_on)
 
 
 @dataclass

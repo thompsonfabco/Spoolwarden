@@ -386,6 +386,8 @@ def activate_plugins(
 
     ordered_names = _topological_order(plugins, enabled_list)
     activated: list[HubPlugin] = []
+    from spoolwarden.event_kinds import forget_contributed_kinds
+    forget_contributed_kinds()
 
     try:
         for name in ordered_names:

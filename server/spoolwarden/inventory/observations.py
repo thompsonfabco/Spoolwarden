@@ -21,6 +21,7 @@ def _db():
     datastore_mode.guard_store("I03", path)  # before the folder, the open and the table creation
     pairing.make_state_dir(path.parent)
     db = sqlite3.connect(path)
+    db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
     db.execute("CREATE TABLE IF NOT EXISTS tare_v1 (authority TEXT, spool INTEGER, registered TEXT, "
                "vendor TEXT, line TEXT, construction TEXT, revision TEXT, grams REAL, uncertainty REAL, "
                "PRIMARY KEY(authority,spool,registered))")
