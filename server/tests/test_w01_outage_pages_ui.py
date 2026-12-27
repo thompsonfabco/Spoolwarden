@@ -1,8 +1,14 @@
 """What the setup page shows while the database is away."""
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
 import pytest
 from test_hub_page_audit import hub_app  # noqa: F401  fixture the hub fixture depends on
-from test_hub_presets_ui import T, hub  # noqa: F401
+from test_hub_presets_ui import T, _drive, hub  # noqa: F401
 from w2c01_lib import drive
+
+from spoolwarden.setup_page.shell_html import come_back
 
 pytestmark = pytest.mark.browser_audit  # runs in the browser lane
 
@@ -57,3 +63,50 @@ WHO = r"""window.__patch["GET /setup/api/presets"]=j=>({...j,pc:{name:"Shed PC",
 def test_slicer_presets_shows_the_pcs_name_and_time(hub, tmp_path):
     result = drive(hub, tmp_path, "presets_who", REPORTED, WHO)
     assert "Shed PC" in result["head"] and result["times"] == 2
+
+
+DENIED = r"""
+await sleep(1500);
+return {main:document.querySelector("main").innerText,top:document.body.innerText,wanted:T("hub_admin_ip_denied"),
+  chip:T("topbar_hub_unreachable"),could:T("overview_error",{reason:""})};
+"""  # DENIED: page script that reads what an administrator off the allow-list is told
+OFF_LIST = r"""window.__fake["GET /setup/api/state"]=()=>({status:403,json:{error:"admin_ip_denied"}});"""  # OFF_LIST: the refusal
+
+
+def test_an_administrator_off_the_allow_list_is_told_about_the_list(hub, tmp_path):
+    result = drive(hub, tmp_path, "off_list", DENIED, OFF_LIST)
+    assert result["wanted"].replace("`", "").split(":")[0] in result["main"], result
+    assert "clear-allowlist" in result["main"] and "dmin_ip_denied" not in result["top"]
+    assert "`" not in result["main"], result["main"]    # the sentence is shown as written: no command markers
+    assert result["chip"] not in result["top"], result
+
+
+class _Away(BaseHTTPRequestHandler):
+    """A page that holds the outage page in a frame and counts how often the frame asks for it."""
+    asked: list[str] = []  # the addresses asked for under /away
+
+    def do_GET(self):
+        if self.path.startswith("/away"):
+            self.asked.append(self.path)
+            body = come_back(urlsplit(self.path).query).replace("content='15;", "content='1;") + "<p>away</p>"
+        else:
+            body = "<!doctype html><title>t</title><iframe src='/away?next=a%26b#enterprise'></iframe>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args):
+        pass
+
+
+def test_the_outage_page_asks_again_at_an_address_with_a_part_after_the_hash(tmp_path):
+    _Away.asked = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Away)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        _drive(f"http://127.0.0.1:{server.server_port}/", tmp_path, "await new Promise(r=>setTimeout(r,5000)); return {};")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(_Away.asked) >= 3 and set(_Away.asked) == {"/away?next=a%26b"}, _Away.asked

@@ -65,7 +65,7 @@ from .refusal_log import log_refusal
 from .shell_html import (
     BUILT_IN_DEVICES,
     CHECK_GAP,
-    COME_BACK,
+    come_back,
     HEADERS,
     KINDS,
     MAX_BODY,
@@ -935,7 +935,7 @@ class SetupPage:
             body = (f"<p>{datastore_status.code_html(text)}</p><p>Mode: {_html.escape(mode)}</p>" if mode
                     else f"<p>{_html.escape(text)}</p>")
             response = HTMLResponse(f"<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'>"
-                                    f"<meta name=color-scheme content='light dark'>{COME_BACK if status == 503 else ''}{body}", status,
+                                    f"<meta name=color-scheme content='light dark'>{come_back(request.url.query) if status == 503 else ''}{body}", status,
                                     headers={**HEADERS, **headers})
             log_refusal(request, response, reason)
             return response

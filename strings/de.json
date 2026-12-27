@@ -2654,6 +2654,7 @@
   "signin_admin_code": "Authenticator-Code (falls das Konto einen hat)",
   "signin_admin_code_needed": "Gib den Code aus der Authenticator-App des Administratorkontos ein.",
   "signin_admin_wrong": "Der Hub hat diese Administrator-Anmeldung nicht angenommen.",
+  "hub_admin_ip_denied": "Die Adresse dieses Computers steht nicht auf der Admin-Zulassungsliste des Hubs. Verwenden Sie einen Computer von der Liste oder leeren Sie die Liste auf dem Hub: sudo {command} enterprise clear-allowlist.",
   "signin_admin_ip_denied": "Dieser Administrator darf sich von der Adresse dieses Computers nicht anmelden (Admin-Zulassungsliste des Hubs).",
   "signin_admin_not_admin": "Nur ein Administrator dieses Hubs darf das erlauben.",
   "signin_admin_unreachable": "Der Hub hat nicht geantwortet. Versuch es gleich noch einmal.",

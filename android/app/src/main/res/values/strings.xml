@@ -3195,6 +3195,7 @@
     <string name="signin_admin_code">Authenticator code (if the account has one)</string>
     <string name="signin_admin_code_needed">Enter the code from the administrator\'s authenticator app.</string>
     <string name="signin_admin_wrong">The Hub did not accept that administrator sign-in.</string>
+    <string name="hub_admin_ip_denied">This computer\'s address is not on the Hub\'s admin allow-list. Use a computer on the list, or clear the list on the Hub: sudo spoolwarden enterprise clear-allowlist.</string>
     <string name="signin_admin_ip_denied">This administrator may not sign in from this computer\'s address (the Hub\'s admin allow-list).</string>
     <string name="signin_admin_not_admin">Only an administrator of this Hub may allow this.</string>
     <string name="signin_admin_unreachable">The Hub did not answer. Try again in a moment.</string>

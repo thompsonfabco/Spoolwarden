@@ -107,7 +107,7 @@ function overviewStart() {
 }
 function printersTile() {
   const P = S.printers.on ? S.printers.list.filter((p) => p.configured) : [];
-  const up = P.filter((p) => p.state === "connected").length, down = P.length - up;
+  const up = P.filter((p) => ["connected", "unknown_model"].includes(p.state)).length, down = P.length - up;
   const missing = S.printers.list.length - P.length;
   const word = up ? "connected" : down ? "offline" : "not_configured";
   const line = down ? SW.t("overview_tile_printers_offline", { count: down })

@@ -13,7 +13,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from .. import config, datastore_mode, demo, languages, modules, setup_code, trusted
 from ..enterprise import policy, rbac, sessions
 from .proxy import Refused, _load_admin_allowlist
-from .shell_html import COME_BACK, HEADERS
+from .shell_html import HEADERS, come_back
 
 
 NEED_CODE = "this change needs the setup code (shown when the kit was installed; at the server: sudo spoolwarden setup-code)"
@@ -129,7 +129,7 @@ def db_unavailable_reply(request: Request, *, page: bool = False, exc: BaseExcep
     if page and "text/html" in (request.headers.get("accept") or "").lower():
         return HTMLResponse(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title>{COME_BACK}</head>"
+            f"<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title>{come_back(request.url.query)}</head>"
             f"<body><main><p>{html.escape(db_unavailable_page_text(exc, request))}</p></main></body></html>",
             503,
             headers={**HEADERS, **db_unavailable_headers(exc)},
