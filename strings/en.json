@@ -467,6 +467,7 @@
   "env_battery_no_low_warning": "No low-battery warning",
   "env_battery_summary": "{status}. Last report: {date}. Last reported low: {low}. Detector policy: {policy}.",
   "env_daily_samples": "{day} UTC: {valid} of {count} readings valid; observed humidity range {min}–{max}% RH.",
+  "env_daily_unchecked": "{day} UTC: {count} readings, none of them checked, so no humidity range is worked out.",
   "ops_title": "Operations diagnostics and history",
   "ops_unknown": "Unknown",
   "ops_capacity_unreadable": "Could not read the Enterprise database size. {reason}",

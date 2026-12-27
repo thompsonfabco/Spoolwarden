@@ -53,3 +53,21 @@ def test_sensor_form_prefers_current_station_firmware_and_keeps_calibration(hub,
             "calibrated_at": "2026-01-10", "temperature_offset_c": -0.5, "humidity_offset_pct": 2,
             "min_c": 5, "max_c": 45, "min_rh": 10, "max_rh": 90,
         }
+
+
+UNCHECKED = """
+await pageUp();
+await unlockWithCode();
+const { environmentSensors } = await import("/setup/setup_environment_sensors.js");
+const panel = environmentSensors(async () => ({ stations: [{ id: "bench" }], bindings: [],
+  daily: [{ utc_day: 20815, samples: 1, valid: 0, minimum: null, maximum: null }] }));
+document.body.append(panel);
+$("summary", panel).click();
+typeInto(await until(() => $("select", panel), "station selector"), "bench");
+return { text: await until(() => panel.textContent.includes("UTC:") && panel.textContent, "the day") };
+"""
+
+
+def test_a_day_of_unchecked_readings_is_not_told_as_none_valid(hub, tmp_path):
+    text = drive(hub, tmp_path, "sensor_unchecked", UNCHECKED)["text"]
+    assert "1 readings, none of them checked" in text and "0 of 1" not in text and "—–—" not in text, text
