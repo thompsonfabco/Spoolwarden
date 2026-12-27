@@ -1680,7 +1680,7 @@ What this does not cover:
 - **An inventory that a plugin provides** cannot recognise a repeated save. The devices then save as before, without
   the protection.
 - **A Hub with user sign-in** protects the app, the station and its own page. The public address of the `web` Feature saves as before
-  there, and so does every device while the Hub's data is in PostgreSQL.
+  there. While the Hub's data is in PostgreSQL, that address is protected too.
 - **A new pairing or another sign-in** makes the Hub see another sender. A save that waited is then refused with the
   advice to check the list.
 - **A browser that keeps no data** (a private window) keeps the save only while the page is open. The page says so.
