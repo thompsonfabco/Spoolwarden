@@ -111,6 +111,7 @@ test_enterprise_pg_job_lifecycle.py
 test_enterprise_pg_manual_storage.py
 test_enterprise_pg_migrations.py
 test_enterprise_pg_perf.py
+test_enterprise_pg_queue_checks.py
 test_enterprise_pg_plugin.py
 test_enterprise_pg_pool_exit.py
 test_enterprise_pg_print_settlement.py
