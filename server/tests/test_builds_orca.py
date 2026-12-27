@@ -290,6 +290,34 @@ def test_new_sync_pc_keeps_the_owners_orca_edits(orca_cfg):
     assert builds.manifest(r["stamp"])["orca_inapp"] == {TGO.sv08("0.4"): {"nozzle_temperature": ["233"]}}
 
 
+def _old_pc_with_an_orca_edit(cfg) -> tuple[str, dict]:
+    """PC "a" installed both trees of a build that carries an Orca in-app edit, then PC "b" is paired in its place:
+    (that build's stamp, the edit)."""
+    TB.synced(cfg)
+    orca_synced()
+    b1 = builds.run_build(cfg, now=TG.NOW)["stamp"]
+    builds.record_installed(b1, "a", ["base", "orca"])
+    TB.tick()
+    builds.store_upload("live", io.BytesIO(TB._live_zip_of(b1)), device_id="a", user_id="1")
+    edit = {TGO.sv08("0.4"): {"nozzle_temperature": ["233"]}}
+    builds.store_upload("orca_live", io.BytesIO(_orca_live_zip_of(b1, edit=edit)), device_id="a", user_id=OUSER)
+    b2 = builds.run_build(cfg, now=TG.NOW + 1)["stamp"]
+    builds.record_installed(b2, "a", ["base", "orca"])
+    TB.tick()
+    TB.pair("b")
+    return b2, edit
+
+
+def test_new_pc_reporting_bambu_alone_before_its_upload_keeps_the_owners_orca_edits(orca_cfg):
+    b2, edit = _old_pc_with_an_orca_edit(orca_cfg)
+    builds.record_installed(b2, "b", ["base"])
+    builds.store_upload("live", io.BytesIO(TB._live_zip_of(b2)), device_id="b", user_id="1")
+    builds.store_upload("orca_live", io.BytesIO(_orca_live_zip_of(b2)), device_id="b", user_id=OUSER)
+    r = builds.run_build(orca_cfg, now=TG.NOW + 2)
+    assert r["ok"] is True, r
+    assert builds.manifest(r["stamp"])["orca_inapp"] == edit
+
+
 # ---------- fix round 1 ----------
 
 def test_new_sync_pc_without_orca_is_never_waited_for(orca_cfg):

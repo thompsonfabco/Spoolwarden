@@ -722,6 +722,18 @@ def _owner_edits() -> dict | None:
     return d or None
 
 
+def _keep_owner_record(raw: dict) -> None:
+    """Save the owner's part of the builds installed.json `raw` names to owner-edits.json, before that record goes."""
+    rec = _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
+    if rec is None:
+        return
+    kept = _owner_edits() or {}             # a slicer not installed yet: the owner's record kept so far (e.g.
+    for keys in OWNER_KEYS.values():        # seeded before the first install) still counts (B-I3)
+        if keys[0] not in rec:
+            rec.update({k: kept[k] for k in keys if k in kept})
+    _write_json(_dir() / OWNER_EDITS, rec)
+
+
 def _forget_old_pc(meta: dict, new_pc: str | None = None) -> None:
     """A new sync PC (the owner changes; also the same PC re-paired, which gets a new device id): the old PC's
     install snapshot (the basis for deletions and diffs), partial build and deletion record are dropped, so the new
@@ -732,13 +744,8 @@ def _forget_old_pc(meta: dict, new_pc: str | None = None) -> None:
     _guard_states(OWNER_EDITS, "installed.json", "deleted.json")
     raw = _state_obj(_dir() / "installed.json")
     reported = new_pc is not None and raw.get("device_id") == new_pc
-    rec = None if reported else _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
-    if rec is not None:
-        kept = _owner_edits() or {}             # a slicer not installed yet: the owner's record kept so far (e.g.
-        for keys in OWNER_KEYS.values():        # seeded before the first install) still counts (B-I3)
-            if keys[0] not in rec:
-                rec.update({k: kept[k] for k in keys if k in kept})
-        _write_json(_dir() / OWNER_EDITS, rec)
+    if not reported:
+        _keep_owner_record(raw)
     for name in ("deleted.json",) if reported else ("installed.json", "deleted.json"):
         _drop_state(_dir() / name)
     meta.pop("partial", None)
@@ -1902,6 +1909,9 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             rec["install_ids"] = [*seen, install_id][-MAX_INSTALL_IDS:]
         settled = _settled(stamp, trees, written) if is_current and written and any(written.values()) else None
         guard_install()
+        raw = _state_obj(_dir() / "installed.json")
+        if raw.get("device_id") != device_id:   # another PC's record is replaced: the owner's part of it stays
+            _keep_owner_record(raw)
         _write_json(_dir() / "installed.json", rec)
         if settled is not None:                 # written now: no longer waiting for the PC
             updates_mod.save_accepted(_dir(), settled, _write_json)
