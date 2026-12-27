@@ -931,6 +931,9 @@ and all rules together at most 60. The alert that reaches a limit says that furt
 spoolwarden alerts rules` lists what is waiting or was refused, and why. An alert whose sending gave no clear answer is
 not sent again.
 
+The first rule you ever save starts at the Hub's next round: events recorded before that round, up to about five minutes
+after saving, send nothing.
+
 A release older than 0.8.90 does not know `hub.send_alert`: `update --rollback` and a nightly build's way back are
 refused while such a rule is saved. **Before you install an older release by hand over this one, remove such rules
 first.**
