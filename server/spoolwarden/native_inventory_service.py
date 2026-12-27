@@ -1094,12 +1094,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             raise InventoryError(str(exc), 400) from None
         return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
 
-    def client_dispatch(method, operation, query, body, usage_claim=None):
+    def client_dispatch(method, operation, query, body, usage_claim=None, reuse_check=None):
         """Serve a request of the full scope. Returns (answer, events); an event is (kind, type, record)."""
         first = operation[0]
         if first in ("field", "setting"):
             return client_meta(operation, method, body), []
         guard()
+        if reuse_check is not None:     # before the store is opened: it opens its own connections
+            reuse_check()
         with _opened(store, method)() as repo:
             inventory = NativeInventory(repo, compat=True)
             if first == "health":
@@ -1177,14 +1179,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     raise InventoryError(f"No {kind} with ID {key} found.", 404) from None
                 raise
 
-    def client_dispatch_admitted(method, operation, query, body, usage_claim=None):
+    def client_dispatch_admitted(method, operation, query, body, usage_claim=None, reuse_check=None):
         if method == "GET":
             return client_dispatch(method, operation, query, body)
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
-                return client_dispatch(method, operation, query, body, usage_claim)
+                return client_dispatch(method, operation, query, body, usage_claim, reuse_check)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
@@ -1229,13 +1231,16 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
                     body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
-            usage_claim = None
+            usage_claim = reuse_check = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
                     request.state.giving_back = False
                     return _printer_claim(request, operation, body)
+                # a registered printer that writes as a client is still a printer to the reused-number check
+                if getattr(request.state, "printer", False) and _is_id(operation[1]):
+                    reuse_check = functools.partial(refuse_reused, request, int(operation[1]), body)
             answer, events = await run_in_threadpool(client_dispatch_admitted, method, operation,
-                                                     dict(request.query_params), body, usage_claim)
+                                                     dict(request.query_params), body, usage_claim, reuse_check)
             if write:
                 log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
             await publish(events)
@@ -1261,6 +1266,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             method = "GET" if request.method == "HEAD" else request.method
             operation = request.path_params["operation"].strip("/").split("/")
             host = request.client.host if request.client is not None else None
+            request.state.printer = printer
             # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
             # entry that covers it gives reads.
             try:

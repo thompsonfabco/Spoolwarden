@@ -55,7 +55,13 @@ def hub(request, tmp_path, monkeypatch):
         monkeypatch.setattr(manager.config, "load", lambda: {"inventory_backend": "native"})
         with TestClient(port, base_url=base, client=(PRINTER, 4000)) as own, \
                 TestClient(port, base_url=base, client=(OTHER, 4000)) as other:
-            yield SimpleNamespace(client=client, own=own, other=other, pid=printer)
+            def listed():       # the port again, with a "Read and write" tool entry for the printer's own address
+                entry = clients_mod.Client(PRINTER, "Moonraker", clients_mod.READ_WRITE)
+                app = nis.create_app(db, legacy_policy=policy, **{
+                    **extra, "api_clients": lambda: clients_mod.ClientList("192.168.50.2", (entry,))})
+                return TestClient(app, base_url=base, client=(PRINTER, 4000))
+
+            yield SimpleNamespace(client=client, own=own, other=other, pid=printer, listed=listed)
 
 
 def _spool(inventory):
@@ -121,3 +127,21 @@ def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
     klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
                                     {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
     assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
+
+
+def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    job = {"file": "new.gcode", "status": "completed", "source": "moonraker", "spool_id": 1, "grams": 3.0}
+    klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
+                                    {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
+    assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
+
+
+def test_a_printer_with_a_read_and_write_entry_is_refused_too(hub):
+    tell_port()
+    with hub.listed() as tool:
+        assert use(tool).status_code == 404 and left(hub) == 500
+        hub.client.patch("spool/1", {"location": "Voron – T0"})
+        assert use(tool).status_code == 200 and left(hub) < 500
