@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from ...envnames import env_for_old
@@ -40,9 +41,15 @@ READING_ACTIONS = {
 }
 
 
+# Whether the web request under way only reads (GET, HEAD); api/commit_unknown.py sets it.
+READ_REQUEST: ContextVar[bool] = ContextVar("read_request", default=False)
+
+
 def writes(req: dict[str, Any]) -> bool:
     """Whether the helper request `req` may change something that is kept."""
     op = req.get("op")
+    if op == "check" and READ_REQUEST.get():    # a read's code check: all it keeps is a grant of one minute
+        return False
     if op in READING_OPS:
         return False
     field, values = READING_ACTIONS.get(op, ("", ()))
