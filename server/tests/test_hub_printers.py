@@ -1195,3 +1195,24 @@ const sub = (name) => text($(".coll__sub", rowOf(name)));
 return { p1s: sub("Shop P1S"), klipper: sub(""" + json.dumps(voron.name) + """) };
 """, width=1400)
     assert page == {"p1s": "P1S", "klipper": "Voron 2.4"}
+
+
+def test_a_slot_count_with_an_unknown_slot_stays_in_its_column(printers_hub, monkeypatch, tmp_path):
+    held = FakeManager.status
+
+    def status(self, serial):
+        st = held(self, serial)
+        if serial == X1:
+            st["ams"][0]["slots"][3].update(present=None, spool=None, type="", color_hex="")
+        return st
+
+    monkeypatch.setattr(FakeManager, "status", status, raising=False)
+    url, _ = printers_hub
+    page = _drive(url, tmp_path, PRE + UNLOCK + """
+location.hash = "#printers";
+const count = await until(() => rowOf("Workshop X1") && $(".slot-strip__count", rowOf("Workshop X1")), "the count");
+const cell = count.closest(".coll__cell"), range = document.createRange();
+range.selectNodeContents(count);
+return { text: text(count), over: Math.round(Math.max(...[...range.getClientRects()].map((r) => r.right)) - cell.getBoundingClientRect().right) };
+""", width=1400)
+    assert "not known" in page["text"] and page["over"] <= 0
