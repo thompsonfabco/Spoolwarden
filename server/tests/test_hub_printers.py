@@ -12,6 +12,7 @@ import pytest
 
 from spoolwarden import api, pairing, setup_page
 from spoolwarden.bridge import mapping as bridge_mapping, registry, status as bridge_status, tlspin
+from spoolwarden.bridge.klipper import detect, manager as klipper_manager
 from spoolwarden.profiles import statexml
 
 from test_hub_page_audit import _missing, _node, _run, _serve, hub_app  # noqa: F401
@@ -1182,11 +1183,11 @@ return {history: [...dialog.querySelectorAll("li")].map(text)};
     assert any("Clean drive" in row and "New drive gear" in row and "15 min" in row for row in result["history"])
 
 
-def test_a_printers_row_names_the_model_not_the_code(printers_hub, tmp_path):
+def test_a_printers_row_names_the_model_not_the_code(printers_hub, monkeypatch, tmp_path):
     registry.upsert(registry.Printer("01P00A000000021", "Shop P1S", "C12", "192.0.2.51", "12345678", True))
     voron = next(p for p in registry.load().values() if p.family == "klipper" and p.configured)
-    voron.model = "Voron 2.4"
-    registry.upsert(voron)
+    detect.save(detect.Detected("SOVOL-SV08-MAX", "single", True), klipper_manager._detected_path(voron.serial))
+    monkeypatch.setattr(FakeManager, "klipper", klipper_manager.KlipperFamily(None), raising=False)      # never started: reads the detection
     url, _ = printers_hub
     page = _drive(url, tmp_path, PRE + UNLOCK + """
 location.hash = "#printers";
@@ -1194,7 +1195,7 @@ await until(() => rowOf("Shop P1S"), "the rows");
 const sub = (name) => text($(".coll__sub", rowOf(name)));
 return { p1s: sub("Shop P1S"), klipper: sub(""" + json.dumps(voron.name) + """) };
 """, width=1400)
-    assert page == {"p1s": "P1S", "klipper": "Voron 2.4"}
+    assert page == {"p1s": "P1S", "klipper": "Sovol SV08 MAX"}
 
 
 def test_a_slot_count_with_an_unknown_slot_stays_in_its_column(printers_hub, monkeypatch, tmp_path):
