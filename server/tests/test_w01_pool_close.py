@@ -50,10 +50,15 @@ def _login(way, monkeypatch, dsn):
         pool.ask_database("web")
 
 
+@pytest.mark.parametrize("refused_first", [False, True], ids=["one-address", "refused-then-silent"])
 @pytest.mark.parametrize("way", ["pool", "open", "on_demand", "ask"])
-def test_a_login_that_times_out_is_closed(monkeypatch, no_collector, way):
-    with closing(socket.create_server(("127.0.0.1", 0))) as server:    # takes the connection and never answers
-        dsn = (f"host=127.0.0.1 port={server.getsockname()[1]} dbname=silent user=sw_web_r "
+def test_a_login_that_times_out_is_closed(monkeypatch, no_collector, way, refused_first):
+    with closing(socket.create_server(("127.0.0.1", 0))) as server, closing(socket.socket()) as shut:
+        shut.bind(("127.0.0.1", 0))    # holds a port and does not listen: it refuses
+        ports = [shut.getsockname()[1]] if refused_first else []
+        ports.append(server.getsockname()[1])    # takes the connection and never answers
+        dsn = (f"host={','.join(['127.0.0.1'] * len(ports))} port={','.join(map(str, ports))} "
+               "dbname=silent user=sw_web_r "
                "sslmode=disable gssencmode=disable connect_timeout=2")
         why = ""  # what the error said; the error itself is not kept, as no caller keeps it
         try:

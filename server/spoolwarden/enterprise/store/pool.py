@@ -6,6 +6,7 @@ import copy
 import logging
 import threading
 import time
+import traceback
 import weakref
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
@@ -260,6 +261,13 @@ def _import_psycopg() -> tuple[Any, Any]:
             reason="driver_missing",
         ) from exc
     return psycopg, psycopg_pool
+
+
+def _let_go(exc: BaseException) -> BaseException:
+    """`exc` without its traceback, and its finished frames without their locals: psycopg's errors and its connect()
+    frame hold each other, and they the unfinished connection (one error for each address of the server's name)."""
+    traceback.clear_frames(exc.__traceback__)
+    return exc.with_traceback(None)
 
 
 def _schema_xml_path() -> Path:
@@ -651,8 +659,7 @@ class _PooledConnector:
                     connector._refusal = (refused.connect_off(words, connector._cfg.roles[connector._role_key],
                                                               connector._cfg.dbname)
                                           or refused.login_off(words))
-                    # psycopg's error and its connect() frame hold each other, and the frame the unfinished connection
-                    raise exc.with_traceback(None)
+                    raise _let_go(exc)
 
         return Noting
 
@@ -674,7 +681,7 @@ class _PooledConnector:
         try:
             first = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
-            exc.with_traceback(None)    # lets go of an unfinished connection, as in Noting.connect
+            _let_go(exc)
             refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
             if refusal is not None:
                 raise refusal from exc
@@ -945,7 +952,7 @@ class _OnDemandConnector:
         try:
             conn = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
-            exc.with_traceback(None)    # lets go of an unfinished connection, as in Noting.connect
+            _let_go(exc)
             refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
             if refusal is not None:
                 raise refusal from exc
@@ -1167,7 +1174,7 @@ def ask_database(process: ProcessName) -> datetime | None:
         conn = psycopg.connect(conninfo.build_conninfo(cfg, role_key),
                                **conninfo.build_connect_kwargs(cfg, role_key))
     except Exception as exc:
-        exc.with_traceback(None)    # lets go of an unfinished connection, as in Noting.connect
+        _let_go(exc)
         translated = translate_db_error(exc)
         if translated is not None:
             raise translated from exc
