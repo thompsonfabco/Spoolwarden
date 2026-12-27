@@ -1305,6 +1305,8 @@ def restore(
             return 1
         if shown != 0:
             out("Some rows above need a look; they are not part of the restore.")
+        if other_host and config.load().get("server_name") == m.host:
+            out(f"The Hub keeps the backup's display name, {m.host}; this machine is {host()}.")
         out("Restored. The Hub is back.")
         return 0
 
