@@ -72,6 +72,14 @@ elif ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.e
     -mtime +$((KEEP - 1)) -delete; then
     echo "warning: backup retention could not finish" >&2
 fi
+# A restore's kept Enterprise dumps age out the same way, each with its manifest, but the newest one that holds
+# anything stays whatever its age.
+if [ -n "$KEEP" ]; then
+    newest=$(find "$DEST" -maxdepth 1 -type f \( -name 'enterprise-restore-*.dump' -o -name 'enterprise-restore-*.dump.enc' \) \
+        -size +0c -printf '%f\n' | LC_ALL=C sort | tail -n 1) && find "$DEST" -maxdepth 1 -type f -name 'enterprise-restore-*' \
+        ! -name "$newest" ! -name "$newest.manifest.xml" -mtime +$((KEEP - 1)) -delete \
+        || echo "warning: the restore's old database dumps could not be removed" >&2
+fi
 # Reclaim interrupted nightly work, without touching another run's active files.
 if ! find "$DEST" -maxdepth 1 -type f \( -name '.nightly-*.tar.gz.tmp' -o -name '.nightly-*.tar.gz.tmp.enc' -o -name '????-??-??.tar.gz.tmp' -o -name '????-??-??.tar.gz.tmp.enc' \) \
     -mmin +1440 -delete; then

@@ -37,13 +37,16 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "install" / "backup.sh"  # the n
 # ---------------------------------------------------------------- (a) the nightly's name is on the disk
 
 
-def _nightly(tmp_path: Path, *, encrypted: bool, fail: str) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
+def _nightly(tmp_path: Path, *, encrypted: bool, fail: str, seed: dict[str, tuple[int, str]] | None = None) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
     """Run backup.sh itself on a folder of the test's, with stand-ins for Python and `sync`; `fail` is the sync that
     fails: "", "file" or "folder"."""
     dest, tools, calls = tmp_path / "dest", tmp_path / "tools", tmp_path / "calls"
     dest.mkdir()
     tools.mkdir()
     (dest / "2000-01-01.tar.gz").write_text("yesterday\n")
+    for name, (days, text) in (seed or {}).items():    # earlier files, each this many days old
+        (dest / name).write_text(text)
+        os.utime(dest / name, (time.time() - days * 86400,) * 2)
     python = tools / "python"
     python.write_text(f'''#!/bin/sh
 shift 3
@@ -89,6 +92,18 @@ def test_a_nightly_whose_sync_fails_is_not_called_written(tmp_path, encrypted, f
     assert "event-failed" in calls and "event-finished" not in calls
     new = [p.name for p in dest.iterdir() if p.name != "2000-01-01.tar.gz"]
     assert new == [] if fail == "file" else len(new) == 1     # an unsynced file never takes the final name
+
+
+@posix_only
+def test_the_restores_old_database_dumps_age_out_but_never_the_newest_good_one(tmp_path):
+    old, older = "enterprise-restore-20250301-000000.dump.enc", "enterprise-restore-20250101-000000.dump"
+    empty, young = "enterprise-restore-20250401-000000.dump", "enterprise-restore-20250201-000000.dump.enc"
+    seed = {older: (90, "a"), older + ".manifest.xml": (90, "m"), old: (60, "b"), old + ".manifest.xml": (60, "m"),
+            young: (1, "c"), empty: (60, "")}
+    done, dest, _calls = _nightly(tmp_path, encrypted=False, fail="", seed=seed)
+    assert done.returncode == 0, done.stderr
+    left = sorted(p.name for p in dest.glob("enterprise-restore-*"))
+    assert left == sorted([old, old + ".manifest.xml", young])    # `old` is the newest good one by its stamp
 
 
 # ---------------------------------------------------------------- (b), (g) what counts as a remote server's work
