@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from test_mend_slots_unknown import SERVER, UNTYPED, _cut, _node
-from test_web_tools import add, env, item, sm, tools  # noqa: F401  (the fixtures)
+from test_web_tools import add, env, item, readers, sm, tools  # noqa: F401  (the fixtures)
 
 CORE = "web/static/app-core.js"  # the phone page's shared code
 
