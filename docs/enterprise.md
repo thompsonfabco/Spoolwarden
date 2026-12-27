@@ -62,6 +62,9 @@ Prepare the Hub first:
 5. Free disk space: at least 512 MiB, and at least four times the size of the data to convert.
 6. If the check names an unfinished rename or damaged records, run `sudo spoolwarden datastore discard-rename` or
    `sudo spoolwarden datastore discard-damaged`.
+7. If you made the [inventory listener for printers on another host](architecture/EXTENSIBILITY_FRAMEWORKS.md) (port
+   7914), stop it: `sudo systemctl stop spoolwarden-inventory-remote.service`. After the move, make it again with the
+   commands of that guide.
 
 For a remote database, its administrator is responsible for a supported PostgreSQL version, the expected database
 owner, encoding `UTF8` with the `C.UTF-8` collation, and the roles from `sudo spoolwarden enterprise db dba-script`.

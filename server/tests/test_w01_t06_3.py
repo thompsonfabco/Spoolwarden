@@ -86,6 +86,18 @@ def test_a_holder_is_named_and_a_writer_is_refused_while_frozen(hub, tmp_path):
 
 
 @posix_only
+def test_a_holder_that_is_a_service_is_refused_with_the_command_that_stops_it(hub, tmp_path):
+    held = hub.inventory / "inventory.db"
+    held.write_bytes(b"")
+    proc = _proc(tmp_path, 4242, held.resolve())
+    (proc / "4242" / "cgroup").write_text("0::/system.slice/spoolwarden-inventory-remote.service\n")
+    with dm.transition_lock() as lock, pytest.raises(freezer.FreezeRefused) as stopped:
+        freezer.freeze(lock, hub, run=Units().run, is_active=Units().active, proc_root=proc)
+    assert stopped.value.code == "holder"
+    assert "sudo systemctl stop spoolwarden-inventory-remote.service" in stopped.value.message
+
+
+@posix_only
 def test_the_snapshot_holds_every_source_and_tells_what_changed(hub, tmp_path):
     (hub.state / "a.xml").write_text("<a/>")
     with closing(sqlite3.connect(hub.state / "s.sqlite3")) as db:

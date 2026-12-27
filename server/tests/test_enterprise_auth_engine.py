@@ -446,6 +446,7 @@ class _InMemoryHarness:
         lockout_repo.attempt_refund = _attempt_refund  # type: ignore[attr-defined]
         lockout_repo.marker_set = lambda _tx, k, until: harness.markers.__setitem__(k, until)  # type: ignore[attr-defined]
         lockout_repo.marker_live = lambda _tx, k: harness.markers.get(k)  # type: ignore[attr-defined]
+        lockout_repo.db_now = lambda _tx: datetime.now(timezone.utc)  # type: ignore[attr-defined]
         lockout_repo.marker_delete_prefix = _marker_delete_prefix  # type: ignore[attr-defined]
         lockout_repo.signin_admin_delay_clear = (  # type: ignore[attr-defined]
             lambda _tx, uid, address: _marker_delete_prefix(_tx, f"adm_delay:{uid}:{address}|"))

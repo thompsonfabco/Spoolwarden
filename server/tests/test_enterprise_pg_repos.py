@@ -1157,3 +1157,57 @@ def test_helper_delete_user_sessions_and_pending_totp(pg_store: Any) -> None:
         assert repos.credentials.get_pending_totp(tx, u.id) is None
         assert repos.credentials.get_pending_totp(tx, u.id, credential_id=tid) is None
 
+
+
+@pytest.mark.parametrize("skew", [-10, 10], ids=["hub-clock-behind", "hub-clock-ahead"])
+def test_a_good_sign_in_clears_the_tries_whatever_the_hubs_clock_says(pg_store: Any, skew: int) -> None:
+    """D926: the database stamps the try and the session; the Hub's `auth_time` decides nothing."""
+    helper, svc = pg_store["helper"], pg_store["service"]
+    _seed_policy(helper)
+    with helper.write.helper() as tx:
+        user = repos.users.create_local(tx, username="alice", display_name="Alice", email="alice@example.test",
+                                        role_id="administrator", phc=_TEST_PHC)
+
+    def sign_in(token: str) -> None:
+        with helper.write.helper() as tx:
+            repos.sessions.mint_local(
+                tx, user_id=user.id, token_hash=_sha256(token), kind="browser", client_type="hub", amr=("pwd",),
+                aal=1, phishing_resistant=False, client_ip="127.0.0.1", user_agent="pytest",
+                auth_time=datetime.now(timezone.utc) + timedelta(minutes=skew))
+
+    def two_tries_then_release_one() -> int:
+        """Two tries, the second given back as a success: how many stay counted."""
+        with svc.write.task("signin") as tx:
+            repos.lockout.attempt_reserve(tx, user.id, 900, 10)
+            second = repos.lockout.attempt_reserve(tx, user.id, 900, 10).reservation
+        between[0]()
+        with svc.write.task("signin") as tx:
+            repos.lockout.attempt_refund(tx, second, clear_key=True)
+            return repos.lockout.attempt_count(tx, user.id, 900)
+
+    between = [lambda: None]    # what happens between the tries and the release
+    # a session from before the tries is no success of theirs: the first try stays (the lock-out does not end early)
+    sign_in("earlier")
+    assert two_tries_then_release_one() == 1
+    # a sign-in after the tries clears them (the lock-out does not outlast it)
+    between[0] = lambda: sign_in("later")
+    assert two_tries_then_release_one() == 0
+
+
+@pytest.mark.parametrize("skew", [-10, 10], ids=["hub-clock-behind", "hub-clock-ahead"])
+def test_an_administrators_delay_lasts_as_long_as_set_whatever_the_hubs_clock_says(pg_store: Any, monkeypatch,
+                                                                                  skew: int) -> None:
+    from spoolwarden.enterprise.auth.signin import lockout
+
+    class SkewedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(minutes=skew)
+
+    monkeypatch.setattr(lockout, "datetime", SkewedClock)
+    with pg_store["service"].write.task("signin") as tx:
+        lockout._record_admin_delay(tx, "adm_delay:usr_x:10.0.0.1|", 60)
+        until = repos.lockout.marker_live(tx, "adm_delay:usr_x:10.0.0.1|")
+        tx.cur.execute("SELECT statement_timestamp()")
+        left = None if until is None else (until - tx.cur.fetchone()[0]).total_seconds()
+    assert left is not None and 30 < left <= 60, left

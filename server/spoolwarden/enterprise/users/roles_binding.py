@@ -433,7 +433,7 @@ def _admin_refusal(
     )
     for tier_key, _threshold in tiers:
         until = lockout_repo.marker_live(wtx, "delay:" + tier_key)
-        if until is not None and until > now:
+        if until is not None and until > (now := lockout_repo.db_now(wtx)):
             return max(1, int(math.ceil((until - now).total_seconds())))
     if count_account and not (known_here or net_known) and not known_lane:
         if lockout_repo.attempt_count(wtx, account_key, ADMIN_ACCOUNT_WINDOW_S) >= ADMIN_ACCOUNT_MAX_FAILS:
@@ -512,7 +512,7 @@ def reserve_attempt(
         worst_recent = 0
         for tier_key, tier_threshold in tiers:
             until = lockout_repo.marker_live(wtx, "delay:" + tier_key)
-            if until is not None and until > now:
+            if until is not None and until > (now := lockout_repo.db_now(wtx)):
                 for prev in taken:
                     lockout_repo.attempt_refund(wtx, prev, clear_key=False)
                 wait_s = max(1, int(math.ceil((until - now).total_seconds())))
@@ -541,7 +541,7 @@ def reserve_attempt(
         for tier_key, tier_threshold, res in reserved_tiers:
             if res.recent >= tier_threshold:
                 delay_s = min(ADMIN_MAX_DELAY_S, 2 * (2 ** min(16, res.recent - tier_threshold)))
-                lockout_repo.marker_set(wtx, "delay:" + tier_key, now + dt.timedelta(seconds=delay_s))
+                lockout_repo.marker_set(wtx, "delay:" + tier_key, lockout_repo.db_now(wtx) + dt.timedelta(seconds=delay_s))
             if tier_key == _known_lane_key(account_key) and res.recent == ADMIN_KNOWN_LANE_CEILING:
                 ceiling_hit = True
 

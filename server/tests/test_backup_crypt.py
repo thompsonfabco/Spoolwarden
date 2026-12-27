@@ -232,3 +232,17 @@ def test_backup_tab_routes(kit, monkeypatch):
     assert r.status_code == 200
     assert r.json()["ok"] is True
     assert "sha256" in r.json()
+
+
+@pytest.mark.parametrize("given", ["password", "password_file", "job_password"])
+def test_a_password_the_owner_gives_is_the_only_one_tried(kit, tmp_path, given):
+    backup.write_password("restore-pw-1234")    # saved on this Hub, and it opens the backup
+    enc_path = backup.create()
+    wrong = tmp_path / "wrong.txt"
+    wrong.write_text("wrong-password\n", encoding="utf-8")
+    value = wrong if given == "password_file" else "wrong-password"
+    work = tmp_path / "opened"
+    work.mkdir()
+    with pytest.raises(backup.backup_crypt.WrongPasswordOrDamaged, match="has a saved backup password"):
+        backup._open_encrypted_for_restore(enc_path, work, yes=True, **{given: value})
+    assert backup._open_encrypted_for_restore(enc_path, work, yes=True)[1] == "restore-pw-1234"    # none given

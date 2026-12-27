@@ -399,8 +399,9 @@ def _open_encrypted_for_restore(
                 f"The password file {password_file} does not exist. Nothing was changed.") from None
         except (OSError, UnicodeDecodeError):
             raise backup_crypt.WrongPasswordOrDamaged() from None
+    given = password is not None or bool(job_password) or password_file is not None
     stored = read_password()
-    if stored is not None and stored not in candidates:
+    if stored is not None and not given:    # a password the owner gave is the only one tried
         candidates.append(stored)
 
     dec_zip = dec_dir / "backup.zip"
@@ -419,6 +420,10 @@ def _open_encrypted_for_restore(
             bio.decrypt_file(enc_path, dec_zip, entered)
             return dec_zip, entered
 
+    if given and stored is not None and stored not in candidates:
+        raise backup_crypt.WrongPasswordOrDamaged(
+            f"{backup_crypt.WRONG_MESSAGE} Only the password you gave was tried. This Hub has a saved backup password: "
+            "run the restore without giving one to use it.")
     raise backup_crypt.WrongPasswordOrDamaged()
 
 
