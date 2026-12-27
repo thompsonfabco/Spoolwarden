@@ -26,7 +26,7 @@ import { spoolsTab, registerSpoolsHooks } from "./setup_spools.js";
 import { fleetVisible, productionTab, productionVisible } from "./setup_production.js";
 import { analyticsTab } from "./setup_analytics.js";
 import { flashTab, registerFlashHooks } from "./setup_flash.js";
-import { enterpriseTab, mustEnrol, enterpriseEnrolCard, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
+import { enterpriseTab, mustChangePassword, enterprisePasswordCard, mustEnrol, enterpriseEnrolCard, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
 import { registerEntAuthHooks } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
@@ -110,6 +110,11 @@ function render() {
   if (S && S.enterprise && S.enterprise.login_required && typeof enterpriseSignInCard === "function") {
     pageTitle.textContent = SW.t("ent_signin_title");
     sections.replaceChildren(draw(enterpriseSignInCard, "signin"));
+    return;
+  }
+  if (mustChangePassword()) {
+    pageTitle.textContent = SW.t("nav_enterprise");
+    sections.replaceChildren(draw(enterprisePasswordCard, "password"));
     return;
   }
   if (mustEnrol()) {     // whatever the address says, also after a reload
